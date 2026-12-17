@@ -47,6 +47,7 @@ through a `Schema`, and name the cell that fails, such as `Sales!B4`.
 - No images, nested lists, page setup, cell-level edits in Word tables, or PowerPoint tables.
 - Files whose XML uses other prefixes than Office's, or the ISO strict namespaces, fail with `Unsupported`.
 - XML comments are lost from a part that is edited.
+- No column widths in Excel.
 - A cell that shares its formula with others cannot be overwritten, and rows cannot be inserted between others.
 - Formulas have no value until a spreadsheet program opens the file.
 - Files are held in memory, which is slow for sheets with hundreds of thousands of rows.
@@ -55,8 +56,8 @@ through a `Schema`, and name the cell that fails, such as `Sales!B4`.
 
 Each script in `examples/` has the file it writes next to it. `pnpm example` runs them all.
 
-| Script                          | Output                              |
-| ------------------------------- | ----------------------------------- |
-| [report.ts](examples/report.ts) | [report.docx](examples/report.docx) |
-| [sales.ts](examples/sales.ts)   | [sales.xlsx](examples/sales.xlsx)   |
-| [review.ts](examples/review.ts) | [review.pptx](examples/review.pptx) |
+| Script                                  | Output                                      |
+| --------------------------------------- | ------------------------------------------- |
+| [why-effect.ts](examples/why-effect.ts) | [why-effect.docx](examples/why-effect.docx) |
+| [fibers.ts](examples/fibers.ts)         | [fibers.xlsx](examples/fibers.xlsx)         |
+| [effect-ui.ts](examples/effect-ui.ts)   | [effect-ui.pptx](examples/effect-ui.pptx)   |
