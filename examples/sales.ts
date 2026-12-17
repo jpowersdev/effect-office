@@ -26,8 +26,7 @@ const program = Effect.gen(function*() {
     Xlsx.addSheet("Targets", [["Region", "Target"], ["North", 1500], ["South", 1000]]),
     Xlsx.encode
   )
-  yield* fs.makeDirectory("out", { recursive: true })
-  yield* fs.writeFile("out/sales.xlsx", bytes)
+  yield* fs.writeFile(`${import.meta.dirname}/sales.xlsx`, bytes)
 
   // Someone typed text into a number column
   const broken = workbook.pipe(Xlsx.setCells("Sales", { C3: "n/a" }))

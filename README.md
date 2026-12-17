@@ -51,4 +51,12 @@ through a `Schema`, and name the cell that fails, such as `Sales!B4`.
 - Formulas have no value until a spreadsheet program opens the file.
 - Files are held in memory, which is slow for sheets with hundreds of thousands of rows.
 
-`pnpm example` writes one file of each kind to `out/`.
+## Examples
+
+Each script in `examples/` has the file it writes next to it. `pnpm example` runs them all.
+
+| Script                          | Output                              |
+| ------------------------------- | ----------------------------------- |
+| [report.ts](examples/report.ts) | [report.docx](examples/report.docx) |
+| [sales.ts](examples/sales.ts)   | [sales.xlsx](examples/sales.xlsx)   |
+| [review.ts](examples/review.ts) | [review.pptx](examples/review.pptx) |

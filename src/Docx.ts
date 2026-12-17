@@ -862,15 +862,23 @@ const emptyStyles = el("w:styles", w, [
   el("w:style", { "w:type": "paragraph", "w:default": "1", "w:styleId": "Normal" }, [val("w:name", "Normal")])
 ])
 
-const heading1: Style = { keepWithNext: true, spaceBefore: 12, spaceAfter: 4, outlineLevel: 0, bold: true, size: 18 }
+const heading1: Style = {
+  basedOn: "Normal",
+  keepWithNext: true,
+  spaceBefore: 12,
+  spaceAfter: 4,
+  outlineLevel: 0,
+  bold: true,
+  size: 18
+}
 
 const defaultStyles: { readonly [name: string]: Style } = {
   Normal: {},
-  Title: { keepWithNext: true, spaceBefore: 0, spaceAfter: 4, bold: true, size: 28 },
+  Title: { basedOn: "Normal", keepWithNext: true, spaceBefore: 0, spaceAfter: 4, bold: true, size: 28 },
   "heading 1": heading1,
   "heading 2": { ...heading1, outlineLevel: 1, size: 14 },
   "heading 3": { ...heading1, outlineLevel: 2, size: 12 },
-  "List Paragraph": { contextualSpacing: true },
+  "List Paragraph": { basedOn: "Normal", contextualSpacing: true },
   Hyperlink: { type: "character", color: "0563C1", underline: true },
   "Table Grid": {
     type: "table",

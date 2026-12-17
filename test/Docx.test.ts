@@ -103,6 +103,18 @@ it.layer(NodeServices.layer)("Docx", (it) => {
     assert.deepStrictEqual(doc.pipe(Docx.nodes, Arr.map((node) => node.text)), ["x"])
   })
 
+  it("bases the styles it adds on Normal, so that they follow its font", () => {
+    const doc = Docx.empty.pipe(
+      Docx.setStyle("Normal", { font: "Arial" }),
+      Docx.append([Docx.title("a"), Docx.heading(2, "b"), Docx.bullets(["c"])])
+    )
+    const bases = Arr.map(
+      descendants(Opc.getXml(doc.package, "word/styles.xml")!, "w:basedOn"),
+      (node) => node.attributes["w:val"]
+    )
+    assert.deepStrictEqual(bases, ["Normal", "Normal", "Normal"])
+  })
+
   it("replaces a style under the id it has", () => {
     const doc = Docx.empty.pipe(
       Docx.setStyle("Quote", { basedOn: "Normal", italic: true }),

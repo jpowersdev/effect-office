@@ -35,8 +35,7 @@ const program = Effect.gen(function*() {
     )
   )
   const edited = yield* Pptx.encode(deck)
-  yield* fs.makeDirectory("out", { recursive: true })
-  yield* fs.writeFile("out/review.pptx", edited)
+  yield* fs.writeFile(`${import.meta.dirname}/review.pptx`, edited)
 })
 
 program.pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain)
