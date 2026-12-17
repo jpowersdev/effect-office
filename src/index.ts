@@ -14,12 +14,28 @@
 export * as Docx from "./Docx.ts"
 
 /**
+ * Email messages (`.eml`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Eml from "./Eml.ts"
+
+/**
  * iCalendar files (`.ics`).
  *
  * @stability experimental
  * @since 0.1.0
  */
 export * as Ical from "./Ical.ts"
+
+/**
+ * MIME entity parser and serializer (RFC 5322 / RFC 2045 / RFC 2047).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Mime from "./Mime.ts"
 
 /**
  * Errors shared by the formats.
