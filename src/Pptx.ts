@@ -16,6 +16,7 @@ import type * as Pipeable from "effect/Pipeable"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { makeFile, openFile } from "./internal/file.ts"
+import { inspectImage } from "./internal/images.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
 import {
@@ -30,7 +31,7 @@ import {
   updateChild,
   withChildren
 } from "./internal/xml.ts"
-import { NotFound, OfficeError } from "./OfficeError.ts"
+import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 import * as Opc from "./Opc.ts"
 import * as RichText from "./RichText.ts"
 
@@ -55,7 +56,28 @@ export interface Presentation extends Pipeable.Pipeable {
 }
 
 /**
+ * Outline of a shape on a slide.
+ *
+ * **Details**
+ *
+ * `color` is hex RGB, and `width` is in points (default `1`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ShapeBorder {
+  readonly color: string
+  readonly width?: number | undefined
+}
+
+/**
  * Text at a fixed place on a slide, measured in inches from the top left.
+ *
+ * **Details**
+ *
+ * `fill` is a hex RGB background color, `padding` is in inches, `lineSpacing` is
+ * a multiple of single spacing, and `spaceAfter` is in points.
  *
  * @stability experimental
  * @category models
@@ -67,8 +89,46 @@ export interface TextBox {
   readonly y: number
   readonly width: number
   readonly height: number
+  readonly fill?: string | undefined
+  readonly border?: ShapeBorder | undefined
+  readonly rounded?: boolean | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+  readonly valign?: "top" | "middle" | "bottom" | undefined
+  readonly padding?: number | undefined
+  readonly lineSpacing?: number | undefined
+  readonly spaceAfter?: number | undefined
   readonly paragraphs: ReadonlyArray<RichText.Content>
 }
+
+/**
+ * A PNG or JPEG image at a fixed place on a slide, measured in inches from the top left.
+ *
+ * **Details**
+ *
+ * When `height` is omitted, it follows the image's aspect ratio.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Image {
+  readonly _tag: "Image"
+  readonly bytes: Uint8Array
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height?: number | undefined
+  readonly alt?: string | undefined
+}
+
+/**
+ * A shape placed on a slide: a text box or an image.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type Shape = TextBox | Image
 
 /**
  * A new slide.
@@ -76,7 +136,8 @@ export interface TextBox {
  * **Details**
  *
  * `title` and `body` fill the placeholders of the layout, which decides where they
- * go and how they look. Each item of `body` is a paragraph.
+ * go and how they look. Each item of `body` is a paragraph. `background` is a hex
+ * RGB color that covers the slide.
  *
  * @stability experimental
  * @category models
@@ -85,9 +146,10 @@ export interface TextBox {
 export interface Slide {
   readonly _tag: "Slide"
   readonly layout: string
+  readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
   readonly body?: ReadonlyArray<RichText.Content> | undefined
-  readonly shapes?: ReadonlyArray<TextBox> | undefined
+  readonly shapes?: ReadonlyArray<Shape> | undefined
 }
 
 /**
@@ -126,22 +188,54 @@ export const text = RichText.text
  * @since 0.1.0
  */
 export const slide = (layout: string, options: {
+  readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
   readonly body?: ReadonlyArray<RichText.Content> | undefined
-  readonly shapes?: ReadonlyArray<TextBox> | undefined
+  readonly shapes?: ReadonlyArray<Shape> | undefined
 }): Slide => ({ _tag: "Slide", layout, ...options })
 
 /**
- * Creates a text box. Positions and sizes are in inches.
+ * Creates a text box. Positions, sizes and padding are in inches.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
 export const textBox = (
-  box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  box: {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly fill?: string | undefined
+    readonly border?: ShapeBorder | undefined
+    readonly rounded?: boolean | undefined
+    readonly align?: "left" | "center" | "right" | undefined
+    readonly valign?: "top" | "middle" | "bottom" | undefined
+    readonly padding?: number | undefined
+    readonly lineSpacing?: number | undefined
+    readonly spaceAfter?: number | undefined
+  },
   paragraphs: ReadonlyArray<RichText.Content>
 ): TextBox => ({ _tag: "TextBox", ...box, paragraphs })
+
+/**
+ * Creates a PNG or JPEG image shape. Positions and sizes are in inches.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const image = (
+  bytes: Uint8Array,
+  box: {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height?: number | undefined
+    readonly alt?: string | undefined
+  }
+): Image => ({ _tag: "Image", bytes, ...box })
 
 // -- empty presentation -----------------------------------------------------
 
@@ -488,27 +582,101 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       (id) => shape(id, kind, el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]), [reference], [], paragraphs)
     ]
   }
-  const shapes = [
+  let nextPkg = pkg
+  const shapeMakers: Array<(id: number) => Xml.Element> = [
     ...fill("title", isTitle, slide.title === undefined ? undefined : [slide.title]),
-    ...fill("body", isBody, slide.body),
-    ...Arr.map(
-      slide.shapes ?? [],
-      (box) => (id: number) =>
+    ...fill("body", isBody, slide.body)
+  ]
+  for (const item of slide.shapes ?? []) {
+    if (item._tag === "Image") {
+      const info = inspectImage(item.bytes)
+      const height = item.height ?? item.width * (info.height / info.width)
+      if (!Number.isFinite(item.width) || item.width <= 0 || !Number.isFinite(height) || height <= 0) {
+        throw OfficeError.make({ reason: Unsupported.make({ message: "Image width and height must be positive" }) })
+      }
+      const [updated, relId] = Opc.addBinary(nextPkg, path, {
+        prefix: "ppt/media/image",
+        extension: info.extension,
+        type: "image",
+        contentType: info.contentType,
+        bytes: item.bytes
+      })
+      nextPkg = updated
+      const box = { x: item.x, y: item.y, width: item.width, height }
+      const descr = item.alt === undefined ? {} : { descr: item.alt }
+      shapeMakers.push((id) =>
+        el("p:pic", {}, [
+          el("p:nvPicPr", {}, [
+            el("p:cNvPr", { id: String(id), name: `Picture ${id - 1}`, ...descr }),
+            el("p:cNvPicPr", {}, [el("a:picLocks", { noChangeAspect: "1" })]),
+            el("p:nvPr")
+          ]),
+          el("p:blipFill", {}, [
+            el("a:blip", { "r:embed": relId }),
+            el("a:stretch", {}, [el("a:fillRect")])
+          ]),
+          el("p:spPr", {}, [
+            Theme.transform(box),
+            el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+          ])
+        ])
+      )
+    } else {
+      const box = item
+      const geometry = box.rounded === true
+        ? el("a:prstGeom", { prst: "roundRect" }, [
+          el("a:avLst", {}, [el("a:gd", { name: "adj", fmla: "val 5000" })])
+        ])
+        : el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+      const boxFill = box.fill === undefined
+        ? el("a:noFill")
+        : el("a:solidFill", {}, [el("a:srgbClr", { val: box.fill })])
+      const line = box.border === undefined
+        ? []
+        : [
+          el("a:ln", { w: String(Math.round((box.border.width ?? 1) * 12_700)) }, [
+            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color })])
+          ])
+        ]
+      const inset = box.padding === undefined ? undefined : Theme.emu(box.padding)
+      const bodyAttributes: { readonly [name: string]: string } = {
+        ...(inset === undefined ? {} : { lIns: inset, tIns: inset, rIns: inset, bIns: inset }),
+        ...(box.valign === undefined
+          ? {}
+          : { anchor: box.valign === "top" ? "t" : box.valign === "middle" ? "ctr" : "b" })
+      }
+      shapeMakers.push((id) =>
         shape(
           id,
           "text box",
           el("p:cNvSpPr", { txBox: "1" }),
           [],
-          [Theme.transform(box), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")]), el("a:noFill")],
-          box.paragraphs
+          [Theme.transform(box), geometry, boxFill, ...line],
+          box.paragraphs,
+          bodyAttributes,
+          { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
         )
-    )
-  ]
+      )
+    }
+  }
+  const background = slide.background === undefined
+    ? []
+    : [
+      el("p:bg", {}, [
+        el("p:bgPr", {}, [el("a:solidFill", {}, [el("a:srgbClr", { val: slide.background })]), el("a:effectLst")])
+      ])
+    ]
   const xml = el("p:sld", Theme.xmlns, [
-    el("p:cSld", {}, [Theme.shapeTree(Arr.map(shapes, (make, index) => make(index + 2)))]),
+    el("p:cSld", {}, [...background, Theme.shapeTree(Arr.map(shapeMakers, (make, index) => make(index + 2)))]),
     el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
   ])
-  return Opc.relate(addSlidePart(pkg, presentation.main, path, xml), path, "slideLayout", layout.path)
+  return Opc.relate(addSlidePart(nextPkg, presentation.main, path, xml), path, "slideLayout", layout.path)
+}
+
+interface ParagraphOptions {
+  readonly align?: "left" | "center" | "right" | undefined
+  readonly lineSpacing?: number | undefined
+  readonly spaceAfter?: number | undefined
 }
 
 const shape = (
@@ -517,7 +685,9 @@ const shape = (
   locks: Xml.Element,
   placeholder: ReadonlyArray<Xml.Element>,
   properties: ReadonlyArray<Xml.Element>,
-  paragraphs: ReadonlyArray<RichText.Content>
+  paragraphs: ReadonlyArray<RichText.Content>,
+  bodyAttributes: { readonly [name: string]: string } = {},
+  paragraphOptions: ParagraphOptions = {}
 ): Xml.Element =>
   el("p:sp", {}, [
     el("p:nvSpPr", {}, [
@@ -527,34 +697,50 @@ const shape = (
     ]),
     el("p:spPr", {}, properties),
     el("p:txBody", {}, [
-      el("a:bodyPr"),
+      el("a:bodyPr", bodyAttributes),
       el("a:lstStyle"),
-      ...Arr.map(paragraphs.length === 0 ? [""] : paragraphs, paragraphElement)
+      ...Arr.map(paragraphs.length === 0 ? [""] : paragraphs, (content) => paragraphElement(content, paragraphOptions))
     ])
   ])
 
-const paragraphElement = (content: RichText.Content): Xml.Element =>
-  el(
+const paragraphElement = (content: RichText.Content, options: ParagraphOptions = {}): Xml.Element => {
+  const align: { readonly [name: string]: string } = options.align === undefined
+    ? {}
+    : { algn: options.align === "left" ? "l" : options.align === "center" ? "ctr" : "r" }
+  const children = [
+    ...(options.lineSpacing === undefined
+      ? []
+      : [el("a:lnSpc", {}, [el("a:spcPct", { val: String(Math.round(options.lineSpacing * 100_000)) })])]),
+    ...(options.spaceAfter === undefined
+      ? []
+      : [el("a:spcAft", {}, [el("a:spcPts", { val: String(Math.round(options.spaceAfter * 100)) })])])
+  ]
+  const pPr = Record.keys(align).length === 0 && children.length === 0 ? [] : [el("a:pPr", align, children)]
+  return el(
     "a:p",
     {},
-    Arr.flatMap(RichText.toTexts(content), (run) => {
-      const properties = el("a:rPr", {
-        lang: "en-US",
-        ...(run.size === undefined ? {} : { sz: String(Math.round(run.size * 100)) }),
-        ...(run.bold === true ? { b: "1" } : {}),
-        ...(run.italic === true ? { i: "1" } : {}),
-        ...(run.underline === true ? { u: "sng" } : {})
-      }, [
-        ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
-        ...(run.font === undefined ? [] : [el("a:latin", { typeface: run.font })])
-      ])
-      return pipe(
-        Str.split("\n")(run.text),
-        Arr.map((line) => el("a:r", {}, [properties, el("a:t", {}, [line])])),
-        Arr.intersperse(el("a:br"))
-      )
-    })
+    [
+      ...pPr,
+      ...Arr.flatMap(RichText.toTexts(content), (run) => {
+        const properties = el("a:rPr", {
+          lang: "en-US",
+          ...(run.size === undefined ? {} : { sz: String(Math.round(run.size * 100)) }),
+          ...(run.bold === true ? { b: "1" } : {}),
+          ...(run.italic === true ? { i: "1" } : {}),
+          ...(run.underline === true ? { u: "sng" } : {})
+        }, [
+          ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
+          ...(run.font === undefined ? [] : [el("a:latin", { typeface: run.font })])
+        ])
+        return pipe(
+          Str.split("\n")(run.text),
+          Arr.map((line) => el("a:r", {}, [properties, el("a:t", {}, [line])])),
+          Arr.intersperse(el("a:br"))
+        )
+      })
+    ]
   )
+}
 
 // -- bytes ------------------------------------------------------------------
 

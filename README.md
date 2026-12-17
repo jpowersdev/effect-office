@@ -44,10 +44,9 @@ through a `Schema`, and name the cell that fails, such as `Sales!B4`.
 
 ## Known gaps
 
-- No images, nested lists, page setup, cell-level edits in Word tables, or PowerPoint tables.
+- No nested lists, page setup, cell-level edits in Word tables, Excel images, or PowerPoint tables.
 - Files whose XML uses other prefixes than Office's, or the ISO strict namespaces, fail with `Unsupported`.
 - XML comments are lost from a part that is edited.
-- No column widths in Excel.
 - A cell that shares its formula with others cannot be overwritten, and rows cannot be inserted between others.
 - Formulas have no value until a spreadsheet program opens the file.
 - Files are held in memory, which is slow for sheets with hundreds of thousands of rows.

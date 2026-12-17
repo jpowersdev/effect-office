@@ -280,17 +280,77 @@ export const updateRelated = (pkg: Package, owner: string, options: {
     : setXml(pkg, path, options.update(xml))
 }
 
+const ensureDefaultType = (pkg: Package, extension: string, contentType: string): Package => {
+  const types = getXml(pkg, contentTypes)!
+  const lower = Str.toLowerCase(extension)
+  const exists = Arr.some(
+    childrenNamed(types, "Default"),
+    (node) => Str.toLowerCase(node.attributes.Extension ?? "") === lower
+  )
+  if (exists) return pkg
+  const defaults = Arr.filter(types.children, (node) => typeof node !== "string" && node.name === "Default")
+  const rest = Arr.filter(types.children, (node) => typeof node === "string" || node.name !== "Default")
+  const added = el("Default", { Extension: lower, ContentType: contentType })
+  return setXml(pkg, contentTypes, withChildren(types, [...defaults, added, ...rest]))
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 /**
- * Returns the first path of the form `<prefix><n>.xml` that is not taken.
+ * Adds a binary part (such as an image), reusing an existing identical part under
+ * the same directory prefix, and links `owner` to it, returning the relationship id.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const addBinary = (pkg: Package, owner: string, options: {
+  readonly prefix: string
+  readonly extension: string
+  readonly type: string
+  readonly contentType: string
+  readonly bytes: Uint8Array
+}): readonly [Package, string] => {
+  const existingPath = Arr.findFirst(
+    Arr.fromIterable(pkg.parts.entries()),
+    ([path, part]) =>
+      Str.startsWith(options.prefix)(path) && part.bytes !== undefined && sameBytes(part.bytes, options.bytes)
+  )
+  const path = existingPath._tag === "Some"
+    ? existingPath.value[0]
+    : freePath(pkg, options.prefix, options.extension)
+  const withPart = existingPath._tag === "Some"
+    ? pkg
+    : pipe(
+      ensureDefaultType(pkg, options.extension, options.contentType),
+      (next) => setPart(next, path, { bytes: options.bytes })
+    )
+  const found = Arr.filter(
+    relationships(withPart, owner),
+    (rel) => rel.type === options.type && rel.path === path
+  )[0]
+  return found !== undefined
+    ? [withPart, found.id]
+    : addRelationship(withPart, owner, { Type: `${officeRels}/${options.type}`, Target: `/${encodeURI(path)}` })
+}
+
+/**
+ * Returns the first path of the form `<prefix><n>.<extension>` that is not taken.
  *
  * @stability experimental
  * @category accessors
  * @since 0.1.0
  */
-export const freePath = (pkg: Package, prefix: string): string => {
+export const freePath = (pkg: Package, prefix: string, extension = "xml"): string => {
   let n = 1
-  while (pkg.parts.has(`${prefix}${n}.xml`)) n++
-  return `${prefix}${n}.xml`
+  while (pkg.parts.has(`${prefix}${n}.${extension}`)) n++
+  return `${prefix}${n}.${extension}`
 }
 
 const reachable = (pkg: Package): ReadonlySet<string> => {

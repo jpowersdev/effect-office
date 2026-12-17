@@ -130,6 +130,85 @@ it.layer(NodeServices.layer)("Docx", (it) => {
     assert.strictEqual(descendants(quotes[0]!, "w:i").length, 0)
   })
 
+  it("renders paragraph shading, borders, indents and striped tables", () => {
+    const doc = Docx.empty.pipe(
+      Docx.setStyle("Callout", {
+        basedOn: "Normal",
+        fill: "ECFDF5",
+        indent: { left: 10, right: 10 },
+        leftBorder: { color: "10B981", width: 3 },
+        bottomBorder: { color: "CBD5E1", width: 0.5 }
+      }),
+      Docx.append([
+        Docx.paragraph("Note", { style: "Callout" }),
+        Docx.pageBreak,
+        Docx.heading(1, "Next page", { pageBreakBefore: true }),
+        Docx.table([["A", "B"], ["1", "2"], ["3", "4"]], {
+          header: true,
+          headerFill: "0F172A",
+          headerColor: "FFFFFF",
+          stripeFill: "F8FAFC"
+        })
+      ])
+    )
+    const styles = Opc.getXml(doc.package, "word/styles.xml")!
+    assert.strictEqual(descendants(styles, "w:shd")[0]?.attributes["w:fill"], "ECFDF5")
+    assert.strictEqual(descendants(styles, "w:left")[0]?.attributes["w:color"], "10B981")
+    assert.strictEqual(descendants(styles, "w:bottom")[0]?.attributes["w:color"], "CBD5E1")
+    const main = Opc.getXml(doc.package, doc.main)!
+    assert.strictEqual(descendants(main, "w:pageBreakBefore").length, 1)
+    assert.strictEqual(descendants(main, "w:br")[0]?.attributes["w:type"], "page")
+    assert.deepStrictEqual(
+      Arr.map(descendants(main, "w:shd"), (node) => node.attributes["w:fill"]),
+      ["0F172A", "0F172A", "F8FAFC", "F8FAFC"]
+    )
+  })
+
+  it("embeds PNG images with aspect-ratio height and deduplicates identical bytes", () => {
+    // Minimal 2x1 PNG header (dimensions at bytes 16..23)
+    const png = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x02,
+      0x00,
+      0x00,
+      0x00,
+      0x01
+    ])
+    const doc = Docx.empty.pipe(
+      Docx.append([
+        Docx.image(png, { width: 100, alt: "Logo" }),
+        Docx.title([Docx.image(png, { width: 50 }), " Heading"])
+      ])
+    )
+    const media = Arr.filter(Arr.fromIterable(doc.package.parts.keys()), (path) => path.startsWith("word/media/"))
+    assert.deepStrictEqual(media, ["word/media/image1.png"])
+    const main = Opc.getXml(doc.package, doc.main)!
+    const extents = descendants(main, "wp:extent")
+    assert.deepStrictEqual(
+      Arr.map(extents, (node) => [node.attributes.cx, node.attributes.cy]),
+      [["1270000", "635000"], ["635000", "317500"]]
+    )
+    assert.throws(() => Docx.append(Docx.empty, [Docx.image(new Uint8Array([1, 2, 3]))]), /Only PNG and JPEG/)
+  })
+
   it.effect("rejects a file of another format", () =>
     Effect.gen(function*() {
       const bytes = yield* fixture("foreign.xlsx")

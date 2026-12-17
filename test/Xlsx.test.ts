@@ -77,4 +77,30 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     const cell = Xlsx.empty.pipe(Xlsx.addSheet("S", [[date]]), Xlsx.cell("S", "A1"), Option.getOrThrow)
     assert.deepStrictEqual(cell.value, date)
   })
+
+  it("sets column widths and cell styles cleanly", () => {
+    const workbook = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [[
+        Xlsx.styled("Name", {
+          bold: true,
+          color: "FFFFFF",
+          fill: "0F172A",
+          align: "center",
+          border: { bottom: "334155" }
+        })
+      ]]),
+      Xlsx.setColumns("S", { A: 24, C: 12 }),
+      Xlsx.setColumns("S", { A: 28 })
+    )
+    const sheetPath = Opc.related(workbook.package, workbook.main, "worksheet")[0]!
+    const cols = descendants(Opc.getXml(workbook.package, sheetPath)!, "col")
+    assert.deepStrictEqual(
+      Arr.map(cols, (col) => [col.attributes.min, col.attributes.max, col.attributes.width]),
+      [["1", "1", "28"], ["3", "3", "12"]]
+    )
+    const styles = Opc.getXml(workbook.package, Opc.related(workbook.package, workbook.main, "styles")[0]!)!
+    assert.strictEqual(descendants(styles, "fgColor")[0]?.attributes.rgb, "FF0F172A")
+    assert.strictEqual(descendants(styles, "alignment")[0]?.attributes.horizontal, "center")
+    assert.throws(() => Xlsx.setColumns(workbook, "S", { A: 0 }), /column width must be positive/)
+  })
 })

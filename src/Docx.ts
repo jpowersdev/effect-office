@@ -17,6 +17,7 @@ import type * as Pipeable from "effect/Pipeable"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { makeFile, openFile } from "./internal/file.ts"
+import { inspectImage } from "./internal/images.ts"
 import * as Replace from "./internal/replace.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren, ownText, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
@@ -84,22 +85,36 @@ export interface Link {
 }
 
 /**
- * Content of one paragraph: plain text, formatted text, links, or several of them in a row.
+ * Content of one paragraph: plain text, formatted text, links, inline images, or several in a row.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Content = string | Text | Link | ReadonlyArray<string | Text | Link>
+export type Content = string | Text | Link | Image | ReadonlyArray<string | Text | Link | Image>
+
+/**
+ * A border line on one side of a paragraph, in points.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ParagraphBorder {
+  readonly color: string
+  readonly width: number
+  readonly space?: number | undefined
+}
 
 /**
  * Layout of a paragraph.
  *
  * **Details**
  *
- * Spaces are in points. `lineHeight` is a multiple of single spacing.
- * `contextualSpacing` leaves out the space between paragraphs of the same style.
- * `outlineLevel` starts at 0, which is the level of `"heading 1"`.
+ * Spaces and indents are in points. `lineHeight` is a multiple of single spacing.
+ * `fill` is a hex RGB background color. `contextualSpacing` leaves out the space
+ * between paragraphs of the same style. `outlineLevel` starts at 0, which is the
+ * level of `"heading 1"`.
  *
  * @stability experimental
  * @category models
@@ -110,9 +125,17 @@ export interface ParagraphFormat {
   readonly spaceBefore?: number | undefined
   readonly spaceAfter?: number | undefined
   readonly lineHeight?: number | undefined
+  readonly indent?: {
+    readonly left?: number | undefined
+    readonly right?: number | undefined
+  } | undefined
+  readonly fill?: string | undefined
+  readonly leftBorder?: ParagraphBorder | undefined
+  readonly bottomBorder?: ParagraphBorder | undefined
   readonly contextualSpacing?: boolean | undefined
   readonly keepWithNext?: boolean | undefined
   readonly keepLines?: boolean | undefined
+  readonly pageBreakBefore?: boolean | undefined
   readonly outlineLevel?: number | undefined
 }
 
@@ -156,13 +179,44 @@ export interface Style extends RichText.TextStyle, ParagraphFormat, TableFormat 
 }
 
 /**
+ * A page break.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface PageBreak {
+  readonly _tag: "PageBreak"
+}
+
+/**
+ * An inline PNG or JPEG image placed in its own paragraph.
+ *
+ * **Details**
+ *
+ * `width` and `height` are in points. When only one is given, the other follows the
+ * image's aspect ratio.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Image extends ParagraphFormat {
+  readonly _tag: "Image"
+  readonly bytes: Uint8Array
+  readonly width?: number | undefined
+  readonly height?: number | undefined
+  readonly alt?: string | undefined
+}
+
+/**
  * New content for a document.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Block = Paragraph | List | Table | Bookmark
+export type Block = Paragraph | List | Table | Bookmark | PageBreak | Image
 
 /**
  * A paragraph, with the name of its style.
@@ -196,10 +250,11 @@ export interface List {
  *
  * **Details**
  *
- * `header` makes the first row bold and repeats it on each page, and `headerFill` is
- * its hex RGB background. `widths` are the widths of the columns in points, without
- * which the columns share the width of the page. `cell` is the style and layout of
- * the paragraphs in cells. `keepRows` stops a row from breaking across pages.
+ * `header` makes the first row bold and repeats it on each page, `headerFill` is
+ * its hex RGB background, and `headerColor` is its hex RGB text color. `stripeFill`
+ * shades alternating data rows. `widths` are the widths of the columns in points,
+ * without which the columns share the width of the page. `cell` is the style and
+ * layout of the paragraphs in cells. `keepRows` stops a row from breaking across pages.
  *
  * @stability experimental
  * @category models
@@ -209,6 +264,8 @@ export interface TableOptions extends TableFormat {
   readonly style?: string | undefined
   readonly header?: boolean | undefined
   readonly headerFill?: string | undefined
+  readonly headerColor?: string | undefined
+  readonly stripeFill?: string | undefined
   readonly widths?: ReadonlyArray<number> | undefined
   readonly cell?: ParagraphFormat & { readonly style?: string | undefined } | undefined
   readonly keepRows?: boolean | undefined
@@ -306,8 +363,8 @@ export const title = (content: Content): Paragraph => paragraph(content, { style
  * @category constructors
  * @since 0.1.0
  */
-export const heading = (level: 1 | 2 | 3, content: Content): Paragraph =>
-  paragraph(content, { style: `heading ${level}` })
+export const heading = (level: 1 | 2 | 3, content: Content, options?: ParagraphFormat): Paragraph =>
+  paragraph(content, { ...options, style: `heading ${level}` })
 
 /**
  * Creates a bulleted list.
@@ -343,6 +400,31 @@ export const table = (rows: ReadonlyArray<ReadonlyArray<Content>>, options?: Tab
   rows,
   ...options
 })
+
+/**
+ * Starts the next block on a new page.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const pageBreak: PageBreak = { _tag: "PageBreak" }
+
+/**
+ * Creates a PNG or JPEG image block. `width` and `height` are in points.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const image = (
+  bytes: Uint8Array,
+  options?: ParagraphFormat & {
+    readonly width?: number | undefined
+    readonly height?: number | undefined
+    readonly alt?: string | undefined
+  }
+): Image => ({ _tag: "Image", bytes, ...options })
 
 /**
  * Names blocks, so that `link` can open them.
@@ -583,6 +665,7 @@ const markup: Replace.Markup = {
 interface Context {
   doc: Document
   lastBookmark: number
+  lastDrawing: number
 }
 
 const makeContext = (doc: Document): Context => ({
@@ -594,6 +677,14 @@ const makeContext = (doc: Document): Context => ({
       return xml === undefined ? [] : descendants(xml, "w:bookmarkStart")
     }),
     Arr.reduce(0, (max, node) => Math.max(max, Number(node.attributes["w:id"])))
+  ),
+  lastDrawing: pipe(
+    textParts(doc.package, doc.main),
+    Arr.flatMap((path) => {
+      const xml = Opc.getXml(doc.package, path)
+      return xml === undefined ? [] : descendants(xml, "wp:docPr")
+    }),
+    Arr.reduce(0, (max, node) => Math.max(max, Number(node.attributes.id)))
   )
 })
 
@@ -627,8 +718,77 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
         el("w:bookmarkEnd", { "w:id": id })
       ]
     }
+    case "PageBreak":
+      return [el("w:p", {}, [el("w:r", {}, [el("w:br", { "w:type": "page" })])])]
+    case "Image":
+      return [imageElement(context, block)]
   }
 }
+
+const drawingNs = "http://schemas.openxmlformats.org/drawingml/2006/main"
+const wpNs = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+const picNs = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+const ptToEmu = (points: number) => String(Math.round(points * 12_700))
+
+const imageRun = (context: Context, image: Image): Xml.Element => {
+  const info = inspectImage(image.bytes)
+  const [pkg, relId] = Opc.addBinary(context.doc.package, context.doc.main, {
+    prefix: "word/media/image",
+    extension: info.extension,
+    type: "image",
+    contentType: info.contentType,
+    bytes: image.bytes
+  })
+  context.doc = make(pkg, context.doc.main)
+  const width = image.width ?? (image.height === undefined
+    ? Math.min(468, info.width * 0.75)
+    : image.height * (info.width / info.height))
+  const height = image.height ?? width * (info.height / info.width)
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: "Image width and height must be positive" }) })
+  }
+  const cx = ptToEmu(width)
+  const cy = ptToEmu(height)
+  const id = String(++context.lastDrawing)
+  const name = `Image ${id}`
+  const descr = image.alt === undefined ? {} : { descr: image.alt }
+  const declared = root(context.doc).attributes["xmlns:r"] === r["xmlns:r"]
+  const drawing = el("w:drawing", {}, [
+    el("wp:inline", { distT: "0", distB: "0", distL: "0", distR: "0", "xmlns:wp": wpNs }, [
+      el("wp:extent", { cx, cy }),
+      el("wp:effectExtent", { l: "0", t: "0", r: "0", b: "0" }),
+      el("wp:docPr", { id, name, ...descr }),
+      el("wp:cNvGraphicFramePr", {}, [
+        el("a:graphicFrameLocks", { "xmlns:a": drawingNs, noChangeAspect: "1" })
+      ]),
+      el("a:graphic", { "xmlns:a": drawingNs }, [
+        el("a:graphicData", { uri: picNs }, [
+          el("pic:pic", { "xmlns:pic": picNs }, [
+            el("pic:nvPicPr", {}, [
+              el("pic:cNvPr", { id, name, ...descr }),
+              el("pic:cNvPicPr")
+            ]),
+            el("pic:blipFill", {}, [
+              el("a:blip", { ...(declared ? {} : r), "r:embed": relId }),
+              el("a:stretch", {}, [el("a:fillRect")])
+            ]),
+            el("pic:spPr", {}, [
+              el("a:xfrm", {}, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx, cy })]),
+              el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+            ])
+          ])
+        ])
+      ])
+    ])
+  ])
+  return el("w:r", {}, [drawing])
+}
+
+const imageElement = (context: Context, image: Image): Xml.Element =>
+  el("w:p", {}, [
+    ...group("w:pPr", paragraphProperties(image)),
+    imageRun(context, image)
+  ])
 
 const twips = (points: number) => String(Math.round(points * 20))
 const optional = <A>(value: A | undefined, f: (value: A) => Xml.Element): ReadonlyArray<Xml.Element> =>
@@ -654,7 +814,12 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
     el("w:tblGrid", {}, Arr.map(widths, (width) => el("w:gridCol", { "w:w": twips(width) }))),
     ...Arr.map(table.rows, (row, index) => {
       const header = table.header === true && index === 0
-      const fill = header ? table.headerFill : undefined
+      const stripe = !header && table.stripeFill !== undefined &&
+        (table.header === true ? index % 2 === 0 : index % 2 === 1)
+      const fill = header ? table.headerFill : stripe ? table.stripeFill : undefined
+      const base: TextStyle = header
+        ? { bold: true, ...(table.headerColor === undefined ? {} : { color: table.headerColor }) }
+        : {}
       return el("w:tr", {}, [
         ...group("w:trPr", [
           ...(table.keepRows === true ? [el("w:cantSplit")] : []),
@@ -666,7 +831,7 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
               el("w:tcW", { "w:w": twips(width), "w:type": "dxa" }),
               ...optional(fill, (fill) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": fill }))
             ]),
-            paragraphElement(context, row[column] ?? "", table.cell ?? {}, header ? { bold: true } : {})
+            paragraphElement(context, row[column] ?? "", table.cell ?? {}, base)
           ]))
       ])
     })
@@ -711,12 +876,13 @@ const paragraphElement = (
     ...Arr.map(inlines(content), (part) => inlineElement(context, part, base))
   ])
 
-const inlines = (content: Content): ReadonlyArray<string | Text | Link> =>
+const inlines = (content: Content): ReadonlyArray<string | Text | Link | Image> =>
   typeof content === "string" || "_tag" in content ? [content] : content
 
-const inlineElement = (context: Context, part: string | Text | Link, base: TextStyle): Xml.Element => {
+const inlineElement = (context: Context, part: string | Text | Link | Image, base: TextStyle): Xml.Element => {
   if (typeof part === "string") return runElement(context, { ...base, _tag: "Text", text: part })
   if (part._tag === "Text") return runElement(context, { ...base, ...part })
+  if (part._tag === "Image") return imageRun(context, part)
   const runs = Arr.map(
     inlines(part.content),
     (text) => inlineElement(context, text, { ...base, style: "Hyperlink" })
@@ -743,9 +909,21 @@ const runElement = (context: Context, run: Text): Xml.Element =>
 
 // The schema fixes the order of properties
 
+const paragraphBorderSide = (side: "left" | "bottom", border: ParagraphBorder): Xml.Element =>
+  el(`w:${side}`, {
+    "w:val": "single",
+    "w:sz": String(Math.round(border.width * 8)),
+    "w:space": String(Math.round(border.space ?? 4)),
+    "w:color": border.color
+  })
+
 const paragraphProperties = (
   format: ParagraphFormat & { readonly list?: number | undefined }
 ): ReadonlyArray<Xml.Element> => {
+  const borders = [
+    ...optional(format.leftBorder, (border) => paragraphBorderSide("left", border)),
+    ...optional(format.bottomBorder, (border) => paragraphBorderSide("bottom", border))
+  ]
   const spacing: { readonly [name: string]: string } = {
     ...(format.spaceBefore === undefined ? {} : { "w:before": twips(format.spaceBefore) }),
     ...(format.spaceAfter === undefined ? {} : { "w:after": twips(format.spaceAfter) }),
@@ -753,11 +931,19 @@ const paragraphProperties = (
       ? {}
       : { "w:line": String(Math.round(format.lineHeight * 240)), "w:lineRule": "auto" })
   }
+  const indent: { readonly [name: string]: string } = {
+    ...(format.indent?.left === undefined ? {} : { "w:left": twips(format.indent.left) }),
+    ...(format.indent?.right === undefined ? {} : { "w:right": twips(format.indent.right) })
+  }
   return [
     ...flag("w:keepNext", format.keepWithNext),
     ...flag("w:keepLines", format.keepLines),
+    ...flag("w:pageBreakBefore", format.pageBreakBefore),
     ...optional(format.list, (list) => el("w:numPr", {}, [val("w:ilvl", 0), val("w:numId", list)])),
+    ...group("w:pBdr", borders),
+    ...optional(format.fill, (fill) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": fill })),
     ...(Record.keys(spacing).length === 0 ? [] : [el("w:spacing", spacing)]),
+    ...(Record.keys(indent).length === 0 ? [] : [el("w:ind", indent)]),
     ...flag("w:contextualSpacing", format.contextualSpacing),
     ...optional(format.align, (align) => val("w:jc", align === "justify" ? "both" : align)),
     ...optional(format.outlineLevel, (level) => val("w:outlineLvl", level))

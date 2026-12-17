@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import { descendants } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -53,5 +54,81 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
 
   it("says which layouts exist when one is missing", () => {
     assert.throws(() => Pptx.append(Pptx.empty, [Pptx.slide("Nope", {})]), /only: Title Slide/)
+  })
+
+  it("writes slide backgrounds and styled rounded text boxes", () => {
+    const deck = Pptx.empty.pipe(
+      Pptx.append([
+        Pptx.slide("Blank", {
+          background: "09090B",
+          shapes: [
+            Pptx.textBox({
+              x: 1,
+              y: 1,
+              width: 4,
+              height: 1,
+              fill: "18181B",
+              border: { color: "27272A", width: 1 },
+              rounded: true,
+              align: "center",
+              valign: "middle",
+              padding: 0.1
+            }, [Pptx.text("Hello", { color: "FAFAFA" })])
+          ]
+        })
+      ])
+    )
+    const slidePath = Pptx.nodes(deck)[0]!.path
+    const xml = Opc.getXml(deck.package, slidePath)!
+    assert.strictEqual(descendants(xml, "p:bg").length, 1)
+    assert.strictEqual(descendants(xml, "a:prstGeom")[0]?.attributes.prst, "roundRect")
+    assert.strictEqual(descendants(xml, "a:pPr")[0]?.attributes.algn, "ctr")
+  })
+
+  it("embeds and deduplicates images across slides, and cleans them up when slides are removed", () => {
+    const png = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x04,
+      0x00,
+      0x00,
+      0x00,
+      0x02
+    ])
+    const deck = Pptx.empty.pipe(
+      Pptx.append([
+        Pptx.slide("Title Only", { title: "One", shapes: [Pptx.image(png, { x: 1, y: 1, width: 2, alt: "Mark" })] }),
+        Pptx.slide("Title Only", { title: "Two", shapes: [Pptx.image(png, { x: 2, y: 2, width: 1 })] })
+      ])
+    )
+    const media = Arr.filter(Arr.fromIterable(deck.package.parts.keys()), (path) => path.startsWith("ppt/media/"))
+    assert.deepStrictEqual(media, ["ppt/media/image1.png"])
+    const slide1 = Opc.getXml(deck.package, Pptx.nodes(deck)[0]!.path)!
+    const ext = descendants(slide1, "a:ext")[0]!
+    assert.strictEqual(ext.attributes.cx, "1828800")
+    assert.strictEqual(ext.attributes.cy, "914400")
+    const stripped = deck.pipe(Pptx.flatMap(() => []))
+    const remaining = Arr.filter(
+      Arr.fromIterable(stripped.package.parts.keys()),
+      (path) => path.startsWith("ppt/media/")
+    )
+    assert.deepStrictEqual(remaining, [])
   })
 })
