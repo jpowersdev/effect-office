@@ -11,6 +11,7 @@
 import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
+import * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Option from "effect/Option"
@@ -20,6 +21,7 @@ import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
   columnName,
@@ -1105,6 +1107,133 @@ export const appendRecords: {
         )
     )
     return appendCells(workbook, sheet, cells, header.row)
+  })
+)
+
+/**
+ * Marks a workbook (such as one opened from an `.xltx` template) as a standard
+ * `.xlsx` workbook by updating its main content type.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const asWorkbook = (self: Workbook): Workbook =>
+  make(Opc.setContentType(self.package, self.main, sheetType("sheet.main")), self.main)
+
+const formatCsvCell = (value: Value | null): string => {
+  if (value === null) return ""
+  if (typeof value === "string") return value
+  if (typeof value === "number") return String(value)
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE"
+  if (DateTime.isDateTime(value)) return DateTime.formatIso(value)
+  return value.code
+}
+
+/**
+ * Exports a sheet to CSV (or TSV when `delimiter: "\t"`) using `effect/encoding/Csv`.
+ *
+ * **Details**
+ *
+ * Formulas export their last cached value, or empty string when never evaluated.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const toCsv: {
+  (sheet: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly newline?: "\n" | "\r\n" | undefined
+  }): (self: Workbook) => Effect.Effect<string, OfficeError>
+  (self: Workbook, sheet: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly newline?: "\n" | "\r\n" | undefined
+  }): Effect.Effect<string, OfficeError>
+} = dual(
+  (args) => typeof args[0] !== "string",
+  Effect.fnUntraced(function*(
+    self: Workbook,
+    sheet: string,
+    options?: { readonly delimiter?: string | undefined; readonly newline?: "\n" | "\r\n" | undefined }
+  ) {
+    const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
+    const reader = makeReader(self)
+    const parsedRows = rowsOf(xml)
+    if (parsedRows.length === 0) return ""
+    const maxCol = Arr.reduce(parsedRows, 0, (max, row) => {
+      const cells = cellsOf(row.element)
+      return cells.length === 0 ? max : Math.max(max, cells[cells.length - 1]!.index)
+    })
+    const maxRow = parsedRows[parsedRows.length - 1]!.index
+    const byRow = new Map(Arr.map(parsedRows, (row) => [row.index, row.element]))
+    const grid = Arr.makeBy(maxRow, (rowIndex) => {
+      const row = byRow.get(rowIndex + 1)
+      if (row === undefined) return Arr.makeBy(maxCol, () => "")
+      const byCol = new Map(Arr.map(cellsOf(row), ({ element, index }) => [index, readValue(reader, element)]))
+      return Arr.makeBy(maxCol, (colIndex) => formatCsvCell(byCol.get(colIndex + 1) ?? null))
+    })
+    return yield* Stream.fromIterable(grid).pipe(
+      Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
+      Stream.runCollect,
+      Effect.map(Arr.join(""))
+    )
+  })
+)
+
+/**
+ * Adds a sheet populated from CSV (or TSV) text, parsed with `effect/encoding/Csv`.
+ *
+ * **Details**
+ *
+ * Numeric strings (`"42"`, `"3.14"`) are stored as numbers unless `parseNumbers` is `false`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const addSheetFromCsv: {
+  (name: string, csv: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+    readonly parseNumbers?: boolean | undefined
+  }): (self: Workbook) => Effect.Effect<Workbook, OfficeError | Csv.CsvError>
+  (self: Workbook, name: string, csv: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+    readonly parseNumbers?: boolean | undefined
+  }): Effect.Effect<Workbook, OfficeError | Csv.CsvError>
+} = dual(
+  (args) => typeof args[0] !== "string",
+  Effect.fnUntraced(function*(
+    self: Workbook,
+    name: string,
+    csv: string,
+    options?: {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+      readonly parseNumbers?: boolean | undefined
+    }
+  ) {
+    const rows = yield* Stream.make(csv).pipe(
+      Stream.pipeThroughChannel(
+        Csv.decodeString({
+          delimiter: options?.delimiter,
+          ignoreEmptyLines: options?.ignoreEmptyLines ?? true
+        })
+      ),
+      Stream.runCollect
+    )
+    const parseNumbers = options?.parseNumbers ?? true
+    const toCell = (value: string): Input => {
+      if (value === "") return null
+      if (parseNumbers && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
+        const n = Number(value)
+        if (Number.isFinite(n)) return n
+      }
+      return value
+    }
+    return addSheet(self, name, Arr.map(rows, (row) => Arr.map(row, toCell)))
   })
 )
 

@@ -1,7 +1,6 @@
 # effect-office
 
-Create and edit Word, Excel and PowerPoint files with Effect. An early sketch: the API will change, and nothing is
-published.
+Create and edit Word, Excel, PowerPoint, iCalendar (`.ics`) and vCard (`.vcf`) files with Effect. An early sketch: the API will change, and nothing is published.
 
 ```ts
 import { Docx, Pptx, Xlsx } from "@jpowersdev/effect-office"
@@ -60,3 +59,5 @@ Each script in `examples/` has the file it writes next to it. `pnpm example` run
 | [why-effect.ts](examples/why-effect.ts) | [why-effect.docx](examples/why-effect.docx) |
 | [fibers.ts](examples/fibers.ts)         | [fibers.xlsx](examples/fibers.xlsx)         |
 | [effect-ui.ts](examples/effect-ui.ts)   | [effect-ui.pptx](examples/effect-ui.pptx)   |
+| [meetup.ts](examples/meetup.ts)         | [meetup.ics](examples/meetup.ics)           |
+| [contact.ts](examples/contact.ts)       | [contact.vcf](examples/contact.vcf)         |

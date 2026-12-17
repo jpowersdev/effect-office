@@ -1145,6 +1145,17 @@ const updatePart = (
   )
 
 /**
+ * Marks a document (such as one opened from a `.dotx` template) as a standard
+ * `.docx` document by updating its main content type.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const asDocument = (self: Document): Document =>
+  make(Opc.setContentType(self.package, self.main, wordType("document.main")), self.main)
+
+/**
  * Reads a Word document.
  *
  * @stability experimental

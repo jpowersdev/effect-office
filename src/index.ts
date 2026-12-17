@@ -1,5 +1,5 @@
 /**
- * Create and edit Word, Excel and PowerPoint files.
+ * Create and edit Office, calendar, and contact files.
  *
  * @stability experimental
  * @since 0.1.0
@@ -12,6 +12,14 @@
  * @since 0.1.0
  */
 export * as Docx from "./Docx.ts"
+
+/**
+ * iCalendar files (`.ics`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Ical from "./Ical.ts"
 
 /**
  * Errors shared by the formats.
@@ -44,6 +52,14 @@ export * as Pptx from "./Pptx.ts"
  * @since 0.1.0
  */
 export * as RichText from "./RichText.ts"
+
+/**
+ * vCard contact files (`.vcf`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Vcard from "./Vcard.ts"
 
 /**
  * Excel workbooks.

@@ -745,6 +745,17 @@ const paragraphElement = (content: RichText.Content, options: ParagraphOptions =
 // -- bytes ------------------------------------------------------------------
 
 /**
+ * Marks a presentation (such as one opened from a `.potx` template) as a standard
+ * `.pptx` presentation by updating its main content type.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const asPresentation = (self: Presentation): Presentation =>
+  make(Opc.setContentType(self.package, self.main, slideType("presentation.main")), self.main)
+
+/**
  * Reads a PowerPoint presentation.
  *
  * @stability experimental

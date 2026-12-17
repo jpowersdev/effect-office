@@ -103,4 +103,33 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.strictEqual(descendants(styles, "alignment")[0]?.attributes.horizontal, "center")
     assert.throws(() => Xlsx.setColumns(workbook, "S", { A: 0 }), /column width must be positive/)
   })
+
+  it.effect("converts sheets to and from CSV and TSV through effect/encoding/Csv", () =>
+    Effect.gen(function*() {
+      const csv = "Team,Note,Count\r\nCore,\"hello, world\",42\r\nUI,clean,7\r\n"
+      const workbook = yield* Xlsx.empty.pipe(Xlsx.addSheetFromCsv("Data", csv))
+      const count = workbook.pipe(Xlsx.cell("Data", "C2"), Option.getOrThrow)
+      assert.strictEqual(count.value, 42)
+      const exported = yield* workbook.pipe(Xlsx.toCsv("Data"))
+      assert.strictEqual(exported, csv)
+      const tsv = yield* workbook.pipe(Xlsx.toCsv("Data", { delimiter: "\t", newline: "\n" }))
+      assert.strictEqual(tsv, "Team\tNote\tCount\nCore\thello, world\t42\nUI\tclean\t7\n")
+    }))
+
+  it.effect("converts an .xltx template content type to a standard workbook", () =>
+    Effect.gen(function*() {
+      const base = Xlsx.empty.pipe(Xlsx.addSheet("S", [["ok"]]))
+      const templatePkg = Opc.setContentType(
+        base.package,
+        base.main,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml"
+      )
+      const reopened = yield* Opc.encode(templatePkg).pipe(Effect.flatMap(Xlsx.decode))
+      const saved = yield* reopened.pipe(Xlsx.asWorkbook, Xlsx.encode)
+      const pkg = yield* Opc.decode(saved)
+      const overrides = descendants(Opc.getXml(pkg, "[Content_Types].xml")!, "Override")
+      const mainType = Arr.filter(overrides, (node) => node.attributes.PartName === "/xl/workbook.xml")[0]?.attributes
+        .ContentType
+      assert.strictEqual(mainType, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+    }))
 })

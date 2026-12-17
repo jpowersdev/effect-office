@@ -209,6 +209,33 @@ it.layer(NodeServices.layer)("Docx", (it) => {
     assert.throws(() => Docx.append(Docx.empty, [Docx.image(new Uint8Array([1, 2, 3]))]), /Only PNG and JPEG/)
   })
 
+  it.effect("opens .dotx templates and .docm macro files without disturbing vbaProject.bin", () =>
+    Effect.gen(function*() {
+      const macroBytes = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3, 4])
+      const [withMacro] = Opc.addBinary(Docx.empty.package, Docx.empty.main, {
+        prefix: "word/vbaProject",
+        extension: "bin",
+        type: "vbaProject",
+        contentType: "application/vnd.ms-office.vbaProject",
+        bytes: macroBytes
+      })
+      const templatePkg = Opc.setContentType(
+        withMacro,
+        Docx.empty.main,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+      )
+      const encoded = yield* Opc.encode(templatePkg)
+      const doc = yield* Docx.decode(encoded)
+      const edited = doc.pipe(Docx.append([Docx.paragraph("Filled")]), Docx.asDocument)
+      const saved = yield* Docx.encode(edited)
+      const pkg = yield* Opc.decode(saved)
+      assert.deepStrictEqual(pkg.parts.get("word/vbaProject1.bin")?.bytes, macroBytes)
+      const overrides = descendants(Opc.getXml(pkg, "[Content_Types].xml")!, "Override")
+      const mainType = Arr.filter(overrides, (node) => node.attributes.PartName === "/word/document.xml")[0]?.attributes
+        .ContentType
+      assert.strictEqual(mainType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml")
+    }))
+
   it.effect("rejects a file of another format", () =>
     Effect.gen(function*() {
       const bytes = yield* fixture("foreign.xlsx")

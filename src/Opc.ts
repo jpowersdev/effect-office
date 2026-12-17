@@ -237,6 +237,32 @@ export const copyRelationships = (
 }
 
 /**
+ * Updates the content type override of an existing part.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setContentType = (pkg: Package, path: string, contentType: string): Package => {
+  const types = getXml(pkg, contentTypes)!
+  const partName = `/${path}`
+  const hasOverride = Arr.some(
+    childrenNamed(types, "Override"),
+    (node) => node.attributes.PartName === partName
+  )
+  const children = hasOverride
+    ? Arr.map(
+      types.children,
+      (node) =>
+        typeof node !== "string" && node.name === "Override" && node.attributes.PartName === partName
+          ? withAttributes(node, { ContentType: contentType })
+          : node
+    )
+    : [...types.children, el("Override", { PartName: partName, ContentType: contentType })]
+  return setXml(pkg, contentTypes, withChildren(types, children))
+}
+
+/**
  * Adds a part with its content type, and links `owner` to it.
  *
  * @stability experimental
