@@ -1,6 +1,6 @@
 # effect-office
 
-Create and edit Word, Excel, PowerPoint, iCalendar (`.ics`), vCard (`.vcf`) and email (`.eml` / MIME) files with Effect. An early sketch: the API will change, and nothing is published.
+Create and edit Word, Excel, PowerPoint, PDF, iCalendar (`.ics`), vCard (`.vcf`) and email (`.eml` / MIME) files with Effect. An early sketch: the API will change, and nothing is published.
 
 ```ts
 import { Docx, Pptx, Xlsx } from "@jpowersdev/effect-office"
@@ -62,3 +62,4 @@ Each script in `examples/` has the file it writes next to it. `pnpm example` run
 | [meetup.ts](examples/meetup.ts)         | [meetup.ics](examples/meetup.ics)           |
 | [contact.ts](examples/contact.ts)       | [contact.vcf](examples/contact.vcf)         |
 | [invite.ts](examples/invite.ts)         | [invite.eml](examples/invite.eml)           |
+| [cheatsheet.ts](examples/cheatsheet.ts) | [cheatsheet.pdf](examples/cheatsheet.pdf)   |

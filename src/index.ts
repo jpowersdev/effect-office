@@ -54,6 +54,14 @@ export * as OfficeError from "./OfficeError.ts"
 export * as Opc from "./Opc.ts"
 
 /**
+ * PDF documents.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Pdf from "./Pdf.ts"
+
+/**
  * PowerPoint presentations.
  *
  * @stability experimental
