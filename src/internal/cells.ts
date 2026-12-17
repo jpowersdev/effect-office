@@ -1,0 +1,66 @@
+import * as Arr from "effect/Array"
+import * as Num from "effect/Number"
+import * as Str from "effect/String"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
+
+export interface Address {
+  readonly column: number
+  readonly row: number
+}
+
+/** Throws, because an address comes from the code rather than from a file. */
+export const parseAddress = (address: string): Address => {
+  const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(address)
+  const column = match === null ? 0 : columnNumber(match[1]!)
+  const row = Number(match?.[2])
+  if (match === null || column > 16_384 || row > 1_048_576) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `"${address}" is not the address of a cell` }) })
+  }
+  return { column, row }
+}
+
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+const columnNumber = (letters: string): number => {
+  let n = 0
+  for (const letter of letters) n = n * 26 + Number.parseInt(letter, 36) - 9
+  return n
+}
+
+export const columnName = (column: number): string => {
+  let name = ""
+  for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) name = alphabet[(n - 1) % 26]! + name
+  return name
+}
+
+export const formatAddress = (column: number, row: number): string => `${columnName(column)}${row}`
+
+// Days from Excel's epoch to 1970-01-01, and between its two epochs
+const unixEpoch = 25_569
+const epoch1904 = 1462
+const day = 86_400_000
+
+/** Excel believes 1900 was a leap year, so serials before March 1900 are one day off. */
+export const toSerial = (millis: number, date1904: boolean): number => {
+  const serial = millis / day + unixEpoch
+  return date1904 ? serial - epoch1904 : serial < 61 ? serial - 1 : serial
+}
+
+export const fromSerial = (serial: number, date1904: boolean): number => {
+  const days = date1904 ? serial + epoch1904 : serial < 60 ? serial + 1 : serial
+  return Math.round((days - unixEpoch) * day)
+}
+
+// Ids of the built-in formats that show a date
+const dateFormats = [[14, 22], [27, 36], [45, 45], [47, 47], [50, 58]] as const
+
+/** Whether a number format shows a date. Elapsed times, such as `[h]:mm`, are numbers. */
+export const isDateFormat = (id: number, code: string | undefined): boolean => {
+  if (code === undefined) {
+    return Arr.some(dateFormats, ([minimum, maximum]) => Num.between(id, { minimum, maximum }))
+  }
+  if (/\[(h+|m+|s+)\]/i.test(code)) return false
+  // Quoted text, escaped characters, colors and locales are not date fields
+  const fields = Str.replaceAll(/"[^"]*"|\\.|[_*].|\[[^\]]*\]/g, "")(code)
+  return /[dmyhs]/i.test(Str.split(";")(fields)[0])
+}

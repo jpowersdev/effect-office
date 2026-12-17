@@ -1,0 +1,404 @@
+/**
+ * The package that Word, Excel and PowerPoint files share: a zip archive of parts
+ * joined by relationships.
+ *
+ * A package is an immutable value. Parts the library edits are held as XML trees
+ * and the others as bytes. A tree that is still the one that was decoded is
+ * written as its original bytes, so a part nobody edits is never reserialized.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
+import type * as Xml from "effect/encoding/Xml"
+import * as Zip from "effect/encoding/Zip"
+import { pipe } from "effect/Function"
+import * as Stream from "effect/Stream"
+import * as Str from "effect/String"
+import { childrenNamed, el, parse, print, withAttributes, withChildren } from "./internal/xml.ts"
+import { InvalidArchive, MissingPart, OfficeError } from "./OfficeError.ts"
+
+/**
+ * One file of a package.
+ *
+ * **Details**
+ *
+ * `source` is the tree that `bytes` decoded to. The part was edited when `xml`
+ * is another object.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Part {
+  readonly bytes?: Uint8Array | undefined
+  readonly xml?: Xml.Element | undefined
+  readonly source?: Xml.Element | undefined
+}
+
+/**
+ * The parts of an Office file, by their path in the archive.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Package {
+  readonly parts: ReadonlyMap<string, Part>
+}
+
+/**
+ * Typed link from a part, or from the package, to another part.
+ *
+ * **Details**
+ *
+ * `type` is the last segment of the relationship's type URI, such as `"styles"`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Relationship {
+  readonly id: string
+  readonly type: string
+  readonly path: string
+}
+
+const officeRels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const packageRels = "http://schemas.openxmlformats.org/package/2006/relationships"
+const contentTypes = "[Content_Types].xml"
+
+/**
+ * A package without parts.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const empty: Package = {
+  parts: new Map([[contentTypes, {
+    xml: el("Types", { xmlns: "http://schemas.openxmlformats.org/package/2006/content-types" }, [
+      el("Default", { Extension: "rels", ContentType: "application/vnd.openxmlformats-package.relationships+xml" }),
+      el("Default", { Extension: "xml", ContentType: "application/xml" })
+    ])
+  }]])
+}
+
+const setPart = (pkg: Package, path: string, part: Part): Package => ({ parts: new Map(pkg.parts).set(path, part) })
+
+/**
+ * Returns the tree of a part, or `undefined` when the part is absent or was not parsed.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const getXml = (pkg: Package, path: string): Xml.Element | undefined => pkg.parts.get(path)?.xml
+
+/**
+ * Replaces the tree of a part.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setXml = (pkg: Package, path: string, xml: Xml.Element): Package =>
+  getXml(pkg, path) === xml ? pkg : setPart(pkg, path, { ...pkg.parts.get(path), xml })
+
+const relsPath = (owner: string): string => {
+  const segments = Str.split("/")(owner)
+  return Arr.join([...Arr.initNonEmpty(segments), "_rels", `${Arr.lastNonEmpty(segments)}.rels`], "/")
+}
+
+const resolve = (owner: string, target: string): string =>
+  decodeURIComponent(Str.slice(1)(new URL(target, `file:///${owner}`).pathname))
+
+const toRelationship = (owner: string) => (rel: Xml.Element): Relationship => ({
+  id: rel.attributes.Id ?? "",
+  type: Arr.lastNonEmpty(Str.split("/")(rel.attributes.Type ?? "")),
+  path: resolve(owner, rel.attributes.Target ?? "")
+})
+
+/**
+ * Lists the parts that a part links to, or the package itself when `owner` is `""`.
+ * Links to outside the package are left out.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const relationships = (pkg: Package, owner: string): ReadonlyArray<Relationship> => {
+  const root = getXml(pkg, relsPath(owner))
+  return root === undefined ? [] : pipe(
+    childrenNamed(root, "Relationship"),
+    Arr.filter((rel) => rel.attributes.TargetMode !== "External"),
+    Arr.map(toRelationship(owner))
+  )
+}
+
+/**
+ * Lists the paths that a part links to with one relationship type.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const related = (pkg: Package, owner: string, type: string): ReadonlyArray<string> =>
+  pipe(
+    relationships(pkg, owner),
+    Arr.filter((rel) => rel.type === type),
+    Arr.map((rel) => rel.path)
+  )
+
+/**
+ * Links one part to another that is already in the package.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const relate = (pkg: Package, owner: string, type: string, path: string): Package => {
+  const rels = getXml(pkg, relsPath(owner)) ?? el("Relationships", { xmlns: packageRels })
+  const ids = new Set(Arr.map(childrenNamed(rels, "Relationship"), (rel) => rel.attributes.Id))
+  let n = ids.size + 1
+  while (ids.has(`rId${n}`)) n++
+  return setXml(
+    pkg,
+    relsPath(owner),
+    withChildren(rels, [
+      ...rels.children,
+      el("Relationship", { Id: `rId${n}`, Type: `${officeRels}/${type}`, Target: `/${encodeURI(path)}` })
+    ])
+  )
+}
+
+/**
+ * Gives a part the relationships of another, under the same ids, except for some types.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const copyRelationships = (
+  pkg: Package,
+  from: string,
+  to: string,
+  except: ReadonlyArray<string>
+): Package => {
+  const rels = getXml(pkg, relsPath(from))
+  if (rels === undefined) return pkg
+  const kept = pipe(
+    childrenNamed(rels, "Relationship"),
+    Arr.filter((rel) => !Arr.contains(except, toRelationship(from)(rel).type)),
+    // Targets can be relative to the part they came from
+    Arr.map((rel) =>
+      rel.attributes.TargetMode === "External"
+        ? rel
+        : withAttributes(rel, { Target: `/${encodeURI(toRelationship(from)(rel).path)}` })
+    )
+  )
+  return setXml(pkg, relsPath(to), withChildren(rels, kept))
+}
+
+/**
+ * Adds a part with its content type, and links `owner` to it.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const addPart = (pkg: Package, owner: string, options: {
+  readonly path: string
+  readonly type: string
+  readonly contentType: string
+  readonly xml: Xml.Element
+}): Package => {
+  const types = getXml(pkg, contentTypes)!
+  const override = el("Override", { PartName: `/${options.path}`, ContentType: options.contentType })
+  return pipe(
+    setXml(pkg, contentTypes, withChildren(types, [...types.children, override])),
+    (pkg) => setXml(pkg, options.path, options.xml),
+    (pkg) => relate(pkg, owner, options.type, options.path)
+  )
+}
+
+/**
+ * Edits the part that `owner` links to with a relationship type, adding it first
+ * when there is none.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const updateRelated = (pkg: Package, owner: string, options: {
+  readonly path: string
+  readonly type: string
+  readonly contentType: string
+  readonly initial: Xml.Element
+  readonly update: (xml: Xml.Element) => Xml.Element
+}): Package => {
+  const path = related(pkg, owner, options.type)[0]
+  const xml = path === undefined ? undefined : getXml(pkg, path)
+  return path === undefined || xml === undefined
+    ? addPart(pkg, owner, { ...options, xml: options.update(options.initial) })
+    : setXml(pkg, path, options.update(xml))
+}
+
+/**
+ * Returns the first path of the form `<prefix><n>.xml` that is not taken.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const freePath = (pkg: Package, prefix: string): string => {
+  let n = 1
+  while (pkg.parts.has(`${prefix}${n}.xml`)) n++
+  return `${prefix}${n}.xml`
+}
+
+const reachable = (pkg: Package): ReadonlySet<string> => {
+  const seen = new Set<string>()
+  const visit = (owner: string): void => {
+    for (const { path } of relationships(pkg, owner)) {
+      if (seen.has(path)) continue
+      seen.add(path)
+      visit(path)
+    }
+  }
+  visit("")
+  return seen
+}
+
+/**
+ * Unlinks parts from `owner`, and removes every part that nothing links to any more.
+ *
+ * **Details**
+ *
+ * Parts that were already unreachable are kept, as the library did not orphan them.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const unlink = (pkg: Package, owner: string, paths: ReadonlyArray<string>): Package => {
+  const rels = getXml(pkg, relsPath(owner))
+  if (rels === undefined || paths.length === 0) return pkg
+  const unlinked = setXml(
+    pkg,
+    relsPath(owner),
+    withChildren(
+      rels,
+      Arr.filter(
+        childrenNamed(rels, "Relationship"),
+        (rel) => rel.attributes.TargetMode === "External" || !Arr.contains(paths, toRelationship(owner)(rel).path)
+      )
+    )
+  )
+  const after = reachable(unlinked)
+  const removed = Arr.filter(Arr.fromIterable(reachable(pkg)), (path) => !after.has(path))
+  const parts = new Map(unlinked.parts)
+  for (const path of removed) {
+    parts.delete(path)
+    parts.delete(relsPath(path))
+  }
+  const types = getXml(pkg, contentTypes)!
+  return setXml(
+    { parts },
+    contentTypes,
+    withChildren(
+      types,
+      Arr.filter(
+        types.children,
+        (node) => typeof node === "string" || !Arr.contains(removed, Str.slice(1)(node.attributes.PartName ?? ""))
+      )
+    )
+  )
+}
+
+const invalidArchive = (cause: Zip.ZipError) =>
+  OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
+
+const concat = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const out = new Uint8Array(Arr.reduce(chunks, 0, (size, chunk) => size + chunk.length))
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+/**
+ * Parses parts, so that the pure functions can read and edit them.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const parseParts = Effect.fnUntraced(function*(pkg: Package, paths: ReadonlyArray<string>) {
+  const parts = new Map(pkg.parts)
+  for (const path of paths) {
+    const part = parts.get(path)
+    if (part?.bytes === undefined) {
+      return yield* OfficeError.make({
+        reason: MissingPart.make({ path, message: `${path} is not in the archive` })
+      })
+    }
+    if (part.xml !== undefined) continue
+    const xml = yield* parse(path, part.bytes)
+    parts.set(path, { bytes: part.bytes, xml, source: xml })
+  }
+  const parsed: Package = { parts }
+  return parsed
+})
+
+/**
+ * Reads a package, and parses its content types and relationships.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const decode = Effect.fnUntraced(function*(bytes: Uint8Array) {
+  const parts = yield* Stream.make(bytes).pipe(
+    Stream.pipeThroughChannel(Zip.decode()),
+    Stream.filter((entry) => entry.header.type === "File"),
+    Stream.mapEffect((entry) =>
+      entry.body.pipe(
+        Stream.runCollect,
+        Effect.map((chunks): readonly [string, Part] => [entry.header.path, { bytes: concat(chunks) }])
+      )
+    ),
+    Stream.runCollect,
+    Effect.mapError(invalidArchive)
+  )
+  const pkg: Package = { parts: new Map(parts) }
+  const rels = Arr.filter(Arr.fromIterable(pkg.parts.keys()), Str.endsWith(".rels"))
+  return yield* parseParts(pkg, [contentTypes, ...rels])
+})
+
+/**
+ * Writes a package as a zip archive.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const encode = Effect.fnUntraced(function*(pkg: Package) {
+  // Some readers recognize the format by its first entry
+  const [types, others] = [pkg.parts.get(contentTypes)!, Arr.filter([...pkg.parts], ([path]) => path !== contentTypes)]
+  const entries: Array<Zip.ContentEntry> = []
+  for (const [path, part] of [[contentTypes, types] as const, ...others]) {
+    const content = part.xml === undefined || part.xml === part.source
+      ? part.bytes ?? new Uint8Array()
+      : yield* print(path, part.xml)
+    entries.push(Zip.file(path, content))
+  }
+  return yield* Stream.fromIterable(entries).pipe(
+    Stream.pipeThroughChannel(Zip.encode()),
+    Stream.runCollect,
+    Effect.mapBoth({ onFailure: invalidArchive, onSuccess: concat })
+  )
+})

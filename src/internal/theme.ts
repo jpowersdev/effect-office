@@ -1,0 +1,172 @@
+import * as Arr from "effect/Array"
+import type * as Xml from "effect/encoding/Xml"
+import { el } from "./xml.ts"
+
+export const drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
+export const presentation = "http://schemas.openxmlformats.org/presentationml/2006/main"
+export const relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+export const xmlns = { "xmlns:a": drawing, "xmlns:r": relationships, "xmlns:p": presentation }
+
+/** English Metric Units, 914,400 to the inch. */
+export const emu = (inches: number): string => String(Math.round(inches * 914_400))
+
+export interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export const transform = (box: Box): Xml.Element =>
+  el("a:xfrm", {}, [
+    el("a:off", { x: emu(box.x), y: emu(box.y) }),
+    el("a:ext", { cx: emu(box.width), cy: emu(box.height) })
+  ])
+
+/** The root of a shape tree, which is itself a group. */
+export const shapeTree = (shapes: ReadonlyArray<Xml.Element>): Xml.Element =>
+  el("p:spTree", {}, [
+    el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+    el("p:grpSpPr"),
+    ...shapes
+  ])
+
+const color = (name: string, hex: string) => el(`a:${name}`, {}, [el("a:srgbClr", { val: hex })])
+const font = (name: string, typeface: string) =>
+  el(`a:${name}`, {}, [el("a:latin", { typeface }), el("a:ea", { typeface: "" }), el("a:cs", { typeface: "" })])
+const schemeFill = (name: string) => el("a:solidFill", {}, [el("a:schemeClr", { val: name })])
+
+// The schema asks for three of each, for subtle, moderate and intense effects
+export const theme = el("a:theme", { "xmlns:a": drawing, name: "Office" }, [
+  el("a:themeElements", {}, [
+    el("a:clrScheme", { name: "Office" }, [
+      color("dk1", "000000"),
+      color("lt1", "FFFFFF"),
+      color("dk2", "1F2937"),
+      color("lt2", "E5E7EB"),
+      color("accent1", "2563EB"),
+      color("accent2", "EA580C"),
+      color("accent3", "16A34A"),
+      color("accent4", "CA8A04"),
+      color("accent5", "9333EA"),
+      color("accent6", "0891B2"),
+      color("hlink", "2563EB"),
+      color("folHlink", "9333EA")
+    ]),
+    el("a:fontScheme", { name: "Office" }, [font("majorFont", "Calibri"), font("minorFont", "Calibri")]),
+    el("a:fmtScheme", { name: "Office" }, [
+      el("a:fillStyleLst", {}, Arr.makeBy(3, () => schemeFill("phClr"))),
+      el("a:lnStyleLst", {}, Arr.makeBy(3, (n) => el("a:ln", { w: String(6350 * (n + 1)) }, [schemeFill("phClr")]))),
+      el("a:effectStyleLst", {}, Arr.makeBy(3, () => el("a:effectStyle", {}, [el("a:effectLst")]))),
+      el("a:bgFillStyleLst", {}, Arr.makeBy(3, () => schemeFill("phClr")))
+    ])
+  ])
+])
+
+interface Placeholder extends Box {
+  readonly name: string
+  readonly type: string
+  readonly index?: string
+  readonly center?: boolean
+}
+
+const placeholder = (options: Placeholder, id: number): Xml.Element =>
+  el("p:sp", {}, [
+    el("p:nvSpPr", {}, [
+      el("p:cNvPr", { id: String(id + 2), name: options.name }),
+      el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+      el("p:nvPr", {}, [
+        el("p:ph", { type: options.type, ...(options.index === undefined ? {} : { idx: options.index }) })
+      ])
+    ]),
+    el("p:spPr", {}, [transform(options), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]),
+    el("p:txBody", {}, [
+      el("a:bodyPr", options.center === true ? { anchor: "ctr" } : {}, [el("a:normAutofit")]),
+      el(
+        "a:lstStyle",
+        {},
+        options.center === true
+          ? [el("a:lvl1pPr", { marL: "0", indent: "0", algn: "ctr" }, [el("a:buNone")])]
+          : []
+      ),
+      el("a:p", {}, [el("a:r", {}, [el("a:rPr", { lang: "en-US" }), el("a:t", {}, [options.name])])])
+    ])
+  ])
+
+const title: Placeholder = { name: "Title", type: "title", x: 0.75, y: 0.4, width: 11.83, height: 1.2 }
+const content: Placeholder = {
+  name: "Content",
+  type: "body",
+  index: "1",
+  x: 0.75,
+  y: 1.8,
+  width: 11.83,
+  height: 5
+}
+
+const common = (shapes: ReadonlyArray<Placeholder>, attributes: { readonly [name: string]: string } = {}) =>
+  el("p:cSld", attributes, [shapeTree(Arr.map(shapes, placeholder))])
+
+const inheritColors = el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
+
+const layout = (name: string, type: string, shapes: ReadonlyArray<Placeholder>) =>
+  el("p:sldLayout", { ...xmlns, type, preserve: "1" }, [common(shapes, { name }), inheritColors])
+
+export const layouts = [
+  layout("Title Slide", "title", [
+    { name: "Title", type: "ctrTitle", center: true, x: 1.5, y: 2, width: 10.33, height: 1.8 },
+    { name: "Subtitle", type: "subTitle", index: "1", center: true, x: 1.5, y: 3.9, width: 10.33, height: 1.2 }
+  ]),
+  layout("Title and Content", "obj", [title, content]),
+  layout("Title Only", "titleOnly", [title]),
+  layout("Blank", "blank", [])
+]
+
+const textLevel = (level: number, size: number, bullet: boolean) =>
+  el(`a:lvl${level + 1}pPr`, {
+    marL: bullet ? String(228_600 + 457_200 * level) : "0",
+    indent: bullet ? "-228600" : "0",
+    algn: "l"
+  }, [
+    el("a:spcBef", {}, [el("a:spcPts", { val: bullet ? "800" : "0" })]),
+    ...(bullet ? [el("a:buFont", { typeface: "Arial" }), el("a:buChar", { char: "•" })] : [el("a:buNone")]),
+    el("a:defRPr", { sz: String(size * 100) }, [
+      schemeFill("tx1"),
+      el("a:latin", { typeface: bullet ? "+mn-lt" : "+mj-lt" })
+    ])
+  ])
+
+/** `layoutIds` are the relationship ids of the layouts. */
+export const master = (layoutIds: ReadonlyArray<string>): Xml.Element =>
+  el("p:sldMaster", xmlns, [
+    el("p:cSld", {}, [
+      el("p:bg", {}, [el("p:bgPr", {}, [schemeFill("bg1"), el("a:effectLst")])]),
+      shapeTree(Arr.map([title, content], placeholder))
+    ]),
+    el("p:clrMap", {
+      bg1: "lt1",
+      tx1: "dk1",
+      bg2: "lt2",
+      tx2: "dk2",
+      accent1: "accent1",
+      accent2: "accent2",
+      accent3: "accent3",
+      accent4: "accent4",
+      accent5: "accent5",
+      accent6: "accent6",
+      hlink: "hlink",
+      folHlink: "folHlink"
+    }),
+    // Master and layout ids share one space that starts at 2^31
+    el(
+      "p:sldLayoutIdLst",
+      {},
+      Arr.map(layoutIds, (id, index) => el("p:sldLayoutId", { id: String(2_147_483_649 + index), "r:id": id }))
+    ),
+    el("p:txStyles", {}, [
+      el("p:titleStyle", {}, [textLevel(0, 40, false)]),
+      el("p:bodyStyle", {}, Arr.makeBy(3, (level) => textLevel(level, 24 - level * 4, true))),
+      el("p:otherStyle")
+    ])
+  ])

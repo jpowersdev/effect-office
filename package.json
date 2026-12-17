@@ -1,0 +1,76 @@
+{
+  "name": "@jpowersdev/effect-office",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Create and edit Word, Excel and PowerPoint files with Effect",
+  "license": "MIT",
+  "author": "Jonathan Powers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jpowersdev/effect-office.git"
+  },
+  "homepage": "https://github.com/jpowersdev/effect-office#readme",
+  "bugs": {
+    "url": "https://github.com/jpowersdev/effect-office/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    },
+    "./internal/*": null
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsrs -p tsconfig.build.json",
+    "check": "tsrs --noEmit",
+    "lint": "effect-tsgo oxlint && dprint check && elk sync --check",
+    "lint-fix": "effect-tsgo oxlint --fix && dprint fmt",
+    "jsdocs": "elk jsdocs",
+    "pack-check": "elk pack-check",
+    "circular": "elk circular",
+    "test": "vitest run",
+    "prepack": "pnpm build",
+    "example": "pnpm build && node examples/docx.ts && node examples/xlsx.ts && node examples/pptx.ts"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.0"
+  },
+  "devDependencies": {
+    "@changesets/changelog-github": "1.0.1",
+    "@changesets/cli": "3.0.3",
+    "@effect/doctest": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/tsgo": "0.76.2",
+    "@effect/vitest": "4.2.1",
+    "@jpowersdev/effect-library-kit": "0.1.2",
+    "@types/node": "^24.10.0",
+    "dprint": "0.59.0",
+    "effect": "4.2.1",
+    "oxlint": "1.97.0",
+    "tsrs": "7.1.0-rc.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "effect-library-kit": {
+    "manage": [
+      "skills",
+      "agents"
+    ]
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.9.0"
+}

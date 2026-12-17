@@ -1,0 +1,16 @@
+{
+  "extends": "@jpowersdev/effect-library-kit/tsconfig.base.json",
+  "include": [
+    "src",
+    "test",
+    "examples",
+    "oxlint.config.ts"
+  ],
+  "compilerOptions": {
+    "paths": {
+      "@jpowersdev/effect-office": [
+        "./src/index.ts"
+      ]
+    }
+  }
+}
