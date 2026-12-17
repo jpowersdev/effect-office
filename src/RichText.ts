@@ -11,7 +11,8 @@ import * as Arr from "effect/Array"
  *
  * **Details**
  *
- * `color` is hex RGB, such as `"C00000"`, and `size` is in points.
+ * `font` is the name of a typeface, `color` is hex RGB, such as `"C00000"`, and
+ * `size` is in points.
  *
  * @stability experimental
  * @category models
@@ -21,6 +22,7 @@ export interface TextStyle {
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
   readonly underline?: boolean | undefined
+  readonly font?: string | undefined
   readonly color?: string | undefined
   readonly size?: number | undefined
 }

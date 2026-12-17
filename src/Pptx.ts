@@ -544,7 +544,10 @@ const paragraphElement = (content: RichText.Content): Xml.Element =>
         ...(run.bold === true ? { b: "1" } : {}),
         ...(run.italic === true ? { i: "1" } : {}),
         ...(run.underline === true ? { u: "sng" } : {})
-      }, run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])])
+      }, [
+        ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
+        ...(run.font === undefined ? [] : [el("a:latin", { typeface: run.font })])
+      ])
       return pipe(
         Str.split("\n")(run.text),
         Arr.map((line) => el("a:r", {}, [properties, el("a:t", {}, [line])])),

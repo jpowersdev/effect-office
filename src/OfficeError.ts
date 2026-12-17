@@ -57,7 +57,7 @@ export class Unsupported extends Schema.TaggedError<Unsupported, { readonly bran
 }) {}
 
 /**
- * The file has no sheet, layout or column with the name that was asked for.
+ * The file has no sheet, layout, style or column with the name that was asked for.
  *
  * @stability experimental
  * @category errors

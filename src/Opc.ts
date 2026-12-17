@@ -151,6 +151,20 @@ export const related = (pkg: Package, owner: string, type: string): ReadonlyArra
     Arr.map((rel) => rel.path)
   )
 
+const addRelationship = (
+  pkg: Package,
+  owner: string,
+  attributes: Readonly<Record<string, string>>
+): readonly [Package, string] => {
+  const rels = getXml(pkg, relsPath(owner)) ?? el("Relationships", { xmlns: packageRels })
+  const ids = new Set(Arr.map(childrenNamed(rels, "Relationship"), (rel) => rel.attributes.Id))
+  let n = ids.size + 1
+  while (ids.has(`rId${n}`)) n++
+  const id = `rId${n}`
+  const added = el("Relationship", { Id: id, ...attributes })
+  return [setXml(pkg, relsPath(owner), withChildren(rels, [...rels.children, added])), id]
+}
+
 /**
  * Links one part to another that is already in the package.
  *
@@ -158,19 +172,40 @@ export const related = (pkg: Package, owner: string, type: string): ReadonlyArra
  * @category editing
  * @since 0.1.0
  */
-export const relate = (pkg: Package, owner: string, type: string, path: string): Package => {
-  const rels = getXml(pkg, relsPath(owner)) ?? el("Relationships", { xmlns: packageRels })
-  const ids = new Set(Arr.map(childrenNamed(rels, "Relationship"), (rel) => rel.attributes.Id))
-  let n = ids.size + 1
-  while (ids.has(`rId${n}`)) n++
-  return setXml(
-    pkg,
-    relsPath(owner),
-    withChildren(rels, [
-      ...rels.children,
-      el("Relationship", { Id: `rId${n}`, Type: `${officeRels}/${type}`, Target: `/${encodeURI(path)}` })
-    ])
-  )
+export const relate = (pkg: Package, owner: string, type: string, path: string): Package =>
+  addRelationship(pkg, owner, { Type: `${officeRels}/${type}`, Target: `/${encodeURI(path)}` })[0]
+
+/**
+ * Links a part to a URL outside the package, and returns the id of the link.
+ *
+ * **Details**
+ *
+ * A part that already links to the URL keeps its one link.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const relateExternal = (
+  pkg: Package,
+  owner: string,
+  type: string,
+  url: string
+): readonly [Package, string] => {
+  const rels = getXml(pkg, relsPath(owner))
+  const attributes = {
+    Type: `${officeRels}/${type}`,
+    // Office reports a file as damaged when a target has a space
+    Target: Str.replaceAll(" ", "%20")(url),
+    TargetMode: "External"
+  }
+  const found = Arr.filter(
+    rels === undefined ? [] : childrenNamed(rels, "Relationship"),
+    (rel) =>
+      rel.attributes.TargetMode === "External" && rel.attributes.Type === attributes.Type &&
+      rel.attributes.Target === attributes.Target
+  )[0]
+  return found?.attributes.Id === undefined ? addRelationship(pkg, owner, attributes) : [pkg, found.attributes.Id]
 }
 
 /**

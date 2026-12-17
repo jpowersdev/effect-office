@@ -38,12 +38,13 @@ through a `Schema`, and name the cell that fails, such as `Sales!B4`.
   comes back as a `Node`, and `flatMap` decides what takes its place.
 - **A file's own look wins.** Headings, lists and slides use the styles and layouts of the file. Defaults are added only
   when it has none.
-- **Mistakes in code throw, problems in files fail.** An unknown sheet name in `setCells` throws. A bad cell in
+- **Mistakes in code throw, problems in files fail.** An unknown sheet name in `setCells` or style name in a
+  paragraph throws. A bad cell in
   `records` is a `SchemaError`.
 
 ## Known gaps
 
-- No images, links, nested lists, cell-level edits in Word tables, or PowerPoint tables.
+- No images, nested lists, page setup, cell-level edits in Word tables, or PowerPoint tables.
 - Files whose XML uses other prefixes than Office's, or the ISO strict namespaces, fail with `Unsupported`.
 - XML comments are lost from a part that is edited.
 - A cell that shares its formula with others cannot be overwritten, and rows cannot be inserted between others.
