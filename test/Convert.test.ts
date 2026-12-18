@@ -344,3 +344,26 @@ it.effect("extracts Pptx slides and Xlsx sheets to Markdown and styled/standalon
     assert.include(sheetHtml, "<table style=")
     assert.include(sheetHtml, "text-align:right;")
   }))
+
+it.effect("flows YAML frontmatter metadata into Pdf, Epub, and standalone HTML, and converts CSV tables", () =>
+  Effect.gen(function*() {
+    const md = Markdown.decodeString("---\ntitle: Annual Report\nauthor: Ada Lovelace\n---\n\nHello world.\n")
+    const pdf = Convert.markdownToPdf(md)
+    assert.strictEqual(pdf.metadata.title, "Annual Report")
+    assert.strictEqual(pdf.metadata.author, "Ada Lovelace")
+
+    const epub = Convert.markdownToEpub(md)
+    assert.strictEqual(epub.metadata.title, "Annual Report")
+    assert.strictEqual(epub.metadata.author, "Ada Lovelace")
+
+    const html = Convert.markdownToHtml(md, { standalone: true })
+    assert.include(html, "<title>Annual Report</title>")
+
+    const csv = "Module,Tests\nDocx,15\nPdf,6\n"
+    const csvMd = yield* Convert.csvToMarkdown(csv)
+    const csvMdText = Markdown.encodeString(csvMd)
+    assert.include(csvMdText, "| Module | Tests |")
+    assert.include(csvMdText, "----:")
+    const csvHtml = yield* Convert.csvToHtml(csv, { styled: true })
+    assert.include(csvHtml, "text-align:right;")
+  }))

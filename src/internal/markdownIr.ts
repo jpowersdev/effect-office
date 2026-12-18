@@ -58,9 +58,21 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArra
     }
   })
 
-export const readMarkdown = (doc: Markdown.Document): IrDocument => ({
-  blocks: fromMarkdownBlocks(doc.blocks)
-})
+export const readMarkdown = (doc: Markdown.Document): IrDocument => {
+  const fm = doc.frontmatter
+  const title = typeof fm?.title === "string" && fm.title.length > 0 ? fm.title : undefined
+  const author = typeof fm?.author === "string" && fm.author.length > 0 ? fm.author : undefined
+  const metadata = title !== undefined || author !== undefined
+    ? {
+      ...(title === undefined ? {} : { title }),
+      ...(author === undefined ? {} : { author })
+    }
+    : undefined
+  return {
+    ...(metadata === undefined ? {} : { metadata }),
+    blocks: fromMarkdownBlocks(doc.blocks)
+  }
+}
 
 const toMarkdownInlines = (
   inlines: ReadonlyArray<IrInline>,

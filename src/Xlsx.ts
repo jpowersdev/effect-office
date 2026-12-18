@@ -1171,6 +1171,8 @@ const formatCsvCell = (value: Value | null): string => {
  * **Details**
  *
  * Formulas export their last cached value, or empty string when never evaluated.
+ * Set `bom: true` to prepend a UTF-8 BOM (`\uFEFF`) so Excel on Windows detects
+ * UTF-8 encoding automatically.
  *
  * @stability experimental
  * @category encoding
@@ -1180,22 +1182,28 @@ export const toCsv: {
   (sheet: string, options?: {
     readonly delimiter?: string | undefined
     readonly newline?: "\n" | "\r\n" | undefined
+    readonly bom?: boolean | undefined
   }): (self: Workbook) => Effect.Effect<string, OfficeError>
   (self: Workbook, sheet: string, options?: {
     readonly delimiter?: string | undefined
     readonly newline?: "\n" | "\r\n" | undefined
+    readonly bom?: boolean | undefined
   }): Effect.Effect<string, OfficeError>
 } = dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,
     sheet: string,
-    options?: { readonly delimiter?: string | undefined; readonly newline?: "\n" | "\r\n" | undefined }
+    options?: {
+      readonly delimiter?: string | undefined
+      readonly newline?: "\n" | "\r\n" | undefined
+      readonly bom?: boolean | undefined
+    }
   ) {
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
     const reader = makeReader(self)
     const parsedRows = rowsOf(xml)
-    if (parsedRows.length === 0) return ""
+    if (parsedRows.length === 0) return options?.bom === true ? "\uFEFF" : ""
     const maxCol = Arr.reduce(parsedRows, 0, (max, row) => {
       const cells = cellsOf(row.element)
       return cells.length === 0 ? max : Math.max(max, cells[cells.length - 1]!.index)
@@ -1208,11 +1216,12 @@ export const toCsv: {
       const byCol = new Map(Arr.map(cellsOf(row), ({ element, index }) => [index, readValue(reader, element)]))
       return Arr.makeBy(maxCol, (colIndex) => formatCsvCell(byCol.get(colIndex + 1) ?? null))
     })
-    return yield* Stream.fromIterable(grid).pipe(
+    const body = yield* Stream.fromIterable(grid).pipe(
       Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
       Stream.runCollect,
       Effect.map(Arr.join(""))
     )
+    return options?.bom === true ? `\uFEFF${body}` : body
   })
 )
 

@@ -114,6 +114,8 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(exported, csv)
       const tsv = yield* workbook.pipe(Xlsx.toCsv("Data", { delimiter: "\t", newline: "\n" }))
       assert.strictEqual(tsv, "Team\tNote\tCount\nCore\thello, world\t42\nUI\tclean\t7\n")
+      const withBom = yield* workbook.pipe(Xlsx.toCsv("Data", { bom: true }))
+      assert.strictEqual(withBom, `\uFEFF${csv}`)
     }))
 
   it.effect("converts an .xltx template content type to a standard workbook", () =>

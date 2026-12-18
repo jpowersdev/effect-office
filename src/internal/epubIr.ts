@@ -100,10 +100,11 @@ export const writeEpub = (ir: IrDocument, options?: EpubOptions): Epub.Book => {
     }
   }
 
+  const bookAuthor = options?.author ?? ir.metadata?.author
   let book = Epub.empty.pipe(
     Epub.setMetadata({
       title: bookTitle,
-      ...(options?.author === undefined ? {} : { author: options.author }),
+      ...(bookAuthor === undefined ? {} : { author: bookAuthor }),
       ...(options?.language === undefined ? {} : { language: options.language })
     }),
     Epub.append(chapters)

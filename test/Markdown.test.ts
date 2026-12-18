@@ -59,3 +59,32 @@ it("round-trips GFM strikethrough and task lists", () => {
     assert.deepStrictEqual(list.checked, [true, false])
   }
 })
+
+it("parses, edits, and serializes YAML frontmatter via effect/encoding/Yaml", () => {
+  const raw = `---
+title: Release 0.1
+author: Ada Lovelace
+tags:
+  - effect
+  - office
+---
+
+# Release 0.1
+
+Body paragraph.
+`
+  const doc = Markdown.decodeString(raw)
+  assert.deepStrictEqual(doc.frontmatter, {
+    title: "Release 0.1",
+    author: "Ada Lovelace",
+    tags: ["effect", "office"]
+  })
+  assert.strictEqual(doc.blocks.length, 2)
+  const serialized = Markdown.encodeString(doc)
+  const reparsed = Markdown.decodeString(serialized)
+  assert.deepStrictEqual(reparsed.frontmatter, doc.frontmatter)
+  assert.deepStrictEqual(reparsed.blocks, doc.blocks)
+
+  const updated = doc.pipe(Markdown.setFrontmatter({ title: "Release 0.2" }))
+  assert.deepStrictEqual(updated.frontmatter, { title: "Release 0.2" })
+})

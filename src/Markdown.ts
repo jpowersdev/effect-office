@@ -10,9 +10,12 @@
  */
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Yaml from "effect/encoding/Yaml"
 import { dual, pipe } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Record from "effect/Record"
+import * as Result from "effect/Result"
 import * as Str from "effect/String"
 
 // -- models -----------------------------------------------------------------
@@ -226,11 +229,16 @@ export type Block = HeadingBlock | ParagraphBlock | CodeBlock | BlockquoteBlock 
  */
 export interface Document extends Pipeable.Pipeable {
   readonly _tag: "Markdown"
+  readonly frontmatter?: Readonly<Record<string, unknown>> | undefined
   readonly blocks: ReadonlyArray<Block>
 }
 
-const make = (blocks: ReadonlyArray<Block>): Document => ({
+const make = (
+  blocks: ReadonlyArray<Block>,
+  frontmatter?: Readonly<Record<string, unknown>>
+): Document => ({
   _tag: "Markdown",
+  ...(frontmatter === undefined ? {} : { frontmatter }),
   blocks,
   pipe() {
     return Pipeable.pipeArguments(this, arguments)
@@ -556,8 +564,40 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
   return blocks
 }
 
+const extractFrontmatter = (
+  lines: ReadonlyArray<string>
+): {
+  readonly frontmatter: Readonly<Record<string, unknown>> | undefined
+  readonly body: ReadonlyArray<string>
+} => {
+  if (lines.length < 2 || Str.trim(lines[0]!) !== "---") {
+    return { frontmatter: undefined, body: lines }
+  }
+  let endIndex = -1
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = Str.trim(lines[i]!)
+    if (trimmed === "---" || trimmed === "...") {
+      endIndex = i
+      break
+    }
+  }
+  if (endIndex < 1) return { frontmatter: undefined, body: lines }
+  const yamlSource = Arr.join(Arr.take(Arr.drop(lines, 1), endIndex - 1), "\n")
+  const parsed = Yaml.parse(yamlSource)
+  if (Result.isFailure(parsed)) return { frontmatter: undefined, body: lines }
+  const value = parsed.success
+  if (typeof value !== "object" || value === null || Arr.isArray(value)) {
+    return { frontmatter: undefined, body: lines }
+  }
+  return {
+    frontmatter: value as Readonly<Record<string, unknown>>,
+    body: Arr.drop(lines, endIndex + 1)
+  }
+}
+
 /**
- * Parses Markdown text into an immutable `Document`.
+ * Parses Markdown text (including optional YAML frontmatter via
+ * `effect/encoding/Yaml`) into an immutable `Document`.
  *
  * @stability experimental
  * @category decoding
@@ -565,7 +605,8 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
  */
 export const decodeString = (text: string): Document => {
   const normalized = pipe(text, Str.replaceAll("\r\n", "\n"), Str.replaceAll("\r", "\n"))
-  return make(parseBlocks(Str.split("\n")(normalized)))
+  const { body, frontmatter } = extractFrontmatter(Str.split("\n")(normalized))
+  return make(parseBlocks(body), frontmatter)
 }
 
 const utf8Decode = new TextDecoder()
@@ -611,6 +652,22 @@ export const plainText = (inlines: ReadonlyArray<Inline>): string =>
   )
 
 /**
+ * Sets or removes YAML frontmatter metadata on a Markdown document.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setFrontmatter: {
+  (frontmatter: Readonly<Record<string, unknown>> | undefined): (self: Document) => Document
+  (self: Document, frontmatter: Readonly<Record<string, unknown>> | undefined): Document
+} = dual(
+  2,
+  (self: Document, frontmatter: Readonly<Record<string, unknown>> | undefined): Document =>
+    make(self.blocks, frontmatter)
+)
+
+/**
  * Appends blocks to a Markdown document.
  *
  * @stability experimental
@@ -620,7 +677,10 @@ export const plainText = (inlines: ReadonlyArray<Inline>): string =>
 export const append: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => make([...self.blocks, ...blocks]))
+} = dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => make([...self.blocks, ...blocks], self.frontmatter)
+)
 
 /**
  * Replaces each top-level block with the blocks returned by `f`.
@@ -632,7 +692,11 @@ export const append: {
 export const flatMap: {
   (f: (block: Block) => ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, f: (block: Block) => ReadonlyArray<Block>): Document
-} = dual(2, (self: Document, f: (block: Block) => ReadonlyArray<Block>): Document => make(Arr.flatMap(self.blocks, f)))
+} = dual(
+  2,
+  (self: Document, f: (block: Block) => ReadonlyArray<Block>): Document =>
+    make(Arr.flatMap(self.blocks, f), self.frontmatter)
+)
 
 // -- Serializer -------------------------------------------------------------
 
@@ -719,8 +783,18 @@ const serializeBlock = (block: Block): string => {
  * @category encoding
  * @since 0.1.0
  */
-export const encodeString = (self: Document): string =>
-  self.blocks.length === 0 ? "" : `${Arr.join(Arr.map(self.blocks, serializeBlock), "\n\n")}\n`
+export const encodeString = (self: Document): string => {
+  let header = ""
+  if (self.frontmatter !== undefined && Record.keys(self.frontmatter).length > 0) {
+    const serialized = Yaml.stringify(self.frontmatter)
+    if (Result.isSuccess(serialized)) {
+      header = `---\n${serialized.success}---\n`
+    }
+  }
+  const body = self.blocks.length === 0 ? "" : `${Arr.join(Arr.map(self.blocks, serializeBlock), "\n\n")}\n`
+  if (header.length === 0) return body
+  return body.length === 0 ? header : `${header}\n${body}`
+}
 
 /**
  * Serializes a Markdown `Document` to UTF-8 bytes.

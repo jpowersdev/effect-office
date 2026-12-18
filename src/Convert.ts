@@ -12,6 +12,8 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Effect from "effect/Effect"
+import type * as Csv from "effect/encoding/Csv"
 import { dual } from "effect/Function"
 import type * as Docx from "./Docx.ts"
 import type * as Epub from "./Epub.ts"
@@ -22,8 +24,10 @@ import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
 import { readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
+import { readCsv, readOdsSheet } from "./internal/tabularIr.ts"
 import { readXlsxSheet } from "./internal/xlsxIr.ts"
 import type * as Markdown from "./Markdown.ts"
+import type * as Ods from "./Ods.ts"
 import type * as Odt from "./Odt.ts"
 import type * as Pdf from "./Pdf.ts"
 import type * as Pptx from "./Pptx.ts"
@@ -435,3 +439,87 @@ export const odtToMarkdown = (doc: Odt.Document): Markdown.Document => doc.pipe(
  * @since 0.1.0
  */
 export const odtToHtml = (doc: Odt.Document, options?: HtmlOptions): string => writeHtml(readOdt(doc), options)
+
+/**
+ * Converts one worksheet of an OpenDocument Spreadsheet (`Ods.Workbook`) into
+ * a Markdown table document.
+ *
+ * **Details**
+ *
+ * Lossy conversion: exports cell values using the first row as headers and
+ * right-aligning numeric columns. Drops formulas and styling.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.1.0
+ */
+export const odsSheetToMarkdown: {
+  (sheet: string): (workbook: Ods.Workbook) => Markdown.Document
+  (workbook: Ods.Workbook, sheet: string): Markdown.Document
+} = dual(2, (workbook: Ods.Workbook, sheet: string): Markdown.Document => writeMarkdown(readOdsSheet(workbook, sheet)))
+
+/**
+ * Converts one worksheet of an OpenDocument Spreadsheet (`Ods.Workbook`) into
+ * an escaped semantic HTML table.
+ *
+ * **Details**
+ *
+ * Lossy conversion: exports cell values using the first row as `<th>` headers
+ * and right-aligning numeric columns. Drops formulas and styling.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.1.0
+ */
+export const odsSheetToHtml: {
+  (sheet: string, options?: HtmlOptions): (workbook: Ods.Workbook) => string
+  (workbook: Ods.Workbook, sheet: string, options?: HtmlOptions): string
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (workbook: Ods.Workbook, sheet: string, options?: HtmlOptions): string =>
+    writeHtml(readOdsSheet(workbook, sheet), options)
+)
+
+// -- From CSV ---------------------------------------------------------------
+
+/**
+ * Converts CSV (or TSV) text parsed with `effect/encoding/Csv` into a Markdown
+ * table document.
+ *
+ * **Details**
+ *
+ * Uses the first row as GFM table headers and right-aligns numeric columns.
+ *
+ * @stability experimental
+ * @category CSV
+ * @since 0.1.0
+ */
+export const csvToMarkdown = (
+  csv: string,
+  options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+): Effect.Effect<Markdown.Document, Csv.CsvError> => Effect.map(readCsv(csv, options), writeMarkdown)
+
+/**
+ * Converts CSV (or TSV) text parsed with `effect/encoding/Csv` into an escaped
+ * semantic HTML table.
+ *
+ * **Details**
+ *
+ * Uses the first row as `<th>` headers and right-aligns numeric columns. Pass
+ * `styled` or `standalone` via `options` for styled/wrapped HTML output.
+ *
+ * @stability experimental
+ * @category CSV
+ * @since 0.1.0
+ */
+export const csvToHtml = (
+  csv: string,
+  options?: HtmlOptions & {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+  }
+): Effect.Effect<string, Csv.CsvError> =>
+  Effect.map(
+    readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
+    (ir) => writeHtml(ir, options)
+  )

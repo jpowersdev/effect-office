@@ -67,5 +67,10 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
   })
 
   const doc = Pdf.empty.pipe(Pdf.append(Pdf.flow(pdfBlocks)))
-  return titleText === undefined ? doc : Pdf.setMetadata(doc, { title: titleText })
+  const author = ir.metadata?.author
+  if (titleText === undefined && author === undefined) return doc
+  return Pdf.setMetadata(doc, {
+    ...(titleText === undefined ? {} : { title: titleText }),
+    ...(author === undefined ? {} : { author })
+  })
 }

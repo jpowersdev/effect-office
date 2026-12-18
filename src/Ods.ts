@@ -6,11 +6,14 @@
  */
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
   collectOdfText,
@@ -199,6 +202,127 @@ export const removeSheet: {
     }))
   )
 })
+
+const isOfficeError = Schema.is(OfficeError)
+const formatCsvCell = (value: CellValue): string => {
+  if (value === null) return ""
+  if (typeof value === "string") return value
+  if (typeof value === "number") return String(value)
+  return value ? "TRUE" : "FALSE"
+}
+
+/**
+ * Exports a sheet to CSV (or TSV when `delimiter: "\t"`) using
+ * `effect/encoding/Csv`.
+ *
+ * **Details**
+ *
+ * Set `bom: true` to prepend a UTF-8 BOM (`\uFEFF`) for Excel on Windows.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const toCsv: {
+  (sheet: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly newline?: "\n" | "\r\n" | undefined
+    readonly bom?: boolean | undefined
+  }): (self: Workbook) => Effect.Effect<string, OfficeError>
+  (self: Workbook, sheet: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly newline?: "\n" | "\r\n" | undefined
+    readonly bom?: boolean | undefined
+  }): Effect.Effect<string, OfficeError>
+} = dual(
+  (args) => typeof args[0] !== "string",
+  Effect.fnUntraced(function*(
+    self: Workbook,
+    sheet: string,
+    options?: {
+      readonly delimiter?: string | undefined
+      readonly newline?: "\n" | "\r\n" | undefined
+      readonly bom?: boolean | undefined
+    }
+  ) {
+    const data = yield* Effect.try({
+      try: () => rows(self, sheet),
+      catch: (cause) =>
+        isOfficeError(cause) ? cause : OfficeError.make({ reason: NotFound.make({ message: String(cause) }) })
+    })
+    if (data.length === 0) return options?.bom === true ? "\uFEFF" : ""
+    const maxCol = Arr.reduce(data, 0, (max, r) => Math.max(max, r.length))
+    const grid = Arr.map(data, (row) => Arr.makeBy(maxCol, (c) => formatCsvCell(row[c] ?? null)))
+    const body = yield* Stream.fromIterable(grid).pipe(
+      Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
+      Stream.runCollect,
+      Effect.map(Arr.join(""))
+    )
+    return options?.bom === true ? `\uFEFF${body}` : body
+  })
+)
+
+/**
+ * Adds a sheet populated from CSV (or TSV) text, parsed with
+ * `effect/encoding/Csv`.
+ *
+ * **Details**
+ *
+ * Numeric strings (`"42"`, `"3.14"`) are stored as numbers unless
+ * `parseNumbers` is `false`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const addSheetFromCsv: {
+  (name: string, csv: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+    readonly parseNumbers?: boolean | undefined
+  }): (self: Workbook) => Effect.Effect<Workbook, OfficeError | Csv.CsvError>
+  (self: Workbook, name: string, csv: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+    readonly parseNumbers?: boolean | undefined
+  }): Effect.Effect<Workbook, OfficeError | Csv.CsvError>
+} = dual(
+  (args) => typeof args[0] !== "string",
+  Effect.fnUntraced(function*(
+    self: Workbook,
+    name: string,
+    csv: string,
+    options?: {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+      readonly parseNumbers?: boolean | undefined
+    }
+  ) {
+    const parsed = yield* Stream.make(csv).pipe(
+      Stream.pipeThroughChannel(
+        Csv.decodeString({
+          delimiter: options?.delimiter,
+          ignoreEmptyLines: options?.ignoreEmptyLines ?? true
+        })
+      ),
+      Stream.runCollect
+    )
+    const parseNumbers = options?.parseNumbers ?? true
+    const toCell = (value: string): CellValue => {
+      if (value === "") return null
+      if (parseNumbers && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
+        const n = Number(value)
+        if (Number.isFinite(n)) return n
+      }
+      return value
+    }
+    return yield* Effect.try({
+      try: () => addSheet(self, name, Arr.map(parsed, (row) => Arr.map(row, toCell))),
+      catch: (cause) =>
+        isOfficeError(cause) ? cause : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    })
+  })
+)
 
 /**
  * Reads an OpenDocument Spreadsheet (`.ods`) file.

@@ -69,6 +69,19 @@ it.effect("creates, edits, and round-trips Ods spreadsheets with typed values", 
       ["Fibers", 42, true],
       ["Streams", 12, false]
     ])
+
+    const csv = yield* reopened.pipe(Ods.toCsv("Metrics", { bom: true, newline: "\n" }))
+    assert.strictEqual(csv, "\uFEFFName,Count,Active\nFibers,42,TRUE\nStreams,12,FALSE\n")
+    const fromCsv = yield* Ods.empty.pipe(Ods.addSheetFromCsv("Imported", csv))
+    assert.deepStrictEqual(Ods.rows(fromCsv, "Imported"), [
+      ["Name", "Count", "Active"],
+      ["Fibers", 42, "TRUE"],
+      ["Streams", 12, "FALSE"]
+    ])
+    const mdTable = reopened.pipe(Convert.odsSheetToMarkdown("Metrics"), Markdown.encodeString)
+    assert.include(mdTable, "| Name")
+    assert.include(mdTable, "----:")
+    assert.include(reopened.pipe(Convert.odsSheetToHtml("Metrics")), "<table")
   }))
 
 it.effect("creates, edits, and round-trips Odp presentations", () =>
