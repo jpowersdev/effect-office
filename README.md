@@ -1,72 +1,198 @@
 # effect-office
 
-Create, read, edit, and convert Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), PDF (`.pdf`), Markdown (`.md`), iCalendar (`.ics`), vCard (`.vcf`), and email (`.eml` / MIME) files with Effect.
+Create, read, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, iCalendar, vCard, and email files with Effect.
+
+Runnable scripts and their generated output files live side by side in [examples/](examples/). Run `pnpm example` to regenerate them all.
+
+## Modules
+
+| Module                       | Formats                               | Highlights                                                            | Example                                                                         |
+| ---------------------------- | ------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [`Docx`](#docx)              | `.docx`, `.dotx`, `.docm`             | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
+| [`Xlsx`](#xlsx)              | `.xlsx`, `.xltx`, `.xlsm`             | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
+| [`Pptx`](#pptx)              | `.pptx`, `.potx`, `.pptm`             | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
+| [`Pdf`](#pdf)                | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`) | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
+| [`Markdown`](#markdown)      | `.md`                                 | CommonMark/GFM AST, parser, serializer, `toDocx`, `toPdf`             | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
+| [`Ical`](#ical)              | `.ics`                                | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
+| [`Vcard`](#vcard)            | `.vcf`                                | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
+| [`Eml` & `Mime`](#eml--mime) | `.eml`, MIME entities                 | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
+
+---
+
+### `Docx`
+
+Build documents from blocks, replace placeholders across runs and headers, and transform existing blocks with `flatMap`.
 
 ```ts
-import { Docx, Markdown, Pdf, Pptx, Xlsx } from "@jpowersdev/effect-office"
+import { Docx } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
 
-const report = Docx.empty.pipe(
+const doc = Docx.empty.pipe(
   Docx.append([
     Docx.title("Quarterly report"),
     Docx.paragraph(["Prepared for ", Docx.text("{{customer}}", { bold: true })]),
-    Docx.table([["Region", "Q4"], ["North", "134"]], { header: true })
+    Docx.table([["Region", "Q4"], ["North", "134"]], { header: true, headerFill: "0F172A", headerColor: "FFFFFF" })
   ]),
   Docx.replaceText("{{customer}}", "Acme & Sons")
 )
 
-const deck = Pptx.empty.pipe(
-  Pptx.append([Pptx.slide("Title and Content", { title: "Highlights", body: ["Revenue grew 12%"] })]),
-  Pptx.flatMap((slide) => slide.title === "Draft" ? [] : [slide])
-)
-
-const workbook = Xlsx.empty.pipe(
-  Xlsx.addSheet("Sales", [["Region", "Q4"], ["North", 120]]),
-  Xlsx.setCells("Sales", { B2: 134, B3: Xlsx.formula("SUM(B2:B2)") })
-)
-
-const pdf = Markdown.decodeString("# Notes\n\nShipped.").pipe(Markdown.toPdf)
+const bytes = Effect.runPromise(Docx.encode(doc))
 ```
 
-## Modules
+### `Xlsx`
 
-| Module     | Formats                              | Highlights                                                            |
-| ---------- | ------------------------------------ | --------------------------------------------------------------------- |
-| `Docx`     | `.docx`, `.dotx`, `.docm`            | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images |
-| `Xlsx`     | `.xlsx`, `.xltx`, `.xlsm`            | Cell/column styling, formulas, `Schema` rows, CSV/TSV interop         |
-| `Pptx`     | `.pptx`, `.potx`, `.pptm`            | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    |
-| `Pdf`      | `.pdf` (1.4 & 1.5+ `/XRef`/`ObjStm`) | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  |
-| `Markdown` | `.md`                                | CommonMark/GFM AST, parser, serializer, `toDocx`, `toPdf`             |
-| `Ical`     | `.ics`                               | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    |
-| `Vcard`    | `.vcf`                               | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    |
-| `Mime`     | MIME entities                        | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, multiparts   |
-| `Eml`      | `.eml`                               | Multipart emails, attachments, `replaceText`, header preservation     |
+Edit cells and column widths by address, or decode and append rows through an Effect `Schema` (reporting errors by cell, such as `Sales!B4`).
+
+```ts
+import { Xlsx } from "@jpowersdev/effect-office"
+import { Effect, Schema } from "effect"
+
+const Sale = Schema.Struct({ Region: Schema.String, Q4: Schema.Finite })
+
+const program = Effect.gen(function*() {
+  const workbook = yield* Xlsx.empty.pipe(
+    Xlsx.addSheet("Sales", []),
+    Xlsx.appendRecords("Sales", Sale, [{ Region: "North", Q4: 134 }])
+  )
+  const styled = workbook.pipe(
+    Xlsx.setCells("Sales", { B3: Xlsx.styled(Xlsx.formula("SUM(B2:B2)"), { bold: true, format: "#,##0" }) }),
+    Xlsx.setColumns("Sales", { A: 18, B: 12 })
+  )
+  return yield* Xlsx.encode(styled)
+})
+```
+
+### `Pptx`
+
+Fill slide layouts, place styled text boxes and images, and keep, duplicate, or drop slides with `flatMap`.
+
+```ts
+import { Pptx } from "@jpowersdev/effect-office"
+
+const deck = Pptx.empty.pipe(
+  Pptx.append([
+    Pptx.slide("Title Slide", { title: "effect/ui", body: ["Pure components for {{team}}"] }),
+    Pptx.slide("Title and Content", { title: "Highlights", body: ["Scoped commands", "Pluggable Host layer"] }),
+    Pptx.slide("Title Only", { title: "Draft" })
+  ]),
+  Pptx.replaceText("{{team}}", "Effect 4.2"),
+  Pptx.flatMap((slide) => slide.title === "Draft" ? [] : [slide])
+)
+```
+
+### `Pdf`
+
+Generate PDFs from layout blocks, or decode existing PDF 1.4/1.5+ files to reorder, filter, and merge pages without touching their streams.
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const program = Effect.gen(function*() {
+  const doc = Pdf.empty.pipe(
+    Pdf.setMetadata({ title: "Quick Reference" }),
+    Pdf.append([
+      Pdf.page([
+        Pdf.title("Effect 4.2"),
+        Pdf.paragraph("Immutable PDFs with PNG/JPEG images and standard fonts."),
+        Pdf.table([["Module", "Purpose"], ["Pdf", "Create, merge, and reorder pages"]], { header: true })
+      ])
+    ])
+  )
+  const bytes = yield* Pdf.encode(doc)
+  const reopened = yield* Pdf.decode(bytes)
+  return yield* Pdf.encode(Pdf.merge([reopened, reopened]))
+})
+```
+
+### `Markdown`
+
+Parse and transform CommonMark/GFM ASTs, serialize back to Markdown, or convert straight to `Docx` and `Pdf`.
+
+```ts
+import { Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const program = Effect.gen(function*() {
+  const md = Markdown.decodeString("# Release\n\n- Shipped **Pdf** and `Markdown`.\n")
+  const docxBytes = yield* md.pipe(Markdown.toDocx, Docx.encode)
+  const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
+  return { docxBytes, pdfBytes }
+})
+```
+
+### `Ical`
+
+Create and edit RFC 5545 calendars using `DateTime.Utc`, while keeping `VTIMEZONE`, `VALARM`, and custom properties intact.
+
+```ts
+import { Ical } from "@jpowersdev/effect-office"
+import { DateTime } from "effect"
+
+const calendar = Ical.empty.pipe(
+  Ical.setName("Effect Meetup"),
+  Ical.append([
+    Ical.event({
+      uid: "keynote@effect.website",
+      summary: "Opening Keynote: Effect 4.2",
+      start: DateTime.makeUnsafe("2026-05-14T16:00:00Z"),
+      end: DateTime.makeUnsafe("2026-05-14T17:00:00Z"),
+      location: "Main Hall"
+    })
+  ])
+)
+```
+
+### `Vcard`
+
+Read, edit, and serialize RFC 6350 contact files with `flatMap`.
+
+```ts
+import { Vcard } from "@jpowersdev/effect-office"
+
+const contacts = Vcard.empty.pipe(
+  Vcard.append([
+    Vcard.contact({
+      fullName: "Ada Lovelace",
+      organization: "Effect Community",
+      emails: [{ value: "ada@example.com", type: "work" }]
+    })
+  ])
+)
+```
+
+### `Eml` & `Mime`
+
+Build multipart `.eml` messages with plain text, HTML, and binary attachments—or use `Mime` directly for raw RFC 5322/2045/2047 entities.
+
+```ts
+import { Eml } from "@jpowersdev/effect-office"
+import { DateTime } from "effect"
+
+const email = Eml.make({
+  from: { name: "Effect Team", email: "events@effect.website" },
+  to: "ada@example.com",
+  subject: "Effect Meetup — {{city}}",
+  date: DateTime.makeUnsafe("2026-05-01T17:00:00Z"),
+  text: "See you in {{city}}."
+}).pipe(
+  Eml.replaceText("{{city}}", "San Francisco")
+)
+```
+
+---
 
 ## Design
 
 - **Immutable values.** Edits are pure, pipeable functions; only decoding and encoding bytes are effects.
 - **Untouched parts stay verbatim.** Unmodified OOXML parts, PDF objects/streams, iCalendar/vCard properties, and MIME headers are written back unchanged.
 - **Consistent structural editing.** Existing content decodes into `Node` values and `flatMap` decides what to keep, drop, duplicate, or replace.
-- **Typed errors for files, throws for code bugs.** Invalid inputs fail with typed `OfficeError` or `SchemaError` (naming the failing cell, e.g. `Sales!B4`). Invalid sheet names or unknown style names throw.
+- **Typed errors for files, throws for code bugs.** Invalid inputs fail with typed `OfficeError` or `SchemaError`. Invalid sheet names or unknown style names throw.
 
 ## Limitations
 
-- Word: no nested lists, page setup, or cell-level table edits.
-- Excel: no images, row insertion, shared-formula overwrites, or formula evaluation; sheets are held in memory.
-- PowerPoint: no tables.
-- OOXML: only transitional namespaces with standard Office prefixes; XML comments are dropped from edited parts.
-- PDF: standard built-in fonts only (WinAnsi, no custom TTF/OTF embedding), single-page layout blocks (no auto-pagination), no encryption or AcroForms.
-
-## Examples
-
-Each script in `examples/` writes its output next to it. `pnpm example` regenerates them all.
-
-| Script                                        | Output                                        |
-| --------------------------------------------- | --------------------------------------------- |
-| [why-effect.ts](examples/why-effect.ts)       | [why-effect.docx](examples/why-effect.docx)   |
-| [fibers.ts](examples/fibers.ts)               | [fibers.xlsx](examples/fibers.xlsx)           |
-| [effect-ui.ts](examples/effect-ui.ts)         | [effect-ui.pptx](examples/effect-ui.pptx)     |
-| [meetup.ts](examples/meetup.ts)               | [meetup.ics](examples/meetup.ics)             |
-| [contact.ts](examples/contact.ts)             | [contact.vcf](examples/contact.vcf)           |
-| [invite.ts](examples/invite.ts)               | [invite.eml](examples/invite.eml)             |
-| [cheatsheet.ts](examples/cheatsheet.ts)       | [cheatsheet.pdf](examples/cheatsheet.pdf)     |
-| [release-notes.ts](examples/release-notes.ts) | [release-notes.md](examples/release-notes.md) |
+- **Word:** no nested lists, page setup, or cell-level table edits.
+- **Excel:** no images, row insertion, shared-formula overwrites, or formula evaluation; sheets are held in memory.
+- **PowerPoint:** no tables.
+- **OOXML:** only transitional namespaces with standard Office prefixes; XML comments are dropped from edited parts.
+- **PDF:** standard built-in fonts only (WinAnsi, no custom TTF/OTF embedding), single-page layout blocks (no auto-pagination), no encryption or AcroForms.
