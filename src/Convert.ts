@@ -14,7 +14,9 @@
  */
 import { dual } from "effect/Function"
 import type * as Docx from "./Docx.ts"
+import type * as Epub from "./Epub.ts"
 import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
+import { readEpub, writeEpub } from "./internal/epubIr.ts"
 import { readHtml, writeHtml } from "./internal/html.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
@@ -36,6 +38,19 @@ export interface HtmlOptions {
   readonly standalone?: boolean | undefined
   readonly styled?: boolean | undefined
   readonly title?: string | undefined
+}
+
+/**
+ * Metadata options for EPUB output in `Convert.*ToEpub`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface EpubOptions {
+  readonly title?: string | undefined
+  readonly author?: string | undefined
+  readonly language?: string | undefined
 }
 
 // -- From Markdown ----------------------------------------------------------
@@ -310,3 +325,67 @@ export const xlsxSheetToHtml: {
   (workbook: Xlsx.Workbook, sheet: string, options?: HtmlOptions): string =>
     writeHtml(readXlsxSheet(workbook, sheet), options)
 )
+
+// -- EPUB bridges -----------------------------------------------------------
+
+/**
+ * Converts a Markdown document into an EPUB 3 `Epub.Book`, splitting top-level
+ * headings (`#` / `##`) into chapters when multiple sections are present.
+ *
+ * **Details**
+ *
+ * Lossy conversion: URL-only images are preserved as `<img src="...">` tags
+ * without fetching remote bytes.
+ *
+ * @stability experimental
+ * @category EPUB
+ * @since 0.1.0
+ */
+export const markdownToEpub = (doc: Markdown.Document, options?: EpubOptions): Epub.Book =>
+  writeEpub(readMarkdown(doc), options)
+
+/**
+ * Converts a Word (`Docx.Document`) into an EPUB 3 `Epub.Book`, bundling
+ * embedded PNG/JPEG images as EPUB assets.
+ *
+ * **Details**
+ *
+ * Lossy conversion: extracts semantic blocks and embedded images while
+ * dropping Word page setup, custom styles, headers/footers, and comments.
+ *
+ * @stability experimental
+ * @category EPUB
+ * @since 0.1.0
+ */
+export const docxToEpub = (doc: Docx.Document, options?: EpubOptions): Epub.Book => writeEpub(readDocx(doc), options)
+
+/**
+ * Converts an EPUB `Epub.Book` into a Markdown document, separating chapters
+ * with horizontal rules (`---`).
+ *
+ * **Details**
+ *
+ * Lossy conversion: strips EPUB CSS, navigation wrappers, and presentation
+ * attributes while keeping chapter headings, paragraphs, lists, links, and
+ * tables.
+ *
+ * @stability experimental
+ * @category EPUB
+ * @since 0.1.0
+ */
+export const epubToMarkdown = (book: Epub.Book): Markdown.Document => book.pipe(readEpub, writeMarkdown)
+
+/**
+ * Converts an EPUB `Epub.Book` into escaped semantic HTML, separating chapters
+ * with `<hr>`.
+ *
+ * **Details**
+ *
+ * Lossy conversion: strips EPUB stylesheets and layout wrappers, emitting clean
+ * semantic HTML (or styled/standalone HTML when configured via `options`).
+ *
+ * @stability experimental
+ * @category EPUB
+ * @since 0.1.0
+ */
+export const epubToHtml = (book: Epub.Book, options?: HtmlOptions): string => writeHtml(readEpub(book), options)

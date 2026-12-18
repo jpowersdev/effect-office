@@ -30,6 +30,14 @@ export * as Docx from "./Docx.ts"
 export * as Eml from "./Eml.ts"
 
 /**
+ * EPUB 3 e-books (`.epub`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Epub from "./Epub.ts"
+
+/**
  * iCalendar files (`.ics`).
  *
  * @stability experimental
