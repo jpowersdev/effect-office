@@ -398,7 +398,126 @@ const parseObjectAt = (bytes: Uint8Array, offset: number, resolveLength?: (ref: 
   return value
 }
 
-/** Parses a standard PDF file (classic xref table, including incremental `/Prev` chains). */
+const readBigEndian = (bytes: Uint8Array, offset: number, width: number): number => {
+  let value = 0
+  for (let i = 0; i < width; i++) value = value * 256 + bytes[offset + i]!
+  return value
+}
+
+const unfilterPngRows = (raw: Uint8Array, rowBytes: number, bpp: number): Uint8Array => {
+  const rows = Math.floor(raw.length / (rowBytes + 1))
+  const out = new Uint8Array(rows * rowBytes)
+  for (let y = 0; y < rows; y++) {
+    const filter = raw[y * (rowBytes + 1)]!
+    const srcRow = y * (rowBytes + 1) + 1
+    const dstRow = y * rowBytes
+    for (let x = 0; x < rowBytes; x++) {
+      const val = raw[srcRow + x]!
+      const a = x >= bpp ? out[dstRow + x - bpp]! : 0
+      const b = y > 0 ? out[dstRow - rowBytes + x]! : 0
+      const c = x >= bpp && y > 0 ? out[dstRow - rowBytes + x - bpp]! : 0
+      let next = val
+      if (filter === 1) next = (val + a) & 0xff
+      else if (filter === 2) next = (val + b) & 0xff
+      else if (filter === 3) next = (val + ((a + b) >> 1)) & 0xff
+      else if (filter === 4) next = (val + paeth(a, b, c)) & 0xff
+      out[dstRow + x] = next
+    }
+  }
+  return out
+}
+
+const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.gen(function*() {
+    const filter = stream.dict.entries.get("Filter")
+    const filters: ReadonlyArray<string> = isName(filter)
+      ? [filter.value]
+      : isArray(filter)
+      ? Arr.flatMap(filter.items, (item) => isName(item) ? [item.value] : [])
+      : []
+    const parmsVal = stream.dict.entries.get("DecodeParms")
+    const parmsList: ReadonlyArray<PdfDict | undefined> = isDict(parmsVal)
+      ? [parmsVal]
+      : isArray(parmsVal)
+      ? Arr.map(parmsVal.items, (item) => isDict(item) ? item : undefined)
+      : []
+
+    let data = stream.data
+    for (const [index, name] of filters.entries()) {
+      if (name !== "FlateDecode") {
+        return yield* unsupported(`Unsupported PDF stream filter /${name}`)
+      }
+      data = yield* inflateZlib(data)
+      const parms = parmsList[index]
+      const predictorVal = parms?.entries.get("Predictor")
+      const predictor = typeof predictorVal === "number" ? predictorVal : 1
+      if (predictor >= 10) {
+        const columnsVal = parms?.entries.get("Columns")
+        const colorsVal = parms?.entries.get("Colors")
+        const bpcVal = parms?.entries.get("BitsPerComponent")
+        const columns = typeof columnsVal === "number" ? columnsVal : 1
+        const colors = typeof colorsVal === "number" ? colorsVal : 1
+        const bpc = typeof bpcVal === "number" ? bpcVal : 8
+        const bpp = Math.max(1, Math.ceil((colors * bpc) / 8))
+        const rowBytes = Math.ceil((columns * colors * bpc) / 8)
+        data = unfilterPngRows(data, rowBytes, bpp)
+      } else if (predictor !== 1) {
+        return yield* unsupported(`Unsupported PDF stream predictor ${predictor}`)
+      }
+    }
+    return data
+  })
+
+const parseXrefStreamEntries = (
+  stream: PdfStream,
+  offsets: Map<number, number>,
+  compressed: Map<number, readonly [number, number]>,
+  seen: Set<number>
+): Effect.Effect<void, OfficeError> =>
+  Effect.gen(function*() {
+    const wVal = stream.dict.entries.get("W")
+    if (!isArray(wVal) || wVal.items.length < 3) {
+      return yield* unsupported("PDF cross-reference stream is missing valid /W")
+    }
+    const [w0, w1, w2] = wVal.items
+    if (typeof w0 !== "number" || typeof w1 !== "number" || typeof w2 !== "number") {
+      return yield* unsupported("PDF cross-reference stream /W entries must be integers")
+    }
+    const entrySize = w0 + w1 + w2
+    if (entrySize <= 0) return yield* unsupported("PDF cross-reference stream has zero entry width")
+
+    const sizeVal = stream.dict.entries.get("Size")
+    const totalSize = typeof sizeVal === "number" ? sizeVal : 0
+    const indexVal = stream.dict.entries.get("Index")
+    const sections: Array<readonly [number, number]> = []
+    if (isArray(indexVal) && indexVal.items.length >= 2) {
+      for (let i = 0; i + 1 < indexVal.items.length; i += 2) {
+        const start = indexVal.items[i]
+        const count = indexVal.items[i + 1]
+        if (typeof start === "number" && typeof count === "number") sections.push([start, count])
+      }
+    } else {
+      sections.push([0, totalSize])
+    }
+
+    const decoded = yield* decodeStreamData(stream)
+    let pos = 0
+    for (const [startId, count] of sections) {
+      for (let i = 0; i < count && pos + entrySize <= decoded.length; i++) {
+        const type = w0 === 0 ? 1 : readBigEndian(decoded, pos, w0)
+        const field1 = w1 === 0 ? 0 : readBigEndian(decoded, pos + w0, w1)
+        const field2 = w2 === 0 ? 0 : readBigEndian(decoded, pos + w0 + w1, w2)
+        pos += entrySize
+        const id = startId + i
+        if (seen.has(id)) continue
+        seen.add(id)
+        if (type === 1) offsets.set(id, field1)
+        else if (type === 2) compressed.set(id, [field1, field2])
+      }
+    }
+  })
+
+/** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, and `/ObjStm` object streams. */
 export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeError> =>
   Effect.gen(function*() {
     if (bytes.length < 8 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
@@ -413,36 +532,54 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
     }
 
     const offsets = new Map<number, number>()
+    const compressed = new Map<number, readonly [number, number]>()
+    const seen = new Set<number>()
     let trailer: PdfDict | undefined
     const visited = new Set<number>()
-    let xrefPos: number | undefined = firstXref
+    const queue: Array<number> = [firstXref]
 
-    while (xrefPos !== undefined && !visited.has(xrefPos)) {
+    while (queue.length > 0) {
+      const xrefPos = queue.shift()!
+      if (visited.has(xrefPos) || xrefPos < 0 || xrefPos >= bytes.length) continue
       visited.add(xrefPos)
       const sc = new Scanner(bytes, xrefPos)
       const kw = sc.readWord()
-      if (kw !== "xref") {
-        return yield* unsupported("PDF uses cross-reference streams, which are not yet supported")
-      }
-      while (sc.pos < bytes.length) {
-        const token = sc.readWord()
-        if (token === "trailer" || token.length === 0) break
-        const startId = Number(token)
-        const count = Number(sc.readWord())
-        if (!Number.isInteger(startId) || !Number.isInteger(count)) break
-        for (let i = 0; i < count; i++) {
-          const entryOffset = Number(sc.readWord())
-          sc.readWord() // gen
-          const state = sc.readWord()
-          const id = startId + i
-          if (state === "n" && !offsets.has(id)) offsets.set(id, entryOffset)
+      if (kw === "xref") {
+        while (sc.pos < bytes.length) {
+          const token = sc.readWord()
+          if (token === "trailer" || token.length === 0) break
+          const startId = Number(token)
+          const count = Number(sc.readWord())
+          if (!Number.isInteger(startId) || !Number.isInteger(count)) break
+          for (let i = 0; i < count; i++) {
+            const entryOffset = Number(sc.readWord())
+            sc.readWord() // gen
+            const state = sc.readWord()
+            const id = startId + i
+            if (!seen.has(id)) {
+              seen.add(id)
+              if (state === "n") offsets.set(id, entryOffset)
+            }
+          }
         }
+        const nextTrailer = sc.readValue()
+        if (!isDict(nextTrailer)) return yield* unsupported("PDF trailer dictionary is missing")
+        if (trailer === undefined) trailer = nextTrailer
+        const xrefStm = nextTrailer.entries.get("XRefStm")
+        if (typeof xrefStm === "number") queue.push(xrefStm)
+        const prev = nextTrailer.entries.get("Prev")
+        if (typeof prev === "number") queue.push(prev)
+      } else {
+        const obj = parseObjectAt(bytes, xrefPos)
+        const objType = isStream(obj) ? obj.dict.entries.get("Type") : undefined
+        if (!isStream(obj) || !isName(objType) || objType.value !== "XRef") {
+          return yield* unsupported("PDF has an invalid cross-reference stream")
+        }
+        yield* parseXrefStreamEntries(obj, offsets, compressed, seen)
+        if (trailer === undefined) trailer = obj.dict
+        const prev = obj.dict.entries.get("Prev")
+        if (typeof prev === "number") queue.push(prev)
       }
-      const nextTrailer = sc.readValue()
-      if (!isDict(nextTrailer)) return yield* unsupported("PDF trailer dictionary is missing")
-      if (trailer === undefined) trailer = nextTrailer
-      const prev = nextTrailer.entries.get("Prev")
-      xrefPos = typeof prev === "number" ? prev : undefined
     }
 
     if (trailer === undefined) return yield* unsupported("PDF has no trailer")
@@ -462,6 +599,32 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
     for (const [id, pos] of offsets) {
       objects.set(id, parseObjectAt(bytes, pos, resolveLength))
     }
+
+    // Unpack any objects stored inside PDF 1.5+ /ObjStm streams
+    const objStmIds = new Set<number>()
+    for (const [stmId] of compressed.values()) objStmIds.add(stmId)
+    for (const stmId of objStmIds) {
+      const stm = objects.get(stmId)
+      if (!isStream(stm)) continue
+      const nVal = stm.dict.entries.get("N")
+      const firstVal = stm.dict.entries.get("First")
+      if (typeof nVal !== "number" || typeof firstVal !== "number") continue
+      const decoded = yield* decodeStreamData(stm)
+      const headerScanner = new Scanner(decoded, 0)
+      const entries: Array<readonly [number, number]> = []
+      for (let i = 0; i < nVal; i++) {
+        const objId = Number(headerScanner.readWord())
+        const relOffset = Number(headerScanner.readWord())
+        if (Number.isInteger(objId) && Number.isInteger(relOffset)) entries.push([objId, relOffset])
+      }
+      for (const [index, [objId, relOffset]] of entries.entries()) {
+        const expected = compressed.get(objId)
+        if (expected === undefined || expected[0] !== stmId || expected[1] !== index) continue
+        const objScanner = new Scanner(decoded, firstVal + relOffset)
+        objects.set(objId, objScanner.readValue())
+      }
+    }
+
     return {
       objects,
       rootId: rootRef.id,
@@ -610,26 +773,7 @@ export const decodePngForPdf = (bytes: Uint8Array): Effect.Effect<DecodedPng, Of
     }
     const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4
     const raw = yield* inflateZlib(concatBytes(idat))
-    const stride = width * channels
-    const recon = new Uint8Array(height * stride)
-
-    for (let y = 0; y < height; y++) {
-      const filter = raw[y * (stride + 1)]!
-      const srcRow = y * (stride + 1) + 1
-      const dstRow = y * stride
-      for (let x = 0; x < stride; x++) {
-        const val = raw[srcRow + x]!
-        const a = x >= channels ? recon[dstRow + x - channels]! : 0
-        const b = y > 0 ? recon[dstRow - stride + x]! : 0
-        const c = x >= channels && y > 0 ? recon[dstRow - stride + x - channels]! : 0
-        let out = val
-        if (filter === 1) out = (val + a) & 0xff
-        else if (filter === 2) out = (val + b) & 0xff
-        else if (filter === 3) out = (val + ((a + b) >> 1)) & 0xff
-        else if (filter === 4) out = (val + paeth(a, b, c)) & 0xff
-        recon[dstRow + x] = out
-      }
-    }
+    const recon = unfilterPngRows(raw, width * channels, channels)
 
     const pixels = width * height
     const rgb = new Uint8Array(pixels * 3)
