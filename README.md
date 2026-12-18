@@ -1,6 +1,6 @@
 # effect-office
 
-Create and edit Word, Excel, PowerPoint, PDF, iCalendar (`.ics`), vCard (`.vcf`) and email (`.eml` / MIME) files with Effect. An early sketch: the API will change, and nothing is published.
+Create and edit Word, Excel, PowerPoint, PDF, Markdown, iCalendar (`.ics`), vCard (`.vcf`) and email (`.eml` / MIME) files with Effect. An early sketch: the API will change, and nothing is published.
 
 ```ts
 import { Docx, Pptx, Xlsx } from "@jpowersdev/effect-office"
@@ -54,12 +54,13 @@ through a `Schema`, and name the cell that fails, such as `Sales!B4`.
 
 Each script in `examples/` has the file it writes next to it. `pnpm example` runs them all.
 
-| Script                                  | Output                                      |
-| --------------------------------------- | ------------------------------------------- |
-| [why-effect.ts](examples/why-effect.ts) | [why-effect.docx](examples/why-effect.docx) |
-| [fibers.ts](examples/fibers.ts)         | [fibers.xlsx](examples/fibers.xlsx)         |
-| [effect-ui.ts](examples/effect-ui.ts)   | [effect-ui.pptx](examples/effect-ui.pptx)   |
-| [meetup.ts](examples/meetup.ts)         | [meetup.ics](examples/meetup.ics)           |
-| [contact.ts](examples/contact.ts)       | [contact.vcf](examples/contact.vcf)         |
-| [invite.ts](examples/invite.ts)         | [invite.eml](examples/invite.eml)           |
-| [cheatsheet.ts](examples/cheatsheet.ts) | [cheatsheet.pdf](examples/cheatsheet.pdf)   |
+| Script                                        | Output                                        |
+| --------------------------------------------- | --------------------------------------------- |
+| [why-effect.ts](examples/why-effect.ts)       | [why-effect.docx](examples/why-effect.docx)   |
+| [fibers.ts](examples/fibers.ts)               | [fibers.xlsx](examples/fibers.xlsx)           |
+| [effect-ui.ts](examples/effect-ui.ts)         | [effect-ui.pptx](examples/effect-ui.pptx)     |
+| [meetup.ts](examples/meetup.ts)               | [meetup.ics](examples/meetup.ics)             |
+| [contact.ts](examples/contact.ts)             | [contact.vcf](examples/contact.vcf)           |
+| [invite.ts](examples/invite.ts)               | [invite.eml](examples/invite.eml)             |
+| [cheatsheet.ts](examples/cheatsheet.ts)       | [cheatsheet.pdf](examples/cheatsheet.pdf)     |
+| [release-notes.ts](examples/release-notes.ts) | [release-notes.md](examples/release-notes.md) |

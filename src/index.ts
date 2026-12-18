@@ -30,6 +30,14 @@ export * as Eml from "./Eml.ts"
 export * as Ical from "./Ical.ts"
 
 /**
+ * Markdown parsing, editing, serialization, and conversion to Docx and Pdf.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Markdown from "./Markdown.ts"
+
+/**
  * MIME entity parser and serializer (RFC 5322 / RFC 2045 / RFC 2047).
  *
  * @stability experimental

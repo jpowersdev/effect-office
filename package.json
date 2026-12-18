@@ -42,7 +42,7 @@
     "circular": "elk circular",
     "test": "vitest run",
     "prepack": "pnpm build",
-    "example": "pnpm build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts"
+    "example": "pnpm build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts"
   },
   "peerDependencies": {
     "effect": "^4.2.0"
