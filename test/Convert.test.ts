@@ -7,6 +7,8 @@ import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Pdf from "../src/Pdf.ts"
+import * as Pptx from "../src/Pptx.ts"
+import * as Xlsx from "../src/Xlsx.ts"
 
 const sampleMarkdown = `# Hello **Effect**
 
@@ -290,4 +292,47 @@ it.effect("converts examples/why-effect.docx cleanly to Markdown and HTML", () =
     assert.include(md, "https://effect.website")
     assert.include(html, "<table>")
     assert.include(html, "<a href=\"https://effect.website\">")
+  }))
+
+it.effect("appends Markdown and HTML onto an existing Docx template without clobbering styles", () =>
+  Effect.gen(function*() {
+    const template = Docx.empty.pipe(
+      Docx.setStyle("Normal", { font: "Georgia", size: 12, color: "111111" }),
+      Docx.setStyle("Title", { basedOn: "Normal", size: 26, bold: true, color: "7C3AED" }),
+      Docx.append([Docx.paragraph("Cover header")])
+    )
+    const md = Markdown.decodeString("# Branded Report\n\nBody with `code`.\n")
+    const filled = template.pipe(
+      Convert.appendMarkdownToDocx(md),
+      Convert.appendHtmlToDocx("<p>Closing <strong>note</strong>.</p>")
+    )
+    const bytes = yield* Docx.encode(filled)
+    const reopened = yield* Docx.decode(bytes)
+    const texts = reopened.pipe(Docx.nodes, Arr.map((n) => n.text))
+    assert.include(texts, "Cover header")
+    assert.include(texts, "Branded Report")
+    assert.include(texts, "Body with code.")
+    assert.include(texts, "Closing note.")
+  }))
+
+it.effect("extracts Pptx slides and Xlsx sheets to Markdown and styled/standalone HTML", () =>
+  Effect.gen(function*() {
+    const pptxBytes = fs.readFileSync(`${import.meta.dirname}/../examples/effect-ui.pptx`)
+    const deck = yield* Pptx.decode(new Uint8Array(pptxBytes))
+    const deckMd = deck.pipe(Convert.pptxToMarkdown, Markdown.encodeString)
+    assert.include(deckMd, "effect/ui")
+    assert.include(deckMd, "---")
+    const deckHtml = Convert.pptxToHtml(deck, { standalone: true, styled: true })
+    assert.include(deckHtml, "<!doctype html>")
+    assert.include(deckHtml, "font-family:")
+    assert.include(deckHtml, "<hr")
+
+    const xlsxBytes = fs.readFileSync(`${import.meta.dirname}/../examples/fibers.xlsx`)
+    const wb = yield* Xlsx.decode(new Uint8Array(xlsxBytes))
+    const sheetMd = wb.pipe(Convert.xlsxSheetToMarkdown("Fibers"), Markdown.encodeString)
+    assert.include(sheetMd, "| Service")
+    assert.include(sheetMd, "----:")
+    const sheetHtml = wb.pipe(Convert.xlsxSheetToHtml("Fibers", { styled: true }))
+    assert.include(sheetHtml, "<table style=")
+    assert.include(sheetHtml, "text-align:right;")
   }))

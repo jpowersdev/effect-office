@@ -6,17 +6,17 @@ Runnable scripts and their generated output files live side by side in [examples
 
 ## Modules
 
-| Module                       | Formats                               | Highlights                                                            | Example                                                                         |
-| ---------------------------- | ------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [`Docx`](#docx)              | `.docx`, `.dotx`, `.docm`             | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
-| [`Xlsx`](#xlsx)              | `.xlsx`, `.xltx`, `.xlsm`             | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
-| [`Pptx`](#pptx)              | `.pptx`, `.potx`, `.pptm`             | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
-| [`Pdf`](#pdf)                | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`) | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
-| [`Markdown`](#markdown)      | `.md`                                 | CommonMark/GFM AST, parser, serializer, `flatMap`                     | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
-| [`Convert`](#convert)        | Markdown ↔ HTML ↔ Word → PDF          | Cross-format semantic conversions (`docxToMarkdown`, `htmlToDocx`, …) | [release-notes.ts](examples/release-notes.ts)                                   |
-| [`Ical`](#ical)              | `.ics`                                | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
-| [`Vcard`](#vcard)            | `.vcf`                                | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
-| [`Eml` & `Mime`](#eml--mime) | `.eml`, MIME entities                 | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
+| Module                       | Formats                                                  | Highlights                                                            | Example                                                                         |
+| ---------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [`Docx`](#docx)              | `.docx`, `.dotx`, `.docm`                                | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
+| [`Xlsx`](#xlsx)              | `.xlsx`, `.xltx`, `.xlsm`                                | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
+| [`Pptx`](#pptx)              | `.pptx`, `.potx`, `.pptm`                                | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
+| [`Pdf`](#pdf)                | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`)                    | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
+| [`Markdown`](#markdown)      | `.md`                                                    | CommonMark/GFM AST, parser, serializer, `flatMap`                     | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
+| [`Convert`](#convert)        | Markdown ↔ HTML ↔ Word, Pptx/Xlsx → Markdown/HTML, → PDF | Cross-format semantic conversions, template append, styled HTML       | [release-notes.ts](examples/release-notes.ts)                                   |
+| [`Ical`](#ical)              | `.ics`                                                   | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
+| [`Vcard`](#vcard)            | `.vcf`                                                   | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
+| [`Eml` & `Mime`](#eml--mime) | `.eml`, MIME entities                                    | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
 
 ---
 
@@ -122,7 +122,7 @@ const text = Markdown.encodeString(doc)
 
 ### `Convert`
 
-Convert semantically across Markdown, HTML, Word (`.docx`), and PDF. Unlike native edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format conversions are lossy and carry semantic structure rather than format-specific layout or CSS.
+Convert semantically across Markdown, HTML, Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), and PDF. Unlike native edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format conversions are lossy and carry semantic structure rather than format-specific layout or CSS.
 
 ```ts
 import { Convert, Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
@@ -130,7 +130,7 @@ import { Effect } from "effect"
 
 const program = Effect.gen(function*() {
   const md = Markdown.decodeString("# Release\n\n- Shipped **Convert**.\n")
-  const html = Convert.markdownToHtml(md)
+  const html = Convert.markdownToHtml(md, { styled: true })
   const docx = Convert.markdownToDocx(md)
   const backToMd = Convert.docxToMarkdown(docx)
   const pdfBytes = yield* Convert.htmlToPdf(html).pipe(Pdf.encode)

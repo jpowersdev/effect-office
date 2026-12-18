@@ -1,6 +1,6 @@
 /**
- * Cross-format document conversions across Markdown, HTML, Word (`.docx`), and
- * PDF.
+ * Cross-format document conversions across Markdown, HTML, Word (`.docx`),
+ * PowerPoint (`.pptx`), Excel (`.xlsx`), and PDF.
  *
  * Conversions pass through an internal semantic document representation
  * (headings, paragraphs, bold, italic, strikethrough, inline code, links,
@@ -12,13 +12,31 @@
  * @stability experimental
  * @since 0.1.0
  */
+import { dual } from "effect/Function"
 import type * as Docx from "./Docx.ts"
-import { readDocx, writeDocx } from "./internal/docxIr.ts"
+import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readHtml, writeHtml } from "./internal/html.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
+import { readPptx } from "./internal/pptxIr.ts"
+import { readXlsxSheet } from "./internal/xlsxIr.ts"
 import type * as Markdown from "./Markdown.ts"
 import type * as Pdf from "./Pdf.ts"
+import type * as Pptx from "./Pptx.ts"
+import type * as Xlsx from "./Xlsx.ts"
+
+/**
+ * Options for HTML output in `Convert.*ToHtml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface HtmlOptions {
+  readonly standalone?: boolean | undefined
+  readonly styled?: boolean | undefined
+  readonly title?: string | undefined
+}
 
 // -- From Markdown ----------------------------------------------------------
 
@@ -38,6 +56,29 @@ import type * as Pdf from "./Pdf.ts"
 export const markdownToDocx = (doc: Markdown.Document): Docx.Document => doc.pipe(readMarkdown, writeDocx)
 
 /**
+ * Appends a Markdown document onto an existing Word document or template,
+ * reusing the template's own `Normal`, `Title`, and `heading` styles.
+ *
+ * **Details**
+ *
+ * Lossy conversion: preserves the target document's margins, headers/footers,
+ * and existing styles while adding only missing helper styles (`Callout`,
+ * `Code Block`, `Table Text`, `Code`). URL-only images render as italic alt
+ * text.
+ *
+ * @stability experimental
+ * @category Markdown
+ * @since 0.1.0
+ */
+export const appendMarkdownToDocx: {
+  (markdown: Markdown.Document): (target: Docx.Document) => Docx.Document
+  (target: Docx.Document, markdown: Markdown.Document): Docx.Document
+} = dual(
+  2,
+  (target: Docx.Document, markdown: Markdown.Document): Docx.Document => appendDocx(target, readMarkdown(markdown))
+)
+
+/**
  * Converts a Markdown document into a paginated `Pdf.Document`.
  *
  * **Details**
@@ -54,19 +95,21 @@ export const markdownToDocx = (doc: Markdown.Document): Docx.Document => doc.pip
 export const markdownToPdf = (doc: Markdown.Document): Pdf.Document => doc.pipe(readMarkdown, writePdf)
 
 /**
- * Converts a Markdown document into an escaped semantic HTML fragment.
+ * Converts a Markdown document into escaped semantic HTML.
  *
  * **Details**
  *
- * Emits bare semantic tags (`<h1>`–`<h6>`, `<p>`, `<ul>`/`<ol>`, `<blockquote>`,
- * `<pre><code>`, `<table>`, `<hr>`, `<strong>`, `<em>`, `<code>`, `<a>`, `<img>`)
- * without wrapper `<html>`/`<body>` tags or inline styles.
+ * Emits a bare semantic HTML fragment by default (`<h1>`–`<h6>`, `<p>`,
+ * `<ul>`/`<ol>`, `<blockquote>`, `<pre><code>`, `<table>`, `<hr>`, `<strong>`,
+ * `<em>`, `<code>`, `<a>`, `<img>`). Pass `{ styled: true }` for email-safe
+ * inline styles or `{ standalone: true }` for a full `<!doctype html>` document.
  *
  * @stability experimental
  * @category Markdown
  * @since 0.1.0
  */
-export const markdownToHtml = (doc: Markdown.Document): string => doc.pipe(readMarkdown, writeHtml)
+export const markdownToHtml = (doc: Markdown.Document, options?: HtmlOptions): string =>
+  writeHtml(readMarkdown(doc), options)
 
 // -- From Docx --------------------------------------------------------------
 
@@ -88,12 +131,13 @@ export const markdownToHtml = (doc: Markdown.Document): string => doc.pipe(readM
 export const docxToMarkdown = (doc: Docx.Document): Markdown.Document => doc.pipe(readDocx, writeMarkdown)
 
 /**
- * Converts a Word (`Docx.Document`) into an escaped semantic HTML fragment.
+ * Converts a Word (`Docx.Document`) into escaped semantic HTML.
  *
  * **Details**
  *
  * Lossy conversion: extracts semantic document structure (including nested
- * lists, strikethrough, and hyperlinks) into bare HTML tags. Drops Word page
+ * lists, strikethrough, and hyperlinks) into bare HTML tags by default, or
+ * inline-styled/standalone HTML when configured via `options`. Drops Word page
  * setup, custom styles, colors, headers/footers, comments, and tracked
  * deletions. Embedded image references emit `<img src="word/media/...">`.
  *
@@ -101,7 +145,7 @@ export const docxToMarkdown = (doc: Docx.Document): Markdown.Document => doc.pip
  * @category Docx
  * @since 0.1.0
  */
-export const docxToHtml = (doc: Docx.Document): string => doc.pipe(readDocx, writeHtml)
+export const docxToHtml = (doc: Docx.Document, options?: HtmlOptions): string => writeHtml(readDocx(doc), options)
 
 /**
  * Converts a Word (`Docx.Document`) into a paginated `Pdf.Document`.
@@ -155,6 +199,25 @@ export const htmlToMarkdown = (html: string): Markdown.Document => writeMarkdown
 export const htmlToDocx = (html: string): Docx.Document => writeDocx(readHtml(html))
 
 /**
+ * Appends semantic HTML onto an existing Word document or template, reusing
+ * the template's own `Normal`, `Title`, and `heading` styles.
+ *
+ * **Details**
+ *
+ * Lossy conversion: strips CSS, classes, `<script>`, `<style>`, and layout
+ * wrappers while preserving the target document's styles, margins, and
+ * headers/footers.
+ *
+ * @stability experimental
+ * @category HTML
+ * @since 0.1.0
+ */
+export const appendHtmlToDocx: {
+  (html: string): (target: Docx.Document) => Docx.Document
+  (target: Docx.Document, html: string): Docx.Document
+} = dual(2, (target: Docx.Document, html: string): Docx.Document => appendDocx(target, readHtml(html)))
+
+/**
  * Converts semantic HTML into a paginated `Pdf.Document`.
  *
  * **Details**
@@ -169,3 +232,81 @@ export const htmlToDocx = (html: string): Docx.Document => writeDocx(readHtml(ht
  * @since 0.1.0
  */
 export const htmlToPdf = (html: string): Pdf.Document => writePdf(readHtml(html))
+
+// -- From Pptx & Xlsx -------------------------------------------------------
+
+/**
+ * Extracts slide titles, bullet lists, text boxes, tables, and speaker notes
+ * from a PowerPoint presentation into a Markdown document.
+ *
+ * **Details**
+ *
+ * Lossy conversion: drops slide coordinates, colors, backgrounds, animations,
+ * and visual styling, separating slides with horizontal rules (`---`).
+ *
+ * @stability experimental
+ * @category Pptx
+ * @since 0.1.0
+ */
+export const pptxToMarkdown = (presentation: Pptx.Presentation): Markdown.Document =>
+  presentation.pipe(readPptx, writeMarkdown)
+
+/**
+ * Extracts slide titles, bullet lists, text boxes, tables, and speaker notes
+ * from a PowerPoint presentation into escaped semantic HTML.
+ *
+ * **Details**
+ *
+ * Lossy conversion: drops slide coordinates, colors, backgrounds, animations,
+ * and visual styling, separating slides with `<hr>`.
+ *
+ * @stability experimental
+ * @category Pptx
+ * @since 0.1.0
+ */
+export const pptxToHtml = (presentation: Pptx.Presentation, options?: HtmlOptions): string =>
+  writeHtml(readPptx(presentation), options)
+
+/**
+ * Converts one worksheet of an Excel workbook into a Markdown table document.
+ *
+ * **Details**
+ *
+ * Lossy conversion: exports cached cell values (using the first row as table
+ * headers and right-aligning numeric columns). Drops formulas, number formats,
+ * colors, borders, column widths, and merged cell spans.
+ *
+ * @stability experimental
+ * @category Xlsx
+ * @since 0.1.0
+ */
+export const xlsxSheetToMarkdown: {
+  (sheet: string): (workbook: Xlsx.Workbook) => Markdown.Document
+  (workbook: Xlsx.Workbook, sheet: string): Markdown.Document
+} = dual(
+  2,
+  (workbook: Xlsx.Workbook, sheet: string): Markdown.Document => writeMarkdown(readXlsxSheet(workbook, sheet))
+)
+
+/**
+ * Converts one worksheet of an Excel workbook into an escaped semantic HTML
+ * table.
+ *
+ * **Details**
+ *
+ * Lossy conversion: exports cached cell values (using the first row as `<th>`
+ * headers and right-aligning numeric columns). Drops formulas, number formats,
+ * colors, borders, column widths, and merged cell spans.
+ *
+ * @stability experimental
+ * @category Xlsx
+ * @since 0.1.0
+ */
+export const xlsxSheetToHtml: {
+  (sheet: string, options?: HtmlOptions): (workbook: Xlsx.Workbook) => string
+  (workbook: Xlsx.Workbook, sheet: string, options?: HtmlOptions): string
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (workbook: Xlsx.Workbook, sheet: string, options?: HtmlOptions): string =>
+    writeHtml(readXlsxSheet(workbook, sheet), options)
+)

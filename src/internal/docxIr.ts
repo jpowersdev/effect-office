@@ -589,6 +589,52 @@ const renderDocxBlocks = (
     }
   })
 
+const hasStyle = (doc: Docx.Document, type: "paragraph" | "character", name: string): boolean => {
+  const lower = Str.toLowerCase(name)
+  for (const info of readStyleMap(doc).values()) {
+    if (info.type === type && Str.toLowerCase(info.name) === lower) return true
+  }
+  return false
+}
+
+/** Appends converted blocks onto an existing Word document/template, preserving its existing styles. */
+export const appendDocx = (doc: Docx.Document, ir: IrDocument): Docx.Document => {
+  let target = doc
+  if (!hasStyle(target, "paragraph", "Callout")) {
+    target = Docx.setStyle(target, "Callout", {
+      basedOn: "Normal",
+      italic: true,
+      color: "334155",
+      fill: "F8FAFC",
+      indent: { left: 10, right: 10 },
+      leftBorder: { color: "0F766E", width: 2.5, space: 8 },
+      spaceBefore: 5,
+      spaceAfter: 8
+    })
+  }
+  if (!hasStyle(target, "paragraph", "Code Block")) {
+    target = Docx.setStyle(target, "Code Block", {
+      basedOn: "Normal",
+      font: "Courier New",
+      size: 9,
+      color: "0F172A",
+      fill: "F8FAFC",
+      indent: { left: 10, right: 10 },
+      leftBorder: { color: "0F766E", width: 2, space: 8 },
+      spaceBefore: 4,
+      spaceAfter: 8,
+      lineHeight: 1.35
+    })
+  }
+  if (!hasStyle(target, "paragraph", "Table Text")) {
+    target = Docx.setStyle(target, "Table Text", { basedOn: "Normal", size: 9.5, spaceBefore: 3, spaceAfter: 3 })
+  }
+  if (!hasStyle(target, "character", "Code")) {
+    target = Docx.setStyle(target, "Code", { type: "character", font: "Courier New", size: 9.2, color: "0F766E" })
+  }
+  return Docx.append(target, renderDocxBlocks(ir.blocks, { usedTitle: false }))
+}
+
 export const writeDocx = (ir: IrDocument): Docx.Document =>
   Docx.empty.pipe(
     Docx.setStyle("Normal", { font: "Arial", size: 10, color: "1E293B", spaceAfter: 7, lineHeight: 1.3 }),
@@ -615,29 +661,5 @@ export const writeDocx = (ir: IrDocument): Docx.Document =>
       keepWithNext: true,
       outlineLevel: 1
     }),
-    Docx.setStyle("Callout", {
-      basedOn: "Normal",
-      italic: true,
-      color: "334155",
-      fill: "F8FAFC",
-      indent: { left: 10, right: 10 },
-      leftBorder: { color: "0F766E", width: 2.5, space: 8 },
-      spaceBefore: 5,
-      spaceAfter: 8
-    }),
-    Docx.setStyle("Code Block", {
-      basedOn: "Normal",
-      font: "Courier New",
-      size: 9,
-      color: "0F172A",
-      fill: "F8FAFC",
-      indent: { left: 10, right: 10 },
-      leftBorder: { color: "0F766E", width: 2, space: 8 },
-      spaceBefore: 4,
-      spaceAfter: 8,
-      lineHeight: 1.35
-    }),
-    Docx.setStyle("Table Text", { basedOn: "Normal", size: 9.5, spaceBefore: 3, spaceAfter: 3 }),
-    Docx.setStyle("Code", { type: "character", font: "Courier New", size: 9.2, color: "0F766E" }),
-    Docx.append(renderDocxBlocks(ir.blocks, { usedTitle: false }))
+    (doc) => appendDocx(doc, ir)
   )

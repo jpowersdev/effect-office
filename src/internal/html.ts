@@ -14,6 +14,12 @@ import {
 
 // -- HTML writer ------------------------------------------------------------
 
+export interface HtmlOptions {
+  readonly standalone?: boolean | undefined
+  readonly styled?: boolean | undefined
+  readonly title?: string | undefined
+}
+
 const escapeHtml = (text: string): string =>
   pipe(
     text,
@@ -24,24 +30,54 @@ const escapeHtml = (text: string): string =>
     Str.replaceAll("'", "&#39;")
   )
 
-const renderInlines = (inlines: ReadonlyArray<IrInline>): string =>
+const emailStyles = {
+  body:
+    "margin:0;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1e293b;",
+  h: (level: number) =>
+    `margin:${level <= 2 ? "20px 0 8px" : "16px 0 6px"};font-weight:700;color:#0f172a;line-height:1.25;font-size:${
+      level === 1 ? "24px" : level === 2 ? "19px" : level === 3 ? "16px" : "15px"
+    };`,
+  p: "margin:0 0 12px;",
+  code:
+    "font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.9em;background:#f1f5f9;color:#0f766e;padding:1px 5px;border-radius:4px;",
+  pre:
+    "margin:0 0 14px;padding:12px 14px;background:#f8fafc;border-left:3px solid #0f766e;border-radius:4px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:13px;line-height:1.5;color:#0f172a;",
+  blockquote:
+    "margin:0 0 14px;padding:10px 14px;background:#f8fafc;border-left:3px solid #0f766e;color:#334155;font-style:italic;",
+  list: "margin:0 0 12px;padding-left:22px;",
+  li: "margin:0 0 4px;",
+  table: "border-collapse:collapse;width:100%;margin:0 0 14px;font-size:14px;",
+  th: "background:#0f172a;color:#ffffff;font-weight:600;padding:8px 10px;border:1px solid #cbd5e1;text-align:left;",
+  td: "padding:7px 10px;border:1px solid #cbd5e1;",
+  a: "color:#0f766e;text-decoration:underline;",
+  hr: "border:0;border-top:1px solid #cbd5e1;margin:18px 0;",
+  img: "max-width:100%;height:auto;"
+} as const
+
+const styleAttr = (styled: boolean, css: string): string => styled ? ` style="${css}"` : ""
+
+const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean): string =>
   Arr.join(
     Arr.map(inlines, (node): string => {
       switch (node._tag) {
         case "Text":
           return escapeHtml(node.text)
         case "Strong":
-          return `<strong>${renderInlines(node.children)}</strong>`
+          return `<strong>${renderInlines(node.children, styled)}</strong>`
         case "Emphasis":
-          return `<em>${renderInlines(node.children)}</em>`
+          return `<em>${renderInlines(node.children, styled)}</em>`
         case "Strike":
-          return `<del>${renderInlines(node.children)}</del>`
+          return `<del>${renderInlines(node.children, styled)}</del>`
         case "Code":
-          return `<code>${escapeHtml(node.code)}</code>`
+          return `<code${styleAttr(styled, emailStyles.code)}>${escapeHtml(node.code)}</code>`
         case "Link":
-          return `<a href="${escapeHtml(node.url)}">${renderInlines(node.children)}</a>`
+          return `<a href="${escapeHtml(node.url)}"${styleAttr(styled, emailStyles.a)}>${
+            renderInlines(node.children, styled)
+          }</a>`
         case "Image":
-          return `<img src="${escapeHtml(node.url)}" alt="${escapeHtml(node.alt)}">`
+          return `<img src="${escapeHtml(node.url)}" alt="${escapeHtml(node.alt)}"${
+            styleAttr(styled, emailStyles.img)
+          }>`
         case "HardBreak":
           return "<br>"
       }
@@ -49,39 +85,52 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>): string =>
     ""
   )
 
-const renderListItem = (blocks: ReadonlyArray<IrBlock>): string => {
+const renderListItem = (blocks: ReadonlyArray<IrBlock>, styled: boolean): string => {
   if (blocks.length === 1 && blocks[0]!._tag === "Paragraph") {
-    return `<li>${renderInlines(blocks[0]!.children)}</li>`
+    return `<li${styleAttr(styled, emailStyles.li)}>${renderInlines(blocks[0]!.children, styled)}</li>`
   }
-  return `<li>\n${Arr.join(Arr.map(blocks, renderBlock), "\n")}\n</li>`
+  return `<li${styleAttr(styled, emailStyles.li)}>\n${
+    Arr.join(Arr.map(blocks, (b) => renderBlock(b, styled)), "\n")
+  }\n</li>`
 }
 
-const renderBlock = (block: IrBlock): string => {
+const renderBlock = (block: IrBlock, styled: boolean): string => {
   switch (block._tag) {
     case "Heading":
-      return `<h${block.level}>${renderInlines(block.children)}</h${block.level}>`
+      return `<h${block.level}${styleAttr(styled, emailStyles.h(block.level))}>${
+        renderInlines(block.children, styled)
+      }</h${block.level}>`
     case "Paragraph":
-      return `<p>${renderInlines(block.children)}</p>`
+      return `<p${styleAttr(styled, emailStyles.p)}>${renderInlines(block.children, styled)}</p>`
     case "CodeBlock": {
       const cls = block.language === undefined ? "" : ` class="language-${escapeHtml(block.language)}"`
-      return `<pre><code${cls}>${escapeHtml(block.code)}</code></pre>`
+      return `<pre${styleAttr(styled, emailStyles.pre)}><code${cls}>${escapeHtml(block.code)}</code></pre>`
     }
     case "Blockquote":
       return block.blocks.length === 0
-        ? "<blockquote></blockquote>"
-        : `<blockquote>\n${Arr.join(Arr.map(block.blocks, renderBlock), "\n")}\n</blockquote>`
+        ? `<blockquote${styleAttr(styled, emailStyles.blockquote)}></blockquote>`
+        : `<blockquote${styleAttr(styled, emailStyles.blockquote)}>\n${
+          Arr.join(Arr.map(block.blocks, (b) => renderBlock(b, styled)), "\n")
+        }\n</blockquote>`
     case "List": {
       const tag = block.ordered ? "ol" : "ul"
-      if (block.items.length === 0) return `<${tag}></${tag}>`
-      return `<${tag}>\n${Arr.join(Arr.map(block.items, renderListItem), "\n")}\n</${tag}>`
+      if (block.items.length === 0) return `<${tag}${styleAttr(styled, emailStyles.list)}></${tag}>`
+      return `<${tag}${styleAttr(styled, emailStyles.list)}>\n${
+        Arr.join(Arr.map(block.items, (item) => renderListItem(item, styled)), "\n")
+      }\n</${tag}>`
     }
     case "Table": {
-      const alignAttr = (idx: number): string => {
+      const cellStyle = (base: string, idx: number): string => {
         const align = block.align[idx]
-        return align === undefined ? "" : ` style="text-align:${align}"`
+        if (!styled) return align === undefined ? "" : ` style="text-align:${align}"`
+        const alignCss = align === undefined ? "" : `text-align:${align};`
+        return ` style="${base}${alignCss}"`
       }
       const headCells = Arr.join(
-        Arr.map(block.headers, (cell, idx) => `<th${alignAttr(idx)}>${renderInlines(cell)}</th>`),
+        Arr.map(
+          block.headers,
+          (cell, idx) => `<th${cellStyle(emailStyles.th, idx)}>${renderInlines(cell, styled)}</th>`
+        ),
         ""
       )
       const body = block.rows.length === 0
@@ -93,7 +142,10 @@ const renderBlock = (block: IrBlock): string => {
               (row) =>
                 `<tr>${
                   Arr.join(
-                    Arr.map(row, (cell, idx) => `<td${alignAttr(idx)}>${renderInlines(cell)}</td>`),
+                    Arr.map(
+                      row,
+                      (cell, idx) => `<td${cellStyle(emailStyles.td, idx)}>${renderInlines(cell, styled)}</td>`
+                    ),
                     ""
                   )
                 }</tr>`
@@ -101,14 +153,25 @@ const renderBlock = (block: IrBlock): string => {
             "\n"
           )
         }\n</tbody>`
-      return `<table>\n<thead>\n<tr>${headCells}</tr>\n</thead>${body}\n</table>`
+      return `<table${styleAttr(styled, emailStyles.table)}>\n<thead>\n<tr>${headCells}</tr>\n</thead>${body}\n</table>`
     }
     case "Rule":
-      return "<hr>"
+      return `<hr${styleAttr(styled, emailStyles.hr)}>`
   }
 }
 
-export const writeHtml = (doc: IrDocument): string => Arr.join(Arr.map(doc.blocks, renderBlock), "\n")
+export const writeHtml = (doc: IrDocument, options?: HtmlOptions): string => {
+  const styled = options?.styled === true
+  const fragment = Arr.join(Arr.map(doc.blocks, (b) => renderBlock(b, styled)), "\n")
+  if (options?.standalone !== true) {
+    return styled ? `<div${styleAttr(true, emailStyles.body)}>\n${fragment}\n</div>` : fragment
+  }
+  const title = options.title ?? doc.metadata?.title
+  const titleTag = title === undefined ? "" : `\n<title>${escapeHtml(title)}</title>`
+  return `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">${titleTag}\n</head>\n<body${
+    styleAttr(styled, emailStyles.body)
+  }>\n${fragment}\n</body>\n</html>`
+}
 
 // -- HTML reader ------------------------------------------------------------
 
