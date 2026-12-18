@@ -1,7 +1,16 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
-import { deflateZlib } from "../src/internal/pdfObjects.ts"
+import * as fs from "node:fs"
+import {
+  deflateZlib,
+  pdfDict,
+  pdfName,
+  pdfRef,
+  pdfStream,
+  type PdfValue,
+  writePdf
+} from "../src/internal/pdfObjects.ts"
 import * as Pdf from "../src/Pdf.ts"
 
 it.effect("generates, decodes, duplicates, removes, and merges PDF pages", () =>
@@ -139,6 +148,61 @@ it.effect("auto-paginates long paragraphs, numbered lists, and tables with repea
     const bytes = yield* Pdf.empty.pipe(Pdf.append(flowed), Pdf.encode)
     const reopened = yield* Pdf.decode(bytes)
     assert.strictEqual(Pdf.pages(reopened).length, flowed.length)
+  }))
+
+it.effect("extracts text from generated PDFs, examples/cheatsheet.pdf, and ToUnicode CMaps", () =>
+  Effect.gen(function*() {
+    const raw = fs.readFileSync(`${import.meta.dirname}/../examples/cheatsheet.pdf`)
+    const cheatsheet = yield* Pdf.decode(new Uint8Array(raw))
+    const extracted = yield* Pdf.text(cheatsheet)
+    assert.include(extracted, "Effect 4.2 Quick Reference")
+    assert.include(extracted, "• Csv, Json5, Jsonc")
+
+    // Synthetic PDF with a /ToUnicode CMap (bfchar + bfrange) and TJ kerning array
+    const cmap = `
+/CIDInit /ProcSet findresource begin
+begincmap
+1 beginbfchar
+<0001> <0048>
+endbfchar
+1 beginbfrange
+<0002> <0003> <0069>
+endbfrange
+endcmap
+`
+    const content = `BT /F1 12 Tf 1 0 0 1 72 720 Tm [<00010002> -250 <0003>] TJ ET`
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [
+        2,
+        pdfDict([["Type", pdfName("Pages")], ["Kids", { _tag: "Array" as const, items: [pdfRef(3)] }], ["Count", 1]])
+      ],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", { _tag: "Array" as const, items: [0, 0, 612, 792] }],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])],
+          ["Contents", pdfRef(6)]
+        ])
+      ],
+      [
+        4,
+        pdfDict([
+          ["Type", pdfName("Font")],
+          ["Subtype", pdfName("Type0")],
+          ["BaseFont", pdfName("CustomFont")],
+          ["ToUnicode", pdfRef(5)]
+        ])
+      ],
+      [5, pdfStream([], new TextEncoder().encode(cmap))],
+      [6, pdfStream([], new TextEncoder().encode(content))]
+    ])
+    const pdfBytes = writePdf(objs, 1)
+    const decoded = yield* Pdf.decode(pdfBytes)
+    const perPage = yield* Pdf.extractText(decoded)
+    assert.deepStrictEqual(perPage, ["Hi j"])
   }))
 
 it.effect("rejects non-PDF bytes", () =>

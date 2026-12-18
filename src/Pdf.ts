@@ -37,6 +37,7 @@ import {
   remapRefs,
   writePdf
 } from "./internal/pdfObjects.ts"
+import { extractExistingPageText } from "./internal/pdfText.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -595,6 +596,70 @@ export const pages = (self: Document): ReadonlyArray<PageNode> =>
     rotation: item._tag === "Existing" ? item.rotation : 0,
     item
   }))
+
+const extractBlockPageText = (pageSpec: Page): string => {
+  const lines: Array<string> = []
+  for (const block of pageSpec.blocks) {
+    switch (block._tag) {
+      case "Paragraph":
+        if (block.text.length > 0) lines.push(block.text)
+        break
+      case "List": {
+        const start = block.start ?? 1
+        for (let i = 0; i < block.items.length; i++) {
+          lines.push(block.kind === "bullet" ? `• ${block.items[i]!}` : `${start + i}. ${block.items[i]!}`)
+        }
+        break
+      }
+      case "Table":
+        for (const row of block.rows) lines.push(Arr.join(row, "\t"))
+        break
+      case "Image":
+      case "Rule":
+        break
+    }
+  }
+  if (pageSpec.footer !== undefined && pageSpec.footer.length > 0) lines.push(pageSpec.footer)
+  return Arr.join(lines, "\n")
+}
+
+/**
+ * Extracts plain text from each page of a PDF document, in order.
+ *
+ * **Details**
+ *
+ * Supports newly created block pages as well as decoded PDFs with compressed
+ * content streams, WinAnsi encoding, `Tj`/`TJ` operators, and font
+ * `/ToUnicode` CMaps.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = Effect.fn(
+  "Pdf.extractText"
+)(function*(self: Document) {
+  const out: Array<string> = []
+  for (const item of self.items) {
+    if (item._tag === "Page") {
+      out.push(extractBlockPageText(item))
+    } else {
+      const pageText = yield* extractExistingPageText(item.objects, item.pageId)
+      out.push(pageText)
+    }
+  }
+  return out
+})
+
+/**
+ * Extracts all plain text from a PDF document, joining pages with a blank line.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const text = (self: Document): Effect.Effect<string, OfficeError> =>
+  self.pipe(extractText, Effect.map((perPage) => Arr.join(perPage, "\n\n")))
 
 /**
  * Sets document metadata (`/Info` dictionary).

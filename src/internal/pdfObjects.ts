@@ -290,7 +290,21 @@ class Scanner {
         if (next === 0x6e) out += "\n"
         else if (next === 0x72) out += "\r"
         else if (next === 0x74) out += "\t"
-        else if (next === 0x0d && this.bytes[this.pos] === 0x0a) this.pos++
+        else if (next === 0x62) out += "\b"
+        else if (next === 0x66) out += "\f"
+        else if (Num.between(next, { minimum: 0x30, maximum: 0x37 })) {
+          let oct = String.fromCharCode(next)
+          for (let k = 0; k < 2 && this.pos < this.bytes.length; k++) {
+            const d = this.bytes[this.pos]!
+            if (Num.between(d, { minimum: 0x30, maximum: 0x37 })) {
+              oct += String.fromCharCode(d)
+              this.pos++
+            } else {
+              break
+            }
+          }
+          out += String.fromCharCode(Number.parseInt(oct, 8) & 0xff)
+        } else if (next === 0x0d && this.bytes[this.pos] === 0x0a) this.pos++
         else if (next === 0x0a) {
           // line continuation
         } else out += String.fromCharCode(next)
