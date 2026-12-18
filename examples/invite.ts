@@ -1,6 +1,16 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Eml } from "@jpowersdev/effect-office"
+import { Eml, Markdown } from "@jpowersdev/effect-office"
 import { DateTime, Effect, FileSystem } from "effect"
+
+const body = Markdown.decodeString(`Hi Ada,
+
+Attached are the one-page **Effect** cheat sheet and the meetup calendar invite for **{{city}}**.
+
+- Cheat sheet: \`why-effect.docx\`
+- Calendar invite: \`meetup.ics\`
+
+See the full schedule at [effect.website](https://effect.website).
+`)
 
 const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
@@ -13,9 +23,8 @@ const program = Effect.gen(function*() {
     subject: "Effect Meetup — {{city}}",
     date: DateTime.makeUnsafe("2026-05-01T17:00:00Z"),
     messageId: "<meetup-2026@effect.website>",
-    text: "Hi Ada,\n\nAttached are the one-page Effect cheat sheet and the meetup calendar invite for {{city}}.\n",
-    html:
-      "<p>Hi Ada,</p><p>Attached are the one-page Effect cheat sheet and the meetup calendar invite for <b>{{city}}</b>.</p>",
+    text: Markdown.encodeString(body),
+    html: Markdown.toHtml(body),
     attachments: [
       {
         filename: "why-effect.docx",

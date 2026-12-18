@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Docx from "../src/Docx.ts"
+import * as Eml from "../src/Eml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Pdf from "../src/Pdf.ts"
 
@@ -60,4 +61,41 @@ it.effect("parses, edits, round-trips Markdown, and converts cleanly to Docx and
     const reopenedPdf = yield* Pdf.decode(pdfBytes)
     assert.strictEqual(Pdf.pages(reopenedPdf).length, 1)
     assert.strictEqual(reopenedPdf.metadata.title, "Hello Effect")
+
+    // Convert to HTML
+    const html = Markdown.toHtml(doc)
+    assert.include(html, "<h1>Hello <strong>Effect</strong></h1>")
+    assert.include(
+      html,
+      "<p>A paragraph with <em>italic</em>, <code>inline code</code>, and a <a href=\"https://effect.website\">link</a>.</p>"
+    )
+    assert.include(html, "<blockquote>\n<p>A short callout note.</p>\n</blockquote>")
+    assert.include(html, "<th style=\"text-align:left\">Name</th><th style=\"text-align:right\">Status</th>")
+    assert.include(html, "<pre><code class=\"language-ts\">const x = 1</code></pre>")
+    assert.include(html, "<ul>\n<li>First item</li>\n<li>Second item</li>\n</ul>")
+    assert.include(html, "<hr>")
+    assert.include(html, "<ol>\n<li>Step one</li>\n<li>Step two</li>\n</ol>")
+  }))
+
+it.effect("escapes HTML in Markdown.toHtml and composes with Eml", () =>
+  Effect.gen(function*() {
+    const body = Markdown.decodeString(
+      "Hi **Ada & Grace**, see `<script>` and ![logo \"1\"](https://example.com/a?x=1&y=2).\n"
+    )
+    const html = Markdown.toHtml(body)
+    assert.strictEqual(
+      html,
+      "<p>Hi <strong>Ada &amp; Grace</strong>, see <code>&lt;script&gt;</code> and <img src=\"https://example.com/a?x=1&amp;y=2\" alt=\"logo &quot;1&quot;\">.</p>"
+    )
+
+    const bytes = yield* Eml.make({
+      from: "events@effect.website",
+      to: "ada@example.com",
+      subject: "Invite",
+      text: Markdown.encodeString(body),
+      html
+    }).pipe(Eml.encode)
+    const reopened = yield* Eml.decode(bytes)
+    assert.strictEqual(Eml.html(reopened), html)
+    assert.include(Eml.text(reopened) ?? "", "Ada & Grace")
   }))

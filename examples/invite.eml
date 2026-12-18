@@ -15,14 +15,26 @@ Content-Transfer-Encoding: quoted-printable
 
 Hi Ada,
 
-Attached are the one-page Effect cheat sheet and the meetup calendar invite=
- for San Francisco.
+Attached are the one-page **Effect** cheat sheet and the meetup calendar in=
+vite for **San Francisco**.
+
+- Cheat sheet: `why-effect.docx`
+- Calendar invite: `meetup.ics`
+
+See the full schedule at [effect.website](https://effect.website).
 --effect-office-alt
 Content-Type: text/html; charset=utf-8
 Content-Transfer-Encoding: quoted-printable
 
-<p>Hi Ada,</p><p>Attached are the one-page Effect cheat sheet and the meetu=
-p calendar invite for <b>San Francisco</b>.</p>
+<p>Hi Ada,</p>
+<p>Attached are the one-page <strong>Effect</strong> cheat sheet and the me=
+etup calendar invite for <strong>San Francisco</strong>.</p>
+<ul>
+<li>Cheat sheet: <code>why-effect.docx</code></li>
+<li>Calendar invite: <code>meetup.ics</code></li>
+</ul>
+<p>See the full schedule at <a href=3D"https://effect.website">effect.websi=
+te</a>.</p>
 --effect-office-alt--
 
 --effect-office-mixed

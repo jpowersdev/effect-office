@@ -2,8 +2,8 @@
  * Parse, edit, serialize, and convert Markdown documents.
  *
  * A `Document` is an immutable AST of blocks and inlines. Edit it with `flatMap`
- * and `append`, serialize back to Markdown, or convert directly to `Docx` and
- * `Pdf` documents.
+ * and `append`, serialize back to Markdown, or convert directly to `Docx`,
+ * `Pdf`, and HTML.
  *
  * @stability experimental
  * @since 0.1.0
@@ -904,3 +904,97 @@ export const toPdf = (self: Document): Pdf.Document => {
   const doc = Pdf.empty.pipe(Pdf.append([Pdf.page(pdfBlocks)]))
   return titleText === undefined ? doc : Pdf.setMetadata(doc, { title: titleText })
 }
+
+const escapeHtml = (text: string): string =>
+  pipe(
+    text,
+    Str.replaceAll("&", "&amp;"),
+    Str.replaceAll("<", "&lt;"),
+    Str.replaceAll(">", "&gt;"),
+    Str.replaceAll("\"", "&quot;"),
+    Str.replaceAll("'", "&#39;")
+  )
+
+const renderHtmlInlines = (inlines: ReadonlyArray<Inline>): string =>
+  Arr.join(
+    Arr.map(inlines, (node): string => {
+      switch (node._tag) {
+        case "Text":
+          return escapeHtml(node.text)
+        case "Strong":
+          return `<strong>${renderHtmlInlines(node.children)}</strong>`
+        case "Emphasis":
+          return `<em>${renderHtmlInlines(node.children)}</em>`
+        case "Code":
+          return `<code>${escapeHtml(node.code)}</code>`
+        case "Link":
+          return `<a href="${escapeHtml(node.url)}">${renderHtmlInlines(node.children)}</a>`
+        case "Image":
+          return `<img src="${escapeHtml(node.url)}" alt="${escapeHtml(node.alt)}">`
+      }
+    }),
+    ""
+  )
+
+const renderHtmlBlock = (block: Block): string => {
+  switch (block._tag) {
+    case "Heading":
+      return `<h${block.level}>${renderHtmlInlines(block.children)}</h${block.level}>`
+    case "Paragraph":
+      return `<p>${renderHtmlInlines(block.children)}</p>`
+    case "CodeBlock": {
+      const cls = block.language === undefined ? "" : ` class="language-${escapeHtml(block.language)}"`
+      return `<pre><code${cls}>${escapeHtml(block.code)}</code></pre>`
+    }
+    case "Blockquote":
+      return block.blocks.length === 0
+        ? "<blockquote></blockquote>"
+        : `<blockquote>\n${Arr.join(Arr.map(block.blocks, renderHtmlBlock), "\n")}\n</blockquote>`
+    case "List": {
+      const tag = block.ordered ? "ol" : "ul"
+      if (block.items.length === 0) return `<${tag}></${tag}>`
+      const items = Arr.join(Arr.map(block.items, (item) => `<li>${renderHtmlInlines(item)}</li>`), "\n")
+      return `<${tag}>\n${items}\n</${tag}>`
+    }
+    case "Table": {
+      const alignAttr = (idx: number): string => {
+        const align = block.align[idx]
+        return align === undefined ? "" : ` style="text-align:${align}"`
+      }
+      const headCells = Arr.join(
+        Arr.map(block.headers, (cell, idx) => `<th${alignAttr(idx)}>${renderHtmlInlines(cell)}</th>`),
+        ""
+      )
+      const body = block.rows.length === 0
+        ? ""
+        : `\n<tbody>\n${
+          Arr.join(
+            Arr.map(
+              block.rows,
+              (row) =>
+                `<tr>${
+                  Arr.join(
+                    Arr.map(row, (cell, idx) => `<td${alignAttr(idx)}>${renderHtmlInlines(cell)}</td>`),
+                    ""
+                  )
+                }</tr>`
+            ),
+            "\n"
+          )
+        }\n</tbody>`
+      return `<table>\n<thead>\n<tr>${headCells}</tr>\n</thead>${body}\n</table>`
+    }
+    case "Rule":
+      return "<hr>"
+  }
+}
+
+/**
+ * Converts a Markdown `Document` into an HTML fragment with escaped text and
+ * attributes.
+ *
+ * @stability experimental
+ * @category conversion
+ * @since 0.1.0
+ */
+export const toHtml = (self: Document): string => Arr.join(Arr.map(self.blocks, renderHtmlBlock), "\n")

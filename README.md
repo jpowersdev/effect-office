@@ -12,7 +12,7 @@ Runnable scripts and their generated output files live side by side in [examples
 | [`Xlsx`](#xlsx)              | `.xlsx`, `.xltx`, `.xlsm`             | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
 | [`Pptx`](#pptx)              | `.pptx`, `.potx`, `.pptm`             | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
 | [`Pdf`](#pdf)                | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`) | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
-| [`Markdown`](#markdown)      | `.md`                                 | CommonMark/GFM AST, parser, serializer, `toDocx`, `toPdf`             | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
+| [`Markdown`](#markdown)      | `.md`                                 | CommonMark/GFM AST, parser, serializer, `toDocx`, `toPdf`, `toHtml`   | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
 | [`Ical`](#ical)              | `.ics`                                | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
 | [`Vcard`](#vcard)            | `.vcf`                                | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
 | [`Eml` & `Mime`](#eml--mime) | `.eml`, MIME entities                 | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
@@ -107,7 +107,7 @@ const program = Effect.gen(function*() {
 
 ### `Markdown`
 
-Parse and transform CommonMark/GFM ASTs, serialize back to Markdown, or convert straight to `Docx` and `Pdf`.
+Parse and transform CommonMark/GFM ASTs, serialize back to Markdown, or convert straight to `Docx`, `Pdf`, and HTML.
 
 ```ts
 import { Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
@@ -115,9 +115,10 @@ import { Effect } from "effect"
 
 const program = Effect.gen(function*() {
   const md = Markdown.decodeString("# Release\n\n- Shipped **Pdf** and `Markdown`.\n")
+  const html = Markdown.toHtml(md)
   const docxBytes = yield* md.pipe(Markdown.toDocx, Docx.encode)
   const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
-  return { docxBytes, pdfBytes }
+  return { html, docxBytes, pdfBytes }
 })
 ```
 
@@ -166,15 +167,18 @@ const contacts = Vcard.empty.pipe(
 Build multipart `.eml` messages with plain text, HTML, and binary attachments—or use `Mime` directly for raw RFC 5322/2045/2047 entities.
 
 ```ts
-import { Eml } from "@jpowersdev/effect-office"
+import { Eml, Markdown } from "@jpowersdev/effect-office"
 import { DateTime } from "effect"
+
+const body = Markdown.decodeString("See you in **{{city}}**.")
 
 const email = Eml.make({
   from: { name: "Effect Team", email: "events@effect.website" },
   to: "ada@example.com",
   subject: "Effect Meetup — {{city}}",
   date: DateTime.makeUnsafe("2026-05-01T17:00:00Z"),
-  text: "See you in {{city}}."
+  text: Markdown.encodeString(body),
+  html: Markdown.toHtml(body)
 }).pipe(
   Eml.replaceText("{{city}}", "San Francisco")
 )
