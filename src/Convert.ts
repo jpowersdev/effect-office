@@ -38,14 +38,14 @@ import type * as Pdf from "./Pdf.ts"
 export const markdownToDocx = (doc: Markdown.Document): Docx.Document => doc.pipe(readMarkdown, writeDocx)
 
 /**
- * Converts a Markdown document into a single-page `Pdf.Document`.
+ * Converts a Markdown document into a paginated `Pdf.Document`.
  *
  * **Details**
  *
- * Lossy conversion: maps semantic blocks onto single-page PDF layout primitives
- * using standard built-in fonts (`WinAnsiEncoding`). Inline link targets and
- * mixed inline styles within a single paragraph flatten to plain text, and
- * URL-only images render as alt text.
+ * Lossy conversion: maps semantic blocks onto auto-paginated PDF layout
+ * primitives using standard built-in fonts (`WinAnsiEncoding`). Inline link
+ * targets and mixed inline styles within a single paragraph flatten to plain
+ * text, and URL-only images render as alt text.
  *
  * @stability experimental
  * @category Markdown
@@ -104,14 +104,14 @@ export const docxToMarkdown = (doc: Docx.Document): Markdown.Document => doc.pip
 export const docxToHtml = (doc: Docx.Document): string => doc.pipe(readDocx, writeHtml)
 
 /**
- * Converts a Word (`Docx.Document`) into a single-page `Pdf.Document`.
+ * Converts a Word (`Docx.Document`) into a paginated `Pdf.Document`.
  *
  * **Details**
  *
  * Lossy conversion: extracts semantic blocks and embedded PNG/JPEG images from
- * the Word document and renders them with PDF layout blocks and standard
- * built-in fonts. Original Word typography, page layout, headers/footers,
- * column widths, and inline hyperlinks are not preserved.
+ * the Word document and renders them with auto-paginated PDF layout blocks and
+ * standard built-in fonts. Original Word typography, page layout,
+ * headers/footers, column widths, and inline hyperlinks are not preserved.
  *
  * @stability experimental
  * @category Docx
@@ -155,14 +155,14 @@ export const htmlToMarkdown = (html: string): Markdown.Document => writeMarkdown
 export const htmlToDocx = (html: string): Docx.Document => writeDocx(readHtml(html))
 
 /**
- * Converts semantic HTML into a single-page `Pdf.Document`.
+ * Converts semantic HTML into a paginated `Pdf.Document`.
  *
  * **Details**
  *
  * Lossy conversion: strips CSS, classes, `<script>`, `<style>`, and layout
- * wrappers, rendering semantic blocks onto a single PDF page with standard
- * built-in fonts. Embedded `data:image/...;base64,...` PNG/JPEG images are
- * rendered; remote image URLs and inline link targets flatten to text.
+ * wrappers, rendering semantic blocks across auto-paginated PDF pages with
+ * standard built-in fonts. Embedded `data:image/...;base64,...` PNG/JPEG images
+ * are rendered; remote image URLs and inline link targets flatten to text.
  *
  * @stability experimental
  * @category HTML

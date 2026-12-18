@@ -96,6 +96,7 @@ export interface List {
   readonly _tag: "List"
   readonly kind: "bullet" | "number"
   readonly items: ReadonlyArray<string>
+  readonly start?: number | undefined
 }
 
 /**
@@ -170,6 +171,21 @@ export interface Page {
   readonly height: number
   readonly margin: number
   readonly blocks: ReadonlyArray<Block>
+  readonly footer?: string | undefined
+}
+
+/**
+ * Options for flowing blocks across multiple pages.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface FlowOptions {
+  readonly width?: number | undefined
+  readonly height?: number | undefined
+  readonly margin?: number | undefined
+  readonly footer?: string | ((page: number, total: number) => string) | undefined
 }
 
 interface ExistingPageData {
@@ -244,14 +260,234 @@ export const page = (
     readonly width?: number | undefined
     readonly height?: number | undefined
     readonly margin?: number | undefined
+    readonly footer?: string | undefined
   }
 ): Page => ({
   _tag: "Page",
   width: options?.width ?? 612,
   height: options?.height ?? 792,
   margin: options?.margin ?? 54,
-  blocks
+  blocks,
+  ...(options?.footer === undefined ? {} : { footer: options.footer })
 })
+
+/**
+ * Flows blocks across as many pages as needed, splitting long paragraphs,
+ * lists, and tables (repeating header rows on continuation pages).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): ReadonlyArray<Page> => {
+  const width = options?.width ?? 612
+  const height = options?.height ?? 792
+  const margin = options?.margin ?? 54
+  const contentWidth = width - margin * 2
+  const bottomLimit = margin
+  const usableHeight = height - margin * 2
+
+  const pagesOut: Array<Array<Block>> = []
+  let current: Array<Block> = []
+  let y = height - margin
+
+  const flushPage = () => {
+    pagesOut.push(current)
+    current = []
+    y = height - margin
+  }
+
+  for (const block of blocks) {
+    switch (block._tag) {
+      case "Paragraph": {
+        const font = pickFont(block)
+        const size = block.size ?? 10
+        const lineHeight = size * (block.lineHeight ?? 1.35)
+        const padX = block.fill !== undefined || block.leftBorder !== undefined ? 10 : 0
+        const padY = block.fill !== undefined || block.leftBorder !== undefined ? 6 : 0
+        const spaceBefore = current.length === 0 ? 0 : (block.spaceBefore ?? 0)
+        const spaceAfter = block.spaceAfter ?? 7
+        const lines = wrapText(block.text, font, size, contentWidth - padX * 2)
+        const boxHeight = lines.length * lineHeight + padY * 2
+
+        if (y - spaceBefore - boxHeight >= bottomLimit) {
+          current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
+          y -= spaceBefore + boxHeight + spaceAfter
+          break
+        }
+        if (current.length > 0 && boxHeight <= usableHeight) {
+          flushPage()
+          current.push({ ...block, spaceBefore: 0 })
+          y -= boxHeight + spaceAfter
+          break
+        }
+        // Split multi-line paragraph across pages
+        let remaining = lines
+        let firstChunk = true
+        while (remaining.length > 0) {
+          const lead = firstChunk && current.length > 0 ? spaceBefore : 0
+          const available = y - lead - bottomLimit - padY * 2
+          const fit = Math.floor(available / lineHeight)
+          if (fit < 1) {
+            if (current.length > 0) {
+              flushPage()
+              continue
+            }
+            const chunk = Arr.take(remaining, 1)
+            remaining = Arr.drop(remaining, 1)
+            current.push({
+              ...block,
+              text: Arr.join(chunk, "\n"),
+              spaceBefore: 0,
+              spaceAfter: remaining.length === 0 ? spaceAfter : 0
+            })
+            y -= chunk.length * lineHeight + padY * 2 + (remaining.length === 0 ? spaceAfter : 0)
+            firstChunk = false
+            continue
+          }
+          const chunk = Arr.take(remaining, fit)
+          remaining = Arr.drop(remaining, fit)
+          const isLast = remaining.length === 0
+          current.push({
+            ...block,
+            text: Arr.join(chunk, "\n"),
+            spaceBefore: lead,
+            spaceAfter: isLast ? spaceAfter : 0
+          })
+          y -= lead + chunk.length * lineHeight + padY * 2 + (isLast ? spaceAfter : 0)
+          firstChunk = false
+          if (!isLast) flushPage()
+        }
+        break
+      }
+      case "List": {
+        const font: FontKey = "F1"
+        const size = 10
+        const lineHeight = size * 1.35
+        const indent = 16
+        const baseStart = block.start ?? 1
+        let chunk: Array<string> = []
+        let chunkStart = baseStart
+
+        const flushListChunk = () => {
+          if (chunk.length === 0) return
+          current.push({
+            _tag: "List",
+            kind: block.kind,
+            items: chunk,
+            ...(block.kind === "number" ? { start: chunkStart } : {})
+          })
+          chunk = []
+        }
+
+        for (let i = 0; i < block.items.length; i++) {
+          const item = block.items[i]!
+          const itemLines = wrapText(item, font, size, contentWidth - indent)
+          const itemHeight = itemLines.length * lineHeight + 3
+          if (y - itemHeight < bottomLimit && (current.length > 0 || chunk.length > 0)) {
+            flushListChunk()
+            flushPage()
+            chunkStart = baseStart + i
+          }
+          chunk.push(item)
+          y -= itemHeight
+        }
+        flushListChunk()
+        y -= 5
+        break
+      }
+      case "Table": {
+        const cols = Math.max(1, block.widths?.length ?? 0, ...Arr.map(block.rows, (r) => r.length))
+        const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
+        const size = 9.2
+        const lineHeight = size * 1.3
+        const padX = 6
+        const padY = 5
+        const rowHeight = (row: ReadonlyArray<string>, isHeader: boolean): number => {
+          const font: FontKey = isHeader ? "F2" : "F1"
+          const wrapped = Arr.map(widths, (w, c) => wrapText(row[c] ?? "", font, size, Math.max(20, w - padX * 2)))
+          const maxLines = Math.max(1, ...Arr.map(wrapped, (l) => l.length))
+          return maxLines * lineHeight + padY * 2
+        }
+
+        const hasHeader = block.header === true && block.rows.length > 0
+        const headerRow = hasHeader ? block.rows[0]! : undefined
+        const headerH = headerRow === undefined ? 0 : rowHeight(headerRow, true)
+        const bodyRows = hasHeader ? Arr.drop(block.rows, 1) : block.rows
+
+        if (bodyRows.length === 0) {
+          if (headerRow !== undefined) {
+            if (y - headerH < bottomLimit && current.length > 0) flushPage()
+            current.push(block)
+            y -= headerH + 10
+          }
+          break
+        }
+
+        let chunkRows: Array<ReadonlyArray<string>> = []
+        const startChunk = () => {
+          chunkRows = headerRow === undefined ? [] : [headerRow]
+          if (headerRow !== undefined) y -= headerH
+        }
+        const flushTableChunk = () => {
+          if (chunkRows.length === 0) return
+          current.push({ ...block, rows: chunkRows })
+          chunkRows = []
+        }
+
+        const firstBodyH = rowHeight(bodyRows[0]!, false)
+        if (y - headerH - firstBodyH < bottomLimit && current.length > 0) flushPage()
+        startChunk()
+
+        for (const row of bodyRows) {
+          const h = rowHeight(row, false)
+          if (y - h < bottomLimit && chunkRows.length > (headerRow === undefined ? 0 : 1)) {
+            flushTableChunk()
+            flushPage()
+            startChunk()
+          }
+          chunkRows.push(row)
+          y -= h
+        }
+        flushTableChunk()
+        y -= 10
+        break
+      }
+      case "Image": {
+        const info = inspectImage(block.bytes)
+        const imgW = block.width ?? (block.height === undefined
+          ? Math.min(contentWidth, info.width * 0.75)
+          : block.height * (info.width / info.height))
+        const imgH = block.height ?? imgW * (info.height / info.width)
+        const spaceAfter = block.spaceAfter ?? 10
+        if (y - imgH < bottomLimit && current.length > 0) flushPage()
+        current.push(block)
+        y -= imgH + spaceAfter
+        break
+      }
+      case "Rule": {
+        const spaceBefore = current.length === 0 ? 0 : (block.spaceBefore ?? 4)
+        const spaceAfter = block.spaceAfter ?? 10
+        if (y - spaceBefore - 2 < bottomLimit && current.length > 0) flushPage()
+        current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
+        y -= spaceBefore + spaceAfter
+        break
+      }
+    }
+  }
+
+  if (current.length > 0 || pagesOut.length === 0) pagesOut.push(current)
+
+  const total = pagesOut.length
+  return Arr.map(pagesOut, (pageBlocks, index): Page => {
+    const footer = options?.footer === undefined
+      ? undefined
+      : typeof options.footer === "function"
+      ? options.footer(index + 1, total)
+      : options.footer
+    return page(pageBlocks, { width, height, margin, ...(footer === undefined ? {} : { footer }) })
+  })
+}
 
 /**
  * Creates a paragraph block.
@@ -764,8 +1000,9 @@ const renderNewPage = (
           const size = 10
           const lineHeight = size * 1.35
           const indent = 16
+          const start = block.start ?? 1
           for (const [index, item] of block.items.entries()) {
-            const marker = block.kind === "bullet" ? "•" : `${index + 1}.`
+            const marker = block.kind === "bullet" ? "•" : `${start + index}.`
             const lines = wrapText(item, font, size, contentWidth - indent)
             drawTextLine(marker, pageSpec.margin + 4, y - size * 0.85, font, size, "0F172A")
             let cursorY = y - size * 0.85
@@ -846,6 +1083,14 @@ const renderNewPage = (
           break
         }
       }
+    }
+
+    if (pageSpec.footer !== undefined && pageSpec.footer.length > 0) {
+      const footerSize = 8.5
+      const footerWidth = measureText(pageSpec.footer, "F1", footerSize)
+      const footerX = pageSpec.margin + (contentWidth - footerWidth) / 2
+      const footerY = Math.max(18, pageSpec.margin * 0.45)
+      drawTextLine(pageSpec.footer, footerX, footerY, "F1", footerSize, "64748B")
     }
 
     const contentRaw = new TextEncoder().encode(Arr.join(ops, "\n"))

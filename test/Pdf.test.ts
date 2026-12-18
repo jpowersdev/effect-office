@@ -104,6 +104,43 @@ it.effect("decodes PDF 1.5+ cross-reference streams with PNG predictor and /ObjS
     assert.strictEqual(Pdf.pages(reparsed).length, 1)
   }))
 
+it.effect("auto-paginates long paragraphs, numbered lists, and tables with repeated headers via Pdf.flow", () =>
+  Effect.gen(function*() {
+    const blocks: ReadonlyArray<Pdf.Block> = [
+      Pdf.title("Quarterly Report"),
+      ...Arr.makeBy(12, (i) =>
+        Pdf.paragraph(
+          `Section ${
+            i + 1
+          }: Effect builds resilient TypeScript systems with typed errors, structured concurrency, and scoped resources.`
+        )),
+      Pdf.numbered(Arr.makeBy(20, (i) => `Checklist item ${i + 1}`)),
+      Pdf.table(
+        [
+          ["ID", "Description"],
+          ...Arr.makeBy(35, (i) => [`ROW-${i + 1}`, `Detail row number ${i + 1}`])
+        ],
+        { header: true, stripeFill: "F8FAFC" }
+      )
+    ]
+
+    const flowed = Pdf.flow(blocks, { footer: (p, n) => `Page ${p} of ${n}` })
+    assert.isAbove(flowed.length, 2)
+    assert.strictEqual(flowed[0]?.footer, `Page 1 of ${flowed.length}`)
+    assert.strictEqual(flowed[flowed.length - 1]?.footer, `Page ${flowed.length} of ${flowed.length}`)
+
+    // Continuation tables repeat the header row
+    const tables = Arr.flatMap(flowed, (p) => Arr.filter(p.blocks, (b) => b._tag === "Table"))
+    assert.isAbove(tables.length, 1)
+    for (const tbl of tables) {
+      assert.deepStrictEqual(tbl.rows[0], ["ID", "Description"])
+    }
+
+    const bytes = yield* Pdf.empty.pipe(Pdf.append(flowed), Pdf.encode)
+    const reopened = yield* Pdf.decode(bytes)
+    assert.strictEqual(Pdf.pages(reopened).length, flowed.length)
+  }))
+
 it.effect("rejects non-PDF bytes", () =>
   Effect.gen(function*() {
     const error = yield* Effect.flip(Pdf.decode(new TextEncoder().encode("not a pdf")))

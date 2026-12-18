@@ -215,4 +215,4 @@ const email = Eml.make({
 - **Excel:** no images, row insertion, shared-formula overwrites, or formula evaluation; sheets are held in memory.
 - **PowerPoint:** no tables.
 - **OOXML:** only transitional namespaces with standard Office prefixes; XML comments are dropped from edited parts.
-- **PDF:** standard built-in fonts only (WinAnsi, no custom TTF/OTF embedding), single-page layout blocks (no auto-pagination), no encryption or AcroForms.
+- **PDF:** standard built-in fonts only (WinAnsi, no custom TTF/OTF embedding), no encryption or AcroForms.
