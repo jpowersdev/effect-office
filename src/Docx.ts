@@ -85,13 +85,27 @@ export interface Link {
 }
 
 /**
- * Content of one paragraph: plain text, formatted text, links, inline images, or several in a row.
+ * A dynamic Word field, such as current page number (`"page"`) or total page
+ * count (`"pages"`).
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Content = string | Text | Link | Image | ReadonlyArray<string | Text | Link | Image>
+export interface Field {
+  readonly _tag: "Field"
+  readonly kind: "page" | "pages"
+  readonly style?: TextStyle | undefined
+}
+
+/**
+ * Content of one paragraph: plain text, formatted text, links, inline images, fields, or several in a row.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type Content = string | Text | Link | Image | Field | ReadonlyArray<string | Text | Link | Image | Field>
 
 /**
  * A border line on one side of a paragraph, in points.
@@ -334,6 +348,20 @@ export const text = (text: string, style?: TextStyle): Text => ({ _tag: "Text", 
  * @since 0.1.0
  */
 export const link = (content: Link["content"], url: string): Link => ({ _tag: "Link", content, url })
+
+/**
+ * Creates a Word field for the current page number (`"page"`) or total page
+ * count (`"pages"`), typically used inside headers and footers.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const field = (kind: "page" | "pages", style?: TextStyle): Field => ({
+  _tag: "Field",
+  kind,
+  ...(style === undefined ? {} : { style })
+})
 
 /**
  * Creates a paragraph.
@@ -619,6 +647,100 @@ export const setStyle: {
 })
 
 /**
+ * Reads the plain text of the document's default header, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const header = (doc: Document): string | undefined => readHeaderOrFooter(doc, "header")
+
+/**
+ * Reads the plain text of the document's default footer, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const footer = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer")
+
+const readHeaderOrFooter = (doc: Document, kind: "header" | "footer"): string | undefined => {
+  const path = Opc.related(doc.package, doc.main, kind)[0]
+  const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
+  if (xml === undefined) return undefined
+  return Arr.join(Arr.filter(Arr.map(elements(xml), textOf), Str.isNonEmpty), "\n")
+}
+
+/**
+ * Sets or replaces the document's default header (`word/header1.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setHeader: {
+  (blocks: ReadonlyArray<Block>): (self: Document) => Document
+  (self: Document, blocks: ReadonlyArray<Block>): Document
+} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "header", blocks))
+
+/**
+ * Sets or replaces the document's default footer (`word/footer1.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setFooter: {
+  (blocks: ReadonlyArray<Block>): (self: Document) => Document
+  (self: Document, blocks: ReadonlyArray<Block>): Document
+} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks))
+
+const setHeaderOrFooter = (self: Document, kind: "header" | "footer", blocks: ReadonlyArray<Block>): Document => {
+  const context = makeContext(self)
+  const rendered = renderAll(context, blocks)
+  const rootTag = kind === "header" ? "w:hdr" : "w:ftr"
+  const refTag = kind === "header" ? "w:headerReference" : "w:footerReference"
+  const partXml = el(rootTag, { ...w, ...r }, rendered)
+
+  const existing = Opc.related(context.doc.package, context.doc.main, kind)[0]
+  if (existing !== undefined) {
+    return make(Opc.setXml(context.doc.package, existing, partXml), context.doc.main)
+  }
+
+  const partPath = Opc.freePath(context.doc.package, `word/${kind}`)
+  const pkg = Opc.addPart(context.doc.package, context.doc.main, {
+    path: partPath,
+    type: kind,
+    contentType: wordType(kind),
+    xml: partXml
+  })
+  const relId = Arr.filter(Opc.relationships(pkg, context.doc.main), (rel) => rel.path === partPath)[0]!.id
+  const docWithPart = make(pkg, context.doc.main)
+  const { body, content, end } = bodyOf(docWithPart)
+  const sectPr = end[0] ?? el("w:sectPr")
+  const declared = root(docWithPart).attributes["xmlns:r"] === r["xmlns:r"]
+  const refEl = el(refTag, { ...(declared ? {} : r), "w:type": "default", "r:id": relId })
+  const otherRefs = Arr.filter(
+    elements(sectPr),
+    (node) => !(node.name === refTag && node.attributes["w:type"] === "default")
+  )
+  const existingRefs = Arr.filter(
+    otherRefs,
+    (node) => node.name === "w:headerReference" || node.name === "w:footerReference"
+  )
+  const rest = Arr.filter(
+    otherRefs,
+    (node) => node.name !== "w:headerReference" && node.name !== "w:footerReference"
+  )
+  const nextSectPr = withChildren(sectPr, [...existingRefs, refEl, ...rest])
+  const nextRoot = mapChildren(
+    root(docWithPart),
+    (node) => node === body ? withChildren(body, [...content, nextSectPr]) : node
+  )
+  return make(Opc.setXml(docWithPart.package, docWithPart.main, nextRoot), docWithPart.main)
+}
+
+/**
  * Replaces text in the body, tables, headers and footers.
  *
  * **Details**
@@ -876,13 +998,23 @@ const paragraphElement = (
     ...Arr.map(inlines(content), (part) => inlineElement(context, part, base))
   ])
 
-const inlines = (content: Content): ReadonlyArray<string | Text | Link | Image> =>
+const inlines = (content: Content): ReadonlyArray<string | Text | Link | Image | Field> =>
   typeof content === "string" || "_tag" in content ? [content] : content
 
-const inlineElement = (context: Context, part: string | Text | Link | Image, base: TextStyle): Xml.Element => {
+const inlineElement = (
+  context: Context,
+  part: string | Text | Link | Image | Field,
+  base: TextStyle
+): Xml.Element => {
   if (typeof part === "string") return runElement(context, { ...base, _tag: "Text", text: part })
   if (part._tag === "Text") return runElement(context, { ...base, ...part })
   if (part._tag === "Image") return imageRun(context, part)
+  if (part._tag === "Field") {
+    const instr = part.kind === "page" ? " PAGE " : " NUMPAGES "
+    return el("w:fldSimple", { "w:instr": instr }, [
+      runElement(context, { ...base, ...part.style, _tag: "Text", text: "1" })
+    ])
+  }
   const runs = Arr.map(
     inlines(part.content),
     (text) => inlineElement(context, text, { ...base, style: "Hyperlink" })

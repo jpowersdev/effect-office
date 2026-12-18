@@ -236,6 +236,27 @@ it.layer(NodeServices.layer)("Docx", (it) => {
       assert.strictEqual(mainType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml")
     }))
 
+  it.effect("sets and reads headers and footers with page number fields and replaceText", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.setHeader([Docx.paragraph("Effect Office — {{edition}}", { align: "right" })]),
+        Docx.setFooter([
+          Docx.paragraph(["Page ", Docx.field("page"), " of ", Docx.field("pages")], { align: "center" })
+        ]),
+        Docx.append([Docx.title("Report")])
+      )
+      const bytes = yield* doc.pipe(Docx.replaceText("{{edition}}", "Q4"), Docx.encode)
+      const reopened = yield* Docx.decode(bytes)
+      assert.strictEqual(Docx.header(reopened), "Effect Office — Q4")
+      assert.strictEqual(Docx.footer(reopened), "Page 1 of 1")
+      const footerPath = Opc.related(reopened.package, reopened.main, "footer")[0]!
+      const fields = descendants(Opc.getXml(reopened.package, footerPath)!, "w:fldSimple")
+      assert.deepStrictEqual(
+        Arr.map(fields, (f) => f.attributes["w:instr"]),
+        [" PAGE ", " NUMPAGES "]
+      )
+    }))
+
   it.effect("rejects a file of another format", () =>
     Effect.gen(function*() {
       const bytes = yield* fixture("foreign.xlsx")

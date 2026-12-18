@@ -131,4 +131,32 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
     )
     assert.deepStrictEqual(remaining, [])
   })
+
+  it.effect("renders tables on slides and round-trips through encode/decode", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Benchmarks",
+            shapes: [
+              Pptx.table(
+                { x: 0.7, y: 1.6, width: 11.9, height: 2.2, header: true, stripeFill: "F8FAFC" },
+                [
+                  ["Module", "Status"],
+                  ["Docx", "Ready"],
+                  ["Pptx", "Ready"]
+                ]
+              )
+            ]
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const node = Pptx.nodes(reopened)[0]!
+      assert.include(node.text, "Module")
+      assert.include(node.text, "Ready")
+      const edited = reopened.pipe(Pptx.replaceText("Ready", "Shipped"))
+      assert.include(Pptx.nodes(edited)[0]!.text, "Shipped")
+    }))
 })

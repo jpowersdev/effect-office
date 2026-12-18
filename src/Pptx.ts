@@ -122,13 +122,35 @@ export interface Image {
 }
 
 /**
- * A shape placed on a slide: a text box or an image.
+ * A table placed on a slide, measured in inches from the top left.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Shape = TextBox | Image
+export interface Table {
+  readonly _tag: "Table"
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly rows: ReadonlyArray<ReadonlyArray<RichText.Content>>
+  readonly header?: boolean | undefined
+  readonly headerFill?: string | undefined
+  readonly headerColor?: string | undefined
+  readonly stripeFill?: string | undefined
+  readonly borderColor?: string | undefined
+  readonly columnWidths?: ReadonlyArray<number> | undefined
+}
+
+/**
+ * A shape placed on a slide: a text box, an image, or a table.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type Shape = TextBox | Image | Table
 
 /**
  * A new slide.
@@ -236,6 +258,29 @@ export const image = (
     readonly alt?: string | undefined
   }
 ): Image => ({ _tag: "Image", bytes, ...box })
+
+/**
+ * Creates a table shape. Positions and sizes are in inches.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const table = (
+  box: {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly header?: boolean | undefined
+    readonly headerFill?: string | undefined
+    readonly headerColor?: string | undefined
+    readonly stripeFill?: string | undefined
+    readonly borderColor?: string | undefined
+    readonly columnWidths?: ReadonlyArray<number> | undefined
+  },
+  rows: ReadonlyArray<ReadonlyArray<RichText.Content>>
+): Table => ({ _tag: "Table", ...box, rows })
 
 // -- empty presentation -----------------------------------------------------
 
@@ -618,6 +663,65 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           el("p:spPr", {}, [
             Theme.transform(box),
             el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+          ])
+        ])
+      )
+    } else if (item._tag === "Table") {
+      const tbl = item
+      const cols = Math.max(1, tbl.columnWidths?.length ?? 0, ...Arr.map(tbl.rows, (r) => r.length))
+      const colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
+      const rowHeight = tbl.rows.length > 0 ? tbl.height / tbl.rows.length : tbl.height
+      const borderColor = tbl.borderColor ?? "CBD5E1"
+      const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
+        el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
+      const rowElements = Arr.map(tbl.rows, (row, rowIndex) => {
+        const isHeader = tbl.header === true && rowIndex === 0
+        const isStripe = !isHeader && tbl.stripeFill !== undefined &&
+          (tbl.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
+        const fill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
+        const cells = Arr.makeBy(cols, (c) => {
+          const raw = row[c] ?? ""
+          const runs = Arr.map(RichText.toTexts(raw), (run) =>
+            isHeader
+              ? { ...run, bold: run.bold ?? true, color: run.color ?? (tbl.headerColor ?? "FFFFFF") }
+              : run)
+          const tcPrChildren = [
+            cellBorder("lnL"),
+            cellBorder("lnR"),
+            cellBorder("lnT"),
+            cellBorder("lnB"),
+            ...(fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: fill })])])
+          ]
+          return el("a:tc", {}, [
+            el("a:txBody", {}, [
+              el("a:bodyPr"),
+              el("a:lstStyle"),
+              paragraphElement(runs)
+            ]),
+            el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
+          ])
+        })
+        return el("a:tr", { h: Theme.emu(rowHeight) }, cells)
+      })
+      shapeMakers.push((id) =>
+        el("p:graphicFrame", {}, [
+          el("p:nvGraphicFramePr", {}, [
+            el("p:cNvPr", { id: String(id), name: `Table ${id - 1}` }),
+            el("p:cNvGraphicFramePr", {}, [el("a:graphicFrameLocks", { noGrp: "1" })]),
+            el("p:nvPr")
+          ]),
+          el("p:xfrm", {}, [
+            el("a:off", { x: Theme.emu(tbl.x), y: Theme.emu(tbl.y) }),
+            el("a:ext", { cx: Theme.emu(tbl.width), cy: Theme.emu(tbl.height) })
+          ]),
+          el("a:graphic", {}, [
+            el("a:graphicData", { uri: "http://schemas.openxmlformats.org/drawingml/2006/table" }, [
+              el("a:tbl", {}, [
+                el("a:tblPr", { ...(tbl.header === true ? { firstRow: "1" } : {}), bandRow: "1" }),
+                el("a:tblGrid", {}, Arr.map(colWidths, (w) => el("a:gridCol", { w: Theme.emu(w) }))),
+                ...rowElements
+              ])
+            ])
           ])
         ])
       )
