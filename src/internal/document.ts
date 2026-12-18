@@ -79,6 +79,7 @@ export interface IrList {
   readonly _tag: "List"
   readonly ordered: boolean
   readonly items: ReadonlyArray<ReadonlyArray<IrBlock>>
+  readonly checked?: ReadonlyArray<boolean | undefined> | undefined
 }
 
 export type IrAlign = "left" | "center" | "right" | undefined

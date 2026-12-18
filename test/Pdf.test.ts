@@ -336,6 +336,19 @@ it.effect("embeds custom TrueType fonts with subsetting and Unicode ToUnicode ex
     const reopened = yield* Pdf.decode(pdfBytes)
     const extracted = yield* Pdf.text(reopened)
     assert.strictEqual(Str.trim(extracted), "Café — Ω 中")
+
+    // Pdf.appendFlow paginates using the registered custom font's exact metrics
+    const flowed = yield* Pdf.empty.pipe(
+      Pdf.registerFont("TestSans", fontBytes),
+      Pdf.appendFlow(
+        Arr.makeBy(18, (i) => Pdf.paragraph(`Entry ${i + 1} — Café Ω 中`, { font: "TestSans", size: 14 })),
+        { height: 220, margin: 36, footer: (p, n) => `${p}/${n}` }
+      )
+    )
+    assert.isAbove(Pdf.pages(flowed).length, 1)
+    const flowedBytes = yield* Pdf.encode(flowed)
+    const flowedReopened = yield* Pdf.decode(flowedBytes)
+    assert.strictEqual(Pdf.pages(flowedReopened).length, Pdf.pages(flowed).length)
   }))
 
 it.effect("rejects non-PDF bytes", () =>

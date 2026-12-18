@@ -17,9 +17,10 @@ Runnable scripts and their generated output files live side by side in [examples
 | [`Ical`](#ical)                        | `.ics`                                                | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
 | [`Vcard`](#vcard)                      | `.vcf`                                                | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
 | [`Eml` & `Mime`](#eml--mime)           | `.eml`, MIME entities                                 | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
-| [`Mbox`](#mbox)                        | `.mbox` (RFC 4155 / mboxrd)                           | Incremental `Stream` decoder & encoder over `Eml`                     | —                                                                               |
-| [`Epub`](#epub)                        | `.epub` (EPUB 3)                                      | Immutable chapters, `flatMap`, assets, uncompressed `mimetype`        | —                                                                               |
-| [`Odt` / `Ods` / `Odp`](#opendocument) | `.odt`, `.ods`, `.odp`                                | OpenDocument text, spreadsheets, and presentations                    | —                                                                               |
+| [`Mbox`](#mbox)                        | `.mbox` (RFC 4155 / mboxrd)                           | Incremental `Stream` decoder & encoder over `Eml`                     | [archive.ts](examples/archive.ts) → [mbox](examples/archive.mbox)               |
+| [`Epub`](#epub)                        | `.epub` (EPUB 3)                                      | Immutable chapters, `flatMap`, assets, uncompressed `mimetype`        | [handbook.ts](examples/handbook.ts) → [epub](examples/handbook.epub)            |
+| [`Odt` / `Ods` / `Odp`](#opendocument) | `.odt`, `.ods`, `.odp`                                | OpenDocument text, spreadsheets, and presentations                    | [open-doc.ts](examples/open-doc.ts) → [odt](examples/open-doc.odt)              |
+| [`Detect`](#detect)                    | All supported formats                                 | Sniff format, MIME type, and extension from raw `Uint8Array` bytes    | —                                                                               |
 
 ---
 
@@ -239,6 +240,17 @@ import { Ods, Odt } from "@jpowersdev/effect-office"
 
 const doc = Odt.empty.pipe(Odt.append([Odt.heading(1, "Notes"), Odt.paragraph("Ready.")]))
 const sheet = Ods.empty.pipe(Ods.addSheet("Data", [["Name", "Count"], ["Fibers", 42]]))
+```
+
+### `Detect`
+
+Identify which format raw bytes represent before decoding (inspecting magic bytes, ZIP manifests, and text headers).
+
+```ts
+import { Detect } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const format = (bytes: Uint8Array) => Effect.runPromise(Detect.detect(bytes))
 ```
 
 ---

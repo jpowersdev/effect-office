@@ -5,6 +5,26 @@
   "type": "module",
   "description": "Create, edit, and convert Office, PDF, Markdown, calendar, contact, and email files with Effect",
   "license": "MIT",
+  "keywords": [
+    "effect",
+    "office",
+    "docx",
+    "xlsx",
+    "pptx",
+    "pdf",
+    "markdown",
+    "epub",
+    "odt",
+    "ods",
+    "odp",
+    "ical",
+    "vcard",
+    "eml",
+    "mbox",
+    "mime",
+    "ooxml",
+    "opendocument"
+  ],
   "author": "Jonathan Powers",
   "repository": {
     "type": "git",
@@ -42,7 +62,7 @@
     "circular": "elk circular",
     "test": "vitest run",
     "prepack": "pnpm build",
-    "example": "pnpm build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts"
+    "example": "pnpm build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts && node examples/archive.ts && node examples/handbook.ts && node examples/open-doc.ts"
   },
   "peerDependencies": {
     "effect": "^4.2.0"

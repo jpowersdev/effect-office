@@ -54,6 +54,18 @@ export interface EmphasisInline {
 }
 
 /**
+ * Strikethrough (`~~...~~`) inline span.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface StrikeInline {
+  readonly _tag: "Strike"
+  readonly children: ReadonlyArray<Inline>
+}
+
+/**
  * Inline code span (`` `...` ``).
  *
  * @stability experimental
@@ -98,7 +110,14 @@ export interface ImageInline {
  * @category models
  * @since 0.1.0
  */
-export type Inline = TextInline | StrongInline | EmphasisInline | CodeInline | LinkInline | ImageInline
+export type Inline =
+  | TextInline
+  | StrongInline
+  | EmphasisInline
+  | StrikeInline
+  | CodeInline
+  | LinkInline
+  | ImageInline
 
 /**
  * An ATX heading (`#` through `######`).
@@ -161,6 +180,7 @@ export interface ListBlock {
   readonly _tag: "List"
   readonly ordered: boolean
   readonly items: ReadonlyArray<ReadonlyArray<Inline>>
+  readonly checked?: ReadonlyArray<boolean | undefined> | undefined
 }
 
 /**
@@ -362,6 +382,15 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
         }
       }
     }
+    if (ch === "~" && input[i + 1] === "~") {
+      const close = findClosing(input, "~~", i + 2)
+      if (close > i + 2) {
+        flush()
+        out.push({ _tag: "Strike", children: parseInlines(Str.slice(i + 2, close)(input)) })
+        i = close + 2
+        continue
+      }
+    }
     if ((ch === "*" && input[i + 1] === "*") || (ch === "_" && input[i + 1] === "_")) {
       const marker = `${ch}${ch}`
       const close = findClosing(input, marker, i + 2)
@@ -478,13 +507,23 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
     }
     if (isBulletLine(raw) !== null) {
       const items: Array<ReadonlyArray<Inline>> = []
+      const checked: Array<boolean | undefined> = []
+      let hasTask = false
       while (i < lines.length) {
         const m = isBulletLine(lines[i]!)
         if (m === null) break
-        items.push(parseInlines(m[1]!))
+        const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(m[1]!)
+        if (taskMatch !== null) {
+          hasTask = true
+          checked.push(taskMatch[1] !== " ")
+          items.push(parseInlines(taskMatch[2]!))
+        } else {
+          checked.push(undefined)
+          items.push(parseInlines(m[1]!))
+        }
         i++
       }
-      blocks.push({ _tag: "List", ordered: false, items })
+      blocks.push({ _tag: "List", ordered: false, items, ...(hasTask ? { checked } : {}) })
       continue
     }
     if (isOrderedLine(raw) !== null) {
@@ -563,6 +602,7 @@ export const plainText = (inlines: ReadonlyArray<Inline>): string =>
           return node.alt
         case "Strong":
         case "Emphasis":
+        case "Strike":
         case "Link":
           return plainText(node.children)
       }
@@ -606,6 +646,8 @@ const serializeInlines = (inlines: ReadonlyArray<Inline>): string =>
           return `**${serializeInlines(node.children)}**`
         case "Emphasis":
           return `*${serializeInlines(node.children)}*`
+        case "Strike":
+          return `~~${serializeInlines(node.children)}~~`
         case "Code":
           return Str.includes("`")(node.code) ? `\`\` ${node.code} \`\`` : `\`${node.code}\``
         case "Link":
@@ -635,7 +677,11 @@ const serializeBlock = (block: Block): string => {
       )
     case "List":
       return Arr.join(
-        Arr.map(block.items, (item, index) => `${block.ordered ? `${index + 1}.` : "-"} ${serializeInlines(item)}`),
+        Arr.map(block.items, (item, index) => {
+          const check = block.checked?.[index]
+          const taskPrefix = check === undefined ? "" : check ? "[x] " : "[ ] "
+          return `${block.ordered ? `${index + 1}.` : "-"} ${taskPrefix}${serializeInlines(item)}`
+        }),
         "\n"
       )
     case "Table": {

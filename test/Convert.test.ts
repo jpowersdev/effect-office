@@ -132,6 +132,14 @@ it.effect("converts Markdown to Docx, Pdf, and escaped HTML", () =>
       html,
       "<p>A paragraph with <em>italic</em>, <code>inline code</code>, and a <a href=\"https://effect.website\">link</a>.</p>"
     )
+
+    // GFM strikethrough and task lists round-trip cleanly between Markdown and HTML
+    const gfm = Markdown.decodeString("Keep ~~old~~:\n\n- [x] Shipped\n- [ ] Next\n")
+    const gfmHtml = Convert.markdownToHtml(gfm)
+    assert.include(gfmHtml, "<del>old</del>")
+    assert.include(gfmHtml, "<input type=\"checkbox\" checked disabled> Shipped")
+    assert.include(gfmHtml, "<input type=\"checkbox\" disabled> Next")
+    assert.strictEqual(Markdown.encodeString(Convert.htmlToMarkdown(gfmHtml)), Markdown.encodeString(gfm))
     assert.include(html, "<blockquote>\n<p>A short callout note.</p>\n</blockquote>")
     assert.include(html, "<th style=\"text-align:left\">Name</th><th style=\"text-align:right\">Status</th>")
     assert.include(html, "<pre><code class=\"language-ts\">const x = 1</code></pre>")

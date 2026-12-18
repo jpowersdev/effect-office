@@ -85,11 +85,14 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean): strin
     ""
   )
 
-const renderListItem = (blocks: ReadonlyArray<IrBlock>, styled: boolean): string => {
+const renderListItem = (blocks: ReadonlyArray<IrBlock>, styled: boolean, checked: boolean | undefined): string => {
+  const checkbox = checked === undefined
+    ? ""
+    : `<input type="checkbox"${checked ? " checked" : ""} disabled> `
   if (blocks.length === 1 && blocks[0]!._tag === "Paragraph") {
-    return `<li${styleAttr(styled, emailStyles.li)}>${renderInlines(blocks[0]!.children, styled)}</li>`
+    return `<li${styleAttr(styled, emailStyles.li)}>${checkbox}${renderInlines(blocks[0]!.children, styled)}</li>`
   }
-  return `<li${styleAttr(styled, emailStyles.li)}>\n${
+  return `<li${styleAttr(styled, emailStyles.li)}>\n${checkbox}${
     Arr.join(Arr.map(blocks, (b) => renderBlock(b, styled)), "\n")
   }\n</li>`
 }
@@ -116,7 +119,7 @@ const renderBlock = (block: IrBlock, styled: boolean): string => {
       const tag = block.ordered ? "ol" : "ul"
       if (block.items.length === 0) return `<${tag}${styleAttr(styled, emailStyles.list)}></${tag}>`
       return `<${tag}${styleAttr(styled, emailStyles.list)}>\n${
-        Arr.join(Arr.map(block.items, (item) => renderListItem(item, styled)), "\n")
+        Arr.join(Arr.map(block.items, (item, idx) => renderListItem(item, styled, block.checked?.[idx])), "\n")
       }\n</${tag}>`
     }
     case "Table": {
@@ -628,11 +631,32 @@ const extractBlocks = (
           node.children,
           (n): n is HtmlElement => n._tag === "Element" && n.name === "li"
         )
-        const items = Arr.filter(
-          Arr.map(liNodes, (li) => extractBlocks(li.children, meta)),
-          (item) => item.length > 0
-        )
-        if (items.length > 0) blocks.push({ _tag: "List", ordered: node.name === "ol", items })
+        const items: Array<ReadonlyArray<IrBlock>> = []
+        const checked: Array<boolean | undefined> = []
+        let hasTask = false
+        for (const li of liNodes) {
+          const checkbox = Arr.filter(
+            li.children,
+            (n): n is HtmlElement =>
+              n._tag === "Element" && n.name === "input" && Str.toLowerCase(n.attrs.type ?? "") === "checkbox"
+          )[0]
+          const blocksOfItem = extractBlocks(
+            checkbox === undefined ? li.children : Arr.filter(li.children, (n) => n !== checkbox),
+            meta
+          )
+          if (blocksOfItem.length > 0) {
+            items.push(blocksOfItem)
+            if (checkbox !== undefined) {
+              hasTask = true
+              checked.push("checked" in checkbox.attrs)
+            } else {
+              checked.push(undefined)
+            }
+          }
+        }
+        if (items.length > 0) {
+          blocks.push({ _tag: "List", ordered: node.name === "ol", items, ...(hasTask ? { checked } : {}) })
+        }
         break
       }
       case "table":

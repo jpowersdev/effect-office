@@ -465,6 +465,41 @@ export const cell: {
   return self.pipe(cells(sheet), Arr.findFirst((cell) => cell.address === name))
 })
 
+/**
+ * Reads all rows of a sheet as a 2D array of cell values (`null` for empty
+ * cells within a row).
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const rows: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<ReadonlyArray<Value | null>>
+  (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>>
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>> => {
+  const { xml } = getSheet(self, sheet)
+  const reader = makeReader(self)
+  const rawRows = rowsOf(xml)
+  if (rawRows.length === 0) return []
+  const maxRow = rawRows[rawRows.length - 1]!.index
+  const grid: Array<Array<Value | null>> = Arr.makeBy(maxRow, () => [])
+  for (const row of rawRows) {
+    const out = grid[row.index - 1]!
+    for (const { element, index } of cellsOf(row.element)) {
+      const val = readValue(reader, element)
+      while (out.length < index) out.push(null)
+      out[index - 1] = val
+    }
+    while (out.length > 0 && out[out.length - 1] === null) out.pop()
+  }
+  while (grid.length > 0 && grid[grid.length - 1]!.length === 0) grid.pop()
+  return grid
+})
+
 // -- styles -----------------------------------------------------------------
 
 const list = (name: string, ...items: ReadonlyArray<Xml.Element>) => el(name, { count: String(items.length) }, items)

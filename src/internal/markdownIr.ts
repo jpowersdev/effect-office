@@ -11,6 +11,8 @@ const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>): ReadonlyA
         return { _tag: "Strong", children: fromMarkdownInlines(node.children) }
       case "Emphasis":
         return { _tag: "Emphasis", children: fromMarkdownInlines(node.children) }
+      case "Strike":
+        return { _tag: "Strike", children: fromMarkdownInlines(node.children) }
       case "Code":
         return { _tag: "Code", code: node.code }
       case "Link":
@@ -41,7 +43,8 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArra
           ordered: block.ordered,
           items: Arr.map(block.items, (item): ReadonlyArray<IrBlock> => [
             { _tag: "Paragraph", children: fromMarkdownInlines(item) }
-          ])
+          ]),
+          ...(block.checked === undefined ? {} : { checked: block.checked })
         }
       case "Table":
         return {
@@ -72,7 +75,7 @@ const toMarkdownInlines = (
       case "Emphasis":
         return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, inlineOnly) }]
       case "Strike":
-        return toMarkdownInlines(node.children, inlineOnly)
+        return [{ _tag: "Strike", children: toMarkdownInlines(node.children, inlineOnly) }]
       case "Code":
         return [{ _tag: "Code", code: node.code }]
       case "Link":
@@ -103,7 +106,8 @@ const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdow
         return {
           _tag: "List",
           ordered: block.ordered,
-          items: Arr.map(flattenListItems(block.items), (item) => toMarkdownInlines(item, true))
+          items: Arr.map(flattenListItems(block.items), (item) => toMarkdownInlines(item, true)),
+          ...(block.checked === undefined ? {} : { checked: block.checked })
         }
       case "Table":
         return {

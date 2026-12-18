@@ -132,4 +132,19 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         .ContentType
       assert.strictEqual(mainType, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
     }))
+
+  it("reads a sheet as a 2D array of values via Xlsx.rows", () => {
+    const wb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Grid", [
+        ["Name", "Count", "Active"],
+        ["Fibers", 42, true],
+        ["Idle", null, false]
+      ])
+    )
+    assert.deepStrictEqual(Xlsx.rows(wb, "Grid"), [
+      ["Name", "Count", "Active"],
+      ["Fibers", 42, true],
+      ["Idle", null, false]
+    ])
+  })
 })

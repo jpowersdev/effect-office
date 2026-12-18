@@ -14,6 +14,14 @@
 export * as Convert from "./Convert.ts"
 
 /**
+ * File format detection from raw bytes.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Detect from "./Detect.ts"
+
+/**
  * Word documents.
  *
  * @stability experimental

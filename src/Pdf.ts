@@ -294,7 +294,14 @@ export const page = (
  * @category constructors
  * @since 0.1.0
  */
-export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): ReadonlyArray<Page> => {
+export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): ReadonlyArray<Page> =>
+  flowWithFonts(blocks, options, new Map())
+
+const flowWithFonts = (
+  blocks: ReadonlyArray<Block>,
+  options: FlowOptions | undefined,
+  parsedFonts: ReadonlyMap<string, ParsedFont>
+): ReadonlyArray<Page> => {
   const width = options?.width ?? 612
   const height = options?.height ?? 792
   const margin = options?.margin ?? 54
@@ -315,6 +322,7 @@ export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): Reado
   for (const block of blocks) {
     switch (block._tag) {
       case "Paragraph": {
+        const custom = block.font === undefined ? undefined : parsedFonts.get(block.font)
         const font = pickFont(block)
         const size = block.size ?? 10
         const lineHeight = size * (block.lineHeight ?? 1.35)
@@ -322,7 +330,9 @@ export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): Reado
         const padY = block.fill !== undefined || block.leftBorder !== undefined ? 6 : 0
         const spaceBefore = current.length === 0 ? 0 : (block.spaceBefore ?? 0)
         const spaceAfter = block.spaceAfter ?? 7
-        const lines = wrapText(block.text, font, size, contentWidth - padX * 2)
+        const lines = custom !== undefined
+          ? wrapCustomText(block.text, custom, size, contentWidth - padX * 2)
+          : wrapText(block.text, font, size, contentWidth - padX * 2)
         const boxHeight = lines.length * lineHeight + padY * 2
 
         if (y - spaceBefore - boxHeight >= bottomLimit) {
@@ -727,6 +737,29 @@ export const append: {
     self.metadata,
     self.fonts
   ))
+
+/**
+ * Flows blocks across pages using the exact glyph metrics of any fonts
+ * registered via `registerFont`, then appends those pages to the document.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const appendFlow: {
+  (blocks: ReadonlyArray<Block>, options?: FlowOptions): (self: Document) => Effect.Effect<Document, OfficeError>
+  (self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions): Effect.Effect<Document, OfficeError>
+} = dual(
+  (args) => !Arr.isArray(args[0]),
+  Effect.fnUntraced(function*(self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions) {
+    const parsedFonts = new Map<string, ParsedFont>()
+    for (const [name, fontBytes] of self.fonts) {
+      const parsed = yield* parseFont(fontBytes)
+      parsedFonts.set(name, parsed)
+    }
+    return append(self, flowWithFonts(blocks, options, parsedFonts))
+  })
+)
 
 /**
  * Replaces each page with the pages returned by `f`.

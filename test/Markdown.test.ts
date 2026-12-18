@@ -48,3 +48,14 @@ it.effect("parses, edits, and round-trips Markdown", () =>
     const trimmed = doc.pipe(Markdown.flatMap((block) => block._tag === "Rule" ? [] : [block]))
     assert.strictEqual(trimmed.blocks.length, doc.blocks.length - 1)
   }))
+
+it("round-trips GFM strikethrough and task lists", () => {
+  const md = "Ship ~~legacy~~ **v1**:\n\n- [x] Done item\n- [ ] Pending item\n"
+  const doc = Markdown.decodeString(md)
+  assert.strictEqual(Markdown.encodeString(doc), md)
+  const list = doc.blocks[1]!
+  assert.strictEqual(list._tag, "List")
+  if (list._tag === "List") {
+    assert.deepStrictEqual(list.checked, [true, false])
+  }
+})
