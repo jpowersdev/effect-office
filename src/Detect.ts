@@ -6,12 +6,11 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
-import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
-import * as Zip from "effect/encoding/Zip"
 import * as Option from "effect/Option"
-import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import { utf8Decode } from "./internal/text.ts"
+import { readZipFilesFiltered } from "./internal/zip.ts"
 
 /**
  * Identifier of a detected format supported by `effect-office`.
@@ -110,8 +109,6 @@ const formats: Readonly<Record<FormatId, DetectedFormat>> = {
   eml: { format: "eml", mimeType: "message/rfc822", extension: ".eml" }
 }
 
-const utf8Decode = new TextDecoder()
-
 const isZip = (bytes: Uint8Array): boolean =>
   bytes.length >= 4 &&
   bytes[0] === 0x50 &&
@@ -128,32 +125,20 @@ const isPdf = (bytes: Uint8Array): boolean =>
   bytes[4] === 0x2d
 
 const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>
-  Stream.make(bytes).pipe(
-    Stream.pipeThroughChannel(Zip.decode()),
-    Stream.filter((entry) => entry.header.type === "File"),
-    Stream.mapEffect((entry): Effect.Effect<readonly [string, string | undefined], Zip.ZipError> => {
-      const p = entry.header.path
-      if (p === "mimetype" || p === "[Content_Types].xml") {
-        return entry.body.pipe(
-          Stream.runCollect,
-          Effect.map((chunks): readonly [string, string | undefined] => [p, utf8Decode.decode(Bytes.concat(chunks))])
-        )
-      }
-      return Stream.runDrain(entry.body).pipe(Effect.as([p, undefined] as readonly [string, string | undefined]))
-    }),
-    Stream.runCollect,
+  readZipFilesFiltered(bytes, (p) => p === "mimetype" || p === "[Content_Types].xml").pipe(
     Effect.map((entries): Option.Option<DetectedFormat> => {
       const map = new Map(entries)
-      const mime = map.get("mimetype")
-      if (mime !== undefined) {
-        const trimmed = Str.trim(mime)
+      const mimeBytes = map.get("mimetype")
+      if (mimeBytes !== undefined) {
+        const trimmed = Str.trim(utf8Decode(mimeBytes))
         if (trimmed === "application/epub+zip") return Option.some(formats.epub)
         if (trimmed === "application/vnd.oasis.opendocument.text") return Option.some(formats.odt)
         if (trimmed === "application/vnd.oasis.opendocument.spreadsheet") return Option.some(formats.ods)
         if (trimmed === "application/vnd.oasis.opendocument.presentation") return Option.some(formats.odp)
       }
-      const ct = map.get("[Content_Types].xml")
-      if (ct !== undefined) {
+      const ctBytes = map.get("[Content_Types].xml")
+      if (ctBytes !== undefined) {
+        const ct = utf8Decode(ctBytes)
         if (Str.includes("wordprocessingml.document.main+xml")(ct)) return Option.some(formats.docx)
         if (Str.includes("wordprocessingml.template.main+xml")(ct)) return Option.some(formats.dotx)
         if (Str.includes("word.document.macroEnabled.main+xml")(ct)) return Option.some(formats.docm)
@@ -171,7 +156,7 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
   )
 
 const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
-  const sample = utf8Decode.decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
+  const sample = utf8Decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
   const trimmed = Str.trimStart(sample)
   if (Str.startsWith("BEGIN:VCALENDAR")(trimmed)) return Option.some(formats.ics)
   if (Str.startsWith("BEGIN:VCARD")(trimmed)) return Option.some(formats.vcf)

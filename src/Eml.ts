@@ -14,6 +14,7 @@ import { dual } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
 import * as Mime from "./Mime.ts"
 import type { OfficeError } from "./OfficeError.ts"
 
@@ -74,9 +75,6 @@ export interface EmailOptions {
   readonly headers?: ReadonlyArray<Mime.Header> | undefined
 }
 
-const utf8Encode = new TextEncoder()
-const utf8Decode = new TextDecoder()
-
 const wrap = (entity: Mime.Entity): Email => ({
   _tag: "Email",
   entity,
@@ -110,7 +108,7 @@ const textPart = (subtype: "plain" | "html", content: string): Mime.LeafEntity =
     { name: "Content-Type", value: `text/${subtype}; charset=utf-8` },
     { name: "Content-Transfer-Encoding", value: "quoted-printable" }
   ],
-  body: utf8Encode.encode(content)
+  body: utf8Encode(content)
 })
 
 const attachmentPart = (attachment: Attachment): Mime.LeafEntity => ({
@@ -241,7 +239,7 @@ const findBody = (self: Email, mimeType: "text/plain" | "text/html"): string | u
     const ct = Mime.parseParams(Mime.getHeader(part.headers, "Content-Type") ?? "text/plain")
     return ct.value === mimeType
   })[0]
-  return leaf === undefined ? undefined : utf8Decode.decode(leaf.body)
+  return leaf === undefined ? undefined : utf8Decode(leaf.body)
 }
 
 /**
@@ -344,9 +342,9 @@ const replaceInEntity = (entity: Mime.Entity, search: string, replacement: strin
   if (isAttachmentLeaf(entity)) return entity
   const ct = Mime.parseParams(Mime.getHeader(entity.headers, "Content-Type") ?? "text/plain")
   if (ct.value !== "text/plain" && ct.value !== "text/html") return entity
-  const current = utf8Decode.decode(entity.body)
+  const current = utf8Decode(entity.body)
   const next = Str.replaceAll(search, replacement)(current)
-  return next === current ? entity : { ...entity, body: utf8Encode.encode(next) }
+  return next === current ? entity : { ...entity, body: utf8Encode(next) }
 }
 
 /**

@@ -10,11 +10,11 @@ import * as Cause from "effect/Cause"
 import * as Channel from "effect/Channel"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
-import { pipe } from "effect/Function"
 import * as Pull from "effect/Pull"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import * as Eml from "./Eml.ts"
+import { normalizeNewlines, utf8Decode, utf8Encode } from "./internal/text.ts"
 import type { OfficeError } from "./OfficeError.ts"
 
 /**
@@ -32,22 +32,10 @@ export interface Entry {
   readonly email: Eml.Email
 }
 
-const utf8Decode = new TextDecoder()
-const utf8Encode = new TextEncoder()
-
-const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
-const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
-const pad2 = (n: number) => Str.padStart(2, "0")(String(n))
-const padDay = (n: number) => Str.padStart(2, " ")(String(n))
-const pad4 = (n: number) => Str.padStart(4, "0")(String(n))
-
 const formatAsctime = (date: DateTime.Utc): string => {
-  const parts = DateTime.toPartsUtc(date)
-  const dayName = weekdays[parts.weekDay] ?? "Thu"
-  const monthName = months[parts.month - 1] ?? "Jan"
-  return `${dayName} ${monthName} ${padDay(parts.day)} ${pad2(parts.hour)}:${pad2(parts.minute)}:${
-    pad2(parts.second)
-  } ${pad4(parts.year)}`
+  const [dayComma, dd, month, year, time] = Str.split(" ")(DateTime.toDateUtc(date).toUTCString())
+  const day = Str.startsWith("0")(dd!) ? ` ${Str.slice(1)(dd!)}` : dd!
+  return `${Str.slice(0, 3)(dayComma!)} ${month!} ${day} ${time!} ${year!}`
 }
 
 const extractEnvelopeSender = (email: Eml.Email): string => {
@@ -96,8 +84,7 @@ const decodeRecord = (record: RawRecord): Effect.Effect<Entry, OfficeError> => {
 }
 
 const splitRecords = (text: string): ReadonlyArray<RawRecord> => {
-  const normalized = pipe(text, Str.replaceAll("\r\n", "\n"), Str.replaceAll("\r", "\n"))
-  const lines = Str.split("\n")(normalized)
+  const lines = Str.split("\n")(normalizeNewlines(text))
   const records: Array<RawRecord> = []
   let current: { envelopeFrom: string; envelopeDate: string; lines: Array<string> } | undefined
 
@@ -133,7 +120,7 @@ export const decodeString = (text: string): Stream.Stream<Entry, OfficeError> =>
  * @category decoding
  * @since 0.1.0
  */
-export const decode = (bytes: Uint8Array): Stream.Stream<Entry, OfficeError> => decodeString(utf8Decode.decode(bytes))
+export const decode = (bytes: Uint8Array): Stream.Stream<Entry, OfficeError> => decodeString(utf8Decode(bytes))
 
 const eofSentinel = "\u0000MBOX_EOF\u0000"
 
@@ -184,7 +171,7 @@ const encodeOne = (item: Eml.Email | Entry): string => {
   const dateStr = item._tag === "Entry" && item.envelopeDate.length > 0
     ? item.envelopeDate
     : formatAsctime(Eml.date(email) ?? DateTime.makeUnsafe(0))
-  const raw = pipe(Eml.encodeString(email), Str.replaceAll("\r\n", "\n"), Str.replaceAll("\r", "\n"))
+  const raw = email.pipe(Eml.encodeString, normalizeNewlines)
   const escaped = Arr.join(Arr.map(Str.split("\n")(raw), escapeMboxLine), "\n")
   const trailing = Str.endsWith("\n")(escaped) ? escaped : `${escaped}\n`
   return `From ${sender} ${dateStr}\n${trailing}\n`
@@ -209,7 +196,7 @@ export const encodeString = (entries: Iterable<Eml.Email | Entry>): string =>
  * @since 0.1.0
  */
 export const encode = (entries: Iterable<Eml.Email | Entry>): Effect.Effect<Uint8Array> =>
-  Effect.sync(() => utf8Encode.encode(encodeString(entries)))
+  Effect.sync(() => utf8Encode(encodeString(entries)))
 
 /**
  * Incrementally serializes a stream of emails or entries into UTF-8 `.mbox`
@@ -221,7 +208,7 @@ export const encode = (entries: Iterable<Eml.Email | Entry>): Effect.Effect<Uint
  */
 export const encodeStream = <E, R>(
   entries: Stream.Stream<Eml.Email | Entry, E, R>
-): Stream.Stream<Uint8Array, E, R> => entries.pipe(Stream.map((entry) => utf8Encode.encode(encodeOne(entry))))
+): Stream.Stream<Uint8Array, E, R> => entries.pipe(Stream.map((entry) => utf8Encode(encodeOne(entry))))
 
 /**
  * Creates a `Channel` that incrementally decodes UTF-8 byte chunks into `.mbox`

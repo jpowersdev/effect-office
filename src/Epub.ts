@@ -16,6 +16,7 @@ import { dual, pipe } from "effect/Function"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
 import { escapeHtml } from "./internal/html.ts"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
 import { child, childrenNamed, descendants, el, ownText, parse, print } from "./internal/xml.ts"
 import { readZipFiles, writeZipFiles } from "./internal/zip.ts"
 import { MissingPart, OfficeError } from "./OfficeError.ts"
@@ -183,9 +184,6 @@ export const addAsset: {
 
 // -- Helpers ----------------------------------------------------------------
 
-const utf8Decode = new TextDecoder()
-const utf8Encode = new TextEncoder()
-
 // Make common HTML void tags XHTML-well-formed (`<br>` -> `<br/>`, `<hr>` -> `<hr/>`, `<img ...>` -> `<img .../>`)
 const toXhtmlBody = (html: string): string =>
   pipe(
@@ -301,7 +299,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = E
         const fullPath = resolveRelative(opfPath, item.href)
         const raw = files.get(fullPath)
         if (raw === undefined) continue
-        const parsed = extractBodyHtml(utf8Decode.decode(raw))
+        const parsed = extractBodyHtml(utf8Decode(raw))
         chapters.push(chapter(parsed.title ?? `Chapter ${idx}`, parsed.body, idref))
         idx++
       }
@@ -412,10 +410,10 @@ ${navItems}
 
     const zipEntries: Array<Zip.ContentEntry> = [
       // EPUB 3 requires `mimetype` as the first entry, stored uncompressed
-      Zip.file("mimetype", utf8Encode.encode("application/epub+zip"), { method: "Store" }),
-      Zip.file("META-INF/container.xml", utf8Encode.encode(containerStr)),
-      Zip.file(opfPath, utf8Encode.encode(opfStr)),
-      Zip.file("OEBPS/nav.xhtml", utf8Encode.encode(navXhtml))
+      Zip.file("mimetype", utf8Encode("application/epub+zip"), { method: "Store" }),
+      Zip.file("META-INF/container.xml", utf8Encode(containerStr)),
+      Zip.file(opfPath, utf8Encode(opfStr)),
+      Zip.file("OEBPS/nav.xhtml", utf8Encode(navXhtml))
     ]
 
     for (const { chapter: ch, href } of chapterSpecs) {
@@ -431,7 +429,7 @@ ${toXhtmlBody(ch.html)}
 </body>
 </html>
 `
-      zipEntries.push(Zip.file(`OEBPS/${href}`, utf8Encode.encode(xhtml)))
+      zipEntries.push(Zip.file(`OEBPS/${href}`, utf8Encode(xhtml)))
     }
 
     for (const asset of self.assets) {

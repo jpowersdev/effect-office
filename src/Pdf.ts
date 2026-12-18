@@ -12,10 +12,12 @@
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
+import * as Hex from "effect/encoding/Hex"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
 import {
@@ -39,6 +41,7 @@ import {
   writePdf
 } from "./internal/pdfObjects.ts"
 import { extractExistingPageText } from "./internal/pdfText.ts"
+import { utf8Encode } from "./internal/text.ts"
 import {
   buildToUnicodeCmap,
   encodeFontHex,
@@ -973,10 +976,10 @@ const wrapText = (text: string, font: FontKey, size: number, maxWidth: number): 
 }
 
 const hexToRgb = (hex: string): string => {
-  const r = Number.parseInt(Str.slice(0, 2)(hex), 16) / 255
-  const g = Number.parseInt(Str.slice(2, 4)(hex), 16) / 255
-  const b = Number.parseInt(Str.slice(4, 6)(hex), 16) / 255
-  return `${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)}`
+  const decoded = Hex.decode(hex)
+  if (Result.isFailure(decoded) || decoded.success.length < 3) return "0.000 0.000 0.000"
+  const [r, g, b] = decoded.success
+  return `${(r! / 255).toFixed(3)} ${(g! / 255).toFixed(3)} ${(b! / 255).toFixed(3)}`
 }
 
 const num = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2)
@@ -1395,7 +1398,7 @@ const renderNewPage = (
       drawTextLine(pageSpec.footer, footerX, footerY, "F1", footerSize, "64748B")
     }
 
-    const contentRaw = new TextEncoder().encode(Arr.join(ops, "\n"))
+    const contentRaw = utf8Encode(Arr.join(ops, "\n"))
     const contentCompressed = yield* deflateZlib(contentRaw)
     const contentId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], contentCompressed))
 

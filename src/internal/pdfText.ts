@@ -7,7 +7,19 @@ import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import type { OfficeError } from "../OfficeError.ts"
-import { inflateZlib, isArray, isDict, isName, isRef, isStream, type PdfStream, type PdfValue } from "./pdfObjects.ts"
+import {
+  inflateZlib,
+  isArray,
+  isDict,
+  isName,
+  isPdfDelimiter,
+  isPdfWhitespace,
+  isRef,
+  isStream,
+  type PdfStream,
+  type PdfValue,
+  readPdfLiteralBytes
+} from "./pdfObjects.ts"
 
 // Full Windows-1252 / WinAnsi mapping for 0x80..0x9F
 const winAnsiDecode: Readonly<Record<number, string>> = {
@@ -45,16 +57,15 @@ interface ToUnicodeMap {
   readonly map: ReadonlyMap<number, string>
 }
 
+const utf16beDecode = new TextDecoder("utf-16be")
+
 const decodeUtf16Hex = (hex: string): string => {
   const padded = hex.length % 2 === 1 ? `0${hex}` : hex
-  if (padded.length <= 2) {
-    return String.fromCharCode(Number.parseInt(padded, 16))
-  }
-  const units: Array<number> = []
-  for (let i = 0; i + 4 <= padded.length; i += 4) {
-    units.push(Number.parseInt(Str.slice(i, i + 4)(padded), 16))
-  }
-  return String.fromCharCode(...units)
+  const decoded = Hex.decode(padded)
+  if (Result.isFailure(decoded)) return ""
+  const bytes = decoded.success
+  if (bytes.length === 1) return String.fromCharCode(bytes[0]!)
+  return utf16beDecode.decode(bytes)
 }
 
 const parseToUnicode = (cmapText: string): ToUnicodeMap => {
@@ -154,10 +165,7 @@ type StreamToken =
   | { readonly _tag: "Array"; readonly items: ReadonlyArray<StreamToken> }
   | { readonly _tag: "Op"; readonly name: string }
 
-const isDelim = (b: number): boolean =>
-  b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x0c || b === 0x00 ||
-  b === 0x28 || b === 0x29 || b === 0x3c || b === 0x3e || b === 0x5b || b === 0x5d ||
-  b === 0x2f || b === 0x25
+const isTokenEnd = (b: number): boolean => isPdfWhitespace(b) || isPdfDelimiter(b)
 
 const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
   const tokens: Array<StreamToken> = []
@@ -166,7 +174,7 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
   const skipSpace = () => {
     while (pos < data.length) {
       const b = data[pos]!
-      if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x0c || b === 0x00) {
+      if (isPdfWhitespace(b)) {
         pos++
       } else if (b === 0x25) {
         while (pos < data.length && data[pos] !== 0x0a && data[pos] !== 0x0d) pos++
@@ -177,45 +185,9 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
   }
 
   const readLiteral = (): Uint8Array => {
-    pos++
-    let depth = 1
-    const bytes: Array<number> = []
-    while (pos < data.length && depth > 0) {
-      const b = data[pos++]!
-      if (b === 0x5c && pos < data.length) {
-        const next = data[pos++]!
-        if (next === 0x6e) bytes.push(0x0a)
-        else if (next === 0x72) bytes.push(0x0d)
-        else if (next === 0x74) bytes.push(0x09)
-        else if (next === 0x62) bytes.push(0x08)
-        else if (next === 0x66) bytes.push(0x0c)
-        else if (Num.between(next, { minimum: 0x30, maximum: 0x37 })) {
-          let oct = String.fromCharCode(next)
-          for (let k = 0; k < 2 && pos < data.length; k++) {
-            const d = data[pos]!
-            if (Num.between(d, { minimum: 0x30, maximum: 0x37 })) {
-              oct += String.fromCharCode(d)
-              pos++
-            } else {
-              break
-            }
-          }
-          bytes.push(Number.parseInt(oct, 8) & 0xff)
-        } else if (next === 0x0d && data[pos] === 0x0a) pos++
-        else if (next === 0x0a) {
-          // line continuation
-        } else bytes.push(next)
-      } else if (b === 0x28) {
-        depth++
-        bytes.push(b)
-      } else if (b === 0x29) {
-        depth--
-        if (depth > 0) bytes.push(b)
-      } else {
-        bytes.push(b)
-      }
-    }
-    return new Uint8Array(bytes)
+    const [bytes, nextPos] = readPdfLiteralBytes(data, pos)
+    pos = nextPos
+    return bytes
   }
 
   const readHex = (): Uint8Array => {
@@ -280,11 +252,11 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     if (b === 0x2f) {
       pos++
       let name = ""
-      while (pos < data.length && !isDelim(data[pos]!)) name += String.fromCharCode(data[pos++]!)
+      while (pos < data.length && !isTokenEnd(data[pos]!)) name += String.fromCharCode(data[pos++]!)
       return { _tag: "Name", value: name }
     }
     let word = ""
-    while (pos < data.length && !isDelim(data[pos]!)) word += String.fromCharCode(data[pos++]!)
+    while (pos < data.length && !isTokenEnd(data[pos]!)) word += String.fromCharCode(data[pos++]!)
     if (word.length === 0) {
       pos++
       return readToken()

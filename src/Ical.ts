@@ -27,6 +27,7 @@ import {
   parseComponents,
   unescapeText
 } from "./internal/contentLines.ts"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -156,20 +157,15 @@ export const setName: {
   })
 })
 
-const pad2 = (n: number) => Str.padStart(2, "0")(String(n))
-const pad4 = (n: number) => Str.padStart(4, "0")(String(n))
+const formatUtcDateTime = (date: DateTime.Utc): string =>
+  date.pipe(
+    DateTime.formatIso,
+    Str.replace(/\.\d+Z$/, "Z"),
+    Str.replaceAll("-", ""),
+    Str.replaceAll(":", "")
+  )
 
-const formatUtcDateTime = (date: DateTime.Utc): string => {
-  const parts = DateTime.toPartsUtc(date)
-  return `${pad4(parts.year)}${pad2(parts.month)}${pad2(parts.day)}T${pad2(parts.hour)}${pad2(parts.minute)}${
-    pad2(parts.second)
-  }Z`
-}
-
-const formatDateOnly = (date: DateTime.Utc): string => {
-  const parts = DateTime.toPartsUtc(date)
-  return `${pad4(parts.year)}${pad2(parts.month)}${pad2(parts.day)}`
-}
+const formatDateOnly = (date: DateTime.Utc): string => date.pipe(DateTime.formatIsoDateUtc, Str.replaceAll("-", ""))
 
 const parseIcalDate = (raw: string | undefined): DateTime.Utc | undefined => {
   if (raw === undefined) return undefined
@@ -306,9 +302,6 @@ export const flatMap: {
         : Arr.map(f(toEventNode(child)), (item) => item._tag === "EventNode" ? item.component : renderEvent(item)))
   }))
 
-const utf8Decode = new TextDecoder()
-const utf8Encode = new TextEncoder()
-
 /**
  * Reads an iCalendar string.
  *
@@ -335,7 +328,7 @@ export const decodeString: (text: string) => Effect.Effect<Calendar, OfficeError
  * @since 0.1.0
  */
 export const decode: (bytes: Uint8Array) => Effect.Effect<Calendar, OfficeError> = (bytes) =>
-  decodeString(utf8Decode.decode(bytes))
+  decodeString(utf8Decode(bytes))
 
 /**
  * Serializes a calendar to RFC 5545 text with CRLF line endings and 75-octet folding.
@@ -354,4 +347,4 @@ export const encodeString = (self: Calendar): string => formatComponents([self.c
  * @since 0.1.0
  */
 export const encode = (self: Calendar): Effect.Effect<Uint8Array> =>
-  Effect.sync(() => utf8Encode.encode(encodeString(self)))
+  Effect.sync(() => self.pipe(encodeString, utf8Encode))

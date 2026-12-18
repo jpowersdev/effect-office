@@ -11,6 +11,7 @@ import {
   type IrBlock,
   type IrDocument,
   type IrInline,
+  isMonospaceFont,
   normalizeInlines,
   plainText,
   trimInlines
@@ -28,19 +29,6 @@ interface StyleInfo {
   readonly outlineLevel?: number | undefined
   readonly font?: string | undefined
   readonly numId?: string | undefined
-}
-
-const isMonospaceFont = (font: string | undefined): boolean => {
-  if (font === undefined) return false
-  const lower = Str.toLowerCase(font)
-  return (
-    Str.includes("courier")(lower) ||
-    Str.includes("consolas")(lower) ||
-    Str.includes("mono")(lower) ||
-    Str.includes("menlo")(lower) ||
-    Str.includes("monaco")(lower) ||
-    Str.includes("fira code")(lower)
-  )
 }
 
 const isToggleOn = (elem: Xml.Element | undefined): boolean => {

@@ -13,6 +13,7 @@ import {
   normalizeInlines,
   trimInlines
 } from "./document.ts"
+import { normalizeNewlines } from "./text.ts"
 
 // -- HTML writer ------------------------------------------------------------
 
@@ -552,7 +553,7 @@ const extractCodeBlock = (pre: HtmlElement): IrBlock => {
   const langMatch = /(?:^|\s)language-([^\s]+)/.exec(rawClass)
   const language = langMatch?.[1]
   const raw = collectRawText(codeElem !== undefined ? codeElem.children : pre.children)
-  const normalized = pipe(raw, Str.replaceAll("\r\n", "\n"), Str.replaceAll("\r", "\n"))
+  const normalized = normalizeNewlines(raw)
   const code = Str.endsWith("\n")(normalized) ? Str.slice(0, -1)(normalized) : normalized
   return { _tag: "CodeBlock", ...(language === undefined ? {} : { language }), code }
 }

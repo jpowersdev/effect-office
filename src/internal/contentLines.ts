@@ -4,6 +4,7 @@ import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { utf8Encode } from "./text.ts"
 
 export interface ContentLine {
   readonly group?: string | undefined
@@ -17,8 +18,6 @@ export interface Component {
   readonly lines: ReadonlyArray<ContentLine>
   readonly children: ReadonlyArray<Component>
 }
-
-const utf8 = new TextEncoder()
 
 const syntaxError = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
 
@@ -39,13 +38,13 @@ export const unfold = (text: string): ReadonlyArray<string> => {
 
 /** Folds a content line at 75 UTF-8 octets using CRLF + single space without splitting characters. */
 export const fold = (line: string): string => {
-  if (utf8.encode(line).length <= 75) return line
+  if (utf8Encode(line).length <= 75) return line
   const parts: Array<string> = []
   let current = ""
   let bytes = 0
   let limit = 75
   for (const char of line) {
-    const size = utf8.encode(char).length
+    const size = utf8Encode(char).length
     if (bytes + size > limit && current.length > 0) {
       parts.push(current)
       current = char

@@ -25,6 +25,7 @@ import {
   parseComponents,
   unescapeText
 } from "./internal/contentLines.ts"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -210,9 +211,6 @@ export const flatMap: {
     )
   ))
 
-const utf8Decode = new TextDecoder()
-const utf8Encode = new TextEncoder()
-
 /**
  * Reads one or more vCards from text.
  *
@@ -239,7 +237,7 @@ export const decodeString: (text: string) => Effect.Effect<AddressBook, OfficeEr
  * @since 0.1.0
  */
 export const decode: (bytes: Uint8Array) => Effect.Effect<AddressBook, OfficeError> = (bytes) =>
-  decodeString(utf8Decode.decode(bytes))
+  decodeString(utf8Decode(bytes))
 
 /**
  * Serializes an address book to RFC 6350 text with CRLF line endings and 75-octet folding.
@@ -258,4 +256,4 @@ export const encodeString = (self: AddressBook): string => self.cards.length ===
  * @since 0.1.0
  */
 export const encode = (self: AddressBook): Effect.Effect<Uint8Array> =>
-  Effect.sync(() => utf8Encode.encode(encodeString(self)))
+  Effect.sync(() => self.pipe(encodeString, utf8Encode))

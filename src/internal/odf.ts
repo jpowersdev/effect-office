@@ -4,6 +4,7 @@ import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
+import { utf8Decode, utf8Encode } from "./text.ts"
 import { child, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
 import { readZipFiles, writeZipFiles } from "./zip.ts"
 
@@ -31,9 +32,6 @@ export interface OdfPackage {
   readonly parts: ReadonlyMap<string, OdfPart>
 }
 
-const utf8Encode = new TextEncoder()
-const utf8Decode = new TextDecoder()
-
 export const makeOdfPackage = (
   mimeType: string,
   bodyTag: "office:text" | "office:spreadsheet" | "office:presentation"
@@ -58,7 +56,7 @@ export const makeOdfPackage = (
   return {
     mimeType,
     parts: new Map<string, OdfPart>([
-      ["mimetype", { bytes: utf8Encode.encode(mimeType) }],
+      ["mimetype", { bytes: utf8Encode(mimeType) }],
       ["content.xml", { xml: contentXml }],
       ["styles.xml", { xml: stylesXml }],
       ["META-INF/manifest.xml", { xml: manifestXml }]
@@ -139,7 +137,7 @@ export const decodeOdf = (
     const parts = new Map<string, OdfPart>(Arr.map(entries, ([path, data]) => [path, { bytes: data }] as const))
     const mimeBytes = parts.get("mimetype")?.bytes
     if (mimeBytes !== undefined) {
-      const actual = Str.trim(utf8Decode.decode(mimeBytes))
+      const actual = Str.trim(utf8Decode(mimeBytes))
       if (actual !== expectedMime) {
         return yield* OfficeError.make({
           reason: Unsupported.make({ message: `Expected OpenDocument type ${expectedMime}, got ${actual}` })
@@ -166,7 +164,7 @@ export const decodeOdf = (
 export const encodeOdf = (pkg: OdfPackage): Effect.Effect<Uint8Array, OfficeError> =>
   Effect.gen(function*() {
     const entries: Array<Zip.ContentEntry> = [
-      Zip.file("mimetype", utf8Encode.encode(pkg.mimeType), { method: "Store" })
+      Zip.file("mimetype", utf8Encode(pkg.mimeType), { method: "Store" })
     ]
     for (const [path, part] of pkg.parts) {
       if (path === "mimetype") continue
@@ -175,7 +173,7 @@ export const encodeOdf = (pkg: OdfPackage): Effect.Effect<Uint8Array, OfficeErro
         content = part.bytes ?? new Uint8Array()
       } else {
         const printed = yield* print(path, part.xml)
-        content = utf8Encode.encode(printed)
+        content = utf8Encode(printed)
       }
       entries.push(Zip.file(path, content))
     }

@@ -174,12 +174,55 @@ export const writePdf = (
 
 // -- Parser -----------------------------------------------------------------
 
-const isWhitespace = (b: number): boolean =>
+export const isPdfWhitespace = (b: number): boolean =>
   b === 0x00 || b === 0x09 || b === 0x0a || b === 0x0c || b === 0x0d || b === 0x20
 
-const isDelimiter = (b: number): boolean =>
+export const isPdfDelimiter = (b: number): boolean =>
   b === 0x28 || b === 0x29 || b === 0x3c || b === 0x3e || b === 0x5b || b === 0x5d ||
   b === 0x7b || b === 0x7d || b === 0x2f || b === 0x25
+
+/** Reads a PDF literal string starting at the opening `(` byte, returning the unescaped bytes and next position. */
+export const readPdfLiteralBytes = (bytes: Uint8Array, openParenPos: number): readonly [Uint8Array, number] => {
+  let pos = openParenPos + 1
+  let depth = 1
+  const out: Array<number> = []
+  while (pos < bytes.length && depth > 0) {
+    const b = bytes[pos++]!
+    if (b === 0x5c && pos < bytes.length) {
+      const next = bytes[pos++]!
+      if (next === 0x6e) out.push(0x0a)
+      else if (next === 0x72) out.push(0x0d)
+      else if (next === 0x74) out.push(0x09)
+      else if (next === 0x62) out.push(0x08)
+      else if (next === 0x66) out.push(0x0c)
+      else if (Num.between(next, { minimum: 0x30, maximum: 0x37 })) {
+        let oct = String.fromCharCode(next)
+        for (let k = 0; k < 2 && pos < bytes.length; k++) {
+          const d = bytes[pos]!
+          if (Num.between(d, { minimum: 0x30, maximum: 0x37 })) {
+            oct += String.fromCharCode(d)
+            pos++
+          } else {
+            break
+          }
+        }
+        out.push(Number.parseInt(oct, 8) & 0xff)
+      } else if (next === 0x0d && bytes[pos] === 0x0a) pos++
+      else if (next === 0x0a) {
+        // line continuation
+      } else out.push(next)
+    } else if (b === 0x28) {
+      depth++
+      out.push(b)
+    } else if (b === 0x29) {
+      depth--
+      if (depth > 0) out.push(b)
+    } else {
+      out.push(b)
+    }
+  }
+  return [new Uint8Array(out), pos] as const
+}
 
 class Scanner {
   pos: number
@@ -192,7 +235,7 @@ class Scanner {
   skipSpace(): void {
     while (this.pos < this.bytes.length) {
       const b = this.bytes[this.pos]!
-      if (isWhitespace(b)) {
+      if (isPdfWhitespace(b)) {
         this.pos++
       } else if (b === 0x25) {
         while (this.pos < this.bytes.length && this.bytes[this.pos] !== 0x0a && this.bytes[this.pos] !== 0x0d) {
@@ -208,7 +251,7 @@ class Scanner {
     this.skipSpace()
     const start = this.pos
     while (
-      this.pos < this.bytes.length && !isWhitespace(this.bytes[this.pos]!) && !isDelimiter(this.bytes[this.pos]!)
+      this.pos < this.bytes.length && !isPdfWhitespace(this.bytes[this.pos]!) && !isPdfDelimiter(this.bytes[this.pos]!)
     ) {
       this.pos++
     }
@@ -269,44 +312,10 @@ class Scanner {
   }
 
   readLiteralString(): PdfString {
-    this.pos++
-    let depth = 1
+    const [raw, nextPos] = readPdfLiteralBytes(this.bytes, this.pos)
+    this.pos = nextPos
     let out = ""
-    while (this.pos < this.bytes.length && depth > 0) {
-      const b = this.bytes[this.pos++]!
-      if (b === 0x5c && this.pos < this.bytes.length) {
-        const next = this.bytes[this.pos++]!
-        if (next === 0x6e) out += "\n"
-        else if (next === 0x72) out += "\r"
-        else if (next === 0x74) out += "\t"
-        else if (next === 0x62) out += "\b"
-        else if (next === 0x66) out += "\f"
-        else if (Num.between(next, { minimum: 0x30, maximum: 0x37 })) {
-          let oct = String.fromCharCode(next)
-          for (let k = 0; k < 2 && this.pos < this.bytes.length; k++) {
-            const d = this.bytes[this.pos]!
-            if (Num.between(d, { minimum: 0x30, maximum: 0x37 })) {
-              oct += String.fromCharCode(d)
-              this.pos++
-            } else {
-              break
-            }
-          }
-          out += String.fromCharCode(Number.parseInt(oct, 8) & 0xff)
-        } else if (next === 0x0d && this.bytes[this.pos] === 0x0a) this.pos++
-        else if (next === 0x0a) {
-          // line continuation
-        } else out += String.fromCharCode(next)
-      } else if (b === 0x28) {
-        depth++
-        out += "("
-      } else if (b === 0x29) {
-        depth--
-        if (depth > 0) out += ")"
-      } else {
-        out += String.fromCharCode(b)
-      }
-    }
+    for (let i = 0; i < raw.length; i++) out += String.fromCharCode(raw[i]!)
     return pdfString(out, false)
   }
 
@@ -315,7 +324,7 @@ class Scanner {
     let out = ""
     while (this.pos < this.bytes.length && this.bytes[this.pos] !== 0x3e) {
       const b = this.bytes[this.pos++]!
-      if (!isWhitespace(b)) out += String.fromCharCode(b)
+      if (!isPdfWhitespace(b)) out += String.fromCharCode(b)
     }
     if (this.bytes[this.pos] === 0x3e) this.pos++
     return pdfString(out, true)

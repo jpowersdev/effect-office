@@ -4,6 +4,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { utf8Encode } from "./text.ts"
 
 interface TableRecord {
   readonly tag: string
@@ -483,5 +484,5 @@ export const buildToUnicodeCmap = (usedGlyphs: ReadonlyMap<number, string>): Uin
   }
 
   lines.push("endcmap", "CMapName currentdict /CMap defineresource pop", "end", "end")
-  return new TextEncoder().encode(Arr.join(lines, "\n"))
+  return utf8Encode(Arr.join(lines, "\n"))
 }

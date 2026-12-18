@@ -254,3 +254,17 @@ export const flattenListItems = (
     }
     return lines
   })
+
+/** Returns true if a font family name refers to a common monospace font. */
+export const isMonospaceFont = (font: string | undefined): boolean => {
+  if (font === undefined) return false
+  const lower = Str.toLowerCase(font)
+  return (
+    Str.includes("courier")(lower) ||
+    Str.includes("consolas")(lower) ||
+    Str.includes("mono")(lower) ||
+    Str.includes("menlo")(lower) ||
+    Str.includes("monaco")(lower) ||
+    Str.includes("fira code")(lower)
+  )
+}

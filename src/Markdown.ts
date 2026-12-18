@@ -12,13 +12,14 @@ import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Toml from "effect/encoding/Toml"
 import * as Yaml from "effect/encoding/Yaml"
-import { dual, pipe } from "effect/Function"
+import { dual } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
+import { normalizeNewlines, utf8Decode, utf8Encode } from "./internal/text.ts"
 
 // -- models -----------------------------------------------------------------
 
@@ -608,13 +609,9 @@ const extractFrontmatter = (
  * @since 0.1.0
  */
 export const decodeString = (text: string): Document => {
-  const normalized = pipe(text, Str.replaceAll("\r\n", "\n"), Str.replaceAll("\r", "\n"))
-  const { body, frontmatter } = extractFrontmatter(Str.split("\n")(normalized))
+  const { body, frontmatter } = extractFrontmatter(Str.split("\n")(normalizeNewlines(text)))
   return make(parseBlocks(body), frontmatter)
 }
-
-const utf8Decode = new TextDecoder()
-const utf8Encode = new TextEncoder()
 
 /**
  * Decodes UTF-8 bytes into a Markdown `Document`.
@@ -623,8 +620,7 @@ const utf8Encode = new TextEncoder()
  * @category decoding
  * @since 0.1.0
  */
-export const decode = (bytes: Uint8Array): Effect.Effect<Document> =>
-  Effect.sync(() => decodeString(utf8Decode.decode(bytes)))
+export const decode = (bytes: Uint8Array): Effect.Effect<Document> => Effect.sync(() => decodeString(utf8Decode(bytes)))
 
 // -- Editing & Accessors ----------------------------------------------------
 
@@ -835,4 +831,4 @@ export const encodeString = (self: Document): string => {
  * @since 0.1.0
  */
 export const encode = (self: Document): Effect.Effect<Uint8Array> =>
-  Effect.sync(() => utf8Encode.encode(encodeString(self)))
+  Effect.sync(() => self.pipe(encodeString, utf8Encode))

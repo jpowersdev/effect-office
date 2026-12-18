@@ -1,17 +1,16 @@
 import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
-import * as Str from "effect/String"
 import * as Opc from "../Opc.ts"
 import * as Pptx from "../Pptx.ts"
-import { type IrBlock, type IrDocument, type IrInline, normalizeInlines, trimInlines } from "./document.ts"
+import {
+  type IrBlock,
+  type IrDocument,
+  type IrInline,
+  isMonospaceFont,
+  normalizeInlines,
+  trimInlines
+} from "./document.ts"
 import { child, childrenNamed, descend, descendants, elements, ownText } from "./xml.ts"
-
-const isMonospace = (font: string | undefined): boolean => {
-  if (font === undefined) return false
-  const lower = Str.toLowerCase(font)
-  return Str.includes("courier")(lower) || Str.includes("consolas")(lower) || Str.includes("mono")(lower) ||
-    Str.includes("menlo")(lower)
-}
 
 const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
   const out: Array<IrInline> = []
@@ -25,7 +24,7 @@ const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
     if (text.length === 0) continue
     const rPr = child(node, "a:rPr")
     const font = child(rPr, "a:latin")?.attributes.typeface
-    if (isMonospace(font)) {
+    if (isMonospaceFont(font)) {
       out.push({ _tag: "Code", code: text })
       continue
     }

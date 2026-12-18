@@ -15,6 +15,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -76,9 +77,6 @@ export interface MultipartEntity {
  * @since 0.1.0
  */
 export type Entity = LeafEntity | MultipartEntity
-
-const utf8Encode = new TextEncoder()
-const utf8Decode = new TextDecoder()
 
 const syntaxError = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
 
@@ -190,7 +188,7 @@ export const formatParams = (
  */
 export const encodeHeaderWord = (value: string): string => {
   if (/^[\x20-\x7e]*$/.test(value)) return value
-  return `=?UTF-8?B?${Base64.encode(utf8Encode.encode(value))}?=`
+  return `=?UTF-8?B?${Base64.encode(utf8Encode(value))}?=`
 }
 
 const byteOf = (char: string): number => Option.getOrElse(Str.charCodeAt(0)(char), () => 0) & 0xff
@@ -236,9 +234,9 @@ export const decodeHeaderWord = (value: string): string => {
     const data = match[3] ?? ""
     if (Str.toUpperCase(encoding) === "B") {
       const decoded = Base64.decode(data)
-      out += Result.isSuccess(decoded) ? utf8Decode.decode(decoded.success) : data
+      out += Result.isSuccess(decoded) ? utf8Decode(decoded.success) : data
     } else {
-      out += utf8Decode.decode(decodeQBytes(data))
+      out += utf8Decode(decodeQBytes(data))
     }
     cursor = index + match[0].length
   }
@@ -402,7 +400,7 @@ const parseEntityResult = (raw: string): Result.Result<Entity, OfficeError> => {
   } else if (transfer === "quoted-printable") {
     body = decodeQuotedPrintable(bodyText)
   } else {
-    body = utf8Encode.encode(bodyText)
+    body = utf8Encode(bodyText)
   }
   return Result.succeed({ _tag: "Leaf", headers, body })
 }
@@ -428,7 +426,7 @@ export const decodeString: (text: string) => Effect.Effect<Entity, OfficeError> 
  * @since 0.1.0
  */
 export const decode: (bytes: Uint8Array) => Effect.Effect<Entity, OfficeError> = (bytes) =>
-  decodeString(utf8Decode.decode(bytes))
+  decodeString(utf8Decode(bytes))
 
 const formatHeaders = (headers: ReadonlyArray<Header>): string =>
   Arr.join(Arr.map(headers, (header) => `${header.name}: ${header.value}`), "\r\n")
@@ -451,7 +449,7 @@ export const encodeString = (entity: Entity): string => {
     ? wrapBase64(Base64.encode(entity.body))
     : transfer === "quoted-printable"
     ? encodeQuotedPrintable(entity.body)
-    : utf8Decode.decode(entity.body)
+    : utf8Decode(entity.body)
   return `${formatHeaders(entity.headers)}\r\n\r\n${encodedBody}`
 }
 
@@ -462,5 +460,4 @@ export const encodeString = (entity: Entity): string => {
  * @category encoding
  * @since 0.1.0
  */
-export const encode = (entity: Entity): Effect.Effect<Uint8Array> =>
-  Effect.sync(() => utf8Encode.encode(encodeString(entity)))
+export const encode = (entity: Entity): Effect.Effect<Uint8Array> => Effect.sync(() => utf8Encode(encodeString(entity)))
