@@ -394,7 +394,7 @@ const parseEntityResult = (raw: string): Result.Result<Entity, OfficeError> => {
   let body: Uint8Array
   if (transfer === "base64") {
     const stripped = Str.replace(/\s+/g, "")(bodyText)
-    const decoded = Base64.decode(stripped)
+    const decoded = Base64.decodeLenient(stripped)
     if (Result.isFailure(decoded)) {
       return Result.fail(syntaxError(`Invalid base64 MIME body: ${decoded.failure.message}`))
     }

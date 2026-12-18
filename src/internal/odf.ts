@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
@@ -33,18 +34,6 @@ export interface OdfPackage {
 
 const utf8Encode = new TextEncoder()
 const utf8Decode = new TextDecoder()
-
-const concatBytes = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  let total = 0
-  for (const chunk of chunks) total += chunk.length
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.length
-  }
-  return out
-}
 
 const invalidArchive = (cause: Zip.ZipError): OfficeError =>
   OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
@@ -156,7 +145,7 @@ export const decodeOdf = (
       Stream.mapEffect((entry) =>
         entry.body.pipe(
           Stream.runCollect,
-          Effect.map((chunks): readonly [string, OdfPart] => [entry.header.path, { bytes: concatBytes(chunks) }])
+          Effect.map((chunks): readonly [string, OdfPart] => [entry.header.path, { bytes: Bytes.concat(chunks) }])
         )
       ),
       Stream.runCollect,
@@ -208,7 +197,7 @@ export const encodeOdf = (pkg: OdfPackage): Effect.Effect<Uint8Array, OfficeErro
     return yield* Stream.fromIterable(entries).pipe(
       Stream.pipeThroughChannel(Zip.encode()),
       Stream.runCollect,
-      Effect.mapBoth({ onFailure: invalidArchive, onSuccess: concatBytes })
+      Effect.mapBoth({ onFailure: invalidArchive, onSuccess: Bytes.concat })
     )
   })
 

@@ -10,6 +10,7 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
@@ -320,14 +321,6 @@ const ensureDefaultType = (pkg: Package, extension: string, contentType: string)
   return setXml(pkg, contentTypes, withChildren(types, [...defaults, added, ...rest]))
 }
 
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 /**
  * Adds a binary part (such as an image), reusing an existing identical part under
  * the same directory prefix, and links `owner` to it, returning the relationship id.
@@ -346,7 +339,7 @@ export const addBinary = (pkg: Package, owner: string, options: {
   const existingPath = Arr.findFirst(
     Arr.fromIterable(pkg.parts.entries()),
     ([path, part]) =>
-      Str.startsWith(options.prefix)(path) && part.bytes !== undefined && sameBytes(part.bytes, options.bytes)
+      Str.startsWith(options.prefix)(path) && part.bytes !== undefined && Bytes.Equivalence(part.bytes, options.bytes)
   )
   const path = existingPath._tag === "Some"
     ? existingPath.value[0]
@@ -441,16 +434,6 @@ export const unlink = (pkg: Package, owner: string, paths: ReadonlyArray<string>
 const invalidArchive = (cause: Zip.ZipError) =>
   OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
 
-const concat = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  const out = new Uint8Array(Arr.reduce(chunks, 0, (size, chunk) => size + chunk.length))
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.length
-  }
-  return out
-}
-
 /**
  * Parses parts, so that the pure functions can read and edit them.
  *
@@ -489,7 +472,7 @@ export const decode = Effect.fnUntraced(function*(bytes: Uint8Array) {
     Stream.mapEffect((entry) =>
       entry.body.pipe(
         Stream.runCollect,
-        Effect.map((chunks): readonly [string, Part] => [entry.header.path, { bytes: concat(chunks) }])
+        Effect.map((chunks): readonly [string, Part] => [entry.header.path, { bytes: Bytes.concat(chunks) }])
       )
     ),
     Stream.runCollect,
@@ -520,6 +503,6 @@ export const encode = Effect.fnUntraced(function*(pkg: Package) {
   return yield* Stream.fromIterable(entries).pipe(
     Stream.pipeThroughChannel(Zip.encode()),
     Stream.runCollect,
-    Effect.mapBoth({ onFailure: invalidArchive, onSuccess: concat })
+    Effect.mapBoth({ onFailure: invalidArchive, onSuccess: Bytes.concat })
   )
 })

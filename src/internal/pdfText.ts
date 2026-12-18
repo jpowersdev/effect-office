@@ -1,7 +1,10 @@
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
+import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import type { OfficeError } from "../OfficeError.ts"
 import { inflateZlib, isArray, isDict, isName, isRef, isStream, type PdfStream, type PdfValue } from "./pdfObjects.ts"
@@ -230,11 +233,8 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     }
     if (pos < data.length) pos++
     if (hex.length % 2 === 1) hex += "0"
-    const out = new Uint8Array(hex.length / 2)
-    for (let i = 0; i < out.length; i++) {
-      out[i] = Number.parseInt(Str.slice(i * 2, i * 2 + 2)(hex), 16)
-    }
-    return out
+    const decoded = Hex.decode(hex)
+    return Result.isSuccess(decoded) ? decoded.success : new Uint8Array()
   }
 
   const readToken = (): StreamToken | undefined => {
@@ -344,15 +344,7 @@ export const extractExistingPageText = (
     }
     if (chunks.length === 0) return ""
 
-    let totalLen = 0
-    for (const c of chunks) totalLen += c.length + 1
-    const combined = new Uint8Array(totalLen)
-    let off = 0
-    for (const c of chunks) {
-      combined.set(c, off)
-      off += c.length
-      combined[off++] = 0x0a
-    }
+    const combined = Bytes.concat(Arr.intersperse(chunks, new Uint8Array([0x0a])))
 
     const tokens = tokenizeStream(combined)
     const lines: Array<string> = []

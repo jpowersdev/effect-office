@@ -6,6 +6,7 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import * as Zip from "effect/encoding/Zip"
 import * as Option from "effect/Option"
@@ -111,18 +112,6 @@ const formats: Readonly<Record<FormatId, DetectedFormat>> = {
 
 const utf8Decode = new TextDecoder()
 
-const concatBytes = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  let total = 0
-  for (const chunk of chunks) total += chunk.length
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.length
-  }
-  return out
-}
-
 const isZip = (bytes: Uint8Array): boolean =>
   bytes.length >= 4 &&
   bytes[0] === 0x50 &&
@@ -147,7 +136,7 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
       if (p === "mimetype" || p === "[Content_Types].xml") {
         return entry.body.pipe(
           Stream.runCollect,
-          Effect.map((chunks): readonly [string, string | undefined] => [p, utf8Decode.decode(concatBytes(chunks))])
+          Effect.map((chunks): readonly [string, string | undefined] => [p, utf8Decode.decode(Bytes.concat(chunks))])
         )
       }
       return Stream.runDrain(entry.body).pipe(Effect.as([p, undefined] as readonly [string, string | undefined]))

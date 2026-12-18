@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
@@ -74,18 +75,6 @@ const latin1Encode = (text: string): Uint8Array => {
   return out
 }
 
-const concatBytes = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  let total = 0
-  for (const chunk of chunks) total += chunk.length
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.length
-  }
-  return out
-}
-
 const escapePdfString = (value: string): string => {
   let out = ""
   for (let i = 0; i < value.length; i++) {
@@ -156,7 +145,7 @@ export const writePdf = (
     const objChunks: Array<Uint8Array> = [latin1Encode(`${id} 0 obj\n`)]
     serializeValue(objects.get(id)!, objChunks)
     objChunks.push(latin1Encode("\nendobj\n"))
-    const part = concatBytes(objChunks)
+    const part = Bytes.concat(objChunks)
     chunks.push(part)
     offset += part.length
   }
@@ -179,8 +168,8 @@ export const writePdf = (
   const trailerChunks: Array<Uint8Array> = [latin1Encode(`${Arr.join(xrefLines, "\n")}\ntrailer\n`)]
   serializeValue(pdfDict(trailerEntries), trailerChunks)
   trailerChunks.push(latin1Encode(`\nstartxref\n${xrefOffset}\n%%EOF\n`))
-  chunks.push(concatBytes(trailerChunks))
-  return concatBytes(chunks)
+  chunks.push(Bytes.concat(trailerChunks))
+  return Bytes.concat(chunks)
 }
 
 // -- Parser -----------------------------------------------------------------
@@ -785,7 +774,7 @@ export const decodePngForPdf = (bytes: Uint8Array): Effect.Effect<DecodedPng, Of
       )
     }
     const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4
-    const raw = yield* inflateZlib(concatBytes(idat))
+    const raw = yield* inflateZlib(Bytes.concat(idat))
     const recon = unfilterPngRows(raw, width * channels, channels)
 
     const pixels = width * height

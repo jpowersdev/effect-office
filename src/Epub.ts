@@ -10,6 +10,7 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import * as Zip from "effect/encoding/Zip"
 import { dual, pipe } from "effect/Function"
@@ -185,18 +186,6 @@ export const addAsset: {
 const utf8Decode = new TextDecoder()
 const utf8Encode = new TextEncoder()
 
-const concatBytes = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  let total = 0
-  for (const chunk of chunks) total += chunk.length
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.length
-  }
-  return out
-}
-
 const invalidArchive = (cause: Zip.ZipError): OfficeError =>
   OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
 
@@ -250,7 +239,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = E
       Stream.mapEffect((entry) =>
         entry.body.pipe(
           Stream.runCollect,
-          Effect.map((chunks): readonly [string, Uint8Array] => [entry.header.path, concatBytes(chunks)])
+          Effect.map((chunks): readonly [string, Uint8Array] => [entry.header.path, Bytes.concat(chunks)])
         )
       ),
       Stream.runCollect,
@@ -475,7 +464,7 @@ ${toXhtmlBody(ch.html)}
     return yield* Stream.fromIterable(zipEntries).pipe(
       Stream.pipeThroughChannel(Zip.encode()),
       Stream.runCollect,
-      Effect.mapBoth({ onFailure: invalidArchive, onSuccess: concatBytes })
+      Effect.mapBoth({ onFailure: invalidArchive, onSuccess: Bytes.concat })
     )
   }
 )

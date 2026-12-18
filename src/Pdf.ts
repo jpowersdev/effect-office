@@ -10,6 +10,7 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
@@ -995,14 +996,6 @@ interface EncoderState {
   readonly imageCache: Array<{ readonly bytes: Uint8Array; readonly id: number }>
 }
 
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 const alloc = (state: EncoderState, value: PdfValue): number => {
   const id = state.nextId++
   state.objects.set(id, value)
@@ -1028,7 +1021,7 @@ const ensureFont = (state: EncoderState, key: FontKey): number => {
 
 const ensureImage = (state: EncoderState, bytes: Uint8Array): Effect.Effect<number, OfficeError> =>
   Effect.gen(function*() {
-    const cached = Arr.filter(state.imageCache, (item) => sameBytes(item.bytes, bytes))[0]
+    const cached = Arr.filter(state.imageCache, (item) => Bytes.Equivalence(item.bytes, bytes))[0]
     if (cached !== undefined) return cached.id
     const info = inspectImage(bytes)
     if (info.extension === "jpeg") {

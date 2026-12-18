@@ -6,9 +6,12 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Cause from "effect/Cause"
+import * as Channel from "effect/Channel"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import { pipe } from "effect/Function"
+import * as Pull from "effect/Pull"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import * as Eml from "./Eml.ts"
@@ -219,3 +222,57 @@ export const encode = (entries: Iterable<Eml.Email | Entry>): Effect.Effect<Uint
 export const encodeStream = <E, R>(
   entries: Stream.Stream<Eml.Email | Entry, E, R>
 ): Stream.Stream<Uint8Array, E, R> => entries.pipe(Stream.map((entry) => utf8Encode.encode(encodeOne(entry))))
+
+/**
+ * Creates a `Channel` that incrementally decodes UTF-8 byte chunks into `.mbox`
+ * `Entry` records for use with `Stream.pipeThroughChannel`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const decodeChannel = <IE = never>(): Channel.Channel<
+  Arr.NonEmptyReadonlyArray<Entry>,
+  IE | OfficeError,
+  void,
+  Arr.NonEmptyReadonlyArray<Uint8Array>,
+  IE,
+  unknown
+> =>
+  Channel.fromTransform((upstream, scope) =>
+    upstream.pipe(
+      Pull.catchDone(() => Cause.done()),
+      Effect.succeed,
+      Stream.fromPull,
+      decodeStream,
+      Stream.toChannel,
+      (ch) => Channel.toPullScoped(ch, scope)
+    )
+  )
+
+/**
+ * Creates a `Channel` that incrementally encodes emails or `.mbox` entries into
+ * UTF-8 byte chunks for use with `Stream.pipeThroughChannel`.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const encodeChannel = <IE = never>(): Channel.Channel<
+  Arr.NonEmptyReadonlyArray<Uint8Array>,
+  IE,
+  void,
+  Arr.NonEmptyReadonlyArray<Eml.Email | Entry>,
+  IE,
+  unknown
+> =>
+  Channel.fromTransform((upstream, scope) =>
+    upstream.pipe(
+      Pull.catchDone(() => Cause.done()),
+      Effect.succeed,
+      Stream.fromPull,
+      encodeStream,
+      Stream.toChannel,
+      (ch) => Channel.toPullScoped(ch, scope)
+    )
+  )

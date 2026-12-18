@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
 import * as Markdown from "../src/Markdown.ts"
 
 const sample = `# Hello **Effect**
@@ -88,3 +89,22 @@ Body paragraph.
   const updated = doc.pipe(Markdown.setFrontmatter({ title: "Release 0.2" }))
   assert.deepStrictEqual(updated.frontmatter, { title: "Release 0.2" })
 })
+
+it.effect("parses TOML +++ frontmatter and decodes typed frontmatter via Schema", () =>
+  Effect.gen(function*() {
+    const Post = Schema.Struct({
+      title: Schema.String,
+      draft: Schema.Boolean,
+      order: Schema.Finite
+    })
+    const doc = Markdown.decodeString(`+++
+title = "Hugo Post"
+draft = false
+order = 3
++++
+
+# Hugo Post
+`)
+    const meta = yield* doc.pipe(Markdown.decodeFrontmatter(Post))
+    assert.deepStrictEqual(meta, { title: "Hugo Post", draft: false, order: 3 })
+  }))

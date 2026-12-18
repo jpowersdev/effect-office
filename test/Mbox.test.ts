@@ -56,4 +56,15 @@ it.effect("round-trips multiple emails through Mbox with mboxrd escaping and inc
       Stream.runCollect
     )
     assert.strictEqual(reencoded.length, 2)
+
+    // Channel composition via Stream.pipeThroughChannel
+    const viaChannels = yield* Stream.fromIterable([first, second]).pipe(
+      Stream.pipeThroughChannel(Mbox.encodeChannel()),
+      Stream.pipeThroughChannel(Mbox.decodeChannel()),
+      Stream.runCollect
+    )
+    assert.deepStrictEqual(
+      Arr.map(viaChannels, (e) => Eml.subject(e.email)),
+      ["First message", "Second message"]
+    )
   }))

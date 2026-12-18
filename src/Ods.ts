@@ -12,6 +12,7 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
@@ -37,6 +38,16 @@ const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
  * @since 0.1.0
  */
 export type CellValue = string | number | boolean | null
+
+/**
+ * Schema whose encoded form is a record of cell values, used by `records` and
+ * `appendRecords`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type RecordSchema = Schema.Top & { readonly Encoded: { readonly [column: string]: CellValue | undefined } }
 
 /**
  * An immutable OpenDocument Spreadsheet (`.ods`) workbook.
@@ -210,6 +221,132 @@ const formatCsvCell = (value: CellValue): string => {
   if (typeof value === "number") return String(value)
   return value ? "TRUE" : "FALSE"
 }
+
+/**
+ * Reads the rows of a sheet as typed records using an Effect `Schema`. The
+ * first non-empty row names the columns.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const records: {
+  <S extends RecordSchema>(
+    sheet: string,
+    schema: S
+  ): (
+    self: Workbook
+  ) => Effect.Effect<ReadonlyArray<S["Type"]>, OfficeError | Schema.SchemaError, S["DecodingServices"]>
+  <S extends RecordSchema>(
+    self: Workbook,
+    sheet: string,
+    schema: S
+  ): Effect.Effect<ReadonlyArray<S["Type"]>, OfficeError | Schema.SchemaError, S["DecodingServices"]>
+} = dual(
+  3,
+  Effect.fnUntraced(function*<S extends RecordSchema>(self: Workbook, sheet: string, schema: S) {
+    const grid = yield* Effect.try({
+      try: () => rows(self, sheet),
+      catch: (cause) =>
+        isOfficeError(cause) ? cause : OfficeError.make({ reason: NotFound.make({ message: String(cause) }) })
+    })
+    const headerIndex = Option.getOrUndefined(Arr.findFirstIndex(grid, (r) => Arr.some(r, (v) => v !== null)))
+    if (headerIndex === undefined) return []
+    const headerRow = grid[headerIndex]!
+    const names = new Map<number, string>()
+    for (let c = 0; c < headerRow.length; c++) {
+      const h = headerRow[c]
+      if (typeof h === "string" && Str.trim(h).length > 0) names.set(c, h)
+    }
+    const decodeRow = Schema.decodeUnknownEffect(schema, { errors: "all" })
+    const out: Array<S["Type"]> = []
+    for (let r = headerIndex + 1; r < grid.length; r++) {
+      const row = grid[r]!
+      const record: { [column: string]: CellValue } = {}
+      for (const [col, name] of names) {
+        const val = row[col]
+        if (val !== undefined && val !== null) record[name] = val
+      }
+      if (Record.keys(record).length === 0) continue
+      const decoded = yield* decodeRow(record)
+      out.push(decoded)
+    }
+    return out
+  })
+)
+
+/**
+ * Appends typed records to a sheet using an Effect `Schema`, matching fields
+ * to columns by header (adding a header row when the sheet is empty).
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const appendRecords: {
+  <S extends RecordSchema>(
+    sheet: string,
+    schema: S,
+    items: ReadonlyArray<S["Type"]>
+  ): (self: Workbook) => Effect.Effect<Workbook, OfficeError | Schema.SchemaError, S["EncodingServices"]>
+  <S extends RecordSchema>(
+    self: Workbook,
+    sheet: string,
+    schema: S,
+    items: ReadonlyArray<S["Type"]>
+  ): Effect.Effect<Workbook, OfficeError | Schema.SchemaError, S["EncodingServices"]>
+} = dual(
+  4,
+  Effect.fnUntraced(function*<S extends RecordSchema>(
+    self: Workbook,
+    sheet: string,
+    schema: S,
+    items: ReadonlyArray<S["Type"]>
+  ) {
+    const encodeRow = Schema.encodeEffect(schema)
+    const encodedRows: ReadonlyArray<S["Encoded"]> = yield* Effect.forEach(items, (item) => encodeRow(item), {
+      concurrency: 1
+    })
+    const fields = Arr.dedupe(Arr.flatMap(encodedRows, (r) => Record.keys(r)))
+    if (fields.length === 0) return self
+    const existing = yield* Effect.try({
+      try: () => rows(self, sheet),
+      catch: (cause) =>
+        isOfficeError(cause) ? cause : OfficeError.make({ reason: NotFound.make({ message: String(cause) }) })
+    })
+    const headerRow = Arr.findFirst(existing, (r) => Arr.some(r, (v) => v !== null))
+    const columns = Option.isSome(headerRow)
+      ? Arr.filter(headerRow.value, (v): v is string => typeof v === "string" && Str.trim(v).length > 0)
+      : fields
+    const missing = Arr.filter(fields, (f) => !Arr.contains(columns, f))
+    if (Arr.isReadonlyArrayNonEmpty(missing)) {
+      const message = `${sheet} has no column named ${Arr.join(missing, " or ")}`
+      return yield* OfficeError.make({ reason: NotFound.make({ message }) })
+    }
+    const toAppend: Array<ReadonlyArray<CellValue>> = [
+      ...(Option.isSome(headerRow) ? [] : [columns]),
+      ...Arr.map(encodedRows, (rec) => Arr.map(columns, (col) => rec[col] ?? null))
+    ]
+    const lower = Str.toLowerCase(sheet)
+    return make(
+      mapBody(self.pkg, "office:spreadsheet", (body) => ({
+        ...body,
+        children: Arr.map(body.children, (node) =>
+          typeof node !== "string" &&
+            node.name === "table:table" &&
+            Str.toLowerCase(node.attributes["table:name"] ?? "") === lower
+            ? {
+              ...node,
+              children: [
+                ...node.children,
+                ...Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, makeCellElement)))
+              ]
+            }
+            : node)
+      }))
+    )
+  })
+)
 
 /**
  * Exports a sheet to CSV (or TSV when `delimiter: "\t"`) using

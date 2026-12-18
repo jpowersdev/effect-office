@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Zip from "effect/encoding/Zip"
+import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Convert from "../src/Convert.ts"
 import * as Markdown from "../src/Markdown.ts"
@@ -82,6 +83,19 @@ it.effect("creates, edits, and round-trips Ods spreadsheets with typed values", 
     assert.include(mdTable, "| Name")
     assert.include(mdTable, "----:")
     assert.include(reopened.pipe(Convert.odsSheetToHtml("Metrics")), "<table")
+
+    const Metric = Schema.Struct({ Name: Schema.String, Count: Schema.Finite, Active: Schema.Boolean })
+    const decoded = yield* reopened.pipe(Ods.records("Metrics", Metric))
+    assert.deepStrictEqual(decoded, [
+      { Name: "Fibers", Count: 42, Active: true },
+      { Name: "Streams", Count: 12, Active: false }
+    ])
+    const appended = yield* reopened.pipe(
+      Ods.appendRecords("Metrics", Metric, [{ Name: "Layers", Count: 7, Active: true }])
+    )
+    const all = yield* appended.pipe(Ods.records("Metrics", Metric))
+    assert.strictEqual(all.length, 3)
+    assert.strictEqual(all[2]?.Name, "Layers")
   }))
 
 it.effect("creates, edits, and round-trips Odp presentations", () =>

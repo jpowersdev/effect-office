@@ -10,12 +10,14 @@
  */
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Toml from "effect/encoding/Toml"
 import * as Yaml from "effect/encoding/Yaml"
 import { dual, pipe } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Record from "effect/Record"
 import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 
 // -- models -----------------------------------------------------------------
@@ -570,20 +572,21 @@ const extractFrontmatter = (
   readonly frontmatter: Readonly<Record<string, unknown>> | undefined
   readonly body: ReadonlyArray<string>
 } => {
-  if (lines.length < 2 || Str.trim(lines[0]!) !== "---") {
-    return { frontmatter: undefined, body: lines }
-  }
+  if (lines.length < 2) return { frontmatter: undefined, body: lines }
+  const first = Str.trim(lines[0]!)
+  const kind = first === "---" ? "yaml" : first === "+++" ? "toml" : undefined
+  if (kind === undefined) return { frontmatter: undefined, body: lines }
   let endIndex = -1
   for (let i = 1; i < lines.length; i++) {
     const trimmed = Str.trim(lines[i]!)
-    if (trimmed === "---" || trimmed === "...") {
+    if ((kind === "yaml" && (trimmed === "---" || trimmed === "...")) || (kind === "toml" && trimmed === "+++")) {
       endIndex = i
       break
     }
   }
   if (endIndex < 1) return { frontmatter: undefined, body: lines }
-  const yamlSource = Arr.join(Arr.take(Arr.drop(lines, 1), endIndex - 1), "\n")
-  const parsed = Yaml.parse(yamlSource)
+  const source = Arr.join(Arr.take(Arr.drop(lines, 1), endIndex - 1), "\n")
+  const parsed = kind === "yaml" ? Yaml.parse(source) : Toml.parse(source)
   if (Result.isFailure(parsed)) return { frontmatter: undefined, body: lines }
   const value = parsed.success
   if (typeof value !== "object" || value === null || Arr.isArray(value)) {
@@ -596,8 +599,9 @@ const extractFrontmatter = (
 }
 
 /**
- * Parses Markdown text (including optional YAML frontmatter via
- * `effect/encoding/Yaml`) into an immutable `Document`.
+ * Parses Markdown text (including optional YAML `---` or TOML `+++`
+ * frontmatter via `effect/encoding/Yaml` and `effect/encoding/Toml`) into an
+ * immutable `Document`.
  *
  * @stability experimental
  * @category decoding
@@ -650,6 +654,33 @@ export const plainText = (inlines: ReadonlyArray<Inline>): string =>
     }),
     ""
   )
+
+/**
+ * Decodes a Markdown document's YAML/TOML frontmatter through an Effect
+ * `Schema`, returning `SchemaError` when missing required fields or invalid.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const decodeFrontmatter: {
+  <S extends Schema.Top>(
+    schema: S
+  ): (self: Document) => Effect.Effect<S["Type"], Schema.SchemaError, S["DecodingServices"]>
+  <S extends Schema.Top>(
+    self: Document,
+    schema: S
+  ): Effect.Effect<S["Type"], Schema.SchemaError, S["DecodingServices"]>
+} = dual(
+  2,
+  <S extends Schema.Top>(
+    self: Document,
+    schema: S
+  ): Effect.Effect<S["Type"], Schema.SchemaError, S["DecodingServices"]> => {
+    const raw: unknown = self.frontmatter ?? {}
+    return Schema.decodeUnknownEffect(schema, { errors: "all" })(raw)
+  }
+)
 
 /**
  * Sets or removes YAML frontmatter metadata on a Markdown document.

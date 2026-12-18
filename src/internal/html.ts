@@ -1,7 +1,9 @@
 import * as Arr from "effect/Array"
+import * as Base64 from "effect/encoding/Base64"
 import { pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import {
   type IrAlign,
@@ -421,15 +423,8 @@ const collectRawText = (nodes: ReadonlyArray<HtmlNode>): string =>
 const decodeDataUrlImage = (url: string): Uint8Array | undefined => {
   const match = /^data:image\/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/i.exec(url)
   if (match === null) return undefined
-  try {
-    const clean = Str.replace(/\s+/g, "")(match[1]!)
-    const binary = atob(clean)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = Option.getOrElse(Str.charCodeAt(i)(binary), () => 0)
-    return bytes
-  } catch {
-    return undefined
-  }
+  const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(match[1]!))
+  return Result.isSuccess(decoded) ? decoded.success : undefined
 }
 
 const isBlockElement = (name: string): boolean =>
