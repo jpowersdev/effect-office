@@ -38,6 +38,14 @@ import {
   writePdf
 } from "./internal/pdfObjects.ts"
 import { extractExistingPageText } from "./internal/pdfText.ts"
+import {
+  buildToUnicodeCmap,
+  encodeFontHex,
+  measureParsedFontText,
+  type ParsedFont,
+  parseFont,
+  subsetTrueType
+} from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -61,7 +69,7 @@ export interface Metadata {
  * @since 0.1.0
  */
 export interface ParagraphOptions {
-  readonly font?: "sans" | "mono" | "serif" | undefined
+  readonly font?: "sans" | "mono" | "serif" | (string & {}) | undefined
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
   readonly size?: number | undefined
@@ -228,12 +236,18 @@ export interface Document extends Pipeable.Pipeable {
   readonly _tag: "Document"
   readonly items: ReadonlyArray<PageItem>
   readonly metadata: Metadata
+  readonly fonts: ReadonlyMap<string, Uint8Array>
 }
 
-const make = (items: ReadonlyArray<PageItem>, metadata: Metadata = {}): Document => ({
+const make = (
+  items: ReadonlyArray<PageItem>,
+  metadata: Metadata = {},
+  fonts: ReadonlyMap<string, Uint8Array> = new Map()
+): Document => ({
   _tag: "Document",
   items,
   metadata,
+  fonts,
   pipe() {
     return Pipeable.pipeArguments(this, arguments)
   }
@@ -671,7 +685,28 @@ export const text = (self: Document): Effect.Effect<string, OfficeError> =>
 export const setMetadata: {
   (metadata: Metadata): (self: Document) => Document
   (self: Document, metadata: Metadata): Document
-} = dual(2, (self: Document, metadata: Metadata): Document => make(self.items, { ...self.metadata, ...metadata }))
+} = dual(
+  2,
+  (self: Document, metadata: Metadata): Document => make(self.items, { ...self.metadata, ...metadata }, self.fonts)
+)
+
+/**
+ * Registers a TrueType (`.ttf`) or OpenType/CFF (`.otf`) font on the document
+ * under `name` so paragraphs can reference `font: name` with full Unicode
+ * rendering, `/ToUnicode` text extraction, and automatic TrueType subsetting.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const registerFont: {
+  (name: string, bytes: Uint8Array): (self: Document) => Document
+  (self: Document, name: string, bytes: Uint8Array): Document
+} = dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
+  const nextFonts = new Map(self.fonts)
+  nextFonts.set(name, bytes)
+  return make(self.items, self.metadata, nextFonts)
+})
 
 /**
  * Appends pages to the end of a PDF document.
@@ -684,10 +719,14 @@ export const append: {
   (items: ReadonlyArray<Page | PageNode>): (self: Document) => Document
   (self: Document, items: ReadonlyArray<Page | PageNode>): Document
 } = dual(2, (self: Document, items: ReadonlyArray<Page | PageNode>): Document =>
-  make([
-    ...self.items,
-    ...Arr.map(items, (item) => item._tag === "PageNode" ? item.item : item)
-  ], self.metadata))
+  make(
+    [
+      ...self.items,
+      ...Arr.map(items, (item) => item._tag === "PageNode" ? item.item : item)
+    ],
+    self.metadata,
+    self.fonts
+  ))
 
 /**
  * Replaces each page with the pages returned by `f`.
@@ -707,7 +746,8 @@ export const flatMap: {
 } = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document =>
   make(
     Arr.flatMap(pages(self), (node) => Arr.map(f(node), (item) => item._tag === "PageNode" ? item.item : item)),
-    self.metadata
+    self.metadata,
+    self.fonts
   ))
 
 /**
@@ -717,11 +757,17 @@ export const flatMap: {
  * @category constructors
  * @since 0.1.0
  */
-export const merge = (documents: ReadonlyArray<Document>): Document =>
-  make(
+export const merge = (documents: ReadonlyArray<Document>): Document => {
+  const mergedFonts = new Map<string, Uint8Array>()
+  for (const doc of documents) {
+    for (const [k, v] of doc.fonts) mergedFonts.set(k, v)
+  }
+  return make(
     Arr.flatMap(documents, (doc) => doc.items),
-    documents[0]?.metadata ?? {}
+    documents[0]?.metadata ?? {},
+    mergedFonts
   )
+}
 
 // -- Decoding existing PDFs -------------------------------------------------
 
@@ -901,10 +947,18 @@ const hexToRgb = (hex: string): string => {
 
 const num = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2)
 
+interface CustomFontState {
+  readonly key: string
+  readonly type0Id: number
+  readonly parsed: ParsedFont
+  readonly usedGlyphs: Map<number, string>
+}
+
 interface EncoderState {
   nextId: number
   readonly objects: Map<number, PdfValue>
   readonly fontIds: Map<FontKey, number>
+  readonly customFonts: Map<string, CustomFontState>
   readonly imageCache: Array<{ readonly bytes: Uint8Array; readonly id: number }>
 }
 
@@ -998,6 +1052,138 @@ const ensureImage = (state: EncoderState, bytes: Uint8Array): Effect.Effect<numb
     return id
   })
 
+const wrapCustomText = (text: string, font: ParsedFont, size: number, maxWidth: number): ReadonlyArray<string> => {
+  const out: Array<string> = []
+  for (const paragraphLine of Str.split("\n")(text)) {
+    if (paragraphLine.length === 0) {
+      out.push("")
+      continue
+    }
+    const words = Str.split(" ")(paragraphLine)
+    let current = ""
+    for (const word of words) {
+      const candidate = current.length === 0 ? word : `${current} ${word}`
+      if (measureParsedFontText(font, candidate, size) <= maxWidth || current.length === 0) {
+        current = candidate
+      } else {
+        out.push(current)
+        current = word
+      }
+    }
+    if (current.length > 0) out.push(current)
+  }
+  return out
+}
+
+const finalizeCustomFont = (
+  state: EncoderState,
+  custom: CustomFontState
+): Effect.Effect<void, OfficeError> =>
+  Effect.gen(function*() {
+    const parsed = custom.parsed
+    const scale = 1000 / parsed.unitsPerEm
+    const toPdfUnits = (v: number) => Math.round(v * scale)
+
+    const usedGids = Arr.sort(Arr.fromIterable(custom.usedGlyphs.keys()), Num.Order)
+    const widthEntries: Array<PdfValue> = []
+    for (const gid of usedGids) {
+      const adv = parsed.advanceWidths[gid] ?? parsed.advanceWidths[0] ?? Math.round(parsed.unitsPerEm * 0.5)
+      widthEntries.push(gid, pdfArray([toPdfUnits(adv)]))
+    }
+
+    let fontFileKey: "FontFile2" | "FontFile3"
+    let fontFileId: number
+    let cidSubtype: "CIDFontType2" | "CIDFontType0"
+    let baseName = parsed.postScriptName
+
+    if (parsed.format === "truetype") {
+      const subsetBytes = subsetTrueType(parsed, new Set(usedGids))
+      const compressed = yield* deflateZlib(subsetBytes)
+      fontFileKey = "FontFile2"
+      cidSubtype = "CIDFontType2"
+      baseName = `EOFFCE+${parsed.postScriptName}`
+      fontFileId = alloc(
+        state,
+        pdfStream(
+          [
+            ["Filter", pdfName("FlateDecode")],
+            ["Length1", subsetBytes.length]
+          ],
+          compressed
+        )
+      )
+    } else {
+      const cffRec = parsed.tables.get("CFF ")!
+      const cffBytes = parsed.bytes.subarray(cffRec.offset, cffRec.offset + cffRec.length)
+      const compressed = yield* deflateZlib(cffBytes)
+      fontFileKey = "FontFile3"
+      cidSubtype = "CIDFontType0"
+      fontFileId = alloc(
+        state,
+        pdfStream(
+          [
+            ["Subtype", pdfName("CIDFontType0C")],
+            ["Filter", pdfName("FlateDecode")]
+          ],
+          compressed
+        )
+      )
+    }
+
+    const descriptorId = alloc(
+      state,
+      pdfDict([
+        ["Type", pdfName("FontDescriptor")],
+        ["FontName", pdfName(baseName)],
+        ["Flags", 32],
+        ["FontBBox", pdfArray(Arr.map(parsed.bbox, toPdfUnits))],
+        ["ItalicAngle", parsed.italicAngle],
+        ["Ascent", toPdfUnits(parsed.ascent)],
+        ["Descent", toPdfUnits(parsed.descent)],
+        ["CapHeight", toPdfUnits(parsed.capHeight)],
+        ["StemV", 80],
+        [fontFileKey, pdfRef(fontFileId)]
+      ])
+    )
+
+    const cidFontEntries: Array<readonly [string, PdfValue]> = [
+      ["Type", pdfName("Font")],
+      ["Subtype", pdfName(cidSubtype)],
+      ["BaseFont", pdfName(baseName)],
+      [
+        "CIDSystemInfo",
+        pdfDict([
+          ["Registry", pdfString("Adobe")],
+          ["Ordering", pdfString("Identity")],
+          ["Supplement", 0]
+        ])
+      ],
+      ["FontDescriptor", pdfRef(descriptorId)],
+      ["DW", toPdfUnits(parsed.advanceWidths[0] ?? Math.round(parsed.unitsPerEm * 0.5))],
+      ["W", pdfArray(widthEntries)]
+    ]
+    if (cidSubtype === "CIDFontType2") {
+      cidFontEntries.push(["CIDToGIDMap", pdfName("Identity")])
+    }
+    const cidFontId = alloc(state, pdfDict(cidFontEntries))
+
+    const cmapRaw = buildToUnicodeCmap(custom.usedGlyphs)
+    const cmapCompressed = yield* deflateZlib(cmapRaw)
+    const toUnicodeId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], cmapCompressed))
+
+    state.objects.set(
+      custom.type0Id,
+      pdfDict([
+        ["Type", pdfName("Font")],
+        ["Subtype", pdfName("Type0")],
+        ["BaseFont", pdfName(baseName)],
+        ["Encoding", pdfName("Identity-H")],
+        ["DescendantFonts", pdfArray([pdfRef(cidFontId)])],
+        ["ToUnicode", pdfRef(toUnicodeId)]
+      ])
+    )
+  })
+
 const renderNewPage = (
   state: EncoderState,
   pageSpec: Page,
@@ -1006,6 +1192,7 @@ const renderNewPage = (
   Effect.gen(function*() {
     const ops: Array<string> = []
     const usedFonts = new Set<FontKey>()
+    const usedCustomFonts = new Set<string>()
     const usedImages: Array<readonly [string, number]> = []
     const contentWidth = pageSpec.width - pageSpec.margin * 2
     let y = pageSpec.height - pageSpec.margin
@@ -1016,6 +1203,21 @@ const renderNewPage = (
         `BT /${font} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm (${
           toWinAnsi(text)
         }) Tj ET`
+      )
+    }
+
+    const drawCustomTextLine = (
+      text: string,
+      x: number,
+      baselineY: number,
+      custom: CustomFontState,
+      size: number,
+      color: string
+    ) => {
+      usedCustomFonts.add(custom.key)
+      const hex = encodeFontHex(custom.parsed, text, custom.usedGlyphs)
+      ops.push(
+        `BT /${custom.key} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm <${hex}> Tj ET`
       )
     }
 
@@ -1030,6 +1232,7 @@ const renderNewPage = (
     for (const block of pageSpec.blocks) {
       switch (block._tag) {
         case "Paragraph": {
+          const custom = block.font === undefined ? undefined : state.customFonts.get(block.font)
           const font = pickFont(block)
           const size = block.size ?? 10
           const color = block.color ?? "1E293B"
@@ -1037,7 +1240,9 @@ const renderNewPage = (
           const padX = block.fill !== undefined || block.leftBorder !== undefined ? 10 : 0
           const padY = block.fill !== undefined || block.leftBorder !== undefined ? 6 : 0
           y -= block.spaceBefore ?? 0
-          const lines = wrapText(block.text, font, size, contentWidth - padX * 2)
+          const lines = custom !== undefined
+            ? wrapCustomText(block.text, custom.parsed, size, contentWidth - padX * 2)
+            : wrapText(block.text, font, size, contentWidth - padX * 2)
           const boxHeight = lines.length * lineHeight + padY * 2
           const boxBottom = y - boxHeight
           if (block.fill !== undefined) {
@@ -1048,13 +1253,19 @@ const renderNewPage = (
           }
           let cursorY = y - padY - size * 0.85
           for (const lineText of lines) {
-            const width = measureText(lineText, font, size)
+            const width = custom !== undefined
+              ? measureParsedFontText(custom.parsed, lineText, size)
+              : measureText(lineText, font, size)
             const x = block.align === "center"
               ? pageSpec.margin + (contentWidth - width) / 2
               : block.align === "right"
               ? pageSpec.margin + contentWidth - padX - width
               : pageSpec.margin + padX
-            drawTextLine(lineText, x, cursorY, font, size, color)
+            if (custom !== undefined) {
+              drawCustomTextLine(lineText, x, cursorY, custom, size, color)
+            } else {
+              drawTextLine(lineText, x, cursorY, font, size, color)
+            }
             cursorY -= lineHeight
           }
           y = boxBottom - (block.spaceAfter ?? 7)
@@ -1162,10 +1373,15 @@ const renderNewPage = (
     const contentCompressed = yield* deflateZlib(contentRaw)
     const contentId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], contentCompressed))
 
-    const fontDictEntries = Arr.map(Arr.fromIterable(usedFonts).sort(), (k): readonly [string, PdfValue] => [
-      k,
-      pdfRef(ensureFont(state, k))
-    ])
+    const fontDictEntries: Array<readonly [string, PdfValue]> = Arr.map(
+      Arr.fromIterable(usedFonts).sort(),
+      (k): readonly [string, PdfValue] => [k, pdfRef(ensureFont(state, k))]
+    )
+    for (const custom of state.customFonts.values()) {
+      if (usedCustomFonts.has(custom.key)) {
+        fontDictEntries.push([custom.key, pdfRef(custom.type0Id)])
+      }
+    }
     const resourceEntries: Array<readonly [string, PdfValue]> = []
     if (fontDictEntries.length > 0) resourceEntries.push(["Font", pdfDict(fontDictEntries)])
     if (usedImages.length > 0) {
@@ -1220,7 +1436,19 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       nextId: 3, // 1 = Catalog, 2 = Pages
       objects: new Map(),
       fontIds: new Map(),
+      customFonts: new Map(),
       imageCache: []
+    }
+    let customFontIndex = 1
+    for (const [name, fontBytes] of self.fonts) {
+      const parsed = yield* parseFont(fontBytes)
+      const type0Id = state.nextId++
+      state.customFonts.set(name, {
+        key: `CF${customFontIndex++}`,
+        type0Id,
+        parsed,
+        usedGlyphs: new Map()
+      })
     }
     const pagesId = 2
     const pageIds: Array<number> = []
@@ -1230,6 +1458,11 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       } else {
         const renderedId = yield* renderNewPage(state, item, pagesId)
         pageIds.push(renderedId)
+      }
+    }
+    for (const custom of state.customFonts.values()) {
+      if (custom.usedGlyphs.size > 0) {
+        yield* finalizeCustomFont(state, custom)
       }
     }
     state.objects.set(

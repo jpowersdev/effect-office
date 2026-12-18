@@ -6,17 +6,20 @@ Runnable scripts and their generated output files live side by side in [examples
 
 ## Modules
 
-| Module                       | Formats                                                  | Highlights                                                            | Example                                                                         |
-| ---------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [`Docx`](#docx)              | `.docx`, `.dotx`, `.docm`                                | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
-| [`Xlsx`](#xlsx)              | `.xlsx`, `.xltx`, `.xlsm`                                | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
-| [`Pptx`](#pptx)              | `.pptx`, `.potx`, `.pptm`                                | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
-| [`Pdf`](#pdf)                | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`)                    | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
-| [`Markdown`](#markdown)      | `.md`                                                    | CommonMark/GFM AST, parser, serializer, `flatMap`                     | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
-| [`Convert`](#convert)        | Markdown ↔ HTML ↔ Word, Pptx/Xlsx → Markdown/HTML, → PDF | Cross-format semantic conversions, template append, styled HTML       | [release-notes.ts](examples/release-notes.ts)                                   |
-| [`Ical`](#ical)              | `.ics`                                                   | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
-| [`Vcard`](#vcard)            | `.vcf`                                                   | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
-| [`Eml` & `Mime`](#eml--mime) | `.eml`, MIME entities                                    | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
+| Module                                 | Formats                                               | Highlights                                                            | Example                                                                         |
+| -------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [`Docx`](#docx)                        | `.docx`, `.dotx`, `.docm`                             | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
+| [`Xlsx`](#xlsx)                        | `.xlsx`, `.xltx`, `.xlsm`                             | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
+| [`Pptx`](#pptx)                        | `.pptx`, `.potx`, `.pptm`                             | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
+| [`Pdf`](#pdf)                          | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`)                 | `flatMap`, `merge`, `flow` pagination, `extractText`, TTF/OTF fonts   | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
+| [`Markdown`](#markdown)                | `.md`                                                 | CommonMark/GFM AST, parser, serializer, `flatMap`                     | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
+| [`Convert`](#convert)                  | Markdown ↔ HTML ↔ Word ↔ EPUB ↔ ODT, Pptx/Xlsx, → PDF | Cross-format semantic conversions, template append, styled HTML       | [release-notes.ts](examples/release-notes.ts)                                   |
+| [`Ical`](#ical)                        | `.ics`                                                | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
+| [`Vcard`](#vcard)                      | `.vcf`                                                | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
+| [`Eml` & `Mime`](#eml--mime)           | `.eml`, MIME entities                                 | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
+| [`Mbox`](#mbox)                        | `.mbox` (RFC 4155 / mboxrd)                           | Incremental `Stream` decoder & encoder over `Eml`                     | —                                                                               |
+| [`Epub`](#epub)                        | `.epub` (EPUB 3)                                      | Immutable chapters, `flatMap`, assets, uncompressed `mimetype`        | —                                                                               |
+| [`Odt` / `Ods` / `Odp`](#opendocument) | `.odt`, `.ods`, `.odp`                                | OpenDocument text, spreadsheets, and presentations                    | —                                                                               |
 
 ---
 
@@ -200,6 +203,44 @@ const email = Eml.make({
 )
 ```
 
+### `Mbox`
+
+Stream `.mbox` archives incrementally into and out of `Eml.Email` values with reversible mboxrd `From` escaping.
+
+```ts
+import { Eml, Mbox } from "@jpowersdev/effect-office"
+import { Stream } from "effect"
+
+const subjects = (chunks: Stream.Stream<Uint8Array>) =>
+  chunks.pipe(
+    Mbox.decodeStream,
+    Stream.map((entry) => Eml.subject(entry.email))
+  )
+```
+
+### `Epub`
+
+Read, edit, and write EPUB 3 e-books with ordered XHTML chapters, navigation TOC, and bundled assets.
+
+```ts
+import { Convert, Epub, Markdown } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const md = Markdown.decodeString("# Chapter 1\n\nHello.\n\n## Chapter 2\n\nWorld.\n")
+const bytes = Effect.runPromise(Convert.markdownToEpub(md, { author: "Effect Team" }).pipe(Epub.encode))
+```
+
+### `OpenDocument`
+
+Create, read, and edit LibreOffice / OpenDocument `.odt`, `.ods`, and `.odp` files while preserving untouched package parts.
+
+```ts
+import { Ods, Odt } from "@jpowersdev/effect-office"
+
+const doc = Odt.empty.pipe(Odt.append([Odt.heading(1, "Notes"), Odt.paragraph("Ready.")]))
+const sheet = Ods.empty.pipe(Ods.addSheet("Data", [["Name", "Count"], ["Fibers", 42]]))
+```
+
 ---
 
 ## Design
@@ -214,4 +255,4 @@ const email = Eml.make({
 - **Word:** no nested lists, page setup, or cell-level table edits.
 - **Excel:** no images, row insertion, shared-formula overwrites, or formula evaluation; sheets are held in memory.
 - **OOXML:** only transitional namespaces with standard Office prefixes; XML comments are dropped from edited parts.
-- **PDF:** standard built-in fonts only (WinAnsi, no custom TTF/OTF embedding), no encryption or AcroForms.
+- **PDF:** no complex script shaping (RTL/Indic ligatures), encryption, or AcroForms.
