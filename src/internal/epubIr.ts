@@ -2,7 +2,7 @@ import * as Arr from "effect/Array"
 import * as Epub from "../Epub.ts"
 import { type IrBlock, type IrDocument, type IrInline, plainText } from "./document.ts"
 import { readHtml, writeHtml } from "./html.ts"
-import { inspectImage } from "./images.ts"
+import { tryInspectImage } from "./images.ts"
 
 export interface EpubOptions {
   readonly title?: string | undefined
@@ -19,7 +19,7 @@ const rewriteImageAssets = (
     switch (node._tag) {
       case "Image": {
         if (node.bytes === undefined) return node
-        const info = inspectImage(node.bytes)
+        const info = tryInspectImage(node.bytes)
         if (info === undefined) return node
         let target = seen.get(node.url)
         if (target === undefined) {

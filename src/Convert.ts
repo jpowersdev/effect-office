@@ -139,9 +139,9 @@ export const markdownToHtml = (doc: Markdown.Document, options?: HtmlOptions): s
  * **Details**
  *
  * Lossy conversion: preserves document structure (headings, paragraphs, bold,
- * italic, inline code, hyperlinks, lists, blockquotes, code blocks, tables,
- * horizontal rules, and image references). Drops page layout, margins, custom
- * styles, colors, headers/footers, comments, bookmarks, strikethrough, and
+ * italic, strikethrough, inline code, hyperlinks, lists, blockquotes, code
+ * blocks, tables, horizontal rules, and image references). Drops page layout,
+ * margins, custom styles, colors, headers/footers, comments, bookmarks, and
  * nested list hierarchy (flattened into Markdown list items).
  *
  * @stability experimental
@@ -191,10 +191,10 @@ export const docxToPdf = (doc: Docx.Document): Pdf.Document => doc.pipe(readDocx
  * **Details**
  *
  * Lossy conversion: reads document structure (`h1`–`h6`, `p`, `pre`/`code`,
- * `blockquote`, `ul`/`ol`/`li`, `table`, `hr`, `strong`/`b`, `em`/`i`, `code`,
- * `a`, `img`, `br`) and strips `<head>`, `<script>`, `<style>`, CSS, classes,
- * layout containers (`div`/`section`), and `colspan`/`rowspan`. Nested lists
- * and strikethrough flatten to canonical Markdown.
+ * `blockquote`, `ul`/`ol`/`li`, `table`, `hr`, `strong`/`b`, `em`/`i`,
+ * `del`/`s`, `code`, `a`, `img`, `br`) and strips `<head>`, `<script>`,
+ * `<style>`, CSS, classes, layout containers (`div`/`section`), and
+ * `colspan`/`rowspan`. Nested lists flatten to canonical Markdown.
  *
  * @stability experimental
  * @category HTML

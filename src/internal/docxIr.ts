@@ -13,10 +13,11 @@ import {
   type IrInline,
   isMonospaceFont,
   normalizeInlines,
+  plainBlocksText,
   plainText,
   trimInlines
 } from "./document.ts"
-import { inspectImage } from "./images.ts"
+import { tryInspectImage } from "./images.ts"
 import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
 
 // -- Docx reader ------------------------------------------------------------
@@ -481,7 +482,7 @@ const toDocxInlines = (
         return [Docx.link(inner.length === 0 ? node.url : inner, node.url)]
       }
       case "Image": {
-        if (node.bytes !== undefined && inspectImage(node.bytes) !== undefined) {
+        if (node.bytes !== undefined && tryInspectImage(node.bytes) !== undefined) {
           return [Docx.image(node.bytes, { width: 140, ...(node.alt.length > 0 ? { alt: node.alt } : {}) })]
         }
         return [Docx.text(node.alt.length > 0 ? node.alt : node.url, { italic: true, color: "64748B" })]
@@ -511,7 +512,7 @@ const renderDocxBlocks = (
           block.children.length === 1 &&
           block.children[0]!._tag === "Image" &&
           block.children[0]!.bytes !== undefined &&
-          inspectImage(block.children[0]!.bytes) !== undefined
+          tryInspectImage(block.children[0]!.bytes) !== undefined
         ) {
           const img = block.children[0]!
           return [Docx.image(img.bytes!, { width: 220, ...(img.alt.length > 0 ? { alt: img.alt } : {}) })]
@@ -521,13 +522,7 @@ const renderDocxBlocks = (
       case "CodeBlock":
         return [Docx.paragraph(block.code, { style: "Code Block" })]
       case "Blockquote": {
-        const lines = Arr.map(block.blocks, (inner) =>
-          inner._tag === "Paragraph" || inner._tag === "Heading"
-            ? plainText(inner.children)
-            : inner._tag === "CodeBlock"
-            ? inner.code
-            : "")
-        const text = Arr.join(Arr.filter(lines, (l) => l.length > 0), "\n")
+        const text = plainBlocksText(block.blocks)
         return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
       }
       case "List": {

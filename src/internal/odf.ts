@@ -5,7 +5,7 @@ import * as Zip from "effect/encoding/Zip"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Decode, utf8Encode } from "./text.ts"
-import { child, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
+import { child, el, mapChildren, parse, print, withChildren } from "./xml.ts"
 import { readZipFiles, writeZipFiles } from "./zip.ts"
 
 export const odfNamespaces: Readonly<Record<string, string>> = {
@@ -179,12 +179,3 @@ export const encodeOdf = (pkg: OdfPackage): Effect.Effect<Uint8Array, OfficeErro
     }
     return yield* writeZipFiles(entries)
   })
-
-export const odfTextParagraphs = (container: Xml.Element): ReadonlyArray<string> =>
-  Arr.filter(
-    Arr.map(
-      elements(container),
-      (node) => node.name === "text:p" || node.name === "text:h" ? collectOdfText(node) : ownText(node)
-    ),
-    Str.isNonEmpty
-  )

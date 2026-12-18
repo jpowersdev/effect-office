@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect"
 import * as Csv from "effect/encoding/Csv"
 import * as Stream from "effect/Stream"
 
+export const isNumericText = (value: string): boolean => /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)
+
 export const encodeCsvGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
   options?: {
@@ -13,7 +15,9 @@ export const encodeCsvGrid = (
 ): Effect.Effect<string> =>
   Effect.gen(function*() {
     if (grid.length === 0) return options?.bom === true ? "\uFEFF" : ""
-    const body = yield* Stream.fromIterable(grid).pipe(
+    const maxCol = Arr.reduce(grid, 0, (max, row) => Math.max(max, row.length))
+    const padded = Arr.map(grid, (row) => row.length === maxCol ? row : Arr.makeBy(maxCol, (c) => row[c] ?? ""))
+    const body = yield* Stream.fromIterable(padded).pipe(
       Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
       Stream.runCollect,
       Effect.map(Arr.join(""))
@@ -40,7 +44,7 @@ export const decodeCsvGrid = (
 
 export const parseCsvCell = (value: string, parseNumbers: boolean): string | number | null => {
   if (value === "") return null
-  if (parseNumbers && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
+  if (parseNumbers && isNumericText(value)) {
     const n = Number(value)
     if (Number.isFinite(n)) return n
   }

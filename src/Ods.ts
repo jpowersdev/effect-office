@@ -387,9 +387,7 @@ export const toCsv: {
       catch: (cause) =>
         isOfficeError(cause) ? cause : OfficeError.make({ reason: NotFound.make({ message: String(cause) }) })
     })
-    if (data.length === 0) return options?.bom === true ? "\uFEFF" : ""
-    const maxCol = Arr.reduce(data, 0, (max, r) => Math.max(max, r.length))
-    const grid = Arr.map(data, (row) => Arr.makeBy(maxCol, (c) => formatCsvCell(row[c] ?? null)))
+    const grid = Arr.map(data, (row) => Arr.map(row, formatCsvCell))
     return yield* encodeCsvGrid(grid, options)
   })
 )

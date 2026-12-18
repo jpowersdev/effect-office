@@ -251,10 +251,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = E
     const metaEl = child(opfXml, "metadata")
     const metaText = (local: string): string | undefined => {
       if (metaEl === undefined) return undefined
-      const found = Arr.filter(
-        descendants(metaEl, `dc:${local}`).length > 0 ? descendants(metaEl, `dc:${local}`) : descendants(metaEl, local),
-        () => true
-      )[0]
+      const found = descendants(metaEl, `dc:${local}`)[0] ?? descendants(metaEl, local)[0]
       const value = Str.trim(ownText(found))
       return value.length > 0 ? value : undefined
     }

@@ -1,4 +1,5 @@
 import * as Num from "effect/Number"
+import * as Result from "effect/Result"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 
 export interface ImageInfo {
@@ -27,18 +28,13 @@ const isSofMarker = (marker: number): boolean =>
   marker !== 0xc8 &&
   marker !== 0xcc
 
-const readUint16 = (bytes: Uint8Array, offset: number): number => (bytes[offset]! << 8) | bytes[offset + 1]!
-
-const readUint32 = (bytes: Uint8Array, offset: number): number =>
-  ((bytes[offset]! << 24) >>> 0) + (bytes[offset + 1]! << 16) + (bytes[offset + 2]! << 8) + bytes[offset + 3]!
-
-/** Reads format and pixel dimensions from a PNG or JPEG header. */
-export const inspectImage = (bytes: Uint8Array): ImageInfo => {
+const parseImage = (bytes: Uint8Array): Result.Result<ImageInfo, string> => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (isPng(bytes)) {
-    const width = readUint32(bytes, 16)
-    const height = readUint32(bytes, 20)
-    if (width <= 0 || height <= 0) throw unsupported("PNG image has invalid dimensions")
-    return { extension: "png", contentType: "image/png", width, height }
+    const width = view.getUint32(16, false)
+    const height = view.getUint32(20, false)
+    if (width <= 0 || height <= 0) return Result.fail("PNG image has invalid dimensions")
+    return Result.succeed({ extension: "png", contentType: "image/png", width, height })
   }
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     let offset = 2
@@ -50,17 +46,30 @@ export const inspectImage = (bytes: Uint8Array): ImageInfo => {
       if (marker === 0xd9 || marker === 0xda) break
       if (marker === 0x01 || Num.between(marker, { minimum: 0xd0, maximum: 0xd8 })) continue
       if (offset + 2 > bytes.length) break
-      const length = readUint16(bytes, offset)
+      const length = view.getUint16(offset, false)
       if (length < 2 || offset + length > bytes.length) break
       if (isSofMarker(marker) && length >= 7) {
-        const height = readUint16(bytes, offset + 3)
-        const width = readUint16(bytes, offset + 5)
-        if (width <= 0 || height <= 0) throw unsupported("JPEG image has invalid dimensions")
-        return { extension: "jpeg", contentType: "image/jpeg", width, height }
+        const height = view.getUint16(offset + 3, false)
+        const width = view.getUint16(offset + 5, false)
+        if (width <= 0 || height <= 0) return Result.fail("JPEG image has invalid dimensions")
+        return Result.succeed({ extension: "jpeg", contentType: "image/jpeg", width, height })
       }
       offset += length
     }
-    throw unsupported("JPEG image is missing frame dimensions")
+    return Result.fail("JPEG image is missing frame dimensions")
   }
-  throw unsupported("Only PNG and JPEG images are supported")
+  return Result.fail("Only PNG and JPEG images are supported")
+}
+
+/** Reads format and pixel dimensions from a PNG or JPEG header, returning `undefined` for unsupported bytes. */
+export const tryInspectImage = (bytes: Uint8Array): ImageInfo | undefined => {
+  const parsed = parseImage(bytes)
+  return Result.isSuccess(parsed) ? parsed.success : undefined
+}
+
+/** Reads format and pixel dimensions from a PNG or JPEG header. */
+export const inspectImage = (bytes: Uint8Array): ImageInfo => {
+  const parsed = parseImage(bytes)
+  if (Result.isFailure(parsed)) throw unsupported(parsed.failure)
+  return parsed.success
 }

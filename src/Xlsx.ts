@@ -465,23 +465,7 @@ export const cell: {
   return self.pipe(cells(sheet), Arr.findFirst((cell) => cell.address === name))
 })
 
-/**
- * Reads all rows of a sheet as a 2D array of cell values (`null` for empty
- * cells within a row).
- *
- * **Gotchas**
- *
- * Throws when there is no such sheet.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const rows: {
-  (sheet: string): (self: Workbook) => ReadonlyArray<ReadonlyArray<Value | null>>
-  (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>>
-} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>> => {
-  const { xml } = getSheet(self, sheet)
+const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray<Value | null>> => {
   const reader = makeReader(self)
   const rawRows = rowsOf(xml)
   if (rawRows.length === 0) return []
@@ -498,7 +482,28 @@ export const rows: {
   }
   while (grid.length > 0 && grid[grid.length - 1]!.length === 0) grid.pop()
   return grid
-})
+}
+
+/**
+ * Reads all rows of a sheet as a 2D array of cell values (`null` for empty
+ * cells within a row).
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const rows: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<ReadonlyArray<Value | null>>
+  (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>>
+} = dual(
+  2,
+  (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>> =>
+    readRows(self, getSheet(self, sheet).xml)
+)
 
 // -- styles -----------------------------------------------------------------
 
@@ -1201,21 +1206,7 @@ export const toCsv: {
     }
   ) {
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const reader = makeReader(self)
-    const parsedRows = rowsOf(xml)
-    if (parsedRows.length === 0) return options?.bom === true ? "\uFEFF" : ""
-    const maxCol = Arr.reduce(parsedRows, 0, (max, row) => {
-      const cells = cellsOf(row.element)
-      return cells.length === 0 ? max : Math.max(max, cells[cells.length - 1]!.index)
-    })
-    const maxRow = parsedRows[parsedRows.length - 1]!.index
-    const byRow = new Map(Arr.map(parsedRows, (row) => [row.index, row.element]))
-    const grid = Arr.makeBy(maxRow, (rowIndex) => {
-      const row = byRow.get(rowIndex + 1)
-      if (row === undefined) return Arr.makeBy(maxCol, () => "")
-      const byCol = new Map(Arr.map(cellsOf(row), ({ element, index }) => [index, readValue(reader, element)]))
-      return Arr.makeBy(maxCol, (colIndex) => formatCsvCell(byCol.get(colIndex + 1) ?? null))
-    })
+    const grid = Arr.map(readRows(self, xml), (row) => Arr.map(row, formatCsvCell))
     return yield* encodeCsvGrid(grid, options)
   })
 )

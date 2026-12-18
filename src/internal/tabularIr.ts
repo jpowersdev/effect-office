@@ -4,12 +4,10 @@ import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import * as Ods from "../Ods.ts"
 import * as Xlsx from "../Xlsx.ts"
-import { decodeCsvGrid } from "./csv.ts"
+import { decodeCsvGrid, isNumericText } from "./csv.ts"
 import type { IrAlign, IrDocument, IrInline } from "./document.ts"
 
 const toInline = (text: string): ReadonlyArray<IrInline> => text.length === 0 ? [] : [{ _tag: "Text", text }]
-
-const isNumericText = (text: string): boolean => /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text)
 
 const tableFromStringGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
@@ -46,7 +44,7 @@ export const readCsv = (
 ): Effect.Effect<IrDocument, Csv.CsvError> =>
   Effect.map(decodeCsvGrid(csv, options), (grid) => tableFromStringGrid(grid))
 
-const formatXlsxCell = (value: Xlsx.Value | null): string => {
+const formatCell = (value: Xlsx.Value | null): string => {
   if (value === null) return ""
   if (typeof value === "string") return value
   if (typeof value === "number") return String(value)
@@ -55,21 +53,8 @@ const formatXlsxCell = (value: Xlsx.Value | null): string => {
   return value.code
 }
 
-export const readXlsxSheet = (workbook: Xlsx.Workbook, sheet: string): IrDocument => {
-  const data = Xlsx.rows(workbook, sheet)
-  const grid = Arr.map(data, (row) => Arr.map(row, formatXlsxCell))
-  return tableFromStringGrid(grid, sheet)
-}
+export const readXlsxSheet = (workbook: Xlsx.Workbook, sheet: string): IrDocument =>
+  tableFromStringGrid(workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))), sheet)
 
-const formatOdsCell = (value: Ods.CellValue): string => {
-  if (value === null) return ""
-  if (typeof value === "string") return value
-  if (typeof value === "number") return String(value)
-  return value ? "true" : "false"
-}
-
-export const readOdsSheet = (workbook: Ods.Workbook, sheet: string): IrDocument => {
-  const data = Ods.rows(workbook, sheet)
-  const grid = Arr.map(data, (row) => Arr.map(row, formatOdsCell))
-  return tableFromStringGrid(grid, sheet)
-}
+export const readOdsSheet = (workbook: Ods.Workbook, sheet: string): IrDocument =>
+  tableFromStringGrid(workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))), sheet)

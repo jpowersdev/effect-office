@@ -193,11 +193,11 @@ export const encodeHeaderWord = (value: string): string => {
 
 const byteOf = (char: string): number => Option.getOrElse(Str.charCodeAt(0)(char), () => 0) & 0xff
 
-const decodeQBytes = (input: string): Uint8Array => {
+const decodeQpBytes = (input: string, underscoreAsSpace: boolean): Uint8Array => {
   const out: Array<number> = []
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]!
-    if (ch === "_") {
+    if (underscoreAsSpace && ch === "_") {
       out.push(0x20)
     } else if (ch === "=" && i + 2 < input.length) {
       const hex = Str.slice(i + 1, i + 3)(input)
@@ -236,7 +236,7 @@ export const decodeHeaderWord = (value: string): string => {
       const decoded = Base64.decode(data)
       out += Result.isSuccess(decoded) ? utf8Decode(decoded.success) : data
     } else {
-      out += utf8Decode(decodeQBytes(data))
+      out += utf8Decode(decodeQpBytes(data, true))
     }
     cursor = index + match[0].length
   }
@@ -291,23 +291,8 @@ export const encodeQuotedPrintable = (bytes: Uint8Array): string => {
  * @category decoding
  * @since 0.1.0
  */
-export const decodeQuotedPrintable = (text: string): Uint8Array => {
-  const cleaned = pipe(text, Str.replaceAll("=\r\n", ""), Str.replaceAll("=\n", ""))
-  const out: Array<number> = []
-  for (let i = 0; i < cleaned.length; i++) {
-    const ch = cleaned[i]!
-    if (ch === "=" && i + 2 < cleaned.length) {
-      const hex = Str.slice(i + 1, i + 3)(cleaned)
-      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-        out.push(Number.parseInt(hex, 16))
-        i += 2
-        continue
-      }
-    }
-    out.push(byteOf(ch))
-  }
-  return new Uint8Array(out)
-}
+export const decodeQuotedPrintable = (text: string): Uint8Array =>
+  decodeQpBytes(pipe(text, Str.replaceAll("=\r\n", ""), Str.replaceAll("=\n", "")), false)
 
 const wrapBase64 = (encoded: string): string => {
   const lines: Array<string> = []

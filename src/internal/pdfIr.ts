@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array"
 import * as Pdf from "../Pdf.ts"
-import { flattenListItems, type IrDocument, plainText } from "./document.ts"
-import { inspectImage } from "./images.ts"
+import { flattenListItems, type IrDocument, plainBlocksText, plainText } from "./document.ts"
+import { tryInspectImage } from "./images.ts"
 
 export const writePdf = (ir: IrDocument): Pdf.Document => {
   let titleText = ir.metadata?.title
@@ -23,7 +23,7 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
           block.children.length === 1 &&
           block.children[0]!._tag === "Image" &&
           block.children[0]!.bytes !== undefined &&
-          inspectImage(block.children[0]!.bytes) !== undefined
+          tryInspectImage(block.children[0]!.bytes) !== undefined
         ) {
           return [Pdf.image(block.children[0]!.bytes, { width: 160 })]
         }
@@ -34,13 +34,7 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
           Pdf.paragraph(block.code, { font: "mono", size: 9, fill: "F8FAFC", leftBorder: "0F766E", spaceAfter: 10 })
         ]
       case "Blockquote": {
-        const lines = Arr.map(block.blocks, (inner) =>
-          inner._tag === "Paragraph" || inner._tag === "Heading"
-            ? plainText(inner.children)
-            : inner._tag === "CodeBlock"
-            ? inner.code
-            : "")
-        const text = Arr.join(Arr.filter(lines, (l) => l.length > 0), "\n")
+        const text = plainBlocksText(block.blocks)
         return text.length === 0
           ? []
           : [

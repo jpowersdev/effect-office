@@ -255,6 +255,31 @@ export const flattenListItems = (
     return lines
   })
 
+/** Extracts plain text lines from nested blocks (such as a blockquote). */
+export const plainBlocksText = (blocks: ReadonlyArray<IrBlock>): string =>
+  Arr.join(
+    Arr.filter(
+      Arr.map(blocks, (inner): string => {
+        switch (inner._tag) {
+          case "Paragraph":
+          case "Heading":
+            return plainText(inner.children)
+          case "CodeBlock":
+            return inner.code
+          case "Blockquote":
+            return plainBlocksText(inner.blocks)
+          case "List":
+            return Arr.join(Arr.map(flattenListItems(inner.items), plainText), "\n")
+          case "Table":
+          case "Rule":
+            return ""
+        }
+      }),
+      Str.isNonEmpty
+    ),
+    "\n"
+  )
+
 /** Returns true if a font family name refers to a common monospace font. */
 export const isMonospaceFont = (font: string | undefined): boolean => {
   if (font === undefined) return false

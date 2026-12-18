@@ -906,7 +906,6 @@ const winAnsiMap: Readonly<Record<number, number>> = {
   0x201d: 0x94, // right double quote
   0x2022: 0x95, // bullet
   0x2026: 0x85, // ellipsis
-  0x00b7: 0xb7, // middle dot
   0x20ac: 0x80 // euro
 }
 

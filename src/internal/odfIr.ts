@@ -2,7 +2,7 @@ import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import * as Odt from "../Odt.ts"
-import { flattenListItems, type IrBlock, type IrDocument, plainText } from "./document.ts"
+import { flattenListItems, type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText } from "./odf.ts"
 import { childrenNamed } from "./xml.ts"
 
@@ -73,18 +73,7 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
       case "CodeBlock":
         return [Odt.paragraph(block.code)]
       case "Blockquote": {
-        const text = Arr.join(
-          Arr.filter(
-            Arr.map(block.blocks, (b) =>
-              b._tag === "Paragraph" || b._tag === "Heading"
-                ? plainText(b.children)
-                : b._tag === "CodeBlock"
-                ? b.code
-                : ""),
-            Str.isNonEmpty
-          ),
-          "\n"
-        )
+        const text = plainBlocksText(block.blocks)
         return text.length === 0 ? [] : [Odt.paragraph(text)]
       }
       case "List": {
