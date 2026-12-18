@@ -29,7 +29,6 @@ const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const bytes = yield* Ical.encode(draft)
 
-  // Round-trip edit: replace the placeholder event with the confirmed session
   const received = yield* Ical.decode(bytes)
   const calendar = received.pipe(
     Ical.flatMap((event) =>

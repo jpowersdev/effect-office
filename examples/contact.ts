@@ -24,7 +24,6 @@ const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const bytes = yield* Vcard.encode(draft)
 
-  // Round-trip edit: drop the scratch contact while preserving the rest
   const received = yield* Vcard.decode(bytes)
   const book = received.pipe(
     Vcard.flatMap((entry) => entry.fullName === "Test Contact" ? [] : [entry])

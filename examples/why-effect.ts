@@ -94,7 +94,6 @@ const program = Effect.gen(function*() {
   const logo = yield* fs.readFile(`${import.meta.dirname}/effect-mark.png`)
   const bytes = yield* Docx.encode(buildDraft(logo))
 
-  // Round-trip edit: fill a placeholder and drop in a short intro line
   const received = yield* Docx.decode(bytes)
   const doc = received.pipe(
     Docx.replaceText("{{team}}", "TypeScript teams"),

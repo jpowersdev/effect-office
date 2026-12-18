@@ -1,5 +1,5 @@
 /**
- * Parse, edit, serialize, and convert Markdown (CommonMark / GFM subset).
+ * Parse, edit, serialize, and convert Markdown documents.
  *
  * A `Document` is an immutable AST of blocks and inlines. Edit it with `flatMap`
  * and `append`, serialize back to Markdown, or convert directly to `Docx` and
@@ -310,13 +310,11 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
   let i = 0
   while (i < input.length) {
     const ch = input[i]!
-    // Backslash escape
     if (ch === "\\" && i + 1 < input.length && /[\\`*_{}[\]()#+\-.!|]/.test(input[i + 1]!)) {
       buffer += input[i + 1]!
       i += 2
       continue
     }
-    // Code span (`...` or ``...``)
     if (ch === "`") {
       let ticks = 0
       while (i + ticks < input.length && input[i + ticks] === "`") ticks++
@@ -334,7 +332,6 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
         continue
       }
     }
-    // Image ![alt](url)
     if (ch === "!" && input[i + 1] === "[") {
       const closeBracket = findClosing(input, "]", i + 2)
       if (closeBracket > i + 1 && input[closeBracket + 1] === "(") {
@@ -351,7 +348,6 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
         }
       }
     }
-    // Link [label](url)
     if (ch === "[") {
       const closeBracket = findClosing(input, "]", i + 1)
       if (closeBracket > i && input[closeBracket + 1] === "(") {
@@ -368,7 +364,6 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
         }
       }
     }
-    // Bold (** or __)
     if ((ch === "*" && input[i + 1] === "*") || (ch === "_" && input[i + 1] === "_")) {
       const marker = `${ch}${ch}`
       const close = findClosing(input, marker, i + 2)
@@ -379,7 +374,6 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
         continue
       }
     }
-    // Italic (* or _)
     if (ch === "*" || ch === "_") {
       const close = findClosing(input, ch, i + 1)
       if (close > i + 1 && input[i + 1] !== " ") {
@@ -434,7 +428,6 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       i++
       continue
     }
-    // Fenced code block
     const fence = isFenceLine(raw)
     if (fence !== null) {
       const marker = fence[1]!
@@ -445,11 +438,10 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
         codeLines.push(lines[i]!)
         i++
       }
-      if (i < lines.length) i++ // consume closing fence
+      if (i < lines.length) i++
       blocks.push(codeBlock(Arr.join(codeLines, "\n"), lang.length > 0 ? lang : undefined))
       continue
     }
-    // Heading
     const headingMatch = isHeadingLine(raw)
     if (headingMatch !== null) {
       const level = headingMatch[1]!.length as 1 | 2 | 3 | 4 | 5 | 6
@@ -458,13 +450,11 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       i++
       continue
     }
-    // Horizontal rule
     if (isRuleLine(raw)) {
       blocks.push(rule)
       i++
       continue
     }
-    // Blockquote
     if (isQuoteLine(raw)) {
       const inner: Array<string> = []
       while (i < lines.length && isQuoteLine(lines[i]!)) {
@@ -474,7 +464,6 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       blocks.push(blockquote(parseBlocks(inner)))
       continue
     }
-    // GFM Table (header + separator row)
     if (Str.includes("|")(raw) && i + 1 < lines.length) {
       const align = parseTableSeparator(lines[i + 1]!)
       if (align !== undefined) {
@@ -489,7 +478,6 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
         continue
       }
     }
-    // Unordered list
     if (isBulletLine(raw) !== null) {
       const items: Array<ReadonlyArray<Inline>> = []
       while (i < lines.length) {
@@ -501,7 +489,6 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       blocks.push({ _tag: "List", ordered: false, items })
       continue
     }
-    // Ordered list
     if (isOrderedLine(raw) !== null) {
       const items: Array<ReadonlyArray<Inline>> = []
       while (i < lines.length) {
@@ -513,7 +500,6 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       blocks.push({ _tag: "List", ordered: true, items })
       continue
     }
-    // Paragraph
     const paraLines: Array<string> = []
     while (
       i < lines.length &&
@@ -655,18 +641,27 @@ const serializeBlock = (block: Block): string => {
         "\n"
       )
     case "Table": {
-      const headerRow = `| ${Arr.join(Arr.map(block.headers, serializeInlines), " | ")} |`
+      const headerCells = Arr.map(block.headers, serializeInlines)
+      const bodyCells = Arr.map(block.rows, (row) => Arr.map(row, serializeInlines))
+      const widths = Arr.map(
+        headerCells,
+        (cell, idx) => Math.max(3, cell.length, ...Arr.map(bodyCells, (row) => (row[idx] ?? "").length))
+      )
+      const formatRow = (cells: ReadonlyArray<string>) =>
+        `| ${Arr.join(Arr.map(widths, (w, idx) => Str.padEnd(w, " ")(cells[idx] ?? "")), " | ")} |`
       const sepRow = `| ${
         Arr.join(
-          Arr.map(block.headers, (_, idx) => {
+          Arr.map(widths, (w, idx) => {
             const a = block.align[idx]
-            return a === "center" ? ":---:" : a === "right" ? "---:" : a === "left" ? ":---" : "---"
+            if (a === "center") return `:${Str.repeat(Math.max(1, w - 2))("-")}:`
+            if (a === "right") return `${Str.repeat(Math.max(1, w - 1))("-")}:`
+            if (a === "left") return `:${Str.repeat(Math.max(1, w - 1))("-")}`
+            return Str.repeat(w)("-")
           }),
           " | "
         )
       } |`
-      const bodyRows = Arr.map(block.rows, (row) => `| ${Arr.join(Arr.map(row, serializeInlines), " | ")} |`)
-      return Arr.join([headerRow, sepRow, ...bodyRows], "\n")
+      return Arr.join([formatRow(headerCells), sepRow, ...Arr.map(bodyCells, formatRow)], "\n")
     }
     case "Rule":
       return "---"

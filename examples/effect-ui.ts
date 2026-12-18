@@ -58,7 +58,6 @@ const program = Effect.gen(function*() {
   const mark = yield* fs.readFile(`${import.meta.dirname}/effect-mark.png`)
   const bytes = yield* Pptx.encode(buildDraft(mark))
 
-  // Round-trip edit: fill placeholder and swap the draft slide for a closing slide
   const received = yield* Pptx.decode(bytes)
   const deck = received.pipe(
     Pptx.replaceText("{{legacy}}", "dependency arrays"),

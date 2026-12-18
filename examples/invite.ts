@@ -25,7 +25,6 @@ const program = Effect.gen(function*() {
     ]
   })
 
-  // Round-trip edit: fill the placeholder and attach the calendar invite
   const bytes = yield* Eml.encode(draft)
   const received = yield* Eml.decode(bytes)
   const ready = received.pipe(

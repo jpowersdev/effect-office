@@ -2,7 +2,6 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Xlsx } from "@jpowersdev/effect-office"
 import { Array as Arr, Console, DateTime, Effect, FileSystem, Schema } from "effect"
 
-// Synthetic telemetry for demonstrating typed rows, formulas and formatting
 const ServiceMetrics = Schema.Struct({
   Service: Schema.String,
   Migrated: Schema.DateTimeUtc,
@@ -97,7 +96,6 @@ const migrations = [
 const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
 
-  // Seed the sheet with styled headers and typed records through a Schema
   let workbook = yield* Xlsx.empty.pipe(
     Xlsx.addSheet("Fibers", [
       [
@@ -113,7 +111,6 @@ const program = Effect.gen(function*() {
     Xlsx.appendRecords("Fibers", ServiceMetrics, services)
   )
 
-  // Format each data row and add live Excel formulas for cancellation rate and totals
   const rowCells: Record<string, Xlsx.Input> = {}
   for (const [index, entry] of services.entries()) {
     const row = index + 2
@@ -173,7 +170,6 @@ const program = Effect.gen(function*() {
   const bytes = yield* Xlsx.encode(workbook)
   yield* fs.writeFile(`${import.meta.dirname}/fibers.xlsx`, bytes)
 
-  // Schema decoding pinpoints the exact cell when someone corrupts a numeric column
   const broken = workbook.pipe(Xlsx.setCells("Fibers", { C3: "loads" }))
   const error = yield* broken.pipe(Xlsx.records("Fibers", ServiceMetrics), Effect.flip)
   yield* Console.log(error.message)

@@ -56,7 +56,6 @@ const program = Effect.gen(function*() {
     ])
   )
 
-  // Round-trip edit: decode the generated PDF and strip the draft second page
   const bytes = yield* Pdf.encode(draft)
   const reopened = yield* Pdf.decode(bytes)
   const finalDoc = reopened.pipe(

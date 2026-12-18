@@ -1,9 +1,8 @@
 /**
  * Parse and serialize MIME entities (RFC 5322, RFC 2045, RFC 2047).
  *
- * Designed as a general-purpose encoding layer: headers with folding and
- * encoded-words, `base64` and `quoted-printable` transfer encodings, and
- * recursive `multipart/*` trees.
+ * Supports folded headers, RFC 2047 UTF-8 encoded-words, `base64` and
+ * `quoted-printable` transfer encodings, and recursive `multipart/*` trees.
  *
  * @stability experimental
  * @since 0.1.0

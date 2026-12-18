@@ -20,9 +20,12 @@ const source = `# Effect Office 0.1
 ## Quick taste
 
 \`\`\`ts
-const md = Markdown.decodeString(source)
-const docxBytes = yield* md.pipe(Markdown.toDocx, Docx.encode)
-const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
+const program = Effect.gen(function*() {
+  const md = Markdown.decodeString(source)
+  const docxBytes = yield* md.pipe(Markdown.toDocx, Docx.encode)
+  const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
+  return { docxBytes, pdfBytes }
+})
 \`\`\`
 
 ## TODO
@@ -33,7 +36,6 @@ const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
 const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
 
-  // Parse Markdown, strip the draft TODO section, and convert to both Docx and Pdf
   let dropping = false
   const cleaned = Markdown.decodeString(source).pipe(
     Markdown.flatMap((block) => {

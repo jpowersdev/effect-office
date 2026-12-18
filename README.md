@@ -1,9 +1,9 @@
 # effect-office
 
-Create and edit Word, Excel, PowerPoint, PDF, Markdown, iCalendar (`.ics`), vCard (`.vcf`) and email (`.eml` / MIME) files with Effect. An early sketch: the API will change, and nothing is published.
+Create, read, edit, and convert Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), PDF (`.pdf`), Markdown (`.md`), iCalendar (`.ics`), vCard (`.vcf`), and email (`.eml` / MIME) files with Effect.
 
 ```ts
-import { Docx, Pptx, Xlsx } from "@jpowersdev/effect-office"
+import { Docx, Markdown, Pdf, Pptx, Xlsx } from "@jpowersdev/effect-office"
 
 const report = Docx.empty.pipe(
   Docx.append([
@@ -23,36 +23,42 @@ const workbook = Xlsx.empty.pipe(
   Xlsx.addSheet("Sales", [["Region", "Q4"], ["North", 120]]),
   Xlsx.setCells("Sales", { B2: 134, B3: Xlsx.formula("SUM(B2:B2)") })
 )
+
+const pdf = Markdown.decodeString("# Notes\n\nShipped.").pipe(Markdown.toPdf)
 ```
 
-`decode` reads a file from bytes and `encode` writes one. `Xlsx.records` and `Xlsx.appendRecords` read and write rows
-through a `Schema`, and name the cell that fails, such as `Sales!B4`.
+## Modules
+
+| Module     | Formats                              | Highlights                                                            |
+| ---------- | ------------------------------------ | --------------------------------------------------------------------- |
+| `Docx`     | `.docx`, `.dotx`, `.docm`            | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images |
+| `Xlsx`     | `.xlsx`, `.xltx`, `.xlsm`            | Cell/column styling, formulas, `Schema` rows, CSV/TSV interop         |
+| `Pptx`     | `.pptx`, `.potx`, `.pptm`            | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    |
+| `Pdf`      | `.pdf` (1.4 & 1.5+ `/XRef`/`ObjStm`) | Page `flatMap`, `merge`, layout blocks, PNG (`/SMask`) & JPEG images  |
+| `Markdown` | `.md`                                | CommonMark/GFM AST, parser, serializer, `toDocx`, `toPdf`             |
+| `Ical`     | `.ics`                               | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    |
+| `Vcard`    | `.vcf`                               | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    |
+| `Mime`     | MIME entities                        | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, multiparts   |
+| `Eml`      | `.eml`                               | Multipart emails, attachments, `replaceText`, header preservation     |
 
 ## Design
 
-- **Files are immutable values.** Edits are pure functions, and only reading and writing bytes are effects.
-- **What you do not edit is not rewritten.** A part whose XML tree is still the decoded one is written as its original
-  bytes, so charts, macros and markup this library does not know survive.
-- **New content is described, existing content is kept.** Blocks and slides are plain data. Content already in a file
-  comes back as a `Node`, and `flatMap` decides what takes its place.
-- **A file's own look wins.** Headings, lists and slides use the styles and layouts of the file. Defaults are added only
-  when it has none.
-- **Mistakes in code throw, problems in files fail.** An unknown sheet name in `setCells` or style name in a
-  paragraph throws. A bad cell in
-  `records` is a `SchemaError`.
+- **Immutable values.** Edits are pure, pipeable functions; only decoding and encoding bytes are effects.
+- **Untouched parts stay verbatim.** Unmodified OOXML parts, PDF objects/streams, iCalendar/vCard properties, and MIME headers are written back unchanged.
+- **Consistent structural editing.** Existing content decodes into `Node` values and `flatMap` decides what to keep, drop, duplicate, or replace.
+- **Typed errors for files, throws for code bugs.** Invalid inputs fail with typed `OfficeError` or `SchemaError` (naming the failing cell, e.g. `Sales!B4`). Invalid sheet names or unknown style names throw.
 
-## Known gaps
+## Limitations
 
-- No nested lists, page setup, cell-level edits in Word tables, Excel images, or PowerPoint tables.
-- Files whose XML uses other prefixes than Office's, or the ISO strict namespaces, fail with `Unsupported`.
-- XML comments are lost from a part that is edited.
-- A cell that shares its formula with others cannot be overwritten, and rows cannot be inserted between others.
-- Formulas have no value until a spreadsheet program opens the file.
-- Files are held in memory, which is slow for sheets with hundreds of thousands of rows.
+- Word: no nested lists, page setup, or cell-level table edits.
+- Excel: no images, row insertion, shared-formula overwrites, or formula evaluation; sheets are held in memory.
+- PowerPoint: no tables.
+- OOXML: only transitional namespaces with standard Office prefixes; XML comments are dropped from edited parts.
+- PDF: standard built-in fonts only (WinAnsi, no custom TTF/OTF embedding), single-page layout blocks (no auto-pagination), no encryption or AcroForms.
 
 ## Examples
 
-Each script in `examples/` has the file it writes next to it. `pnpm example` runs them all.
+Each script in `examples/` writes its output next to it. `pnpm example` regenerates them all.
 
 | Script                                        | Output                                        |
 | --------------------------------------------- | --------------------------------------------- |

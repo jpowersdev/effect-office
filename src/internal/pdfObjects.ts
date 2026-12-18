@@ -280,7 +280,7 @@ class Scanner {
   }
 
   readLiteralString(): PdfString {
-    this.pos++ // skip '('
+    this.pos++
     let depth = 1
     let out = ""
     while (this.pos < this.bytes.length && depth > 0) {
@@ -308,7 +308,7 @@ class Scanner {
   }
 
   readHexString(): PdfString {
-    this.pos++ // skip '<'
+    this.pos++
     let out = ""
     while (this.pos < this.bytes.length && this.bytes[this.pos] !== 0x3e) {
       const b = this.bytes[this.pos++]!
@@ -319,7 +319,7 @@ class Scanner {
   }
 
   readDict(): PdfDict {
-    this.pos += 2 // skip '<<'
+    this.pos += 2
     const entries = new Map<string, PdfValue>()
     while (this.pos < this.bytes.length) {
       this.skipSpace()
@@ -358,8 +358,8 @@ const findLastAscii = (bytes: Uint8Array, needle: string): number => {
 
 const parseObjectAt = (bytes: Uint8Array, offset: number, resolveLength?: (ref: PdfRef) => number): PdfValue => {
   const scanner = new Scanner(bytes, offset)
-  scanner.readWord() // id
-  scanner.readWord() // gen
+  scanner.readWord()
+  scanner.readWord()
   const kw = scanner.readWord()
   if (kw !== "obj") return null
   const value = scanner.readValue()
@@ -600,7 +600,6 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
       objects.set(id, parseObjectAt(bytes, pos, resolveLength))
     }
 
-    // Unpack any objects stored inside PDF 1.5+ /ObjStm streams
     const objStmIds = new Set<number>()
     for (const [stmId] of compressed.values()) objStmIds.add(stmId)
     for (const stmId of objStmIds) {
@@ -761,7 +760,7 @@ export const decodePngForPdf = (bytes: Uint8Array): Effect.Effect<DecodedPng, Of
       } else if (type === "IEND") {
         break
       }
-      offset = dataEnd + 4 // skip CRC
+      offset = dataEnd + 4
     }
 
     if (
