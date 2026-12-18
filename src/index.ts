@@ -46,6 +46,14 @@ export * as Ical from "./Ical.ts"
 export * as Markdown from "./Markdown.ts"
 
 /**
+ * Streaming `.mbox` email archives built on `Eml`.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Mbox from "./Mbox.ts"
+
+/**
  * MIME entity parser and serializer (RFC 5322 / RFC 2045 / RFC 2047).
  *
  * @stability experimental
