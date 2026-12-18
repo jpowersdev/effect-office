@@ -1,5 +1,5 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Eml, Markdown } from "@jpowersdev/effect-office"
+import { Convert, Eml, Markdown } from "@jpowersdev/effect-office"
 import { DateTime, Effect, FileSystem } from "effect"
 
 const body = Markdown.decodeString(`Hi Ada,
@@ -24,7 +24,7 @@ const program = Effect.gen(function*() {
     date: DateTime.makeUnsafe("2026-05-01T17:00:00Z"),
     messageId: "<meetup-2026@effect.website>",
     text: Markdown.encodeString(body),
-    html: Markdown.toHtml(body),
+    html: Convert.markdownToHtml(body),
     attachments: [
       {
         filename: "why-effect.docx",

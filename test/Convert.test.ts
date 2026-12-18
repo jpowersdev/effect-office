@@ -1,0 +1,293 @@
+import { assert, it } from "@effect/vitest"
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
+import * as fs from "node:fs"
+import * as Convert from "../src/Convert.ts"
+import * as Docx from "../src/Docx.ts"
+import * as Eml from "../src/Eml.ts"
+import * as Markdown from "../src/Markdown.ts"
+import * as Pdf from "../src/Pdf.ts"
+
+const sampleMarkdown = `# Hello **Effect**
+
+A paragraph with *italic*, \`inline code\`, and a [link](https://effect.website).
+
+> A short callout note.
+
+## Summary
+
+| Name | Status |
+| :--- | ---: |
+| \`Docx\` | Ready |
+| \`Pdf\` | Ready |
+
+\`\`\`ts
+const x = 1
+\`\`\`
+
+- First item
+- Second item
+
+---
+
+1. Step one
+2. Step two
+`
+
+// 1x1 red PNG
+const tinyPng = new Uint8Array([
+  0x89,
+  0x50,
+  0x4e,
+  0x47,
+  0x0d,
+  0x0a,
+  0x1a,
+  0x0a,
+  0x00,
+  0x00,
+  0x00,
+  0x0d,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x02,
+  0x00,
+  0x00,
+  0x00,
+  0x90,
+  0x77,
+  0x53,
+  0xde,
+  0x00,
+  0x00,
+  0x00,
+  0x0c,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x78,
+  0x9c,
+  0x63,
+  0xf8,
+  0xcf,
+  0xc0,
+  0x00,
+  0x00,
+  0x03,
+  0x01,
+  0x01,
+  0x00,
+  0xc9,
+  0xfe,
+  0x92,
+  0xef,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4e,
+  0x44,
+  0xae,
+  0x42,
+  0x60,
+  0x82
+])
+
+const tinyPngDataUrl = `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`
+
+it.effect("converts Markdown to Docx, Pdf, and escaped HTML", () =>
+  Effect.gen(function*() {
+    const doc = Markdown.decodeString(sampleMarkdown)
+
+    const docxBytes = yield* doc.pipe(Convert.markdownToDocx, Docx.encode)
+    const reopenedDocx = yield* Docx.decode(docxBytes)
+    const docxTexts = reopenedDocx.pipe(Docx.nodes, Arr.map((n) => n.text))
+    assert.include(docxTexts, "Hello Effect")
+    assert.include(docxTexts, "A short callout note.")
+
+    const pdfBytes = yield* doc.pipe(Convert.markdownToPdf, Pdf.encode)
+    const reopenedPdf = yield* Pdf.decode(pdfBytes)
+    assert.strictEqual(Pdf.pages(reopenedPdf).length, 1)
+    assert.strictEqual(reopenedPdf.metadata.title, "Hello Effect")
+
+    const html = Convert.markdownToHtml(doc)
+    assert.include(html, "<h1>Hello <strong>Effect</strong></h1>")
+    assert.include(
+      html,
+      "<p>A paragraph with <em>italic</em>, <code>inline code</code>, and a <a href=\"https://effect.website\">link</a>.</p>"
+    )
+    assert.include(html, "<blockquote>\n<p>A short callout note.</p>\n</blockquote>")
+    assert.include(html, "<th style=\"text-align:left\">Name</th><th style=\"text-align:right\">Status</th>")
+    assert.include(html, "<pre><code class=\"language-ts\">const x = 1</code></pre>")
+    assert.include(html, "<ul>\n<li>First item</li>\n<li>Second item</li>\n</ul>")
+    assert.include(html, "<hr>")
+    assert.include(html, "<ol>\n<li>Step one</li>\n<li>Step two</li>\n</ol>")
+  }))
+
+it.effect("converts Docx to Markdown, HTML, and Pdf", () =>
+  Effect.gen(function*() {
+    const sourceDocx = Docx.empty.pipe(
+      Docx.setStyle("Code", { type: "character", font: "Courier New", size: 9 }),
+      Docx.setStyle("Code Block", { basedOn: "Normal", font: "Courier New", size: 9 }),
+      Docx.setStyle("Callout", { basedOn: "Normal", italic: true }),
+      Docx.append([
+        Docx.title("Effect Guide"),
+        Docx.paragraph([
+          "Read ",
+          Docx.text("typed", { bold: true }),
+          " and ",
+          Docx.text("composable", { italic: true }),
+          " ",
+          Docx.text("Effect.gen", { style: "Code" }),
+          " at ",
+          Docx.link("effect.website", "https://effect.website"),
+          "."
+        ]),
+        Docx.paragraph("A concise callout.", { style: "Callout" }),
+        Docx.heading(1, "Modules"),
+        Docx.bullets(["Docx", "Pdf"]),
+        Docx.numbered(["Decode", "Transform"]),
+        Docx.table([["Name", "Kind"], ["Docx", "Word"], ["Pdf", "Layout"]], { header: true }),
+        Docx.paragraph("const n = 42", { style: "Code Block" }),
+        Docx.image(tinyPng, { width: 24, alt: "Red dot" }),
+        Docx.paragraph("", { bottomBorder: { color: "CBD5E1", width: 0.75 } })
+      ])
+    )
+
+    const bytes = yield* Docx.encode(sourceDocx)
+    const reopened = yield* Docx.decode(bytes)
+
+    const md = Convert.docxToMarkdown(reopened)
+    const mdText = Markdown.encodeString(md)
+    assert.include(mdText, "# Effect Guide")
+    assert.include(mdText, "**typed**")
+    assert.include(mdText, "*composable*")
+    assert.include(mdText, "`Effect.gen`")
+    assert.include(mdText, "[effect.website](https://effect.website)")
+    assert.include(mdText, "> A concise callout.")
+    assert.include(mdText, "# Modules")
+    assert.include(mdText, "- Docx\n- Pdf")
+    assert.include(mdText, "1. Decode\n2. Transform")
+    assert.include(mdText, "| Name")
+    assert.include(mdText, "```\nconst n = 42\n```")
+    assert.include(mdText, "![Red dot](word/media/image1.png)")
+    assert.include(mdText, "---")
+
+    const html = Convert.docxToHtml(reopened)
+    assert.include(html, "<h1>Effect Guide</h1>")
+    assert.include(html, "<strong>typed</strong>")
+    assert.include(html, "<a href=\"https://effect.website\">effect.website</a>")
+    assert.include(html, "<blockquote>\n<p>A concise callout.</p>\n</blockquote>")
+    assert.include(html, "<img src=\"word/media/image1.png\" alt=\"Red dot\">")
+
+    const pdfBytes = yield* reopened.pipe(Convert.docxToPdf, Pdf.encode)
+    const pdf = yield* Pdf.decode(pdfBytes)
+    assert.strictEqual(Pdf.pages(pdf).length, 1)
+    assert.strictEqual(pdf.metadata.title, "Effect Guide")
+  }))
+
+it.effect("converts semantic HTML to Markdown, Docx, and Pdf while stripping scripts and styles", () =>
+  Effect.gen(function*() {
+    const html = `<!doctype html>
+<html>
+<head>
+  <title>Release Notes</title>
+  <style>body { color: red; }</style>
+  <script>alert("xss")</script>
+</head>
+<body>
+  <div class="wrapper">
+    <h1>Effect &amp; Friends</h1>
+    <p>Hi <b>Ada</b> &mdash; see <i>docs</i>, <del>old</del>, <code>Effect.run</code>, and <a href="https://effect.website">home</a>.</p>
+    <blockquote><p>Untouched parts stay verbatim.</p></blockquote>
+    <ul>
+      <li>Top item<ul><li>Nested item</li></ul></li>
+      <li>Second item</li>
+    </ul>
+    <table>
+      <thead><tr><th style="text-align:left">Format</th><th style="text-align:right">Status</th></tr></thead>
+      <tbody><tr><td><code>Html</code></td><td>Ready</td></tr></tbody>
+    </table>
+    <pre><code class="language-ts">const x = 1 &lt; 2</code></pre>
+    <p><img src="${tinyPngDataUrl}" alt="Mark"></p>
+    <hr>
+  </div>
+</body>
+</html>`
+
+    const md = Convert.htmlToMarkdown(html)
+    const mdText = Markdown.encodeString(md)
+    assert.notInclude(mdText, "alert")
+    assert.notInclude(mdText, "color: red")
+    assert.include(mdText, "# Effect & Friends")
+    assert.include(mdText, "**Ada** \u2014 see *docs*")
+    assert.include(mdText, "`Effect.run`")
+    assert.include(mdText, "[home](https://effect.website)")
+    assert.include(mdText, "> Untouched parts stay verbatim.")
+    assert.include(mdText, "- Top item")
+    assert.include(mdText, "-   Nested item")
+    assert.include(mdText, "```ts\nconst x = 1 < 2\n```")
+    assert.include(mdText, "---")
+
+    const docxBytes = yield* Convert.htmlToDocx(html).pipe(Docx.encode)
+    const reopenedDocx = yield* Docx.decode(docxBytes)
+    const texts = reopenedDocx.pipe(Docx.nodes, Arr.map((n) => n.text))
+    assert.include(texts, "Effect & Friends")
+    assert.include(texts, "Untouched parts stay verbatim.")
+
+    const pdfBytes = yield* Convert.htmlToPdf(html).pipe(Pdf.encode)
+    const reopenedPdf = yield* Pdf.decode(pdfBytes)
+    assert.strictEqual(Pdf.pages(reopenedPdf).length, 1)
+    assert.strictEqual(reopenedPdf.metadata.title, "Release Notes")
+  }))
+
+it.effect("escapes HTML in Convert.markdownToHtml and round-trips through Eml", () =>
+  Effect.gen(function*() {
+    const body = Markdown.decodeString(
+      "Hi **Ada & Grace**, see `<script>` and ![logo \"1\"](https://example.com/a?x=1&y=2).\n"
+    )
+    const html = Convert.markdownToHtml(body)
+    assert.strictEqual(
+      html,
+      "<p>Hi <strong>Ada &amp; Grace</strong>, see <code>&lt;script&gt;</code> and <img src=\"https://example.com/a?x=1&amp;y=2\" alt=\"logo &quot;1&quot;\">.</p>"
+    )
+
+    const bytes = yield* Eml.make({
+      from: "events@effect.website",
+      to: "ada@example.com",
+      subject: "Invite",
+      text: Markdown.encodeString(body),
+      html
+    }).pipe(Eml.encode)
+    const reopened = yield* Eml.decode(bytes)
+    assert.strictEqual(Eml.html(reopened), html)
+
+    const roundTripped = Convert.htmlToMarkdown(Eml.html(reopened) ?? "")
+    assert.include(Markdown.encodeString(roundTripped), "Ada & Grace")
+  }))
+
+it.effect("converts examples/why-effect.docx cleanly to Markdown and HTML", () =>
+  Effect.gen(function*() {
+    const bytes = fs.readFileSync(`${import.meta.dirname}/../examples/why-effect.docx`)
+    const doc = yield* Docx.decode(new Uint8Array(bytes))
+    const md = doc.pipe(Convert.docxToMarkdown, Markdown.encodeString)
+    const html = Convert.docxToHtml(doc)
+    assert.include(md, "Why Effect")
+    assert.include(md, "https://effect.website")
+    assert.include(html, "<table>")
+    assert.include(html, "<a href=\"https://effect.website\">")
+  }))

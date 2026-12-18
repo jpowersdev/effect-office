@@ -18,8 +18,8 @@
 ```ts
 const program = Effect.gen(function*() {
   const md = Markdown.decodeString(source)
-  const docxBytes = yield* md.pipe(Markdown.toDocx, Docx.encode)
-  const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
+  const docxBytes = yield* md.pipe(Convert.markdownToDocx, Docx.encode)
+  const pdfBytes = yield* md.pipe(Convert.markdownToPdf, Pdf.encode)
   return { docxBytes, pdfBytes }
 })
 ```

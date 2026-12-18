@@ -1,0 +1,121 @@
+import * as Arr from "effect/Array"
+import * as Markdown from "../Markdown.ts"
+import { flattenListItems, type IrBlock, type IrDocument, type IrInline, normalizeInlines } from "./document.ts"
+
+const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>): ReadonlyArray<IrInline> =>
+  Arr.map(inlines, (node): IrInline => {
+    switch (node._tag) {
+      case "Text":
+        return { _tag: "Text", text: node.text }
+      case "Strong":
+        return { _tag: "Strong", children: fromMarkdownInlines(node.children) }
+      case "Emphasis":
+        return { _tag: "Emphasis", children: fromMarkdownInlines(node.children) }
+      case "Code":
+        return { _tag: "Code", code: node.code }
+      case "Link":
+        return { _tag: "Link", url: node.url, children: fromMarkdownInlines(node.children) }
+      case "Image":
+        return { _tag: "Image", url: node.url, alt: node.alt }
+    }
+  })
+
+const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<IrBlock> =>
+  Arr.map(blocks, (block): IrBlock => {
+    switch (block._tag) {
+      case "Heading":
+        return { _tag: "Heading", level: block.level, children: fromMarkdownInlines(block.children) }
+      case "Paragraph":
+        return { _tag: "Paragraph", children: fromMarkdownInlines(block.children) }
+      case "CodeBlock":
+        return {
+          _tag: "CodeBlock",
+          ...(block.language === undefined ? {} : { language: block.language }),
+          code: block.code
+        }
+      case "Blockquote":
+        return { _tag: "Blockquote", blocks: fromMarkdownBlocks(block.blocks) }
+      case "List":
+        return {
+          _tag: "List",
+          ordered: block.ordered,
+          items: Arr.map(block.items, (item): ReadonlyArray<IrBlock> => [
+            { _tag: "Paragraph", children: fromMarkdownInlines(item) }
+          ])
+        }
+      case "Table":
+        return {
+          _tag: "Table",
+          headers: Arr.map(block.headers, fromMarkdownInlines),
+          align: block.align,
+          rows: Arr.map(block.rows, (row) => Arr.map(row, fromMarkdownInlines))
+        }
+      case "Rule":
+        return { _tag: "Rule" }
+    }
+  })
+
+export const readMarkdown = (doc: Markdown.Document): IrDocument => ({
+  blocks: fromMarkdownBlocks(doc.blocks)
+})
+
+const toMarkdownInlines = (
+  inlines: ReadonlyArray<IrInline>,
+  inlineOnly = false
+): ReadonlyArray<Markdown.Inline> =>
+  Arr.flatMap(normalizeInlines(inlines), (node): ReadonlyArray<Markdown.Inline> => {
+    switch (node._tag) {
+      case "Text":
+        return [{ _tag: "Text", text: node.text }]
+      case "Strong":
+        return [{ _tag: "Strong", children: toMarkdownInlines(node.children, inlineOnly) }]
+      case "Emphasis":
+        return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, inlineOnly) }]
+      case "Strike":
+        return toMarkdownInlines(node.children, inlineOnly)
+      case "Code":
+        return [{ _tag: "Code", code: node.code }]
+      case "Link":
+        return [{ _tag: "Link", url: node.url, children: toMarkdownInlines(node.children, inlineOnly) }]
+      case "Image":
+        return [{ _tag: "Image", url: node.url, alt: node.alt }]
+      case "HardBreak":
+        return [{ _tag: "Text", text: inlineOnly ? " " : "  \n" }]
+    }
+  })
+
+const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdown.Block> =>
+  Arr.map(blocks, (block): Markdown.Block => {
+    switch (block._tag) {
+      case "Heading":
+        return { _tag: "Heading", level: block.level, children: toMarkdownInlines(block.children, true) }
+      case "Paragraph":
+        return { _tag: "Paragraph", children: toMarkdownInlines(block.children) }
+      case "CodeBlock":
+        return {
+          _tag: "CodeBlock",
+          ...(block.language === undefined ? {} : { language: block.language }),
+          code: block.code
+        }
+      case "Blockquote":
+        return { _tag: "Blockquote", blocks: toMarkdownBlocks(block.blocks) }
+      case "List":
+        return {
+          _tag: "List",
+          ordered: block.ordered,
+          items: Arr.map(flattenListItems(block.items), (item) => toMarkdownInlines(item, true))
+        }
+      case "Table":
+        return {
+          _tag: "Table",
+          headers: Arr.map(block.headers, (cell) => toMarkdownInlines(cell, true)),
+          align: block.align,
+          rows: Arr.map(block.rows, (row) => Arr.map(row, (cell) => toMarkdownInlines(cell, true)))
+        }
+      case "Rule":
+        return { _tag: "Rule" }
+    }
+  })
+
+export const writeMarkdown = (ir: IrDocument): Markdown.Document =>
+  Markdown.append(Markdown.empty, toMarkdownBlocks(ir.blocks))

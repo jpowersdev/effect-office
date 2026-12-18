@@ -1,5 +1,5 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
+import { Convert, Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
 import { Console, Effect, FileSystem } from "effect"
 
 const source = `# Effect Office 0.1
@@ -22,8 +22,8 @@ const source = `# Effect Office 0.1
 \`\`\`ts
 const program = Effect.gen(function*() {
   const md = Markdown.decodeString(source)
-  const docxBytes = yield* md.pipe(Markdown.toDocx, Docx.encode)
-  const pdfBytes = yield* md.pipe(Markdown.toPdf, Pdf.encode)
+  const docxBytes = yield* md.pipe(Convert.markdownToDocx, Docx.encode)
+  const pdfBytes = yield* md.pipe(Convert.markdownToPdf, Pdf.encode)
   return { docxBytes, pdfBytes }
 })
 \`\`\`
@@ -50,8 +50,8 @@ const program = Effect.gen(function*() {
   const mdBytes = yield* Markdown.encode(cleaned)
   yield* fs.writeFile(`${import.meta.dirname}/release-notes.md`, mdBytes)
 
-  const docxBytes = yield* cleaned.pipe(Markdown.toDocx, Docx.encode)
-  const pdfBytes = yield* cleaned.pipe(Markdown.toPdf, Pdf.encode)
+  const docxBytes = yield* cleaned.pipe(Convert.markdownToDocx, Docx.encode)
+  const pdfBytes = yield* cleaned.pipe(Convert.markdownToPdf, Pdf.encode)
   yield* Console.log(`Converted release-notes.md -> docx (${docxBytes.length} B), pdf (${pdfBytes.length} B)`)
 })
 

@@ -1,0 +1,643 @@
+import * as Arr from "effect/Array"
+import type * as Xml from "effect/encoding/Xml"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
+import * as Str from "effect/String"
+import * as Docx from "../Docx.ts"
+import * as Opc from "../Opc.ts"
+import {
+  flattenListItems,
+  type IrAlign,
+  type IrBlock,
+  type IrDocument,
+  type IrInline,
+  normalizeInlines,
+  plainText,
+  trimInlines
+} from "./document.ts"
+import { inspectImage } from "./images.ts"
+import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
+
+// -- Docx reader ------------------------------------------------------------
+
+const relsPath = (owner: string): string => {
+  const segments = Str.split("/")(owner)
+  return Arr.join([...Arr.initNonEmpty(segments), "_rels", `${Arr.lastNonEmpty(segments)}.rels`], "/")
+}
+
+interface StyleInfo {
+  readonly id: string
+  readonly type: string
+  readonly name: string
+  readonly basedOn?: string | undefined
+  readonly outlineLevel?: number | undefined
+  readonly font?: string | undefined
+  readonly numId?: string | undefined
+}
+
+const isMonospaceFont = (font: string | undefined): boolean => {
+  if (font === undefined) return false
+  const lower = Str.toLowerCase(font)
+  return (
+    Str.includes("courier")(lower) ||
+    Str.includes("consolas")(lower) ||
+    Str.includes("mono")(lower) ||
+    Str.includes("menlo")(lower) ||
+    Str.includes("monaco")(lower) ||
+    Str.includes("fira code")(lower)
+  )
+}
+
+const isToggleOn = (elem: Xml.Element | undefined): boolean => {
+  if (elem === undefined) return false
+  const val = elem.attributes["w:val"]
+  return val === undefined || (val !== "0" && Str.toLowerCase(val) !== "false")
+}
+
+const readStyleMap = (doc: Docx.Document): ReadonlyMap<string, StyleInfo> => {
+  const map = new Map<string, StyleInfo>()
+  const stylesPath = Opc.related(doc.package, doc.main, "styles")[0]
+  const xml = stylesPath === undefined ? undefined : Opc.getXml(doc.package, stylesPath)
+  if (xml === undefined) return map
+  for (const style of childrenNamed(xml, "w:style")) {
+    const id = style.attributes["w:styleId"]
+    if (id === undefined) continue
+    const pPr = child(style, "w:pPr")
+    const rPr = child(style, "w:rPr")
+    const outlineRaw = child(pPr, "w:outlineLvl")?.attributes["w:val"]
+    const outlineLevel = outlineRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(outlineRaw))
+    const font = child(rPr, "w:rFonts")?.attributes["w:ascii"] ?? child(rPr, "w:rFonts")?.attributes["w:hAnsi"]
+    const numId = child(child(pPr, "w:numPr"), "w:numId")?.attributes["w:val"]
+    const basedOn = child(style, "w:basedOn")?.attributes["w:val"]
+    map.set(id, {
+      id,
+      type: style.attributes["w:type"] ?? "paragraph",
+      name: child(style, "w:name")?.attributes["w:val"] ?? id,
+      ...(basedOn === undefined ? {} : { basedOn }),
+      ...(outlineLevel === undefined ? {} : { outlineLevel }),
+      ...(font === undefined ? {} : { font }),
+      ...(numId === undefined ? {} : { numId })
+    })
+  }
+  return map
+}
+
+const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<number, boolean>> => {
+  const numPath = Opc.related(doc.package, doc.main, "numbering")[0]
+  const xml = numPath === undefined ? undefined : Opc.getXml(doc.package, numPath)
+  const result = new Map<string, ReadonlyMap<number, boolean>>()
+  if (xml === undefined) return result
+
+  const abstracts = new Map<string, ReadonlyMap<number, boolean>>()
+  for (const abs of childrenNamed(xml, "w:abstractNum")) {
+    const absId = abs.attributes["w:abstractNumId"]
+    if (absId === undefined) continue
+    const levels = new Map<number, boolean>()
+    for (const lvl of childrenNamed(abs, "w:lvl")) {
+      const ilvl = Option.getOrElse(Num.parse(lvl.attributes["w:ilvl"] ?? "0"), () => 0)
+      const fmt = child(lvl, "w:numFmt")?.attributes["w:val"] ?? "bullet"
+      levels.set(ilvl, fmt !== "bullet")
+    }
+    abstracts.set(absId, levels)
+  }
+
+  for (const num of childrenNamed(xml, "w:num")) {
+    const numId = num.attributes["w:numId"]
+    const absId = child(num, "w:abstractNumId")?.attributes["w:val"]
+    if (numId !== undefined && absId !== undefined) {
+      const levels = abstracts.get(absId)
+      if (levels !== undefined) result.set(numId, levels)
+    }
+  }
+  return result
+}
+
+const readExternalRels = (doc: Docx.Document): ReadonlyMap<string, string> => {
+  const map = new Map<string, string>()
+  const rels = Opc.getXml(doc.package, relsPath(doc.main))
+  if (rels === undefined) return map
+  for (const rel of childrenNamed(rels, "Relationship")) {
+    if (rel.attributes.TargetMode === "External") {
+      const id = rel.attributes.Id
+      const target = rel.attributes.Target
+      if (id !== undefined && target !== undefined) map.set(id, target)
+    }
+  }
+  return map
+}
+
+const readInternalRels = (doc: Docx.Document): ReadonlyMap<string, string> => {
+  const map = new Map<string, string>()
+  for (const rel of Opc.relationships(doc.package, doc.main)) {
+    map.set(rel.id, rel.path)
+  }
+  return map
+}
+
+const walkStyleChain = (
+  styles: ReadonlyMap<string, StyleInfo>,
+  styleId: string | undefined
+): ReadonlyArray<StyleInfo> => {
+  const chain: Array<StyleInfo> = []
+  const seen = new Set<string>()
+  let cur = styleId
+  while (cur !== undefined && !seen.has(cur)) {
+    seen.add(cur)
+    const info = styles.get(cur)
+    if (info === undefined) break
+    chain.push(info)
+    cur = info.basedOn
+  }
+  return chain
+}
+
+type ParagraphKind =
+  | { readonly _tag: "Heading"; readonly level: 1 | 2 | 3 | 4 | 5 | 6 }
+  | { readonly _tag: "CodeBlock" }
+  | { readonly _tag: "Blockquote" }
+  | { readonly _tag: "List"; readonly ordered: boolean; readonly level: number }
+  | { readonly _tag: "Paragraph" }
+
+const classifyParagraph = (
+  pPr: Xml.Element | undefined,
+  styles: ReadonlyMap<string, StyleInfo>,
+  numbering: ReadonlyMap<string, ReadonlyMap<number, boolean>>
+): ParagraphKind => {
+  const styleId = child(pPr, "w:pStyle")?.attributes["w:val"]
+  const chain = walkStyleChain(styles, styleId)
+
+  const numPr = child(pPr, "w:numPr")
+  const directNumId = child(numPr, "w:numId")?.attributes["w:val"]
+  const inheritedNumId = Arr.filter(chain, (s) => s.numId !== undefined)[0]?.numId
+  const numId = directNumId ?? inheritedNumId
+  if (numId !== undefined && numId !== "0") {
+    const ilvl = Option.getOrElse(Num.parse(child(numPr, "w:ilvl")?.attributes["w:val"] ?? "0"), () => 0)
+    const ordered = numbering.get(numId)?.get(ilvl) ?? false
+    return { _tag: "List", ordered, level: ilvl }
+  }
+
+  for (const info of chain) {
+    const lower = Str.toLowerCase(info.name)
+    if (lower === "title") return { _tag: "Heading", level: 1 }
+    const headingMatch = /^heading\s*([1-6])$/.exec(lower)
+    if (headingMatch !== null) {
+      return { _tag: "Heading", level: Number.parseInt(headingMatch[1]!, 10) as 1 | 2 | 3 | 4 | 5 | 6 }
+    }
+    if (lower === "code block" || lower === "codeblock" || lower === "source code") {
+      return { _tag: "CodeBlock" }
+    }
+    if (lower === "callout" || lower === "quote" || lower === "intense quote") {
+      return { _tag: "Blockquote" }
+    }
+    if (lower === "list bullet") return { _tag: "List", ordered: false, level: 0 }
+    if (lower === "list number") return { _tag: "List", ordered: true, level: 0 }
+  }
+
+  const directOutline = child(pPr, "w:outlineLvl")?.attributes["w:val"]
+  if (directOutline !== undefined) {
+    const level = Option.getOrUndefined(Num.parse(directOutline))
+    if (level !== undefined && level >= 0 && level <= 5) {
+      return { _tag: "Heading", level: (level + 1) as 1 | 2 | 3 | 4 | 5 | 6 }
+    }
+  }
+  for (const info of chain) {
+    if (info.outlineLevel !== undefined && info.outlineLevel >= 0 && info.outlineLevel <= 5) {
+      return { _tag: "Heading", level: (info.outlineLevel + 1) as 1 | 2 | 3 | 4 | 5 | 6 }
+    }
+    if (info.id !== "Normal" && isMonospaceFont(info.font)) {
+      return { _tag: "CodeBlock" }
+    }
+  }
+
+  return { _tag: "Paragraph" }
+}
+
+const isCodeRun = (rPr: Xml.Element | undefined, styles: ReadonlyMap<string, StyleInfo>): boolean => {
+  if (rPr === undefined) return false
+  const rStyleId = child(rPr, "w:rStyle")?.attributes["w:val"]
+  for (const info of walkStyleChain(styles, rStyleId)) {
+    const lower = Str.toLowerCase(info.name)
+    if (lower === "code" || lower === "inline code" || isMonospaceFont(info.font)) return true
+  }
+  const font = child(rPr, "w:rFonts")?.attributes["w:ascii"] ?? child(rPr, "w:rFonts")?.attributes["w:hAnsi"]
+  return isMonospaceFont(font)
+}
+
+const extractDrawingImage = (
+  drawing: Xml.Element,
+  doc: Docx.Document,
+  internalRels: ReadonlyMap<string, string>
+): ReadonlyArray<IrInline> => {
+  const blip = descendants(drawing, "a:blip")[0]
+  const embedId = blip?.attributes["r:embed"]
+  if (embedId === undefined) return []
+  const path = internalRels.get(embedId)
+  if (path === undefined) return []
+  const bytes = doc.package.parts.get(path)?.bytes
+  const docPr = descendants(drawing, "wp:docPr")[0]
+  const alt = docPr?.attributes.descr ?? docPr?.attributes.name ?? ""
+  return [{ _tag: "Image", url: path, alt, ...(bytes === undefined ? {} : { bytes }) }]
+}
+
+const extractRunInlines = (
+  run: Xml.Element,
+  doc: Docx.Document,
+  styles: ReadonlyMap<string, StyleInfo>,
+  internalRels: ReadonlyMap<string, string>,
+  rawCode = false
+): ReadonlyArray<IrInline> => {
+  const rPr = child(run, "w:rPr")
+  const code = !rawCode && isCodeRun(rPr, styles)
+  const bold = !rawCode && !code && isToggleOn(child(rPr, "w:b"))
+  const italic = !rawCode && !code && isToggleOn(child(rPr, "w:i"))
+  const strike = !rawCode && !code && isToggleOn(child(rPr, "w:strike"))
+
+  const parts: Array<IrInline> = []
+  for (const node of elements(run)) {
+    if (node.name === "w:t") {
+      const text = ownText(node)
+      if (text.length > 0) parts.push(code ? { _tag: "Code", code: text } : { _tag: "Text", text })
+    } else if (node.name === "w:tab") {
+      parts.push(code ? { _tag: "Code", code: "\t" } : { _tag: "Text", text: " " })
+    } else if (node.name === "w:br") {
+      if (node.attributes["w:type"] !== "page") {
+        parts.push(rawCode ? { _tag: "Text", text: "\n" } : { _tag: "HardBreak" })
+      }
+    } else if (node.name === "w:drawing") {
+      for (const img of extractDrawingImage(node, doc, internalRels)) parts.push(img)
+    }
+  }
+
+  let wrapped: ReadonlyArray<IrInline> = normalizeInlines(parts)
+  if (wrapped.length === 0) return []
+  if (strike) wrapped = [{ _tag: "Strike", children: wrapped }]
+  if (italic) wrapped = [{ _tag: "Emphasis", children: wrapped }]
+  if (bold) wrapped = [{ _tag: "Strong", children: wrapped }]
+  return wrapped
+}
+
+const extractParagraphInlines = (
+  paragraph: Xml.Element,
+  doc: Docx.Document,
+  styles: ReadonlyMap<string, StyleInfo>,
+  externalRels: ReadonlyMap<string, string>,
+  internalRels: ReadonlyMap<string, string>,
+  rawCode = false
+): ReadonlyArray<IrInline> => {
+  const out: Array<IrInline> = []
+  const visit = (nodes: ReadonlyArray<Xml.Element>) => {
+    for (const node of nodes) {
+      if (node.name === "w:r") {
+        for (const inline of extractRunInlines(node, doc, styles, internalRels, rawCode)) out.push(inline)
+      } else if (node.name === "w:hyperlink") {
+        const rid = node.attributes["r:id"]
+        const anchor = node.attributes["w:anchor"]
+        const url = rid !== undefined ? externalRels.get(rid) : anchor !== undefined ? `#${anchor}` : undefined
+        const inner = Arr.flatMap(
+          childrenNamed(node, "w:r"),
+          (r) => extractRunInlines(r, doc, styles, internalRels, rawCode)
+        )
+        if (inner.length > 0) {
+          if (url !== undefined && !rawCode) {
+            out.push({ _tag: "Link", url, children: normalizeInlines(inner) })
+          } else {
+            for (const item of inner) out.push(item)
+          }
+        }
+      } else if (node.name === "w:ins") {
+        visit(elements(node))
+      }
+    }
+  }
+  visit(elements(paragraph))
+  return normalizeInlines(out)
+}
+
+interface RawListItem {
+  readonly ordered: boolean
+  readonly level: number
+  readonly inlines: ReadonlyArray<IrInline>
+}
+
+const buildNestedList = (items: ReadonlyArray<RawListItem>): IrBlock => {
+  const ordered = items[0]!.ordered
+  const baseLevel = items[0]!.level
+  const listItems: Array<ReadonlyArray<IrBlock>> = []
+  let i = 0
+  while (i < items.length) {
+    const item = items[i]!
+    const blocks: Array<IrBlock> = [{ _tag: "Paragraph", children: item.inlines }]
+    i++
+    const nested: Array<RawListItem> = []
+    while (i < items.length && items[i]!.level > baseLevel) {
+      nested.push(items[i]!)
+      i++
+    }
+    if (nested.length > 0) blocks.push(buildNestedList(nested))
+    listItems.push(blocks)
+  }
+  return { _tag: "List", ordered, items: listItems }
+}
+
+const readCellAlign = (cell: Xml.Element): IrAlign => {
+  const firstP = child(cell, "w:p")
+  const jc = child(child(firstP, "w:pPr"), "w:jc")?.attributes["w:val"]
+  return jc === "left" || jc === "center" || jc === "right" ? jc : undefined
+}
+
+const extractTable = (
+  tbl: Xml.Element,
+  doc: Docx.Document,
+  styles: ReadonlyMap<string, StyleInfo>,
+  externalRels: ReadonlyMap<string, string>,
+  internalRels: ReadonlyMap<string, string>
+): ReadonlyArray<IrBlock> => {
+  const trs = childrenNamed(tbl, "w:tr")
+  if (trs.length === 0) return []
+  const rows = Arr.map(trs, (tr) => {
+    const tcs = childrenNamed(tr, "w:tc")
+    return Arr.map(tcs, (tc) => {
+      const ps = childrenNamed(tc, "w:p")
+      const cellParts: Array<IrInline> = []
+      for (const p of ps) {
+        const inlines = trimInlines(extractParagraphInlines(p, doc, styles, externalRels, internalRels))
+        if (inlines.length === 0) continue
+        if (cellParts.length > 0) cellParts.push({ _tag: "HardBreak" })
+        for (const item of inlines) cellParts.push(item)
+      }
+      return normalizeInlines(cellParts)
+    })
+  })
+  const firstRow = rows[0]
+  if (firstRow === undefined || firstRow.length === 0) return []
+  const unwrapHeader = (cell: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
+    cell.length === 1 && cell[0]!._tag === "Strong" ? cell[0]!.children : cell
+  const align = Arr.map(childrenNamed(trs[0]!, "w:tc"), readCellAlign)
+  return [{ _tag: "Table", headers: Arr.map(firstRow, unwrapHeader), align, rows: Arr.drop(rows, 1) }]
+}
+
+export const readDocx = (doc: Docx.Document): IrDocument => {
+  const root = Opc.getXml(doc.package, doc.main)
+  const body = child(root, "w:body")
+  if (body === undefined) return { blocks: [] }
+
+  const styles = readStyleMap(doc)
+  const numbering = readNumberingMap(doc)
+  const externalRels = readExternalRels(doc)
+  const internalRels = readInternalRels(doc)
+
+  const blocks: Array<IrBlock> = []
+  let listBuf: Array<RawListItem> = []
+  let codeBuf: Array<string> = []
+  let quoteBuf: Array<IrBlock> = []
+
+  const flushList = () => {
+    if (listBuf.length === 0) return
+    blocks.push(buildNestedList(listBuf))
+    listBuf = []
+  }
+  const flushCode = () => {
+    if (codeBuf.length === 0) return
+    blocks.push({ _tag: "CodeBlock", code: Arr.join(codeBuf, "\n") })
+    codeBuf = []
+  }
+  const flushQuote = () => {
+    if (quoteBuf.length === 0) return
+    blocks.push({ _tag: "Blockquote", blocks: quoteBuf })
+    quoteBuf = []
+  }
+  const flushAll = () => {
+    flushList()
+    flushCode()
+    flushQuote()
+  }
+
+  for (const node of elements(body)) {
+    if (node.name === "w:tbl") {
+      flushAll()
+      for (const table of extractTable(node, doc, styles, externalRels, internalRels)) blocks.push(table)
+      continue
+    }
+    if (node.name !== "w:p") continue
+
+    const pPr = child(node, "w:pPr")
+    const kind = classifyParagraph(pPr, styles, numbering)
+
+    if (kind._tag === "CodeBlock") {
+      flushList()
+      flushQuote()
+      const rawInlines = extractParagraphInlines(node, doc, styles, externalRels, internalRels, true)
+      codeBuf.push(plainText(rawInlines))
+      continue
+    }
+
+    const inlines = extractParagraphInlines(node, doc, styles, externalRels, internalRels)
+    const hasBottomBorder = child(child(pPr, "w:pBdr"), "w:bottom") !== undefined
+    const hasContent = inlines.length > 0
+
+    if (!hasContent) {
+      flushAll()
+      if (hasBottomBorder) blocks.push({ _tag: "Rule" })
+      continue
+    }
+
+    if (kind._tag === "List") {
+      flushCode()
+      flushQuote()
+      const trimmed = trimInlines(inlines)
+      if (trimmed.length === 0) continue
+      if (listBuf.length > 0 && kind.level === 0 && listBuf[0]!.ordered !== kind.ordered) {
+        flushList()
+      }
+      listBuf.push({ ordered: kind.ordered, level: kind.level, inlines: trimmed })
+      continue
+    }
+
+    if (kind._tag === "Blockquote") {
+      flushList()
+      flushCode()
+      const trimmed = trimInlines(inlines)
+      if (trimmed.length > 0) quoteBuf.push({ _tag: "Paragraph", children: trimmed })
+      continue
+    }
+
+    flushAll()
+    const trimmed = trimInlines(inlines)
+    if (trimmed.length === 0) continue
+
+    if (kind._tag === "Heading") {
+      blocks.push({ _tag: "Heading", level: kind.level, children: trimmed })
+    } else {
+      blocks.push({ _tag: "Paragraph", children: trimmed })
+    }
+  }
+
+  flushAll()
+
+  const firstHeading = blocks[0]?._tag === "Heading" && blocks[0]!.level === 1
+    ? plainText(blocks[0]!.children)
+    : undefined
+  return {
+    ...(firstHeading === undefined ? {} : { metadata: { title: firstHeading } }),
+    blocks
+  }
+}
+
+// -- Docx writer ------------------------------------------------------------
+
+const toDocxInlines = (
+  inlines: ReadonlyArray<IrInline>,
+  style: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined } = {}
+): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> =>
+  Arr.flatMap(inlines, (node): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> => {
+    switch (node._tag) {
+      case "Text":
+        return style.bold === true || style.italic === true ? [Docx.text(node.text, style)] : [node.text]
+      case "Strong":
+        return toDocxInlines(node.children, { ...style, bold: true })
+      case "Emphasis":
+        return toDocxInlines(node.children, { ...style, italic: true })
+      case "Strike":
+        return toDocxInlines(node.children, style)
+      case "Code":
+        return [Docx.text(node.code, { ...style, style: "Code" })]
+      case "Link": {
+        const inner = Arr.flatMap(
+          toDocxInlines(node.children, style),
+          (part) => typeof part === "string" || part._tag === "Text" ? [part] : []
+        )
+        return [Docx.link(inner.length === 0 ? node.url : inner, node.url)]
+      }
+      case "Image": {
+        if (node.bytes !== undefined && inspectImage(node.bytes) !== undefined) {
+          return [Docx.image(node.bytes, { width: 140, ...(node.alt.length > 0 ? { alt: node.alt } : {}) })]
+        }
+        return [Docx.text(node.alt.length > 0 ? node.alt : node.url, { italic: true, color: "64748B" })]
+      }
+      case "HardBreak":
+        return ["\n"]
+    }
+  })
+
+const renderDocxBlocks = (
+  blocks: ReadonlyArray<IrBlock>,
+  state: { usedTitle: boolean }
+): ReadonlyArray<Docx.Block> =>
+  Arr.flatMap(blocks, (block): ReadonlyArray<Docx.Block> => {
+    switch (block._tag) {
+      case "Heading": {
+        const content = toDocxInlines(block.children)
+        if (block.level === 1 && !state.usedTitle) {
+          state.usedTitle = true
+          return [Docx.title(content)]
+        }
+        const level: 1 | 2 | 3 = block.level <= 2 ? 1 : block.level === 3 ? 2 : 3
+        return [Docx.heading(level, content)]
+      }
+      case "Paragraph": {
+        if (
+          block.children.length === 1 &&
+          block.children[0]!._tag === "Image" &&
+          block.children[0]!.bytes !== undefined &&
+          inspectImage(block.children[0]!.bytes) !== undefined
+        ) {
+          const img = block.children[0]!
+          return [Docx.image(img.bytes!, { width: 220, ...(img.alt.length > 0 ? { alt: img.alt } : {}) })]
+        }
+        return [Docx.paragraph(toDocxInlines(block.children))]
+      }
+      case "CodeBlock":
+        return [Docx.paragraph(block.code, { style: "Code Block" })]
+      case "Blockquote": {
+        const lines = Arr.map(block.blocks, (inner) =>
+          inner._tag === "Paragraph" || inner._tag === "Heading"
+            ? plainText(inner.children)
+            : inner._tag === "CodeBlock"
+            ? inner.code
+            : "")
+        const text = Arr.join(Arr.filter(lines, (l) => l.length > 0), "\n")
+        return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
+      }
+      case "List": {
+        const items = Arr.map(flattenListItems(block.items), (item) => toDocxInlines(item))
+        return items.length === 0 ? [] : [block.ordered ? Docx.numbered(items) : Docx.bullets(items)]
+      }
+      case "Table": {
+        const cols = Math.max(1, block.headers.length)
+        const widths = Arr.makeBy(cols, () => Math.floor(468 / cols))
+        return [
+          Docx.table(
+            [
+              Arr.map(block.headers, (cell) => toDocxInlines(cell)),
+              ...Arr.map(block.rows, (row) => Arr.map(row, (cell) => toDocxInlines(cell)))
+            ],
+            {
+              header: true,
+              headerFill: "0F172A",
+              headerColor: "FFFFFF",
+              stripeFill: "F8FAFC",
+              widths,
+              border: { color: "CBD5E1", width: 0.5 },
+              padding: { top: 4, bottom: 4, left: 6, right: 6 },
+              cell: { style: "Table Text" }
+            }
+          )
+        ]
+      }
+      case "Rule":
+        return [Docx.paragraph("", { bottomBorder: { color: "CBD5E1", width: 0.75, space: 6 }, spaceAfter: 8 })]
+    }
+  })
+
+export const writeDocx = (ir: IrDocument): Docx.Document =>
+  Docx.empty.pipe(
+    Docx.setStyle("Normal", { font: "Arial", size: 10, color: "1E293B", spaceAfter: 7, lineHeight: 1.3 }),
+    Docx.setStyle("Title", { basedOn: "Normal", size: 22, bold: true, color: "0F172A", spaceAfter: 6 }),
+    Docx.setStyle("heading 1", {
+      basedOn: "Normal",
+      next: "Normal",
+      size: 14,
+      bold: true,
+      color: "0F172A",
+      spaceBefore: 14,
+      spaceAfter: 5,
+      keepWithNext: true,
+      outlineLevel: 0
+    }),
+    Docx.setStyle("heading 2", {
+      basedOn: "Normal",
+      next: "Normal",
+      size: 12,
+      bold: true,
+      color: "0F172A",
+      spaceBefore: 11,
+      spaceAfter: 4,
+      keepWithNext: true,
+      outlineLevel: 1
+    }),
+    Docx.setStyle("Callout", {
+      basedOn: "Normal",
+      italic: true,
+      color: "334155",
+      fill: "F8FAFC",
+      indent: { left: 10, right: 10 },
+      leftBorder: { color: "0F766E", width: 2.5, space: 8 },
+      spaceBefore: 5,
+      spaceAfter: 8
+    }),
+    Docx.setStyle("Code Block", {
+      basedOn: "Normal",
+      font: "Courier New",
+      size: 9,
+      color: "0F172A",
+      fill: "F8FAFC",
+      indent: { left: 10, right: 10 },
+      leftBorder: { color: "0F766E", width: 2, space: 8 },
+      spaceBefore: 4,
+      spaceAfter: 8,
+      lineHeight: 1.35
+    }),
+    Docx.setStyle("Table Text", { basedOn: "Normal", size: 9.5, spaceBefore: 3, spaceAfter: 3 }),
+    Docx.setStyle("Code", { type: "character", font: "Courier New", size: 9.2, color: "0F766E" }),
+    Docx.append(renderDocxBlocks(ir.blocks, { usedTitle: false }))
+  )

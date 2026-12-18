@@ -6,6 +6,14 @@
  */
 
 /**
+ * Cross-format document conversions (Markdown, HTML, Docx, Pdf).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Convert from "./Convert.ts"
+
+/**
  * Word documents.
  *
  * @stability experimental
@@ -30,7 +38,7 @@ export * as Eml from "./Eml.ts"
 export * as Ical from "./Ical.ts"
 
 /**
- * Markdown parsing, editing, serialization, and conversion to Docx and Pdf.
+ * Markdown parsing, editing, and serialization.
  *
  * @stability experimental
  * @since 0.1.0
