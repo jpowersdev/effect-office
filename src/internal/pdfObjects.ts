@@ -1,0 +1,806 @@
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
+import * as Str from "effect/String"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
+
+export interface PdfName {
+  readonly _tag: "Name"
+  readonly value: string
+}
+
+export interface PdfString {
+  readonly _tag: "String"
+  readonly value: string
+  readonly hex?: boolean | undefined
+}
+
+export interface PdfRef {
+  readonly _tag: "Ref"
+  readonly id: number
+  readonly gen: number
+}
+
+export interface PdfArray {
+  readonly _tag: "Array"
+  readonly items: ReadonlyArray<PdfValue>
+}
+
+export interface PdfDict {
+  readonly _tag: "Dict"
+  readonly entries: ReadonlyMap<string, PdfValue>
+}
+
+export interface PdfStream {
+  readonly _tag: "Stream"
+  readonly dict: PdfDict
+  readonly data: Uint8Array
+}
+
+export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | PdfArray | PdfDict | PdfStream
+
+export const pdfName = (value: string): PdfName => ({ _tag: "Name", value })
+export const pdfString = (value: string, hex = false): PdfString => ({ _tag: "String", value, hex })
+export const pdfRef = (id: number, gen = 0): PdfRef => ({ _tag: "Ref", id, gen })
+export const pdfArray = (items: ReadonlyArray<PdfValue>): PdfArray => ({ _tag: "Array", items })
+export const pdfDict = (entries: ReadonlyArray<readonly [string, PdfValue]>): PdfDict => ({
+  _tag: "Dict",
+  entries: new Map(entries)
+})
+export const pdfStream = (entries: ReadonlyArray<readonly [string, PdfValue]>, data: Uint8Array): PdfStream => ({
+  _tag: "Stream",
+  dict: pdfDict([...entries, ["Length", data.length]]),
+  data
+})
+
+export const isDict = (v: PdfValue | undefined): v is PdfDict =>
+  v !== null && typeof v === "object" && v._tag === "Dict"
+export const isArray = (v: PdfValue | undefined): v is PdfArray =>
+  v !== null && typeof v === "object" && v._tag === "Array"
+export const isRef = (v: PdfValue | undefined): v is PdfRef => v !== null && typeof v === "object" && v._tag === "Ref"
+export const isName = (v: PdfValue | undefined): v is PdfName =>
+  v !== null && typeof v === "object" && v._tag === "Name"
+export const isStream = (v: PdfValue | undefined): v is PdfStream =>
+  v !== null && typeof v === "object" && v._tag === "Stream"
+export const isString = (v: PdfValue | undefined): v is PdfString =>
+  v !== null && typeof v === "object" && v._tag === "String"
+
+const byteAt = (text: string, index: number): number => Option.getOrElse(Str.charCodeAt(index)(text), () => 0) & 0xff
+
+const latin1Encode = (text: string): Uint8Array => {
+  const out = new Uint8Array(text.length)
+  for (let i = 0; i < text.length; i++) out[i] = byteAt(text, i)
+  return out
+}
+
+const concatBytes = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
+  let total = 0
+  for (const chunk of chunks) total += chunk.length
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+const escapePdfString = (value: string): string => {
+  let out = ""
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!
+    if (ch === "\\" || ch === "(" || ch === ")") out += `\\${ch}`
+    else if (ch === "\n") out += "\\n"
+    else if (ch === "\r") out += "\\r"
+    else if (ch === "\t") out += "\\t"
+    else out += ch
+  }
+  return out
+}
+
+const serializeValue = (value: PdfValue, chunks: Array<Uint8Array>): void => {
+  if (value === null) {
+    chunks.push(latin1Encode("null"))
+  } else if (typeof value === "boolean") {
+    chunks.push(latin1Encode(value ? "true" : "false"))
+  } else if (typeof value === "number") {
+    const text = Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)))
+    chunks.push(latin1Encode(text))
+  } else if (value._tag === "Name") {
+    chunks.push(latin1Encode(`/${value.value}`))
+  } else if (value._tag === "String") {
+    chunks.push(latin1Encode(value.hex === true ? `<${value.value}>` : `(${escapePdfString(value.value)})`))
+  } else if (value._tag === "Ref") {
+    chunks.push(latin1Encode(`${value.id} ${value.gen} R`))
+  } else if (value._tag === "Array") {
+    chunks.push(latin1Encode("["))
+    for (let i = 0; i < value.items.length; i++) {
+      if (i > 0) chunks.push(latin1Encode(" "))
+      serializeValue(value.items[i]!, chunks)
+    }
+    chunks.push(latin1Encode("]"))
+  } else if (value._tag === "Dict") {
+    chunks.push(latin1Encode("<<"))
+    for (const [key, item] of value.entries) {
+      chunks.push(latin1Encode(` /${key} `))
+      serializeValue(item, chunks)
+    }
+    chunks.push(latin1Encode(" >>"))
+  } else {
+    const dict = new Map(value.dict.entries)
+    dict.set("Length", value.data.length)
+    serializeValue({ _tag: "Dict", entries: dict }, chunks)
+    chunks.push(latin1Encode("\nstream\n"))
+    chunks.push(value.data)
+    chunks.push(latin1Encode("\nendstream"))
+  }
+}
+
+/** Writes a complete PDF 1.4 file with deterministic object numbering and xref offsets. */
+export const writePdf = (
+  objects: ReadonlyMap<number, PdfValue>,
+  rootId: number,
+  infoId?: number
+): Uint8Array => {
+  const ids = Arr.sort(Arr.fromIterable(objects.keys()), Num.Order)
+  const maxId = ids.length === 0 ? 0 : ids[ids.length - 1]!
+  const chunks: Array<Uint8Array> = [
+    new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])
+  ]
+  let offset = chunks[0]!.length
+  const offsets = new Map<number, number>()
+
+  for (const id of ids) {
+    offsets.set(id, offset)
+    const objChunks: Array<Uint8Array> = [latin1Encode(`${id} 0 obj\n`)]
+    serializeValue(objects.get(id)!, objChunks)
+    objChunks.push(latin1Encode("\nendobj\n"))
+    const part = concatBytes(objChunks)
+    chunks.push(part)
+    offset += part.length
+  }
+
+  const xrefOffset = offset
+  const xrefLines: Array<string> = [`xref`, `0 ${maxId + 1}`, `0000000000 65535 f `]
+  for (let id = 1; id <= maxId; id++) {
+    const pos = offsets.get(id)
+    xrefLines.push(
+      pos === undefined
+        ? `0000000000 65535 f `
+        : `${Str.padStart(10, "0")(String(pos))} 00000 n `
+    )
+  }
+  const trailerEntries: Array<readonly [string, PdfValue]> = [
+    ["Size", maxId + 1],
+    ["Root", pdfRef(rootId)]
+  ]
+  if (infoId !== undefined) trailerEntries.push(["Info", pdfRef(infoId)])
+  const trailerChunks: Array<Uint8Array> = [latin1Encode(`${Arr.join(xrefLines, "\n")}\ntrailer\n`)]
+  serializeValue(pdfDict(trailerEntries), trailerChunks)
+  trailerChunks.push(latin1Encode(`\nstartxref\n${xrefOffset}\n%%EOF\n`))
+  chunks.push(concatBytes(trailerChunks))
+  return concatBytes(chunks)
+}
+
+// -- Parser -----------------------------------------------------------------
+
+const isWhitespace = (b: number): boolean =>
+  b === 0x00 || b === 0x09 || b === 0x0a || b === 0x0c || b === 0x0d || b === 0x20
+
+const isDelimiter = (b: number): boolean =>
+  b === 0x28 || b === 0x29 || b === 0x3c || b === 0x3e || b === 0x5b || b === 0x5d ||
+  b === 0x7b || b === 0x7d || b === 0x2f || b === 0x25
+
+class Scanner {
+  pos: number
+  readonly bytes: Uint8Array
+  constructor(bytes: Uint8Array, pos = 0) {
+    this.bytes = bytes
+    this.pos = pos
+  }
+
+  skipSpace(): void {
+    while (this.pos < this.bytes.length) {
+      const b = this.bytes[this.pos]!
+      if (isWhitespace(b)) {
+        this.pos++
+      } else if (b === 0x25) {
+        while (this.pos < this.bytes.length && this.bytes[this.pos] !== 0x0a && this.bytes[this.pos] !== 0x0d) {
+          this.pos++
+        }
+      } else {
+        break
+      }
+    }
+  }
+
+  readWord(): string {
+    this.skipSpace()
+    const start = this.pos
+    while (
+      this.pos < this.bytes.length && !isWhitespace(this.bytes[this.pos]!) && !isDelimiter(this.bytes[this.pos]!)
+    ) {
+      this.pos++
+    }
+    let out = ""
+    for (let i = start; i < this.pos; i++) out += String.fromCharCode(this.bytes[i]!)
+    return out
+  }
+
+  readValue(): PdfValue {
+    this.skipSpace()
+    if (this.pos >= this.bytes.length) return null
+    const b = this.bytes[this.pos]!
+    if (b === 0x2f) {
+      this.pos++
+      const name = this.readWord()
+      return pdfName(name)
+    }
+    if (b === 0x28) {
+      return this.readLiteralString()
+    }
+    if (b === 0x3c) {
+      if (this.bytes[this.pos + 1] === 0x3c) return this.readDict()
+      return this.readHexString()
+    }
+    if (b === 0x5b) {
+      this.pos++
+      const items: Array<PdfValue> = []
+      while (this.pos < this.bytes.length) {
+        this.skipSpace()
+        if (this.bytes[this.pos] === 0x5d) {
+          this.pos++
+          break
+        }
+        items.push(this.readValue())
+      }
+      return pdfArray(items)
+    }
+    const word = this.readWord()
+    if (word === "true") return true
+    if (word === "false") return false
+    if (word === "null") return null
+    const parsedNum = word.length > 0 ? Num.parse(word) : Option.none()
+    if (Option.isSome(parsedNum)) {
+      const num = parsedNum.value
+      if (Number.isInteger(num) && num >= 0) {
+        const saved = this.pos
+        const genWord = this.readWord()
+        const gen = Number(genWord)
+        if (Number.isInteger(gen) && gen >= 0 && genWord.length > 0) {
+          const rWord = this.readWord()
+          if (rWord === "R") return pdfRef(num, gen)
+        }
+        this.pos = saved
+      }
+      return num
+    }
+    return pdfName(word)
+  }
+
+  readLiteralString(): PdfString {
+    this.pos++
+    let depth = 1
+    let out = ""
+    while (this.pos < this.bytes.length && depth > 0) {
+      const b = this.bytes[this.pos++]!
+      if (b === 0x5c && this.pos < this.bytes.length) {
+        const next = this.bytes[this.pos++]!
+        if (next === 0x6e) out += "\n"
+        else if (next === 0x72) out += "\r"
+        else if (next === 0x74) out += "\t"
+        else if (next === 0x0d && this.bytes[this.pos] === 0x0a) this.pos++
+        else if (next === 0x0a) {
+          // line continuation
+        } else out += String.fromCharCode(next)
+      } else if (b === 0x28) {
+        depth++
+        out += "("
+      } else if (b === 0x29) {
+        depth--
+        if (depth > 0) out += ")"
+      } else {
+        out += String.fromCharCode(b)
+      }
+    }
+    return pdfString(out, false)
+  }
+
+  readHexString(): PdfString {
+    this.pos++
+    let out = ""
+    while (this.pos < this.bytes.length && this.bytes[this.pos] !== 0x3e) {
+      const b = this.bytes[this.pos++]!
+      if (!isWhitespace(b)) out += String.fromCharCode(b)
+    }
+    if (this.bytes[this.pos] === 0x3e) this.pos++
+    return pdfString(out, true)
+  }
+
+  readDict(): PdfDict {
+    this.pos += 2
+    const entries = new Map<string, PdfValue>()
+    while (this.pos < this.bytes.length) {
+      this.skipSpace()
+      if (this.bytes[this.pos] === 0x3e && this.bytes[this.pos + 1] === 0x3e) {
+        this.pos += 2
+        break
+      }
+      const key = this.readValue()
+      if (!isName(key)) break
+      const val = this.readValue()
+      entries.set(key.value, val)
+    }
+    return { _tag: "Dict", entries }
+  }
+}
+
+export interface ParsedPdf {
+  readonly objects: ReadonlyMap<number, PdfValue>
+  readonly rootId: number
+  readonly infoId?: number | undefined
+}
+
+const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
+
+const findLastAscii = (bytes: Uint8Array, needle: string): number => {
+  const target = latin1Encode(needle)
+  const n = target.length
+  outer: for (let i = bytes.length - n; i >= 0; i--) {
+    for (let j = 0; j < n; j++) {
+      if (bytes[i + j] !== target[j]) continue outer
+    }
+    return i
+  }
+  return -1
+}
+
+const parseObjectAt = (bytes: Uint8Array, offset: number, resolveLength?: (ref: PdfRef) => number): PdfValue => {
+  const scanner = new Scanner(bytes, offset)
+  scanner.readWord()
+  scanner.readWord()
+  const kw = scanner.readWord()
+  if (kw !== "obj") return null
+  const value = scanner.readValue()
+  const saved = scanner.pos
+  const next = scanner.readWord()
+  if (next === "stream" && isDict(value)) {
+    if (bytes[scanner.pos] === 0x0d && bytes[scanner.pos + 1] === 0x0a) scanner.pos += 2
+    else if (bytes[scanner.pos] === 0x0a || bytes[scanner.pos] === 0x0d) scanner.pos += 1
+    const lenVal = value.entries.get("Length")
+    let length = typeof lenVal === "number"
+      ? lenVal
+      : isRef(lenVal) && resolveLength !== undefined
+      ? resolveLength(lenVal)
+      : -1
+    if (length < 0) {
+      // Fallback: scan for endstream
+      let end = scanner.pos
+      while (end + 9 <= bytes.length) {
+        if (
+          bytes[end] === 0x65 && bytes[end + 1] === 0x6e && bytes[end + 2] === 0x64 &&
+          bytes[end + 3] === 0x73 && bytes[end + 4] === 0x74 && bytes[end + 5] === 0x72 &&
+          bytes[end + 6] === 0x65 && bytes[end + 7] === 0x61 && bytes[end + 8] === 0x6d
+        ) {
+          break
+        }
+        end++
+      }
+      if (end > scanner.pos && bytes[end - 1] === 0x0a) end--
+      if (end > scanner.pos && bytes[end - 1] === 0x0d) end--
+      length = end - scanner.pos
+    }
+    const data = bytes.slice(scanner.pos, scanner.pos + length)
+    return { _tag: "Stream", dict: value, data }
+  }
+  scanner.pos = saved
+  return value
+}
+
+const readBigEndian = (bytes: Uint8Array, offset: number, width: number): number => {
+  let value = 0
+  for (let i = 0; i < width; i++) value = value * 256 + bytes[offset + i]!
+  return value
+}
+
+const unfilterPngRows = (raw: Uint8Array, rowBytes: number, bpp: number): Uint8Array => {
+  const rows = Math.floor(raw.length / (rowBytes + 1))
+  const out = new Uint8Array(rows * rowBytes)
+  for (let y = 0; y < rows; y++) {
+    const filter = raw[y * (rowBytes + 1)]!
+    const srcRow = y * (rowBytes + 1) + 1
+    const dstRow = y * rowBytes
+    for (let x = 0; x < rowBytes; x++) {
+      const val = raw[srcRow + x]!
+      const a = x >= bpp ? out[dstRow + x - bpp]! : 0
+      const b = y > 0 ? out[dstRow - rowBytes + x]! : 0
+      const c = x >= bpp && y > 0 ? out[dstRow - rowBytes + x - bpp]! : 0
+      let next = val
+      if (filter === 1) next = (val + a) & 0xff
+      else if (filter === 2) next = (val + b) & 0xff
+      else if (filter === 3) next = (val + ((a + b) >> 1)) & 0xff
+      else if (filter === 4) next = (val + paeth(a, b, c)) & 0xff
+      out[dstRow + x] = next
+    }
+  }
+  return out
+}
+
+const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.gen(function*() {
+    const filter = stream.dict.entries.get("Filter")
+    const filters: ReadonlyArray<string> = isName(filter)
+      ? [filter.value]
+      : isArray(filter)
+      ? Arr.flatMap(filter.items, (item) => isName(item) ? [item.value] : [])
+      : []
+    const parmsVal = stream.dict.entries.get("DecodeParms")
+    const parmsList: ReadonlyArray<PdfDict | undefined> = isDict(parmsVal)
+      ? [parmsVal]
+      : isArray(parmsVal)
+      ? Arr.map(parmsVal.items, (item) => isDict(item) ? item : undefined)
+      : []
+
+    let data = stream.data
+    for (const [index, name] of filters.entries()) {
+      if (name !== "FlateDecode") {
+        return yield* unsupported(`Unsupported PDF stream filter /${name}`)
+      }
+      data = yield* inflateZlib(data)
+      const parms = parmsList[index]
+      const predictorVal = parms?.entries.get("Predictor")
+      const predictor = typeof predictorVal === "number" ? predictorVal : 1
+      if (predictor >= 10) {
+        const columnsVal = parms?.entries.get("Columns")
+        const colorsVal = parms?.entries.get("Colors")
+        const bpcVal = parms?.entries.get("BitsPerComponent")
+        const columns = typeof columnsVal === "number" ? columnsVal : 1
+        const colors = typeof colorsVal === "number" ? colorsVal : 1
+        const bpc = typeof bpcVal === "number" ? bpcVal : 8
+        const bpp = Math.max(1, Math.ceil((colors * bpc) / 8))
+        const rowBytes = Math.ceil((columns * colors * bpc) / 8)
+        data = unfilterPngRows(data, rowBytes, bpp)
+      } else if (predictor !== 1) {
+        return yield* unsupported(`Unsupported PDF stream predictor ${predictor}`)
+      }
+    }
+    return data
+  })
+
+const parseXrefStreamEntries = (
+  stream: PdfStream,
+  offsets: Map<number, number>,
+  compressed: Map<number, readonly [number, number]>,
+  seen: Set<number>
+): Effect.Effect<void, OfficeError> =>
+  Effect.gen(function*() {
+    const wVal = stream.dict.entries.get("W")
+    if (!isArray(wVal) || wVal.items.length < 3) {
+      return yield* unsupported("PDF cross-reference stream is missing valid /W")
+    }
+    const [w0, w1, w2] = wVal.items
+    if (typeof w0 !== "number" || typeof w1 !== "number" || typeof w2 !== "number") {
+      return yield* unsupported("PDF cross-reference stream /W entries must be integers")
+    }
+    const entrySize = w0 + w1 + w2
+    if (entrySize <= 0) return yield* unsupported("PDF cross-reference stream has zero entry width")
+
+    const sizeVal = stream.dict.entries.get("Size")
+    const totalSize = typeof sizeVal === "number" ? sizeVal : 0
+    const indexVal = stream.dict.entries.get("Index")
+    const sections: Array<readonly [number, number]> = []
+    if (isArray(indexVal) && indexVal.items.length >= 2) {
+      for (let i = 0; i + 1 < indexVal.items.length; i += 2) {
+        const start = indexVal.items[i]
+        const count = indexVal.items[i + 1]
+        if (typeof start === "number" && typeof count === "number") sections.push([start, count])
+      }
+    } else {
+      sections.push([0, totalSize])
+    }
+
+    const decoded = yield* decodeStreamData(stream)
+    let pos = 0
+    for (const [startId, count] of sections) {
+      for (let i = 0; i < count && pos + entrySize <= decoded.length; i++) {
+        const type = w0 === 0 ? 1 : readBigEndian(decoded, pos, w0)
+        const field1 = w1 === 0 ? 0 : readBigEndian(decoded, pos + w0, w1)
+        const field2 = w2 === 0 ? 0 : readBigEndian(decoded, pos + w0 + w1, w2)
+        pos += entrySize
+        const id = startId + i
+        if (seen.has(id)) continue
+        seen.add(id)
+        if (type === 1) offsets.set(id, field1)
+        else if (type === 2) compressed.set(id, [field1, field2])
+      }
+    }
+  })
+
+/** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, and `/ObjStm` object streams. */
+export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeError> =>
+  Effect.gen(function*() {
+    if (bytes.length < 8 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
+      return yield* unsupported("Input is not a PDF file")
+    }
+    const startXrefPos = findLastAscii(bytes, "startxref")
+    if (startXrefPos < 0) return yield* unsupported("PDF is missing startxref")
+    const startScanner = new Scanner(bytes, startXrefPos + 9)
+    const firstXref = Number(startScanner.readWord())
+    if (!Number.isInteger(firstXref) || firstXref < 0 || firstXref >= bytes.length) {
+      return yield* unsupported("PDF has an invalid startxref offset")
+    }
+
+    const offsets = new Map<number, number>()
+    const compressed = new Map<number, readonly [number, number]>()
+    const seen = new Set<number>()
+    let trailer: PdfDict | undefined
+    const visited = new Set<number>()
+    const queue: Array<number> = [firstXref]
+
+    while (queue.length > 0) {
+      const xrefPos = queue.shift()!
+      if (visited.has(xrefPos) || xrefPos < 0 || xrefPos >= bytes.length) continue
+      visited.add(xrefPos)
+      const sc = new Scanner(bytes, xrefPos)
+      const kw = sc.readWord()
+      if (kw === "xref") {
+        while (sc.pos < bytes.length) {
+          const token = sc.readWord()
+          if (token === "trailer" || token.length === 0) break
+          const startId = Number(token)
+          const count = Number(sc.readWord())
+          if (!Number.isInteger(startId) || !Number.isInteger(count)) break
+          for (let i = 0; i < count; i++) {
+            const entryOffset = Number(sc.readWord())
+            sc.readWord() // gen
+            const state = sc.readWord()
+            const id = startId + i
+            if (!seen.has(id)) {
+              seen.add(id)
+              if (state === "n") offsets.set(id, entryOffset)
+            }
+          }
+        }
+        const nextTrailer = sc.readValue()
+        if (!isDict(nextTrailer)) return yield* unsupported("PDF trailer dictionary is missing")
+        if (trailer === undefined) trailer = nextTrailer
+        const xrefStm = nextTrailer.entries.get("XRefStm")
+        if (typeof xrefStm === "number") queue.push(xrefStm)
+        const prev = nextTrailer.entries.get("Prev")
+        if (typeof prev === "number") queue.push(prev)
+      } else {
+        const obj = parseObjectAt(bytes, xrefPos)
+        const objType = isStream(obj) ? obj.dict.entries.get("Type") : undefined
+        if (!isStream(obj) || !isName(objType) || objType.value !== "XRef") {
+          return yield* unsupported("PDF has an invalid cross-reference stream")
+        }
+        yield* parseXrefStreamEntries(obj, offsets, compressed, seen)
+        if (trailer === undefined) trailer = obj.dict
+        const prev = obj.dict.entries.get("Prev")
+        if (typeof prev === "number") queue.push(prev)
+      }
+    }
+
+    if (trailer === undefined) return yield* unsupported("PDF has no trailer")
+    if (trailer.entries.has("Encrypt")) return yield* unsupported("Encrypted PDFs are not supported")
+    const rootRef = trailer.entries.get("Root")
+    if (!isRef(rootRef)) return yield* unsupported("PDF trailer is missing /Root")
+    const infoRef = trailer.entries.get("Info")
+
+    const resolveLength = (ref: PdfRef): number => {
+      const pos = offsets.get(ref.id)
+      if (pos === undefined) return -1
+      const val = parseObjectAt(bytes, pos)
+      return typeof val === "number" ? val : -1
+    }
+
+    const objects = new Map<number, PdfValue>()
+    for (const [id, pos] of offsets) {
+      objects.set(id, parseObjectAt(bytes, pos, resolveLength))
+    }
+
+    const objStmIds = new Set<number>()
+    for (const [stmId] of compressed.values()) objStmIds.add(stmId)
+    for (const stmId of objStmIds) {
+      const stm = objects.get(stmId)
+      if (!isStream(stm)) continue
+      const nVal = stm.dict.entries.get("N")
+      const firstVal = stm.dict.entries.get("First")
+      if (typeof nVal !== "number" || typeof firstVal !== "number") continue
+      const decoded = yield* decodeStreamData(stm)
+      const headerScanner = new Scanner(decoded, 0)
+      const entries: Array<readonly [number, number]> = []
+      for (let i = 0; i < nVal; i++) {
+        const objId = Number(headerScanner.readWord())
+        const relOffset = Number(headerScanner.readWord())
+        if (Number.isInteger(objId) && Number.isInteger(relOffset)) entries.push([objId, relOffset])
+      }
+      for (const [index, [objId, relOffset]] of entries.entries()) {
+        const expected = compressed.get(objId)
+        if (expected === undefined || expected[0] !== stmId || expected[1] !== index) continue
+        const objScanner = new Scanner(decoded, firstVal + relOffset)
+        objects.set(objId, objScanner.readValue())
+      }
+    }
+
+    return {
+      objects,
+      rootId: rootRef.id,
+      ...(isRef(infoRef) ? { infoId: infoRef.id } : {})
+    }
+  })
+
+/** Remaps every indirect reference inside a `PdfValue` using `map`. */
+export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): PdfValue => {
+  if (value === null || typeof value !== "object") return value
+  switch (value._tag) {
+    case "Ref":
+      return pdfRef(map.get(value.id) ?? value.id, value.gen)
+    case "Array":
+      return pdfArray(Arr.map(value.items, (item) => remapRefs(item, map)))
+    case "Dict": {
+      const entries = new Map<string, PdfValue>()
+      for (const [k, v] of value.entries) entries.set(k, remapRefs(v, map))
+      return { _tag: "Dict", entries }
+    }
+    case "Stream": {
+      const dict = remapRefs(value.dict, map)
+      return { _tag: "Stream", dict: isDict(dict) ? dict : value.dict, data: value.data }
+    }
+    default:
+      return value
+  }
+}
+
+/** Collects all indirect object ids reachable from `startIds` (excluding `/Parent` links). */
+export const collectReachable = (
+  objects: ReadonlyMap<number, PdfValue>,
+  startIds: ReadonlyArray<number>
+): ReadonlySet<number> => {
+  const seen = new Set<number>()
+  const visit = (value: PdfValue | undefined): void => {
+    if (value === undefined || value === null || typeof value !== "object") return
+    switch (value._tag) {
+      case "Ref":
+        if (!seen.has(value.id)) {
+          seen.add(value.id)
+          visit(objects.get(value.id))
+        }
+        break
+      case "Array":
+        for (const item of value.items) visit(item)
+        break
+      case "Dict":
+        for (const [key, item] of value.entries) {
+          if (key === "Parent") continue
+          visit(item)
+        }
+        break
+      case "Stream":
+        visit(value.dict)
+        break
+    }
+  }
+  for (const id of startIds) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      visit(objects.get(id))
+    }
+  }
+  return seen
+}
+
+// -- Compression & PNG decoding for PDF Image XObjects ----------------------
+
+const pipeStream = (
+  bytes: Uint8Array,
+  transform: CompressionStream | DecompressionStream
+): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.tryPromise({
+    try: () =>
+      new Response(new Blob([new Uint8Array(bytes)]).stream().pipeThrough(transform))
+        .arrayBuffer()
+        .then((buf) => new Uint8Array(buf)),
+    catch: (cause) => unsupported(`Stream compression failed: ${String(cause)}`)
+  })
+
+export const deflateZlib = (bytes: Uint8Array): Effect.Effect<Uint8Array, OfficeError> =>
+  pipeStream(bytes, new CompressionStream("deflate"))
+
+export const inflateZlib = (bytes: Uint8Array): Effect.Effect<Uint8Array, OfficeError> =>
+  pipeStream(bytes, new DecompressionStream("deflate"))
+
+export interface DecodedPng {
+  readonly width: number
+  readonly height: number
+  readonly rgb: Uint8Array
+  readonly alpha?: Uint8Array | undefined
+}
+
+const paeth = (a: number, b: number, c: number): number => {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+}
+
+/** Decodes an 8-bit non-interlaced PNG (RGB, RGBA, Gray, Gray+Alpha) into raw RGB + optional alpha planes for PDF. */
+export const decodePngForPdf = (bytes: Uint8Array): Effect.Effect<DecodedPng, OfficeError> =>
+  Effect.gen(function*() {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let offset = 8
+    let width = 0
+    let height = 0
+    let bitDepth = 0
+    let colorType = 0
+    let interlace = 0
+    const idat: Array<Uint8Array> = []
+
+    while (offset + 8 <= bytes.length) {
+      const length = view.getUint32(offset)
+      const type = String.fromCharCode(
+        bytes[offset + 4]!,
+        bytes[offset + 5]!,
+        bytes[offset + 6]!,
+        bytes[offset + 7]!
+      )
+      const dataStart = offset + 8
+      const dataEnd = dataStart + length
+      if (dataEnd > bytes.length) break
+      if (type === "IHDR") {
+        width = view.getUint32(dataStart)
+        height = view.getUint32(dataStart + 4)
+        bitDepth = bytes[dataStart + 8]!
+        colorType = bytes[dataStart + 9]!
+        interlace = bytes[dataStart + 12]!
+      } else if (type === "IDAT") {
+        idat.push(bytes.subarray(dataStart, dataEnd))
+      } else if (type === "IEND") {
+        break
+      }
+      offset = dataEnd + 4
+    }
+
+    if (
+      bitDepth !== 8 || interlace !== 0 || (colorType !== 0 && colorType !== 2 && colorType !== 4 && colorType !== 6)
+    ) {
+      return yield* unsupported(
+        `Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType}, interlace=${interlace})`
+      )
+    }
+    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4
+    const raw = yield* inflateZlib(concatBytes(idat))
+    const recon = unfilterPngRows(raw, width * channels, channels)
+
+    const pixels = width * height
+    const rgb = new Uint8Array(pixels * 3)
+    const hasAlpha = colorType === 4 || colorType === 6
+    const alpha = hasAlpha ? new Uint8Array(pixels) : undefined
+
+    for (let i = 0; i < pixels; i++) {
+      if (colorType === 6) {
+        rgb[i * 3] = recon[i * 4]!
+        rgb[i * 3 + 1] = recon[i * 4 + 1]!
+        rgb[i * 3 + 2] = recon[i * 4 + 2]!
+        alpha![i] = recon[i * 4 + 3]!
+      } else if (colorType === 2) {
+        rgb[i * 3] = recon[i * 3]!
+        rgb[i * 3 + 1] = recon[i * 3 + 1]!
+        rgb[i * 3 + 2] = recon[i * 3 + 2]!
+      } else if (colorType === 4) {
+        const g = recon[i * 2]!
+        rgb[i * 3] = g
+        rgb[i * 3 + 1] = g
+        rgb[i * 3 + 2] = g
+        alpha![i] = recon[i * 2 + 1]!
+      } else {
+        const g = recon[i]!
+        rgb[i * 3] = g
+        rgb[i * 3 + 1] = g
+        rgb[i * 3 + 2] = g
+      }
+    }
+    return { width, height, rgb, ...(alpha === undefined ? {} : { alpha }) }
+  })

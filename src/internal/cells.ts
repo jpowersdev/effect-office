@@ -19,6 +19,15 @@ export const parseAddress = (address: string): Address => {
   return { column, row }
 }
 
+export const parseColumn = (name: string): number => {
+  const match = /^([A-Z]{1,3})$/.exec(name)
+  const column = match === null ? 0 : columnNumber(match[1]!)
+  if (match === null || column > 16_384) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `"${name}" is not the name of a column` }) })
+  }
+  return column
+}
+
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 const columnNumber = (letters: string): number => {

@@ -1,0 +1,29 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//jpowersdev//effect-office//EN
+CALSCALE:GREGORIAN
+X-WR-CALNAME:Effect Meetup
+BEGIN:VEVENT
+UID:effect-days-keynote@effect.website
+DTSTAMP:20260514T160000Z
+DTSTART:20260514T160000Z
+DTEND:20260514T170000Z
+SUMMARY:Opening Keynote: Effect 4.2
+LOCATION:Main Hall\, San Francisco
+DESCRIPTION:What shipped in 4.2\, including effect/ui and the new encoding 
+ modules.
+URL:https://effect.website
+STATUS:CONFIRMED
+ORGANIZER;CN=Effect Team:mailto:events@effect.website
+ATTENDEE;CN=Ada Lovelace;PARTSTAT=ACCEPTED:mailto:ada@example.com
+END:VEVENT
+BEGIN:VEVENT
+UID:effect-ui-workshop@effect.website
+DTSTAMP:20260514T190000Z
+DTSTART:20260514T190000Z
+DTEND:20260514T203000Z
+SUMMARY:Hands-on: Building a Host for effect/ui
+LOCATION:Room B
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR

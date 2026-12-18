@@ -54,7 +54,7 @@ export const theme = el("a:theme", { "xmlns:a": drawing, name: "Office" }, [
       color("hlink", "2563EB"),
       color("folHlink", "9333EA")
     ]),
-    el("a:fontScheme", { name: "Office" }, [font("majorFont", "Calibri"), font("minorFont", "Calibri")]),
+    el("a:fontScheme", { name: "Office" }, [font("majorFont", "Arial"), font("minorFont", "Arial")]),
     el("a:fmtScheme", { name: "Office" }, [
       el("a:fillStyleLst", {}, Arr.makeBy(3, () => schemeFill("phClr"))),
       el("a:lnStyleLst", {}, Arr.makeBy(3, (n) => el("a:ln", { w: String(6350 * (n + 1)) }, [schemeFill("phClr")]))),
@@ -123,15 +123,15 @@ export const layouts = [
   layout("Blank", "blank", [])
 ]
 
-const textLevel = (level: number, size: number, bullet: boolean) =>
+const textLevel = (level: number, size: number, bullet: boolean, bold = false) =>
   el(`a:lvl${level + 1}pPr`, {
     marL: bullet ? String(228_600 + 457_200 * level) : "0",
     indent: bullet ? "-228600" : "0",
     algn: "l"
   }, [
-    el("a:spcBef", {}, [el("a:spcPts", { val: bullet ? "800" : "0" })]),
+    el("a:spcBef", {}, [el("a:spcPts", { val: bullet ? "1000" : "0" })]),
     ...(bullet ? [el("a:buFont", { typeface: "Arial" }), el("a:buChar", { char: "•" })] : [el("a:buNone")]),
-    el("a:defRPr", { sz: String(size * 100) }, [
+    el("a:defRPr", { sz: String(size * 100), ...(bold ? { b: "1" } : {}) }, [
       schemeFill("tx1"),
       el("a:latin", { typeface: bullet ? "+mn-lt" : "+mj-lt" })
     ])
@@ -165,8 +165,8 @@ export const master = (layoutIds: ReadonlyArray<string>): Xml.Element =>
       Arr.map(layoutIds, (id, index) => el("p:sldLayoutId", { id: String(2_147_483_649 + index), "r:id": id }))
     ),
     el("p:txStyles", {}, [
-      el("p:titleStyle", {}, [textLevel(0, 40, false)]),
-      el("p:bodyStyle", {}, Arr.makeBy(3, (level) => textLevel(level, 24 - level * 4, true))),
+      el("p:titleStyle", {}, [textLevel(0, 40, false, true)]),
+      el("p:bodyStyle", {}, Arr.makeBy(3, (level) => textLevel(level, 22 - level * 3, true))),
       el("p:otherStyle")
     ])
   ])

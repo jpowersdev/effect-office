@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Create and edit Word, Excel and PowerPoint files with Effect",
+  "description": "Create, edit, and convert Office, PDF, Markdown, calendar, contact, and email files with Effect",
   "license": "MIT",
   "author": "Jonathan Powers",
   "repository": {
@@ -42,7 +42,7 @@
     "circular": "elk circular",
     "test": "vitest run",
     "prepack": "pnpm build",
-    "example": "pnpm build && node examples/docx.ts && node examples/xlsx.ts && node examples/pptx.ts"
+    "example": "pnpm build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts"
   },
   "peerDependencies": {
     "effect": "^4.2.0"

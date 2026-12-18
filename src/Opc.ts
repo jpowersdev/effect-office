@@ -151,6 +151,20 @@ export const related = (pkg: Package, owner: string, type: string): ReadonlyArra
     Arr.map((rel) => rel.path)
   )
 
+const addRelationship = (
+  pkg: Package,
+  owner: string,
+  attributes: Readonly<Record<string, string>>
+): readonly [Package, string] => {
+  const rels = getXml(pkg, relsPath(owner)) ?? el("Relationships", { xmlns: packageRels })
+  const ids = new Set(Arr.map(childrenNamed(rels, "Relationship"), (rel) => rel.attributes.Id))
+  let n = ids.size + 1
+  while (ids.has(`rId${n}`)) n++
+  const id = `rId${n}`
+  const added = el("Relationship", { Id: id, ...attributes })
+  return [setXml(pkg, relsPath(owner), withChildren(rels, [...rels.children, added])), id]
+}
+
 /**
  * Links one part to another that is already in the package.
  *
@@ -158,19 +172,40 @@ export const related = (pkg: Package, owner: string, type: string): ReadonlyArra
  * @category editing
  * @since 0.1.0
  */
-export const relate = (pkg: Package, owner: string, type: string, path: string): Package => {
-  const rels = getXml(pkg, relsPath(owner)) ?? el("Relationships", { xmlns: packageRels })
-  const ids = new Set(Arr.map(childrenNamed(rels, "Relationship"), (rel) => rel.attributes.Id))
-  let n = ids.size + 1
-  while (ids.has(`rId${n}`)) n++
-  return setXml(
-    pkg,
-    relsPath(owner),
-    withChildren(rels, [
-      ...rels.children,
-      el("Relationship", { Id: `rId${n}`, Type: `${officeRels}/${type}`, Target: `/${encodeURI(path)}` })
-    ])
-  )
+export const relate = (pkg: Package, owner: string, type: string, path: string): Package =>
+  addRelationship(pkg, owner, { Type: `${officeRels}/${type}`, Target: `/${encodeURI(path)}` })[0]
+
+/**
+ * Links a part to a URL outside the package, and returns the id of the link.
+ *
+ * **Details**
+ *
+ * A part that already links to the URL keeps its one link.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const relateExternal = (
+  pkg: Package,
+  owner: string,
+  type: string,
+  url: string
+): readonly [Package, string] => {
+  const rels = getXml(pkg, relsPath(owner))
+  const attributes = {
+    Type: `${officeRels}/${type}`,
+    // Office reports a file as damaged when a target has a space
+    Target: Str.replaceAll(" ", "%20")(url),
+    TargetMode: "External"
+  }
+  const found = Arr.filter(
+    rels === undefined ? [] : childrenNamed(rels, "Relationship"),
+    (rel) =>
+      rel.attributes.TargetMode === "External" && rel.attributes.Type === attributes.Type &&
+      rel.attributes.Target === attributes.Target
+  )[0]
+  return found?.attributes.Id === undefined ? addRelationship(pkg, owner, attributes) : [pkg, found.attributes.Id]
 }
 
 /**
@@ -199,6 +234,32 @@ export const copyRelationships = (
     )
   )
   return setXml(pkg, relsPath(to), withChildren(rels, kept))
+}
+
+/**
+ * Updates the content type override of an existing part.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setContentType = (pkg: Package, path: string, contentType: string): Package => {
+  const types = getXml(pkg, contentTypes)!
+  const partName = `/${path}`
+  const hasOverride = Arr.some(
+    childrenNamed(types, "Override"),
+    (node) => node.attributes.PartName === partName
+  )
+  const children = hasOverride
+    ? Arr.map(
+      types.children,
+      (node) =>
+        typeof node !== "string" && node.name === "Override" && node.attributes.PartName === partName
+          ? withAttributes(node, { ContentType: contentType })
+          : node
+    )
+    : [...types.children, el("Override", { PartName: partName, ContentType: contentType })]
+  return setXml(pkg, contentTypes, withChildren(types, children))
 }
 
 /**
@@ -245,17 +306,77 @@ export const updateRelated = (pkg: Package, owner: string, options: {
     : setXml(pkg, path, options.update(xml))
 }
 
+const ensureDefaultType = (pkg: Package, extension: string, contentType: string): Package => {
+  const types = getXml(pkg, contentTypes)!
+  const lower = Str.toLowerCase(extension)
+  const exists = Arr.some(
+    childrenNamed(types, "Default"),
+    (node) => Str.toLowerCase(node.attributes.Extension ?? "") === lower
+  )
+  if (exists) return pkg
+  const defaults = Arr.filter(types.children, (node) => typeof node !== "string" && node.name === "Default")
+  const rest = Arr.filter(types.children, (node) => typeof node === "string" || node.name !== "Default")
+  const added = el("Default", { Extension: lower, ContentType: contentType })
+  return setXml(pkg, contentTypes, withChildren(types, [...defaults, added, ...rest]))
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 /**
- * Returns the first path of the form `<prefix><n>.xml` that is not taken.
+ * Adds a binary part (such as an image), reusing an existing identical part under
+ * the same directory prefix, and links `owner` to it, returning the relationship id.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const addBinary = (pkg: Package, owner: string, options: {
+  readonly prefix: string
+  readonly extension: string
+  readonly type: string
+  readonly contentType: string
+  readonly bytes: Uint8Array
+}): readonly [Package, string] => {
+  const existingPath = Arr.findFirst(
+    Arr.fromIterable(pkg.parts.entries()),
+    ([path, part]) =>
+      Str.startsWith(options.prefix)(path) && part.bytes !== undefined && sameBytes(part.bytes, options.bytes)
+  )
+  const path = existingPath._tag === "Some"
+    ? existingPath.value[0]
+    : freePath(pkg, options.prefix, options.extension)
+  const withPart = existingPath._tag === "Some"
+    ? pkg
+    : pipe(
+      ensureDefaultType(pkg, options.extension, options.contentType),
+      (next) => setPart(next, path, { bytes: options.bytes })
+    )
+  const found = Arr.filter(
+    relationships(withPart, owner),
+    (rel) => rel.type === options.type && rel.path === path
+  )[0]
+  return found !== undefined
+    ? [withPart, found.id]
+    : addRelationship(withPart, owner, { Type: `${officeRels}/${options.type}`, Target: `/${encodeURI(path)}` })
+}
+
+/**
+ * Returns the first path of the form `<prefix><n>.<extension>` that is not taken.
  *
  * @stability experimental
  * @category accessors
  * @since 0.1.0
  */
-export const freePath = (pkg: Package, prefix: string): string => {
+export const freePath = (pkg: Package, prefix: string, extension = "xml"): string => {
   let n = 1
-  while (pkg.parts.has(`${prefix}${n}.xml`)) n++
-  return `${prefix}${n}.xml`
+  while (pkg.parts.has(`${prefix}${n}.${extension}`)) n++
+  return `${prefix}${n}.${extension}`
 }
 
 const reachable = (pkg: Package): ReadonlySet<string> => {

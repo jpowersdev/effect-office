@@ -11,6 +11,7 @@
 import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
+import * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Option from "effect/Option"
@@ -20,8 +21,17 @@ import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
-import { columnName, formatAddress, fromSerial, isDateFormat, parseAddress, toSerial } from "./internal/cells.ts"
+import {
+  columnName,
+  formatAddress,
+  fromSerial,
+  isDateFormat,
+  parseAddress,
+  parseColumn,
+  toSerial
+} from "./internal/cells.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import {
   child,
@@ -93,17 +103,52 @@ export interface Formula {
 }
 
 /**
+ * Thin border colors on the sides of a cell, in hex RGB.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface CellBorder {
+  readonly top?: string | undefined
+  readonly bottom?: string | undefined
+  readonly left?: string | undefined
+  readonly right?: string | undefined
+}
+
+/**
+ * Formatting of a cell.
+ *
+ * **Details**
+ *
+ * `color` and `fill` are hex RGB strings, such as `"0F172A"`. `size` is in points.
+ * `format` is an Excel number format, such as `"0.0%"`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface CellStyle {
+  readonly bold?: boolean | undefined
+  readonly italic?: boolean | undefined
+  readonly size?: number | undefined
+  readonly color?: string | undefined
+  readonly fill?: string | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+  readonly border?: CellBorder | undefined
+  readonly format?: string | undefined
+}
+
+/**
  * Content to put in a cell with a format of its own.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface Styled {
+export interface Styled extends CellStyle {
   readonly _tag: "Styled"
   readonly content: Value | Formula | null
-  readonly bold?: boolean | undefined
-  readonly format?: string | undefined
 }
 
 /**
@@ -157,10 +202,11 @@ export const formula = (formula: string): Formula => ({ _tag: "Formula", formula
  * @category constructors
  * @since 0.1.0
  */
-export const styled = (content: Value | Formula | null, options: {
-  readonly bold?: boolean | undefined
-  readonly format?: string | undefined
-}): Styled => ({ _tag: "Styled", content, ...options })
+export const styled = (content: Value | Formula | null, options: CellStyle): Styled => ({
+  _tag: "Styled",
+  content,
+  ...options
+})
 
 // -- empty workbook ---------------------------------------------------------
 
@@ -426,7 +472,7 @@ const list = (name: string, ...items: ReadonlyArray<Xml.Element>) => el(name, { 
 const plainXf = { numFmtId: "0", fontId: "0", fillId: "0", borderId: "0" }
 
 const emptyStyles = el("styleSheet", { xmlns: namespace }, [
-  list("fonts", el("font", {}, [el("sz", { val: "11" }), el("name", { val: "Calibri" })])),
+  list("fonts", el("font", {}, [el("sz", { val: "10" }), el("name", { val: "Arial" })])),
   // Excel reserves the first two fills
   list(
     "fills",
@@ -481,11 +527,48 @@ const ensureFormat = (styles: Xml.Element, code: string): readonly [Xml.Element,
   return [updateChild(styles, "numFmts", before, () => list("numFmts", ...formats, next)), id]
 }
 
-interface Format {
-  readonly bold?: boolean | undefined
-  readonly format?: string | undefined
+interface Format extends CellStyle {
   readonly date?: "date" | "dateTime" | undefined
 }
+
+const fontOrder: ReadonlyArray<string> = [
+  "b",
+  "i",
+  "strike",
+  "condense",
+  "extend",
+  "outline",
+  "shadow",
+  "u",
+  "vertAlign",
+  "sz",
+  "color",
+  "name",
+  "family",
+  "charset",
+  "scheme"
+]
+
+const insertInOrder = (
+  parent: Xml.Element,
+  order: ReadonlyArray<string>,
+  node: Xml.Element
+): Xml.Element => {
+  const rank = (name: string) => {
+    const index = order.indexOf(name)
+    return index === -1 ? order.length : index
+  }
+  const rest = Arr.filter(elements(parent), (child) => child.name !== node.name)
+  const target = rank(node.name)
+  const at = Arr.findFirstIndex(rest, (child) => rank(child.name) > target)
+  const index = Option.getOrElse(at, () => rest.length)
+  return withChildren(parent, [...Arr.take(rest, index), node, ...Arr.drop(rest, index)])
+}
+
+const borderSide = (side: "left" | "right" | "top" | "bottom" | "diagonal", color: string | undefined): Xml.Element =>
+  color === undefined
+    ? el(side)
+    : el(side, { style: "thin" }, [el("color", { rgb: `FF${color}` })])
 
 /** Derives a cell format from the one a cell already has. */
 const ensureStyle = (workbook: Workbook, base: number, options: Format): readonly [Workbook, number] => {
@@ -498,12 +581,56 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
     update: (initial) => {
       let styles = initial
       let xf = elements(child(styles, "cellXfs") ?? el("cellXfs"))[base] ?? el("xf", { ...plainXf, xfId: "0" })
-      if (options.bold === true) {
-        const font = elements(child(styles, "fonts") ?? el("fonts"))[Number(xf.attributes.fontId ?? 0)] ?? el("font")
-        const bold = child(font, "b") === undefined ? withChildren(font, [el("b"), ...font.children]) : font
-        const [next, id] = intern(styles, "fonts", bold)
+      if (
+        options.bold === true ||
+        options.italic === true ||
+        options.size !== undefined ||
+        options.color !== undefined
+      ) {
+        let font = elements(child(styles, "fonts") ?? el("fonts"))[Number(xf.attributes.fontId ?? 0)] ?? el("font")
+        if (options.bold === true) font = insertInOrder(font, fontOrder, el("b"))
+        if (options.italic === true) font = insertInOrder(font, fontOrder, el("i"))
+        if (options.size !== undefined) font = insertInOrder(font, fontOrder, el("sz", { val: String(options.size) }))
+        if (options.color !== undefined) {
+          font = insertInOrder(font, fontOrder, el("color", { rgb: `FF${options.color}` }))
+        }
+        const [next, id] = intern(styles, "fonts", font)
         styles = next
         xf = withAttributes(xf, { fontId: String(id), applyFont: "1" })
+      }
+      if (options.fill !== undefined) {
+        const fill = el("fill", {}, [
+          el("patternFill", { patternType: "solid" }, [
+            el("fgColor", { rgb: `FF${options.fill}` }),
+            el("bgColor", { indexed: "64" })
+          ])
+        ])
+        const [next, id] = intern(styles, "fills", fill)
+        styles = next
+        xf = withAttributes(xf, { fillId: String(id), applyFill: "1" })
+      }
+      if (options.border !== undefined) {
+        const existing = elements(child(styles, "borders") ?? el("borders"))[Number(xf.attributes.borderId ?? 0)]
+        const pick = (side: "left" | "right" | "top" | "bottom", color: string | undefined) =>
+          color !== undefined ? borderSide(side, color) : child(existing, side) ?? el(side)
+        const border = el("border", {}, [
+          pick("left", options.border.left),
+          pick("right", options.border.right),
+          pick("top", options.border.top),
+          pick("bottom", options.border.bottom),
+          child(existing, "diagonal") ?? el("diagonal")
+        ])
+        const [next, id] = intern(styles, "borders", border)
+        styles = next
+        xf = withAttributes(xf, { borderId: String(id), applyBorder: "1" })
+      }
+      if (options.align !== undefined) {
+        const current = child(xf, "alignment")
+        const alignment = withAttributes(current ?? el("alignment"), { horizontal: options.align, vertical: "center" })
+        xf = withAttributes(
+          updateChild(xf, "alignment", ["protection", "extLst"], () => alignment),
+          { applyAlignment: "1" }
+        )
       }
       if (options.format !== undefined) {
         const [next, id] = ensureFormat(styles, options.format)
@@ -599,7 +726,17 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
       ? DateTime.toEpochMillis(content) % 86_400_000 === 0 ? "date" : "dateTime"
       : undefined
     if (options !== undefined || date !== undefined) {
-      const [next, styleId] = ensureStyle(workbook, id, { bold: options?.bold, format: options?.format, date })
+      const [next, styleId] = ensureStyle(workbook, id, {
+        bold: options?.bold,
+        italic: options?.italic,
+        size: options?.size,
+        color: options?.color,
+        fill: options?.fill,
+        align: options?.align,
+        border: options?.border,
+        format: options?.format,
+        date
+      })
       workbook = next
       id = styleId
     }
@@ -708,6 +845,55 @@ export const setCells: {
       Arr.map(Record.toEntries(cells), ([address, input]) => ({ ...parseAddress(address), input }))
     )
 )
+
+/**
+ * Sets the widths of columns by column letter, in Excel character units.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet, a column name is invalid, or a width is not
+ * a positive finite number.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setColumns: {
+  (sheet: string, widths: { readonly [column: string]: number }): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, widths: { readonly [column: string]: number }): Workbook
+} = dual(3, (self: Workbook, sheet: string, widths: { readonly [column: string]: number }): Workbook => {
+  const entries = Arr.map(Record.toEntries(widths), ([name, width]) => {
+    const column = parseColumn(name)
+    if (!Number.isFinite(width) || width <= 0) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: `${name}: column width must be positive` }) })
+    }
+    return [column, width] as const
+  })
+  if (entries.length === 0) return self
+  const { path, xml } = getSheet(self, sheet)
+  const overrides = new Map(entries)
+  const existing = Arr.flatMap(childrenNamed(child(xml, "cols") ?? el("cols"), "col"), (col) => {
+    const min = Number(col.attributes.min)
+    const max = Number(col.attributes.max)
+    const kept: Array<Xml.Element> = []
+    let start = min
+    for (let index = min; index <= max; index++) {
+      if (overrides.has(index)) {
+        if (start < index) kept.push(withAttributes(col, { min: String(start), max: String(index - 1) }))
+        start = index + 1
+      }
+    }
+    if (start <= max) kept.push(withAttributes(col, { min: String(start), max: String(max) }))
+    return kept
+  })
+  const added = Arr.map(
+    entries,
+    ([column, width]) => el("col", { min: String(column), max: String(column), width: String(width), customWidth: "1" })
+  )
+  const cols = [...existing, ...added].sort((a, b) => Number(a.attributes.min) - Number(b.attributes.min))
+  const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
 
 const lastRow = (sheet: Xml.Element): Position | undefined => {
   const filled = Arr.filter(rowsOf(sheet), (row) => Arr.some(elements(row.element), (cell) => cell.children.length > 0))
@@ -921,6 +1107,133 @@ export const appendRecords: {
         )
     )
     return appendCells(workbook, sheet, cells, header.row)
+  })
+)
+
+/**
+ * Marks a workbook (such as one opened from an `.xltx` template) as a standard
+ * `.xlsx` workbook by updating its main content type.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const asWorkbook = (self: Workbook): Workbook =>
+  make(Opc.setContentType(self.package, self.main, sheetType("sheet.main")), self.main)
+
+const formatCsvCell = (value: Value | null): string => {
+  if (value === null) return ""
+  if (typeof value === "string") return value
+  if (typeof value === "number") return String(value)
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE"
+  if (DateTime.isDateTime(value)) return DateTime.formatIso(value)
+  return value.code
+}
+
+/**
+ * Exports a sheet to CSV (or TSV when `delimiter: "\t"`) using `effect/encoding/Csv`.
+ *
+ * **Details**
+ *
+ * Formulas export their last cached value, or empty string when never evaluated.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const toCsv: {
+  (sheet: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly newline?: "\n" | "\r\n" | undefined
+  }): (self: Workbook) => Effect.Effect<string, OfficeError>
+  (self: Workbook, sheet: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly newline?: "\n" | "\r\n" | undefined
+  }): Effect.Effect<string, OfficeError>
+} = dual(
+  (args) => typeof args[0] !== "string",
+  Effect.fnUntraced(function*(
+    self: Workbook,
+    sheet: string,
+    options?: { readonly delimiter?: string | undefined; readonly newline?: "\n" | "\r\n" | undefined }
+  ) {
+    const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
+    const reader = makeReader(self)
+    const parsedRows = rowsOf(xml)
+    if (parsedRows.length === 0) return ""
+    const maxCol = Arr.reduce(parsedRows, 0, (max, row) => {
+      const cells = cellsOf(row.element)
+      return cells.length === 0 ? max : Math.max(max, cells[cells.length - 1]!.index)
+    })
+    const maxRow = parsedRows[parsedRows.length - 1]!.index
+    const byRow = new Map(Arr.map(parsedRows, (row) => [row.index, row.element]))
+    const grid = Arr.makeBy(maxRow, (rowIndex) => {
+      const row = byRow.get(rowIndex + 1)
+      if (row === undefined) return Arr.makeBy(maxCol, () => "")
+      const byCol = new Map(Arr.map(cellsOf(row), ({ element, index }) => [index, readValue(reader, element)]))
+      return Arr.makeBy(maxCol, (colIndex) => formatCsvCell(byCol.get(colIndex + 1) ?? null))
+    })
+    return yield* Stream.fromIterable(grid).pipe(
+      Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
+      Stream.runCollect,
+      Effect.map(Arr.join(""))
+    )
+  })
+)
+
+/**
+ * Adds a sheet populated from CSV (or TSV) text, parsed with `effect/encoding/Csv`.
+ *
+ * **Details**
+ *
+ * Numeric strings (`"42"`, `"3.14"`) are stored as numbers unless `parseNumbers` is `false`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const addSheetFromCsv: {
+  (name: string, csv: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+    readonly parseNumbers?: boolean | undefined
+  }): (self: Workbook) => Effect.Effect<Workbook, OfficeError | Csv.CsvError>
+  (self: Workbook, name: string, csv: string, options?: {
+    readonly delimiter?: string | undefined
+    readonly ignoreEmptyLines?: boolean | undefined
+    readonly parseNumbers?: boolean | undefined
+  }): Effect.Effect<Workbook, OfficeError | Csv.CsvError>
+} = dual(
+  (args) => typeof args[0] !== "string",
+  Effect.fnUntraced(function*(
+    self: Workbook,
+    name: string,
+    csv: string,
+    options?: {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+      readonly parseNumbers?: boolean | undefined
+    }
+  ) {
+    const rows = yield* Stream.make(csv).pipe(
+      Stream.pipeThroughChannel(
+        Csv.decodeString({
+          delimiter: options?.delimiter,
+          ignoreEmptyLines: options?.ignoreEmptyLines ?? true
+        })
+      ),
+      Stream.runCollect
+    )
+    const parseNumbers = options?.parseNumbers ?? true
+    const toCell = (value: string): Input => {
+      if (value === "") return null
+      if (parseNumbers && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
+        const n = Number(value)
+        if (Number.isFinite(n)) return n
+      }
+      return value
+    }
+    return addSheet(self, name, Arr.map(rows, (row) => Arr.map(row, toCell)))
   })
 )
 

@@ -1,0 +1,421 @@
+/**
+ * Create and edit email (`.eml`) files built on `Mime`.
+ *
+ * An `Email` is an immutable value holding its underlying `Mime.Entity`, so
+ * headers such as `Message-ID`, `Received`, and `X-*` survive edits untouched.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+import * as Arr from "effect/Array"
+import * as DateTime from "effect/DateTime"
+import * as Effect from "effect/Effect"
+import { dual } from "effect/Function"
+import * as Option from "effect/Option"
+import * as Pipeable from "effect/Pipeable"
+import * as Str from "effect/String"
+import * as Mime from "./Mime.ts"
+import type { OfficeError } from "./OfficeError.ts"
+
+/**
+ * An email message (`.eml`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Email extends Pipeable.Pipeable {
+  readonly _tag: "Email"
+  readonly entity: Mime.Entity
+}
+
+/**
+ * An email address with an optional display name.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Address {
+  readonly email: string
+  readonly name?: string | undefined
+}
+
+/**
+ * A file attached to an email.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Attachment {
+  readonly filename: string
+  readonly contentType: string
+  readonly bytes: Uint8Array
+}
+
+/**
+ * Fields for creating a new email message.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface EmailOptions {
+  readonly from: string | Address
+  readonly to: string | Address | ReadonlyArray<string | Address>
+  readonly cc?: string | Address | ReadonlyArray<string | Address> | undefined
+  readonly subject: string
+  readonly date?: DateTime.Utc | undefined
+  readonly messageId?: string | undefined
+  readonly text?: string | undefined
+  readonly html?: string | undefined
+  readonly attachments?: ReadonlyArray<Attachment> | undefined
+  readonly headers?: ReadonlyArray<Mime.Header> | undefined
+}
+
+const utf8Encode = new TextEncoder()
+const utf8Decode = new TextDecoder()
+
+const wrap = (entity: Mime.Entity): Email => ({
+  _tag: "Email",
+  entity,
+  pipe() {
+    return Pipeable.pipeArguments(this, arguments)
+  }
+})
+
+const formatAddress = (address: string | Address): string => {
+  if (typeof address === "string") return address
+  if (address.name === undefined) return address.email
+  const display = /^[\x20-\x7e]*$/.test(address.name)
+    ? /[",;<>@\\]/.test(address.name)
+      ? `"${Str.replaceAll("\"", "\\\"")(address.name)}"`
+      : address.name
+    : Mime.encodeHeaderWord(address.name)
+  return `${display} <${address.email}>`
+}
+
+const formatAddresses = (input: string | Address | ReadonlyArray<string | Address>): string => {
+  const list = typeof input === "string" || "email" in input ? [input] : input
+  return Arr.join(Arr.map(list, formatAddress), ", ")
+}
+
+const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
+const pad2 = (n: number) => Str.padStart(2, "0")(String(n))
+const pad4 = (n: number) => Str.padStart(4, "0")(String(n))
+
+const formatRfc5322Date = (date: DateTime.Utc): string => {
+  const parts = DateTime.toPartsUtc(date)
+  const dayName = weekdays[parts.weekDay] ?? "Thu"
+  const monthName = months[parts.month - 1] ?? "Jan"
+  return `${dayName}, ${pad2(parts.day)} ${monthName} ${pad4(parts.year)} ${pad2(parts.hour)}:${pad2(parts.minute)}:${
+    pad2(parts.second)
+  } +0000`
+}
+
+const textPart = (subtype: "plain" | "html", content: string): Mime.LeafEntity => ({
+  _tag: "Leaf",
+  headers: [
+    { name: "Content-Type", value: `text/${subtype}; charset=utf-8` },
+    { name: "Content-Transfer-Encoding", value: "quoted-printable" }
+  ],
+  body: utf8Encode.encode(content)
+})
+
+const attachmentPart = (attachment: Attachment): Mime.LeafEntity => ({
+  _tag: "Leaf",
+  headers: [
+    { name: "Content-Type", value: Mime.formatParams(attachment.contentType, [["name", attachment.filename]]) },
+    { name: "Content-Disposition", value: Mime.formatParams("attachment", [["filename", attachment.filename]]) },
+    { name: "Content-Transfer-Encoding", value: "base64" }
+  ],
+  body: attachment.bytes
+})
+
+const altBoundary = "effect-office-alt"
+const mixedBoundary = "effect-office-mixed"
+
+/**
+ * Creates a new email message with optional plain text, HTML, and attachments.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const make = (options: EmailOptions): Email => {
+  const headers: Array<Mime.Header> = [
+    { name: "MIME-Version", value: "1.0" },
+    { name: "From", value: formatAddress(options.from) },
+    { name: "To", value: formatAddresses(options.to) }
+  ]
+  if (options.cc !== undefined) headers.push({ name: "Cc", value: formatAddresses(options.cc) })
+  headers.push({ name: "Subject", value: Mime.encodeHeaderWord(options.subject) })
+  if (options.date !== undefined) headers.push({ name: "Date", value: formatRfc5322Date(options.date) })
+  if (options.messageId !== undefined) headers.push({ name: "Message-ID", value: options.messageId })
+  for (const extra of options.headers ?? []) headers.push(extra)
+
+  const bodyEntity: Mime.Entity = options.text !== undefined && options.html !== undefined
+    ? {
+      _tag: "Multipart",
+      headers: [{ name: "Content-Type", value: `multipart/alternative; boundary="${altBoundary}"` }],
+      boundary: altBoundary,
+      parts: [textPart("plain", options.text), textPart("html", options.html)]
+    }
+    : options.html !== undefined
+    ? textPart("html", options.html)
+    : textPart("plain", options.text ?? "")
+
+  const files = options.attachments ?? []
+  if (files.length === 0) {
+    return wrap({
+      ...bodyEntity,
+      headers: [...headers, ...bodyEntity.headers]
+    })
+  }
+  return wrap({
+    _tag: "Multipart",
+    headers: [...headers, { name: "Content-Type", value: `multipart/mixed; boundary="${mixedBoundary}"` }],
+    boundary: mixedBoundary,
+    parts: [bodyEntity, ...Arr.map(files, attachmentPart)]
+  })
+}
+
+/**
+ * Returns the decoded value of a top-level header (case-insensitive).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const header: {
+  (name: string): (self: Email) => string | undefined
+  (self: Email, name: string): string | undefined
+} = dual(2, (self: Email, name: string): string | undefined => {
+  const raw = Mime.getHeader(self.entity.headers, name)
+  return raw === undefined ? undefined : Mime.decodeHeaderWord(raw)
+})
+
+/**
+ * Returns the `From` header.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const from = (self: Email): string | undefined => header(self, "From")
+
+/**
+ * Returns the `To` header.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const to = (self: Email): string | undefined => header(self, "To")
+
+/**
+ * Returns the decoded `Subject` header.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const subject = (self: Email): string | undefined => header(self, "Subject")
+
+/**
+ * Returns the parsed `Date` header as `DateTime.Utc`, if present and valid.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const date = (self: Email): DateTime.Utc | undefined => {
+  const raw = Mime.getHeader(self.entity.headers, "Date")
+  if (raw === undefined) return undefined
+  const millis = Date.parse(raw)
+  return Number.isNaN(millis) ? undefined : Option.getOrUndefined(DateTime.make(millis))
+}
+
+const isAttachmentLeaf = (leaf: Mime.LeafEntity): boolean => {
+  const disp = Mime.parseParams(Mime.getHeader(leaf.headers, "Content-Disposition") ?? "")
+  return disp.value === "attachment" || Mime.getParam(disp, "filename") !== undefined
+}
+
+const collectLeaves = (entity: Mime.Entity): ReadonlyArray<Mime.LeafEntity> =>
+  entity._tag === "Leaf" ? [entity] : Arr.flatMap(entity.parts, collectLeaves)
+
+const findBody = (self: Email, mimeType: "text/plain" | "text/html"): string | undefined => {
+  const leaf = Arr.filter(collectLeaves(self.entity), (part) => {
+    if (isAttachmentLeaf(part)) return false
+    const ct = Mime.parseParams(Mime.getHeader(part.headers, "Content-Type") ?? "text/plain")
+    return ct.value === mimeType
+  })[0]
+  return leaf === undefined ? undefined : utf8Decode.decode(leaf.body)
+}
+
+/**
+ * Returns the `text/plain` body of an email, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const text = (self: Email): string | undefined => findBody(self, "text/plain")
+
+/**
+ * Returns the `text/html` body of an email, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const html = (self: Email): string | undefined => findBody(self, "text/html")
+
+/**
+ * Lists the decoded file attachments of an email.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const attachments = (self: Email): ReadonlyArray<Attachment> =>
+  Arr.flatMap(collectLeaves(self.entity), (part) => {
+    if (!isAttachmentLeaf(part)) return []
+    const ct = Mime.parseParams(Mime.getHeader(part.headers, "Content-Type") ?? "application/octet-stream")
+    const disp = Mime.parseParams(Mime.getHeader(part.headers, "Content-Disposition") ?? "")
+    const filename = Mime.getParam(disp, "filename") ?? Mime.getParam(ct, "name") ?? "attachment"
+    return [{ filename: Mime.decodeHeaderWord(filename), contentType: ct.value, bytes: part.body }]
+  })
+
+/**
+ * Sets or replaces a top-level header on an email.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const setHeader: {
+  (name: string, value: string): (self: Email) => Email
+  (self: Email, name: string, value: string): Email
+} = dual(3, (self: Email, name: string, value: string): Email =>
+  wrap({
+    ...self.entity,
+    headers: Mime.setHeader(self.entity.headers, name, Mime.encodeHeaderWord(value))
+  }))
+
+/**
+ * Attaches a file to an email, upgrading the top-level entity to
+ * `multipart/mixed` when needed.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const attach: {
+  (attachment: Attachment): (self: Email) => Email
+  (self: Email, attachment: Attachment): Email
+} = dual(2, (self: Email, attachment: Attachment): Email => {
+  const part = attachmentPart(attachment)
+  const ct = Mime.parseParams(Mime.getHeader(self.entity.headers, "Content-Type") ?? "")
+  if (self.entity._tag === "Multipart" && ct.value === "multipart/mixed") {
+    return wrap({ ...self.entity, parts: [...self.entity.parts, part] })
+  }
+  const topHeaders = Arr.filter(
+    self.entity.headers,
+    (h) => {
+      const lower = Str.toLowerCase(h.name)
+      return lower !== "content-type" && lower !== "content-transfer-encoding" && lower !== "content-disposition"
+    }
+  )
+  const innerHeaders = Arr.filter(
+    self.entity.headers,
+    (h) => {
+      const lower = Str.toLowerCase(h.name)
+      return lower === "content-type" || lower === "content-transfer-encoding" || lower === "content-disposition"
+    }
+  )
+  const inner: Mime.Entity = { ...self.entity, headers: innerHeaders }
+  return wrap({
+    _tag: "Multipart",
+    headers: [
+      ...topHeaders,
+      { name: "Content-Type", value: `multipart/mixed; boundary="${mixedBoundary}"` }
+    ],
+    boundary: mixedBoundary,
+    parts: [inner, part]
+  })
+})
+
+const replaceInEntity = (entity: Mime.Entity, search: string, replacement: string): Mime.Entity => {
+  if (entity._tag === "Multipart") {
+    return { ...entity, parts: Arr.map(entity.parts, (part) => replaceInEntity(part, search, replacement)) }
+  }
+  if (isAttachmentLeaf(entity)) return entity
+  const ct = Mime.parseParams(Mime.getHeader(entity.headers, "Content-Type") ?? "text/plain")
+  if (ct.value !== "text/plain" && ct.value !== "text/html") return entity
+  const current = utf8Decode.decode(entity.body)
+  const next = Str.replaceAll(search, replacement)(current)
+  return next === current ? entity : { ...entity, body: utf8Encode.encode(next) }
+}
+
+/**
+ * Replaces text in the `Subject` header and in `text/plain` and `text/html`
+ * body parts, leaving attachments untouched.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.1.0
+ */
+export const replaceText: {
+  (search: string, replacement: string): (self: Email) => Email
+  (self: Email, search: string, replacement: string): Email
+} = dual(3, (self: Email, search: string, replacement: string): Email => {
+  const currentSubject = subject(self)
+  const updatedSubject = currentSubject === undefined
+    ? self.entity.headers
+    : Mime.setHeader(
+      self.entity.headers,
+      "Subject",
+      Mime.encodeHeaderWord(Str.replaceAll(search, replacement)(currentSubject))
+    )
+  const replaced = replaceInEntity(self.entity, search, replacement)
+  return wrap({ ...replaced, headers: updatedSubject })
+})
+
+/**
+ * Reads an email message from RFC 5322 / MIME text.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const decodeString = (raw: string): Effect.Effect<Email, OfficeError> => Effect.map(Mime.decodeString(raw), wrap)
+
+/**
+ * Reads an email message from UTF-8 bytes.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const decode = (bytes: Uint8Array): Effect.Effect<Email, OfficeError> => Effect.map(Mime.decode(bytes), wrap)
+
+/**
+ * Serializes an email message to RFC 5322 / MIME text.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const encodeString = (self: Email): string => Mime.encodeString(self.entity)
+
+/**
+ * Serializes an email message to UTF-8 bytes.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const encode = (self: Email): Effect.Effect<Uint8Array> => Mime.encode(self.entity)

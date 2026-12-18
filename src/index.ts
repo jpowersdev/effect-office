@@ -1,5 +1,5 @@
 /**
- * Create and edit Word, Excel and PowerPoint files.
+ * Create and edit Office, calendar, and contact files.
  *
  * @stability experimental
  * @since 0.1.0
@@ -12,6 +12,38 @@
  * @since 0.1.0
  */
 export * as Docx from "./Docx.ts"
+
+/**
+ * Email messages (`.eml`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Eml from "./Eml.ts"
+
+/**
+ * iCalendar files (`.ics`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Ical from "./Ical.ts"
+
+/**
+ * Markdown parsing, editing, serialization, and conversion to Docx and Pdf.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Markdown from "./Markdown.ts"
+
+/**
+ * MIME entity parser and serializer (RFC 5322 / RFC 2045 / RFC 2047).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Mime from "./Mime.ts"
 
 /**
  * Errors shared by the formats.
@@ -30,6 +62,14 @@ export * as OfficeError from "./OfficeError.ts"
 export * as Opc from "./Opc.ts"
 
 /**
+ * PDF documents.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Pdf from "./Pdf.ts"
+
+/**
  * PowerPoint presentations.
  *
  * @stability experimental
@@ -44,6 +84,14 @@ export * as Pptx from "./Pptx.ts"
  * @since 0.1.0
  */
 export * as RichText from "./RichText.ts"
+
+/**
+ * vCard contact files (`.vcf`).
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Vcard from "./Vcard.ts"
 
 /**
  * Excel workbooks.
