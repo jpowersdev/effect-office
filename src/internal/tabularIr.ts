@@ -1,8 +1,10 @@
 import * as Arr from "effect/Array"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
-import * as Csv from "effect/encoding/Csv"
-import * as Stream from "effect/Stream"
+import type * as Csv from "effect/encoding/Csv"
 import * as Ods from "../Ods.ts"
+import * as Xlsx from "../Xlsx.ts"
+import { decodeCsvGrid } from "./csv.ts"
 import type { IrAlign, IrDocument, IrInline } from "./document.ts"
 
 const toInline = (text: string): ReadonlyArray<IrInline> => text.length === 0 ? [] : [{ _tag: "Text", text }]
@@ -42,16 +44,22 @@ export const readCsv = (
   csv: string,
   options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
 ): Effect.Effect<IrDocument, Csv.CsvError> =>
-  Stream.make(csv).pipe(
-    Stream.pipeThroughChannel(
-      Csv.decodeString({
-        delimiter: options?.delimiter,
-        ignoreEmptyLines: options?.ignoreEmptyLines ?? true
-      })
-    ),
-    Stream.runCollect,
-    Effect.map((grid) => tableFromStringGrid(grid))
-  )
+  Effect.map(decodeCsvGrid(csv, options), (grid) => tableFromStringGrid(grid))
+
+const formatXlsxCell = (value: Xlsx.Value | null): string => {
+  if (value === null) return ""
+  if (typeof value === "string") return value
+  if (typeof value === "number") return String(value)
+  if (typeof value === "boolean") return value ? "true" : "false"
+  if (DateTime.isDateTime(value)) return DateTime.formatIso(value)
+  return value.code
+}
+
+export const readXlsxSheet = (workbook: Xlsx.Workbook, sheet: string): IrDocument => {
+  const data = Xlsx.rows(workbook, sheet)
+  const grid = Arr.map(data, (row) => Arr.map(row, formatXlsxCell))
+  return tableFromStringGrid(grid, sheet)
+}
 
 const formatOdsCell = (value: Ods.CellValue): string => {
   if (value === null) return ""

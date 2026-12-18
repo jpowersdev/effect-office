@@ -10,15 +10,15 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
-import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import * as Zip from "effect/encoding/Zip"
 import { dual, pipe } from "effect/Function"
 import * as Pipeable from "effect/Pipeable"
-import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import { escapeHtml } from "./internal/html.ts"
 import { child, childrenNamed, descendants, el, ownText, parse, print } from "./internal/xml.ts"
-import { InvalidArchive, MissingPart, OfficeError } from "./OfficeError.ts"
+import { readZipFiles, writeZipFiles } from "./internal/zip.ts"
+import { MissingPart, OfficeError } from "./OfficeError.ts"
 
 /**
  * Bibliographic metadata stored in the OPF `<metadata>` element.
@@ -186,18 +186,6 @@ export const addAsset: {
 const utf8Decode = new TextDecoder()
 const utf8Encode = new TextEncoder()
 
-const invalidArchive = (cause: Zip.ZipError): OfficeError =>
-  OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
-
-const escapeXml = (text: string): string =>
-  pipe(
-    text,
-    Str.replaceAll("&", "&amp;"),
-    Str.replaceAll("<", "&lt;"),
-    Str.replaceAll(">", "&gt;"),
-    Str.replaceAll("\"", "&quot;")
-  )
-
 // Make common HTML void tags XHTML-well-formed (`<br>` -> `<br/>`, `<hr>` -> `<hr/>`, `<img ...>` -> `<img .../>`)
 const toXhtmlBody = (html: string): string =>
   pipe(
@@ -233,18 +221,7 @@ const extractBodyHtml = (xhtml: string): { readonly title: string | undefined; r
  */
 export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = Effect.fn("Epub.decode")(
   function*(bytes: Uint8Array) {
-    const entries = yield* Stream.make(bytes).pipe(
-      Stream.pipeThroughChannel(Zip.decode()),
-      Stream.filter((entry) => entry.header.type === "File"),
-      Stream.mapEffect((entry) =>
-        entry.body.pipe(
-          Stream.runCollect,
-          Effect.map((chunks): readonly [string, Uint8Array] => [entry.header.path, Bytes.concat(chunks)])
-        )
-      ),
-      Stream.runCollect,
-      Effect.mapError(invalidArchive)
-    )
+    const entries = yield* readZipFiles(bytes)
     const files = new Map(entries)
 
     const containerBytes = files.get("META-INF/container.xml")
@@ -406,22 +383,22 @@ export const encode: (self: Book) => Effect.Effect<Uint8Array, OfficeError> = Ef
     const navItems = Arr.join(
       Arr.map(
         chapterSpecs,
-        ({ chapter: ch, href }) => `<li><a href="${escapeXml(href)}">${escapeXml(ch.title)}</a></li>`
+        ({ chapter: ch, href }) => `<li><a href="${escapeHtml(href)}">${escapeHtml(ch.title)}</a></li>`
       ),
       "\n"
     )
     const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${
-  escapeXml(self.metadata.language)
+  escapeHtml(self.metadata.language)
 }">
 <head>
 <meta charset="utf-8"/>
-<title>${escapeXml(self.metadata.title)}</title>
+<title>${escapeHtml(self.metadata.title)}</title>
 </head>
 <body>
 <nav epub:type="toc" id="toc">
-<h1>${escapeXml(self.metadata.title)}</h1>
+<h1>${escapeHtml(self.metadata.title)}</h1>
 <ol>
 ${navItems}
 </ol>
@@ -444,10 +421,10 @@ ${navItems}
     for (const { chapter: ch, href } of chapterSpecs) {
       const xhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(self.metadata.language)}">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeHtml(self.metadata.language)}">
 <head>
 <meta charset="utf-8"/>
-<title>${escapeXml(ch.title)}</title>
+<title>${escapeHtml(ch.title)}</title>
 </head>
 <body>
 ${toXhtmlBody(ch.html)}
@@ -461,10 +438,6 @@ ${toXhtmlBody(ch.html)}
       zipEntries.push(Zip.file(`OEBPS/${asset.path}`, asset.bytes))
     }
 
-    return yield* Stream.fromIterable(zipEntries).pipe(
-      Stream.pipeThroughChannel(Zip.encode()),
-      Stream.runCollect,
-      Effect.mapBoth({ onFailure: invalidArchive, onSuccess: Bytes.concat })
-    )
+    return yield* writeZipFiles(zipEntries)
   }
 )

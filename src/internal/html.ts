@@ -22,7 +22,7 @@ export interface HtmlOptions {
   readonly title?: string | undefined
 }
 
-const escapeHtml = (text: string): string =>
+export const escapeHtml = (text: string): string =>
   pipe(
     text,
     Str.replaceAll("&", "&amp;"),

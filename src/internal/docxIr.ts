@@ -20,11 +20,6 @@ import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
 
 // -- Docx reader ------------------------------------------------------------
 
-const relsPath = (owner: string): string => {
-  const segments = Str.split("/")(owner)
-  return Arr.join([...Arr.initNonEmpty(segments), "_rels", `${Arr.lastNonEmpty(segments)}.rels`], "/")
-}
-
 interface StyleInfo {
   readonly id: string
   readonly type: string
@@ -112,19 +107,8 @@ const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<n
   return result
 }
 
-const readExternalRels = (doc: Docx.Document): ReadonlyMap<string, string> => {
-  const map = new Map<string, string>()
-  const rels = Opc.getXml(doc.package, relsPath(doc.main))
-  if (rels === undefined) return map
-  for (const rel of childrenNamed(rels, "Relationship")) {
-    if (rel.attributes.TargetMode === "External") {
-      const id = rel.attributes.Id
-      const target = rel.attributes.Target
-      if (id !== undefined && target !== undefined) map.set(id, target)
-    }
-  }
-  return map
-}
+const readExternalRels = (doc: Docx.Document): ReadonlyMap<string, string> =>
+  new Map(Arr.map(Opc.externalRelationships(doc.package, doc.main), (rel) => [rel.id, rel.path] as const))
 
 const readInternalRels = (doc: Docx.Document): ReadonlyMap<string, string> => {
   const map = new Map<string, string>()

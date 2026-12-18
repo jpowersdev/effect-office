@@ -101,19 +101,8 @@ const formatAddresses = (input: string | Address | ReadonlyArray<string | Addres
   return Arr.join(Arr.map(list, formatAddress), ", ")
 }
 
-const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
-const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
-const pad2 = (n: number) => Str.padStart(2, "0")(String(n))
-const pad4 = (n: number) => Str.padStart(4, "0")(String(n))
-
-const formatRfc5322Date = (date: DateTime.Utc): string => {
-  const parts = DateTime.toPartsUtc(date)
-  const dayName = weekdays[parts.weekDay] ?? "Thu"
-  const monthName = months[parts.month - 1] ?? "Jan"
-  return `${dayName}, ${pad2(parts.day)} ${monthName} ${pad4(parts.year)} ${pad2(parts.hour)}:${pad2(parts.minute)}:${
-    pad2(parts.second)
-  } +0000`
-}
+const formatRfc5322Date = (date: DateTime.Utc): string =>
+  Str.replace(/GMT$/, "+0000")(DateTime.toDateUtc(date).toUTCString())
 
 const textPart = (subtype: "plain" | "html", content: string): Mime.LeafEntity => ({
   _tag: "Leaf",

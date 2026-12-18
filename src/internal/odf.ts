@@ -1,12 +1,11 @@
 import * as Arr from "effect/Array"
-import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
-import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
-import { InvalidArchive, MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
+import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
 import { child, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
+import { readZipFiles, writeZipFiles } from "./zip.ts"
 
 export const odfNamespaces: Readonly<Record<string, string>> = {
   "xmlns:office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -34,9 +33,6 @@ export interface OdfPackage {
 
 const utf8Encode = new TextEncoder()
 const utf8Decode = new TextDecoder()
-
-const invalidArchive = (cause: Zip.ZipError): OfficeError =>
-  OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
 
 export const makeOdfPackage = (
   mimeType: string,
@@ -139,19 +135,8 @@ export const decodeOdf = (
   bodyTag: "office:text" | "office:spreadsheet" | "office:presentation"
 ): Effect.Effect<OdfPackage, OfficeError> =>
   Effect.gen(function*() {
-    const entries = yield* Stream.make(bytes).pipe(
-      Stream.pipeThroughChannel(Zip.decode()),
-      Stream.filter((entry) => entry.header.type === "File"),
-      Stream.mapEffect((entry) =>
-        entry.body.pipe(
-          Stream.runCollect,
-          Effect.map((chunks): readonly [string, OdfPart] => [entry.header.path, { bytes: Bytes.concat(chunks) }])
-        )
-      ),
-      Stream.runCollect,
-      Effect.mapError(invalidArchive)
-    )
-    const parts = new Map<string, OdfPart>(entries)
+    const entries = yield* readZipFiles(bytes)
+    const parts = new Map<string, OdfPart>(Arr.map(entries, ([path, data]) => [path, { bytes: data }] as const))
     const mimeBytes = parts.get("mimetype")?.bytes
     if (mimeBytes !== undefined) {
       const actual = Str.trim(utf8Decode.decode(mimeBytes))
@@ -194,11 +179,7 @@ export const encodeOdf = (pkg: OdfPackage): Effect.Effect<Uint8Array, OfficeErro
       }
       entries.push(Zip.file(path, content))
     }
-    return yield* Stream.fromIterable(entries).pipe(
-      Stream.pipeThroughChannel(Zip.encode()),
-      Stream.runCollect,
-      Effect.mapBoth({ onFailure: invalidArchive, onSuccess: Bytes.concat })
-    )
+    return yield* writeZipFiles(entries)
   })
 
 export const odfTextParagraphs = (container: Xml.Element): ReadonlyArray<string> =>

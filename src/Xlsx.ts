@@ -11,7 +11,7 @@
 import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
-import * as Csv from "effect/encoding/Csv"
+import type * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Option from "effect/Option"
@@ -21,7 +21,6 @@ import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
-import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
   columnName,
@@ -32,6 +31,7 @@ import {
   parseColumn,
   toSerial
 } from "./internal/cells.ts"
+import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import {
   child,
@@ -1216,12 +1216,7 @@ export const toCsv: {
       const byCol = new Map(Arr.map(cellsOf(row), ({ element, index }) => [index, readValue(reader, element)]))
       return Arr.makeBy(maxCol, (colIndex) => formatCsvCell(byCol.get(colIndex + 1) ?? null))
     })
-    const body = yield* Stream.fromIterable(grid).pipe(
-      Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
-      Stream.runCollect,
-      Effect.map(Arr.join(""))
-    )
-    return options?.bom === true ? `\uFEFF${body}` : body
+    return yield* encodeCsvGrid(grid, options)
   })
 )
 
@@ -1259,25 +1254,9 @@ export const addSheetFromCsv: {
       readonly parseNumbers?: boolean | undefined
     }
   ) {
-    const rows = yield* Stream.make(csv).pipe(
-      Stream.pipeThroughChannel(
-        Csv.decodeString({
-          delimiter: options?.delimiter,
-          ignoreEmptyLines: options?.ignoreEmptyLines ?? true
-        })
-      ),
-      Stream.runCollect
-    )
+    const rows = yield* decodeCsvGrid(csv, options)
     const parseNumbers = options?.parseNumbers ?? true
-    const toCell = (value: string): Input => {
-      if (value === "") return null
-      if (parseNumbers && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
-        const n = Number(value)
-        if (Number.isFinite(n)) return n
-      }
-      return value
-    }
-    return addSheet(self, name, Arr.map(rows, (row) => Arr.map(row, toCell)))
+    return addSheet(self, name, Arr.map(rows, (row) => Arr.map(row, (v) => parseCsvCell(v, parseNumbers))))
   })
 )
 

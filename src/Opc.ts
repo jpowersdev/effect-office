@@ -15,10 +15,10 @@ import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
 import { pipe } from "effect/Function"
-import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import { childrenNamed, el, parse, print, withAttributes, withChildren } from "./internal/xml.ts"
-import { InvalidArchive, MissingPart, OfficeError } from "./OfficeError.ts"
+import { readZipFiles, writeZipFiles } from "./internal/zip.ts"
+import { MissingPart, OfficeError } from "./OfficeError.ts"
 
 /**
  * One file of a package.
@@ -135,6 +135,26 @@ export const relationships = (pkg: Package, owner: string): ReadonlyArray<Relati
     childrenNamed(root, "Relationship"),
     Arr.filter((rel) => rel.attributes.TargetMode !== "External"),
     Arr.map(toRelationship(owner))
+  )
+}
+
+/**
+ * Lists the external relationships (such as hyperlinks) that a part links to.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.1.0
+ */
+export const externalRelationships = (pkg: Package, owner: string): ReadonlyArray<Relationship> => {
+  const root = getXml(pkg, relsPath(owner))
+  return root === undefined ? [] : pipe(
+    childrenNamed(root, "Relationship"),
+    Arr.filter((rel) => rel.attributes.TargetMode === "External"),
+    Arr.map((rel): Relationship => ({
+      id: rel.attributes.Id ?? "",
+      type: Arr.lastNonEmpty(Str.split("/")(rel.attributes.Type ?? "")),
+      path: rel.attributes.Target ?? ""
+    }))
   )
 }
 
@@ -431,9 +451,6 @@ export const unlink = (pkg: Package, owner: string, paths: ReadonlyArray<string>
   )
 }
 
-const invalidArchive = (cause: Zip.ZipError) =>
-  OfficeError.make({ reason: InvalidArchive.make({ message: cause.message, cause }) })
-
 /**
  * Parses parts, so that the pure functions can read and edit them.
  *
@@ -466,18 +483,8 @@ export const parseParts = Effect.fnUntraced(function*(pkg: Package, paths: Reado
  * @since 0.1.0
  */
 export const decode = Effect.fnUntraced(function*(bytes: Uint8Array) {
-  const parts = yield* Stream.make(bytes).pipe(
-    Stream.pipeThroughChannel(Zip.decode()),
-    Stream.filter((entry) => entry.header.type === "File"),
-    Stream.mapEffect((entry) =>
-      entry.body.pipe(
-        Stream.runCollect,
-        Effect.map((chunks): readonly [string, Part] => [entry.header.path, { bytes: Bytes.concat(chunks) }])
-      )
-    ),
-    Stream.runCollect,
-    Effect.mapError(invalidArchive)
-  )
+  const entries = yield* readZipFiles(bytes)
+  const parts: ReadonlyArray<readonly [string, Part]> = Arr.map(entries, ([path, data]) => [path, { bytes: data }])
   const pkg: Package = { parts: new Map(parts) }
   const rels = Arr.filter(Arr.fromIterable(pkg.parts.keys()), Str.endsWith(".rels"))
   return yield* parseParts(pkg, [contentTypes, ...rels])
@@ -500,9 +507,5 @@ export const encode = Effect.fnUntraced(function*(pkg: Package) {
       : yield* print(path, part.xml)
     entries.push(Zip.file(path, content))
   }
-  return yield* Stream.fromIterable(entries).pipe(
-    Stream.pipeThroughChannel(Zip.encode()),
-    Stream.runCollect,
-    Effect.mapBoth({ onFailure: invalidArchive, onSuccess: Bytes.concat })
-  )
+  return yield* writeZipFiles(entries)
 })

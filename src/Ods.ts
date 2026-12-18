@@ -6,7 +6,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
-import * as Csv from "effect/encoding/Csv"
+import type * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
@@ -14,8 +14,8 @@ import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
-import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
   collectOdfText,
   decodeOdf,
@@ -390,12 +390,7 @@ export const toCsv: {
     if (data.length === 0) return options?.bom === true ? "\uFEFF" : ""
     const maxCol = Arr.reduce(data, 0, (max, r) => Math.max(max, r.length))
     const grid = Arr.map(data, (row) => Arr.makeBy(maxCol, (c) => formatCsvCell(row[c] ?? null)))
-    const body = yield* Stream.fromIterable(grid).pipe(
-      Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
-      Stream.runCollect,
-      Effect.map(Arr.join(""))
-    )
-    return options?.bom === true ? `\uFEFF${body}` : body
+    return yield* encodeCsvGrid(grid, options)
   })
 )
 
@@ -435,26 +430,10 @@ export const addSheetFromCsv: {
       readonly parseNumbers?: boolean | undefined
     }
   ) {
-    const parsed = yield* Stream.make(csv).pipe(
-      Stream.pipeThroughChannel(
-        Csv.decodeString({
-          delimiter: options?.delimiter,
-          ignoreEmptyLines: options?.ignoreEmptyLines ?? true
-        })
-      ),
-      Stream.runCollect
-    )
+    const parsed = yield* decodeCsvGrid(csv, options)
     const parseNumbers = options?.parseNumbers ?? true
-    const toCell = (value: string): CellValue => {
-      if (value === "") return null
-      if (parseNumbers && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) {
-        const n = Number(value)
-        if (Number.isFinite(n)) return n
-      }
-      return value
-    }
     return yield* Effect.try({
-      try: () => addSheet(self, name, Arr.map(parsed, (row) => Arr.map(row, toCell))),
+      try: () => addSheet(self, name, Arr.map(parsed, (row) => Arr.map(row, (v) => parseCsvCell(v, parseNumbers)))),
       catch: (cause) =>
         isOfficeError(cause) ? cause : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
     })
