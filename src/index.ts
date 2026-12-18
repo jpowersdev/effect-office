@@ -70,6 +70,30 @@ export * as Mbox from "./Mbox.ts"
 export * as Mime from "./Mime.ts"
 
 /**
+ * OpenDocument Presentation (`.odp`) decks.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Odp from "./Odp.ts"
+
+/**
+ * OpenDocument Spreadsheet (`.ods`) workbooks.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Ods from "./Ods.ts"
+
+/**
+ * OpenDocument Text (`.odt`) documents.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as Odt from "./Odt.ts"
+
+/**
  * Errors shared by the formats.
  *
  * @stability experimental

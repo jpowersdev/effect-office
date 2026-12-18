@@ -19,10 +19,12 @@ import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readEpub, writeEpub } from "./internal/epubIr.ts"
 import { readHtml, writeHtml } from "./internal/html.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
+import { readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
 import { readXlsxSheet } from "./internal/xlsxIr.ts"
 import type * as Markdown from "./Markdown.ts"
+import type * as Odt from "./Odt.ts"
 import type * as Pdf from "./Pdf.ts"
 import type * as Pptx from "./Pptx.ts"
 import type * as Xlsx from "./Xlsx.ts"
@@ -389,3 +391,47 @@ export const epubToMarkdown = (book: Epub.Book): Markdown.Document => book.pipe(
  * @since 0.1.0
  */
 export const epubToHtml = (book: Epub.Book, options?: HtmlOptions): string => writeHtml(readEpub(book), options)
+
+// -- OpenDocument bridges ---------------------------------------------------
+
+/**
+ * Converts a Markdown document into an OpenDocument Text (`Odt.Document`).
+ *
+ * **Details**
+ *
+ * Lossy conversion: maps headings, paragraphs, lists, and tables to ODF text
+ * blocks; inline formatting and code languages flatten to plain text.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.1.0
+ */
+export const markdownToOdt = (doc: Markdown.Document): Odt.Document => doc.pipe(readMarkdown, writeOdt)
+
+/**
+ * Converts an OpenDocument Text (`Odt.Document`) into a Markdown document.
+ *
+ * **Details**
+ *
+ * Lossy conversion: extracts headings, paragraphs, lists, and tables while
+ * dropping ODF styles, page setup, headers/footers, and inline formatting.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.1.0
+ */
+export const odtToMarkdown = (doc: Odt.Document): Markdown.Document => doc.pipe(readOdt, writeMarkdown)
+
+/**
+ * Converts an OpenDocument Text (`Odt.Document`) into escaped semantic HTML.
+ *
+ * **Details**
+ *
+ * Lossy conversion: extracts headings, paragraphs, lists, and tables into bare
+ * HTML tags by default, or styled/standalone HTML via `options`.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.1.0
+ */
+export const odtToHtml = (doc: Odt.Document, options?: HtmlOptions): string => writeHtml(readOdt(doc), options)
