@@ -31,8 +31,10 @@ import {
   parseColumn,
   toSerial
 } from "./internal/cells.ts"
+import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { makeFile, openFile } from "./internal/file.ts"
+import { inspectImage } from "./internal/images.ts"
 import {
   child,
   childrenNamed,
@@ -131,12 +133,169 @@ export interface CellBorder {
 export interface CellStyle {
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
+  readonly underline?: boolean | undefined
+  readonly strike?: boolean | undefined
+  readonly font?: string | undefined
   readonly size?: number | undefined
   readonly color?: string | undefined
   readonly fill?: string | undefined
   readonly align?: "left" | "center" | "right" | undefined
+  readonly vAlign?: "top" | "center" | "bottom" | undefined
+  readonly wrapText?: boolean | undefined
   readonly border?: CellBorder | undefined
   readonly format?: string | undefined
+}
+
+/**
+ * Workbook core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = CoreMetadata
+
+/**
+ * Column display options for `setColumns`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ColumnOptions {
+  readonly width?: number | undefined
+  readonly hidden?: boolean | undefined
+}
+
+/**
+ * Row display options for `setRows`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface RowOptions {
+  readonly height?: number | undefined
+  readonly hidden?: boolean | undefined
+}
+
+/**
+ * Print and page setup options for a worksheet.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface PrintSetup {
+  readonly orientation?: "portrait" | "landscape" | undefined
+  readonly paperSize?: "letter" | "a4" | "legal" | undefined
+  readonly fitToWidth?: number | undefined
+  readonly fitToHeight?: number | undefined
+  readonly margins?: {
+    readonly top?: number | undefined
+    readonly right?: number | undefined
+    readonly bottom?: number | undefined
+    readonly left?: number | undefined
+    readonly header?: number | undefined
+    readonly footer?: number | undefined
+  } | undefined
+}
+
+/**
+ * Data validation rule for a cell range (`sqref`, e.g. `"B2:B100"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type DataValidation =
+  | {
+    readonly range: string
+    readonly type: "list"
+    readonly values: ReadonlyArray<string> | string
+    readonly allowBlank?: boolean | undefined
+    readonly promptTitle?: string | undefined
+    readonly prompt?: string | undefined
+    readonly errorTitle?: string | undefined
+    readonly error?: string | undefined
+  }
+  | {
+    readonly range: string
+    readonly type: "whole" | "decimal" | "date" | "textLength"
+    readonly operator?:
+      | "between"
+      | "notBetween"
+      | "equal"
+      | "notEqual"
+      | "greaterThan"
+      | "lessThan"
+      | "greaterThanOrEqual"
+      | "lessThanOrEqual"
+      | undefined
+    readonly min: string | number
+    readonly max?: string | number | undefined
+    readonly allowBlank?: boolean | undefined
+    readonly promptTitle?: string | undefined
+    readonly prompt?: string | undefined
+    readonly errorTitle?: string | undefined
+    readonly error?: string | undefined
+  }
+
+/**
+ * Conditional formatting rule for a cell range (`sqref`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type ConditionalFormat =
+  | {
+    readonly range: string
+    readonly type: "cellIs"
+    readonly operator:
+      | "greaterThan"
+      | "lessThan"
+      | "equal"
+      | "notEqual"
+      | "between"
+      | "greaterThanOrEqual"
+      | "lessThanOrEqual"
+    readonly formula: string | number
+    readonly formula2?: string | number | undefined
+    readonly style: Pick<CellStyle, "bold" | "italic" | "color" | "fill">
+  }
+  | {
+    readonly range: string
+    readonly type: "expression"
+    readonly formula: string
+    readonly style: Pick<CellStyle, "bold" | "italic" | "color" | "fill">
+  }
+  | {
+    readonly range: string
+    readonly type: "colorScale"
+    readonly colors: readonly [string, string] | readonly [string, string, string]
+  }
+  | {
+    readonly range: string
+    readonly type: "dataBar"
+    readonly color: string
+  }
+
+/**
+ * Anchor options for placing a PNG/JPEG image onto a worksheet.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ImageOptions {
+  /** Top-left anchor cell address (e.g. `"B2"`). */
+  readonly address: string
+  /** Width in points (default derived from image dimensions). */
+  readonly width?: number | undefined
+  /** Height in points (default preserves aspect ratio). */
+  readonly height?: number | undefined
+  readonly alt?: string | undefined
 }
 
 /**
@@ -624,16 +783,22 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
       if (
         options.bold === true ||
         options.italic === true ||
+        options.underline === true ||
+        options.strike === true ||
+        options.font !== undefined ||
         options.size !== undefined ||
         options.color !== undefined
       ) {
         let font = elements(child(styles, "fonts") ?? el("fonts"))[Number(xf.attributes.fontId ?? 0)] ?? el("font")
         if (options.bold === true) font = insertInOrder(font, fontOrder, el("b"))
         if (options.italic === true) font = insertInOrder(font, fontOrder, el("i"))
+        if (options.strike === true) font = insertInOrder(font, fontOrder, el("strike"))
+        if (options.underline === true) font = insertInOrder(font, fontOrder, el("u"))
         if (options.size !== undefined) font = insertInOrder(font, fontOrder, el("sz", { val: String(options.size) }))
         if (options.color !== undefined) {
           font = insertInOrder(font, fontOrder, el("color", { rgb: `FF${options.color}` }))
         }
+        if (options.font !== undefined) font = insertInOrder(font, fontOrder, el("name", { val: options.font }))
         const [next, id] = intern(styles, "fonts", font)
         styles = next
         xf = withAttributes(xf, { fontId: String(id), applyFont: "1" })
@@ -664,9 +829,13 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
         styles = next
         xf = withAttributes(xf, { borderId: String(id), applyBorder: "1" })
       }
-      if (options.align !== undefined) {
+      if (options.align !== undefined || options.vAlign !== undefined || options.wrapText !== undefined) {
         const current = child(xf, "alignment")
-        const alignment = withAttributes(current ?? el("alignment"), { horizontal: options.align, vertical: "center" })
+        const alignment = withAttributes(current ?? el("alignment"), {
+          ...(options.align === undefined ? {} : { horizontal: options.align }),
+          vertical: options.vAlign ?? current?.attributes.vertical ?? "center",
+          ...(options.wrapText === undefined ? {} : { wrapText: options.wrapText ? "1" : "0" })
+        })
         xf = withAttributes(
           updateChild(xf, "alignment", ["protection", "extLst"], () => alignment),
           { applyAlignment: "1" }
@@ -769,10 +938,15 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
       const [next, styleId] = ensureStyle(workbook, id, {
         bold: options?.bold,
         italic: options?.italic,
+        underline: options?.underline,
+        strike: options?.strike,
+        font: options?.font,
         size: options?.size,
         color: options?.color,
         fill: options?.fill,
         align: options?.align,
+        vAlign: options?.vAlign,
+        wrapText: options?.wrapText,
         border: options?.border,
         format: options?.format,
         date
@@ -887,7 +1061,7 @@ export const setCells: {
 )
 
 /**
- * Sets the widths of columns by column letter, in Excel character units.
+ * Sets column widths (in Excel character units) and/or hidden flags by column letter.
  *
  * **Gotchas**
  *
@@ -899,40 +1073,922 @@ export const setCells: {
  * @since 0.1.0
  */
 export const setColumns: {
-  (sheet: string, widths: { readonly [column: string]: number }): (self: Workbook) => Workbook
-  (self: Workbook, sheet: string, widths: { readonly [column: string]: number }): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, widths: { readonly [column: string]: number }): Workbook => {
-  const entries = Arr.map(Record.toEntries(widths), ([name, width]) => {
-    const column = parseColumn(name)
-    if (!Number.isFinite(width) || width <= 0) {
-      throw OfficeError.make({ reason: Unsupported.make({ message: `${name}: column width must be positive` }) })
+  (sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): Workbook
+} = /*#__PURE__*/ dual(
+  3,
+  (self: Workbook, sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): Workbook => {
+    const entries = Arr.map(Record.toEntries(columns), ([name, spec]) => {
+      const column = parseColumn(name)
+      const opts: ColumnOptions = typeof spec === "number" ? { width: spec } : spec
+      if (opts.width !== undefined && (!Number.isFinite(opts.width) || opts.width <= 0)) {
+        throw OfficeError.make({ reason: Unsupported.make({ message: `${name}: column width must be positive` }) })
+      }
+      return [column, opts] as const
+    })
+    if (entries.length === 0) return self
+    const { path, xml } = getSheet(self, sheet)
+    const overrides = new Map(entries)
+    const existing = Arr.flatMap(childrenNamed(child(xml, "cols") ?? el("cols"), "col"), (col) => {
+      const min = Number(col.attributes.min)
+      const max = Number(col.attributes.max)
+      const kept: Array<Xml.Element> = []
+      let start = min
+      for (let index = min; index <= max; index++) {
+        if (overrides.has(index)) {
+          if (start < index) kept.push(withAttributes(col, { min: String(start), max: String(index - 1) }))
+          start = index + 1
+        }
+      }
+      if (start <= max) kept.push(withAttributes(col, { min: String(start), max: String(max) }))
+      return kept
+    })
+    const added = Arr.map(entries, ([column, opts]) =>
+      el("col", {
+        min: String(column),
+        max: String(column),
+        ...(opts.width === undefined ? { width: "10" } : { width: String(opts.width), customWidth: "1" }),
+        ...(opts.hidden === true ? { hidden: "1" } : {})
+      }))
+    const cols = [...existing, ...added].sort((a, b) => Number(a.attributes.min) - Number(b.attributes.min))
+    const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
+    return make(Opc.setXml(self.package, path, next), self.main)
+  }
+)
+
+// -- Tier 2 worksheet features ----------------------------------------------
+
+const worksheetOrder: ReadonlyArray<string> = [
+  "sheetPr",
+  "dimension",
+  "sheetViews",
+  "sheetFormatPr",
+  "cols",
+  "sheetData",
+  "sheetCalcPr",
+  "sheetProtection",
+  "protectedRanges",
+  "scenarios",
+  "autoFilter",
+  "sortState",
+  "dataConsolidate",
+  "customSheetViews",
+  "mergeCells",
+  "phoneticPr",
+  "conditionalFormatting",
+  "dataValidations",
+  "hyperlinks",
+  "printOptions",
+  "pageMargins",
+  "pageSetup",
+  "headerFooter",
+  "rowBreaks",
+  "colBreaks",
+  "customProperties",
+  "cellWatches",
+  "ignoredErrors",
+  "smartTags",
+  "drawing",
+  "legacyDrawing"
+]
+
+const insertSheetChild = (sheetXml: Xml.Element, node: Xml.Element, replaceSameName = true): Xml.Element => {
+  const rank = (name: string) => {
+    const idx = worksheetOrder.indexOf(name)
+    return idx === -1 ? worksheetOrder.length : idx
+  }
+  const rest = replaceSameName
+    ? Arr.filter(elements(sheetXml), (c) => c.name !== node.name)
+    : elements(sheetXml)
+  const target = rank(node.name)
+  const at = Arr.findFirstIndex(rest, (c) => rank(c.name) > target)
+  const idx = Option.getOrElse(at, () => rest.length)
+  return withChildren(sheetXml, [...Arr.take(rest, idx), node, ...Arr.drop(rest, idx)])
+}
+
+/**
+ * Reads workbook core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (workbook: Workbook): Metadata => readCoreMetadata(workbook.package)
+
+/**
+ * Updates workbook core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (patch: Metadata): (self: Workbook) => Workbook
+  (self: Workbook, patch: Metadata): Workbook
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Workbook, patch: Metadata): Workbook => make(writeCoreMetadata(self.package, patch), self.main)
+)
+
+/**
+ * Renames an existing sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const renameSheet: {
+  (oldName: string, newName: string): (self: Workbook) => Workbook
+  (self: Workbook, oldName: string, newName: string): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
+  getSheet(self, oldName)
+  const taken = self.pipe(sheetNames, Arr.some((n) => isNamed(newName)(n) && !isNamed(oldName)(n)))
+  if (taken || !/^(?!')[^[\]:*?/\\]{1,31}(?<!')$/.test(newName)) {
+    const message = taken ? `There already is a sheet "${newName}"` : `Excel does not allow the sheet name "${newName}"`
+    throw OfficeError.make({ reason: Unsupported.make({ message }) })
+  }
+  const main = updateChild(root(self), "sheets", [], (sheets) => {
+    const parent = sheets ?? el("sheets")
+    return withChildren(
+      parent,
+      Arr.map(
+        elements(parent),
+        (s) =>
+          s.name === "sheet" && isNamed(oldName)(s.attributes.name ?? "") ? withAttributes(s, { name: newName }) : s
+      )
+    )
+  })
+  return make(Opc.setXml(self.package, self.main, main), self.main)
+})
+
+/**
+ * Removes a sheet and unlinks its worksheet part.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const removeSheet: {
+  (name: string): (self: Workbook) => Workbook
+  (self: Workbook, name: string): Workbook
+} = /*#__PURE__*/ dual(2, (self: Workbook, name: string): Workbook => {
+  const { path } = getSheet(self, name)
+  const pkg = Opc.unlink(self.package, self.main, [path])
+  const main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
+    const parent = sheets ?? el("sheets")
+    return withChildren(
+      parent,
+      Arr.filter(elements(parent), (s) => !(s.name === "sheet" && isNamed(name)(s.attributes.name ?? "")))
+    )
+  })
+  return make(Opc.setXml(pkg, self.main, main), self.main)
+})
+
+/**
+ * Sets row heights (in points) and/or hidden flags by 1-based row number.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setRows: {
+  (sheet: string, rows: { readonly [row: number]: RowOptions }): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, rows: { readonly [row: number]: RowOptions }): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, specs: { readonly [row: number]: RowOptions }): Workbook => {
+  const entries = Arr.map(Record.toEntries(specs), ([k, opts]) => {
+    const rowNum = Number(k)
+    if (!Number.isInteger(rowNum) || rowNum < 1) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: `${k}: row number must be a positive integer` }) })
     }
-    return [column, width] as const
+    if (opts.height !== undefined && (!Number.isFinite(opts.height) || opts.height <= 0)) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: `Row ${rowNum}: height must be positive` }) })
+    }
+    return [rowNum, opts] as const
   })
   if (entries.length === 0) return self
   const { path, xml } = getSheet(self, sheet)
-  const overrides = new Map(entries)
-  const existing = Arr.flatMap(childrenNamed(child(xml, "cols") ?? el("cols"), "col"), (col) => {
-    const min = Number(col.attributes.min)
-    const max = Number(col.attributes.max)
-    const kept: Array<Xml.Element> = []
-    let start = min
-    for (let index = min; index <= max; index++) {
-      if (overrides.has(index)) {
-        if (start < index) kept.push(withAttributes(col, { min: String(start), max: String(index - 1) }))
-        start = index + 1
-      }
+  const rowMap = new Map(Arr.map(rowsOf(xml), (r) => [r.index, r.element]))
+  for (const [rowNum, opts] of entries) {
+    const current = rowMap.get(rowNum) ?? el("row", { r: String(rowNum) })
+    const attrs: Record<string, string> = {
+      ...current.attributes,
+      r: String(rowNum),
+      ...(opts.height === undefined ? {} : { ht: String(opts.height), customHeight: "1" }),
+      ...(opts.hidden === undefined ? {} : { hidden: opts.hidden ? "1" : "0" })
     }
-    if (start <= max) kept.push(withAttributes(col, { min: String(start), max: String(max) }))
-    return kept
-  })
-  const added = Arr.map(
-    entries,
-    ([column, width]) => el("col", { min: String(column), max: String(column), width: String(width), customWidth: "1" })
+    rowMap.set(rowNum, withChildren(el("row", attrs), current.children))
+  }
+  const sorted = Arr.map([...rowMap], ([index, element]) => ({ index, element })).sort(bySheetOrder)
+  const next = updateChild(
+    xml,
+    "sheetData",
+    [],
+    (data) => withChildren(data ?? el("sheetData"), Arr.map(sorted, (r) => r.element))
   )
-  const cols = [...existing, ...added].sort((a, b) => Number(a.attributes.min) - Number(b.attributes.min))
-  const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
   return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+/**
+ * Lists merged cell ranges (e.g. `["A1:C1"]`) on a sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const mergedCells: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<string>
+  (self: Workbook, sheet: string): ReadonlyArray<string>
+} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<string> => {
+  const { xml } = getSheet(self, sheet)
+  const mc = child(xml, "mergeCells")
+  return mc === undefined ? [] : Arr.map(childrenNamed(mc, "mergeCell"), (m) => m.attributes.ref ?? "")
+})
+
+/**
+ * Merges a cell range (e.g. `"A1:C1"`) on a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const mergeCells: {
+  (sheet: string, range: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, range: string): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
+  const parts = Str.split(":")(range)
+  if (parts.length !== 2) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `Invalid merge range "${range}"` }) })
+  }
+  const a = parseAddress(parts[0]!)
+  const b = parseAddress(parts[1]!)
+  const normalized = `${formatAddress(Math.min(a.column, b.column), Math.min(a.row, b.row))}:${
+    formatAddress(Math.max(a.column, b.column), Math.max(a.row, b.row))
+  }`
+  const { path, xml } = getSheet(self, sheet)
+  const existing = mergedCells(self, sheet)
+  if (Arr.contains(existing, normalized)) return self
+  const next = insertSheetChild(
+    xml,
+    list("mergeCells", ...Arr.map([...existing, normalized], (ref) => el("mergeCell", { ref })))
+  )
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+/**
+ * Freezes the top `rows` and/or leftmost `columns` of a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const freezePanes: {
+  (sheet: string, options: { readonly rows?: number | undefined; readonly columns?: number | undefined }): (
+    self: Workbook
+  ) => Workbook
+  (
+    self: Workbook,
+    sheet: string,
+    options: { readonly rows?: number | undefined; readonly columns?: number | undefined }
+  ): Workbook
+} = /*#__PURE__*/ dual(
+  3,
+  (
+    self: Workbook,
+    sheet: string,
+    options: { readonly rows?: number | undefined; readonly columns?: number | undefined }
+  ): Workbook => {
+    const r = Math.max(0, Math.round(options.rows ?? 0))
+    const c = Math.max(0, Math.round(options.columns ?? 0))
+    const { path, xml } = getSheet(self, sheet)
+    if (r === 0 && c === 0) {
+      const next = withChildren(xml, Arr.filter(elements(xml), (n) => n.name !== "sheetViews"))
+      return make(Opc.setXml(self.package, path, next), self.main)
+    }
+    const activePane = r > 0 && c > 0 ? "bottomRight" : r > 0 ? "bottomLeft" : "topRight"
+    const topLeftCell = formatAddress(c + 1, r + 1)
+    const pane = el("pane", {
+      ...(c > 0 ? { xSplit: String(c) } : {}),
+      ...(r > 0 ? { ySplit: String(r) } : {}),
+      topLeftCell,
+      activePane,
+      state: "frozen"
+    })
+    const view = el("sheetView", { workbookViewId: "0" }, [
+      pane,
+      el("selection", { pane: activePane, activeCell: topLeftCell, sqref: topLeftCell })
+    ])
+    const next = insertSheetChild(xml, el("sheetViews", {}, [view]))
+    return make(Opc.setXml(self.package, path, next), self.main)
+  }
+)
+
+/**
+ * Adds or updates an AutoFilter dropdown over a range (e.g. `"A1:D20"`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setAutoFilter: {
+  (sheet: string, range: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, range: string): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const next = insertSheetChild(xml, el("autoFilter", { ref: range }))
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+/**
+ * Lists hyperlinks on a sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const hyperlinks: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<{ readonly address: string; readonly url: string }>
+  (self: Workbook, sheet: string): ReadonlyArray<{ readonly address: string; readonly url: string }>
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Workbook, sheet: string): ReadonlyArray<{ readonly address: string; readonly url: string }> => {
+    const { path, xml } = getSheet(self, sheet)
+    const hl = child(xml, "hyperlinks")
+    if (hl === undefined) return []
+    const extRels = new Map(Arr.map(Opc.externalRelationships(self.package, path), (rel) => [rel.id, rel.path]))
+    return Arr.flatMap(childrenNamed(hl, "hyperlink"), (node) => {
+      const id = relationshipId(node)
+      const url = id === undefined ? node.attributes.location : extRels.get(id)
+      return url === undefined ? [] : [{ address: node.attributes.ref ?? "", url }]
+    })
+  }
+)
+
+/**
+ * Attaches an external URL hyperlink to a cell (optionally setting its display text).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setHyperlink: {
+  (sheet: string, address: string, url: string, display?: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, address: string, url: string, display?: string): Workbook
+} = /*#__PURE__*/ dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, address: string, url: string, display?: string): Workbook => {
+    const { column, row } = parseAddress(address)
+    const ref = formatAddress(column, row)
+    let wb = display !== undefined
+      ? setCells(self, sheet, { [ref]: styled(display, { color: "0563C1", underline: true }) })
+      : self
+    const { path, xml } = getSheet(wb, sheet)
+    const [pkg, relId] = Opc.relateExternal(wb.package, path, "hyperlink", url)
+    wb = make(pkg, wb.main)
+    const existing = childrenNamed(child(xml, "hyperlinks") ?? el("hyperlinks"), "hyperlink")
+    const filtered = Arr.filter(existing, (n) => n.attributes.ref !== ref)
+    const added = el("hyperlink", { ref, "r:id": relId, "xmlns:r": relationships })
+    const next = insertSheetChild(xml, el("hyperlinks", {}, [...filtered, added]))
+    return make(Opc.setXml(wb.package, path, next), wb.main)
+  }
+)
+
+/**
+ * Lists cell comments on a sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const comments: {
+  (
+    sheet: string
+  ): (self: Workbook) => ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }>
+  (
+    self: Workbook,
+    sheet: string
+  ): ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }>
+} = /*#__PURE__*/ dual(
+  2,
+  (
+    self: Workbook,
+    sheet: string
+  ): ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }> => {
+    const { path } = getSheet(self, sheet)
+    const commentPath = Opc.related(self.package, path, "comments")[0]
+    const xml = commentPath === undefined ? undefined : Opc.getXml(self.package, commentPath)
+    if (xml === undefined) return []
+    const authors = Arr.map(childrenNamed(child(xml, "authors") ?? el("authors"), "author"), ownText)
+    const commentList = child(xml, "commentList")
+    if (commentList === undefined) return []
+    return Arr.map(childrenNamed(commentList, "comment"), (c) => ({
+      address: c.attributes.ref ?? "",
+      author: authors[Number(c.attributes.authorId ?? 0)] ?? "",
+      text: stringOf(child(c, "text"))
+    }))
+  }
+)
+
+/**
+ * Adds or updates a cell comment on a sheet (`xl/comments*.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setComment: {
+  (sheet: string, address: string, text: string, author?: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, address: string, text: string, author?: string): Workbook
+} = /*#__PURE__*/ dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, address: string, text: string, author = "Author"): Workbook => {
+    const { column, row } = parseAddress(address)
+    const ref = formatAddress(column, row)
+    const { path } = getSheet(self, sheet)
+    const existingPath = Opc.related(self.package, path, "comments")[0]
+    const targetPath = existingPath ?? Opc.freePath(self.package, "xl/comments")
+    const pkg = Opc.updateRelated(self.package, path, {
+      path: targetPath,
+      type: "comments",
+      contentType: sheetType("comments"),
+      initial: el("comments", { xmlns: namespace }, [el("authors"), el("commentList")]),
+      update: (xml) => {
+        const authorsList = Arr.map(childrenNamed(child(xml, "authors") ?? el("authors"), "author"), ownText)
+        let authorId = authorsList.indexOf(author)
+        const nextAuthors = authorId === -1
+          ? (authorId = authorsList.length, [...authorsList, author])
+          : authorsList
+        const existingComments = childrenNamed(child(xml, "commentList") ?? el("commentList"), "comment")
+        const kept = Arr.filter(existingComments, (c) => c.attributes.ref !== ref)
+        const added = el("comment", { ref, authorId: String(authorId) }, [
+          el("text", {}, [el("r", {}, [el("t", /^\s|\s$/.test(text) ? { "xml:space": "preserve" } : {}, [text])])])
+        ])
+        return el("comments", { xmlns: namespace }, [
+          el("authors", {}, Arr.map(nextAuthors, (a) => el("author", {}, [a]))),
+          el("commentList", {}, [...kept, added])
+        ])
+      }
+    })
+    return make(pkg, self.main)
+  }
+)
+
+/**
+ * Adds a data validation rule (dropdown list or numeric/date bounds) to a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const addDataValidation: {
+  (sheet: string, rule: DataValidation): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, rule: DataValidation): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, rule: DataValidation): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const existing = childrenNamed(child(xml, "dataValidations") ?? el("dataValidations"), "dataValidation")
+  const baseAttrs: Record<string, string> = {
+    type: rule.type,
+    sqref: rule.range,
+    allowBlank: rule.allowBlank === false ? "0" : "1",
+    showInputMessage: rule.prompt !== undefined || rule.promptTitle !== undefined ? "1" : "0",
+    showErrorMessage: rule.error !== undefined || rule.errorTitle !== undefined ? "1" : "0",
+    ...(rule.promptTitle === undefined ? {} : { promptTitle: rule.promptTitle }),
+    ...(rule.prompt === undefined ? {} : { prompt: rule.prompt }),
+    ...(rule.errorTitle === undefined ? {} : { errorTitle: rule.errorTitle }),
+    ...(rule.error === undefined ? {} : { error: rule.error })
+  }
+  const node = rule.type === "list"
+    ? el(
+      "dataValidation",
+      baseAttrs,
+      [
+        el("formula1", {}, [
+          typeof rule.values === "string"
+            ? rule.values
+            : `"${Arr.join(rule.values, ",")}"`
+        ])
+      ]
+    )
+    : el(
+      "dataValidation",
+      { ...baseAttrs, operator: rule.operator ?? (rule.max !== undefined ? "between" : "greaterThanOrEqual") },
+      [
+        el("formula1", {}, [String(rule.min)]),
+        ...(rule.max === undefined ? [] : [el("formula2", {}, [String(rule.max)])])
+      ]
+    )
+  const next = insertSheetChild(xml, list("dataValidations", ...existing, node))
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+const ensureDxf = (
+  workbook: Workbook,
+  style: Pick<CellStyle, "bold" | "italic" | "color" | "fill">
+): readonly [Workbook, number] => {
+  let dxfId = 0
+  const pkg = Opc.updateRelated(workbook.package, workbook.main, {
+    path: "xl/styles.xml",
+    type: "styles",
+    contentType: sheetType("styles"),
+    initial: emptyStyles,
+    update: (styles) => {
+      const children: Array<Xml.Element> = []
+      if (style.bold === true || style.italic === true || style.color !== undefined) {
+        children.push(
+          el("font", {}, [
+            ...(style.bold === true ? [el("b")] : []),
+            ...(style.italic === true ? [el("i")] : []),
+            ...(style.color === undefined ? [] : [el("color", { rgb: `FF${style.color}` })])
+          ])
+        )
+      }
+      if (style.fill !== undefined) {
+        children.push(
+          el("fill", {}, [
+            el("patternFill", { patternType: "solid" }, [el("bgColor", { rgb: `FF${style.fill}` })])
+          ])
+        )
+      }
+      const dxf = el("dxf", {}, children)
+      const [next, id] = intern(styles, "dxfs", dxf)
+      dxfId = id
+      return next
+    }
+  })
+  return [make(pkg, workbook.main), dxfId]
+}
+
+/**
+ * Adds a conditional formatting rule (`cellIs`, `expression`, `colorScale`, or `dataBar`) to a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const addConditionalFormat: {
+  (sheet: string, rule: ConditionalFormat): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const existingCount = childrenNamed(xml, "conditionalFormatting").length
+  const priority = String(existingCount + 1)
+  let wb = self
+  let cfRule: Xml.Element
+  if (rule.type === "cellIs") {
+    const [nextWb, dxfId] = ensureDxf(wb, rule.style)
+    wb = nextWb
+    cfRule = el(
+      "cfRule",
+      { type: "cellIs", dxfId: String(dxfId), priority, operator: rule.operator },
+      [
+        el("formula", {}, [String(rule.formula)]),
+        ...(rule.formula2 === undefined ? [] : [el("formula", {}, [String(rule.formula2)])])
+      ]
+    )
+  } else if (rule.type === "expression") {
+    const [nextWb, dxfId] = ensureDxf(wb, rule.style)
+    wb = nextWb
+    cfRule = el("cfRule", { type: "expression", dxfId: String(dxfId), priority }, [
+      el("formula", {}, [Str.replace(/^=/, "")(rule.formula)])
+    ])
+  } else if (rule.type === "colorScale") {
+    const cfvos = rule.colors.length === 2
+      ? [el("cfvo", { type: "min" }), el("cfvo", { type: "max" })]
+      : [el("cfvo", { type: "min" }), el("cfvo", { type: "percentile", val: "50" }), el("cfvo", { type: "max" })]
+    cfRule = el("cfRule", { type: "colorScale", priority }, [
+      el("colorScale", {}, [...cfvos, ...Arr.map(rule.colors, (c) => el("color", { rgb: `FF${c}` }))])
+    ])
+  } else {
+    cfRule = el("cfRule", { type: "dataBar", priority }, [
+      el("dataBar", {}, [
+        el("cfvo", { type: "min" }),
+        el("cfvo", { type: "max" }),
+        el("color", { rgb: `FF${rule.color}` })
+      ])
+    ])
+  }
+  const cf = el("conditionalFormatting", { sqref: rule.range }, [cfRule])
+  const next = insertSheetChild(xml, cf, false)
+  return make(Opc.setXml(wb.package, path, next), wb.main)
+})
+
+const paperSizeCodes = { letter: "1", legal: "5", a4: "9" } as const
+
+/**
+ * Configures print orientation, paper size, fit-to-page scaling, and margins (in inches).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setPrintSetup: {
+  (sheet: string, setup: PrintSetup): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, setup: PrintSetup): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, setup: PrintSetup): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  let next = xml
+  if (setup.fitToWidth !== undefined || setup.fitToHeight !== undefined) {
+    const existingPr = child(next, "sheetPr") ?? el("sheetPr")
+    const pr = updateChild(existingPr, "pageSetUpPr", [], () => el("pageSetUpPr", { fitToPage: "1" }))
+    next = insertSheetChild(next, pr)
+  }
+  if (setup.margins !== undefined) {
+    const m = setup.margins
+    next = insertSheetChild(
+      next,
+      el("pageMargins", {
+        left: String(m.left ?? 0.7),
+        right: String(m.right ?? 0.7),
+        top: String(m.top ?? 0.75),
+        bottom: String(m.bottom ?? 0.75),
+        header: String(m.header ?? 0.3),
+        footer: String(m.footer ?? 0.3)
+      })
+    )
+  }
+  const pageSetupAttrs: Record<string, string> = {
+    ...(setup.paperSize === undefined ? {} : { paperSize: paperSizeCodes[setup.paperSize] }),
+    ...(setup.orientation === undefined ? {} : { orientation: setup.orientation }),
+    ...(setup.fitToWidth === undefined ? {} : { fitToWidth: String(setup.fitToWidth) }),
+    ...(setup.fitToHeight === undefined ? {} : { fitToHeight: String(setup.fitToHeight) })
+  }
+  if (Record.keys(pageSetupAttrs).length > 0) {
+    const current = child(next, "pageSetup")
+    next = insertSheetChild(next, withAttributes(current ?? el("pageSetup"), pageSetupAttrs))
+  }
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+const shiftFormulaSegment = (
+  seg: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string => {
+  const re = /(?<!['!\w])(\$?)([A-Z]{1,3})(\$?)([1-9]\d*)(?!\s*\()/g
+  let out = ""
+  let last = 0
+  for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
+    out += Str.slice(last, m.index)(seg)
+    const [whole, colAbs, colStr, rowAbs, rowStr] = m
+    const col = parseColumn(colStr!)
+    const row = Number(rowStr!)
+    const nextCol = colDelta !== 0 && colAbs === "" && col >= colFrom ? col + colDelta : col
+    const nextRow = rowDelta !== 0 && rowAbs === "" && row >= rowFrom ? row + rowDelta : row
+    if (nextCol < 1 || nextRow < 1) out += "#REF!"
+    else if (nextCol === col && nextRow === row) out += whole
+    else out += `${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(seg)
+}
+
+const shiftFormulaRefs = (
+  formulaText: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string => {
+  // Tokenize string literals vs non-string formula segments so quoted text is never touched
+  let out = ""
+  let i = 0
+  while (i < formulaText.length) {
+    if (formulaText[i] === "\"") {
+      let j = i + 1
+      while (j < formulaText.length) {
+        if (formulaText[j] === "\"") {
+          if (formulaText[j + 1] === "\"") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      out += Str.slice(i, j)(formulaText)
+      i = j
+      continue
+    }
+    const rest = Str.slice(i)(formulaText)
+    const nextRel = Str.indexOf("\"")(rest)
+    const seg = Option.isNone(nextRel) ? rest : Str.slice(0, nextRel.value)(rest)
+    out += shiftFormulaSegment(seg, rowFrom, rowDelta, colFrom, colDelta)
+    i = Option.isNone(nextRel) ? formulaText.length : i + nextRel.value
+  }
+  return out
+}
+
+const shiftRange = (
+  range: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string | undefined => {
+  const parts = Str.split(":")(range)
+  if (parts.length !== 2) return range
+  const a = parseAddress(parts[0]!)
+  const b = parseAddress(parts[1]!)
+  const shiftPos = (p: { readonly column: number; readonly row: number }) => ({
+    column: colDelta !== 0 && p.column >= colFrom ? p.column + colDelta : p.column,
+    row: rowDelta !== 0 && p.row >= rowFrom ? p.row + rowDelta : p.row
+  })
+  const sa = shiftPos(a)
+  const sb = shiftPos(b)
+  if (sa.column < 1 || sb.column < 1 || sa.row < 1 || sb.row < 1) return undefined
+  return `${formatAddress(sa.column, sa.row)}:${formatAddress(sb.column, sb.row)}`
+}
+
+const shiftSheetGrid = (
+  self: Workbook,
+  sheet: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const nextRows: Array<Xml.Element> = []
+  let touchedFormula = false
+  for (const r of rowsOf(xml)) {
+    if (rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta) continue
+    const newRow = rowDelta !== 0 && r.index >= rowFrom ? r.index + rowDelta : r.index
+    const nextCells: Array<Xml.Element> = []
+    for (const c of cellsOf(r.element)) {
+      if (colDelta < 0 && c.index >= colFrom && c.index < colFrom - colDelta) continue
+      const newCol = colDelta !== 0 && c.index >= colFrom ? c.index + colDelta : c.index
+      const newAddr = formatAddress(newCol, newRow)
+      let cellEl = withAttributes(c.element, { r: newAddr })
+      const f = child(cellEl, "f")
+      if (f !== undefined) {
+        touchedFormula = true
+        const shifted = shiftFormulaRefs(ownText(f), rowFrom, rowDelta, colFrom, colDelta)
+        cellEl = updateChild(cellEl, "f", ["v"], () => withChildren(f, [shifted]))
+      }
+      nextCells.push(cellEl)
+    }
+    const { spans: _, ...attrs } = r.element.attributes
+    nextRows.push(el("row", { ...attrs, r: String(newRow) }, nextCells))
+  }
+  let next = updateChild(xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+  next = updateChild(
+    next,
+    "dimension",
+    ["sheetViews", "sheetFormatPr", "cols", "sheetData"],
+    () => el("dimension", { ref: usedRange(nextRows) })
+  )
+  const mc = child(next, "mergeCells")
+  if (mc !== undefined) {
+    const shiftedMerges = Arr.flatMap(childrenNamed(mc, "mergeCell"), (m) => {
+      const s = shiftRange(m.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      return s === undefined ? [] : [el("mergeCell", { ref: s })]
+    })
+    next = shiftedMerges.length === 0
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "mergeCells"))
+      : insertSheetChild(next, list("mergeCells", ...shiftedMerges))
+  }
+  const af = child(next, "autoFilter")
+  if (af?.attributes.ref !== undefined) {
+    const s = shiftRange(af.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+    if (s !== undefined) next = insertSheetChild(next, withAttributes(af, { ref: s }))
+  }
+  return recalculate(make(Opc.setXml(self.package, path, next), self.main), touchedFormula)
+}
+
+/**
+ * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
+ * merge ranges, auto-filters, and relative formula references down.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const insertRows: {
+  (sheet: string, atRow: number, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
+} = /*#__PURE__*/ dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook =>
+    count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, count, 1, 0)
+)
+
+/**
+ * Deletes `count` rows starting at 1-based row `atRow`, shifting lower rows and
+ * relative formula references up.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const deleteRows: {
+  (sheet: string, atRow: number, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
+} = /*#__PURE__*/ dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook =>
+    count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, -count, 1, 0)
+)
+
+/**
+ * Inserts `count` blank columns at `atColumn` (1-based index or column letter like `"B"`),
+ * shifting existing columns and relative formula references right.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const insertColumns: {
+  (sheet: string, atColumn: number | string, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atColumn: number | string, count?: number): Workbook
+} = /*#__PURE__*/ dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
+    const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, 1, 0, col, count)
+  }
+)
+
+const xdrNs = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+const aNs = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+/**
+ * Embeds a PNG or JPEG image anchored to a cell on a worksheet (`xl/drawings/drawing*.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const addImage: {
+  (sheet: string, bytes: Uint8Array, options: ImageOptions): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook
+} = /*#__PURE__*/ dual(4, (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook => {
+  const info = inspectImage(bytes)
+  const { column, row } = parseAddress(options.address)
+  const width = options.width ??
+    (options.height === undefined ? info.width * 0.75 : options.height * (info.width / info.height))
+  const height = options.height ?? width * (info.height / info.width)
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: "Image width and height must be positive" }) })
+  }
+  const cx = String(Math.round(width * 12_700))
+  const cy = String(Math.round(height * 12_700))
+  const { path, xml } = getSheet(self, sheet)
+  const existingDrawing = Opc.related(self.package, path, "drawing")[0]
+  let pkg = self.package
+  let drawingPath = existingDrawing
+  if (drawingPath === undefined) {
+    drawingPath = Opc.freePath(pkg, "xl/drawings/drawing")
+    pkg = Opc.addPart(pkg, path, {
+      path: drawingPath,
+      type: "drawing",
+      contentType: "application/vnd.openxmlformats-officedocument.drawing+xml",
+      xml: el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
+    })
+    const relId = Arr.filter(Opc.relationships(pkg, path), (rel) => rel.path === drawingPath)[0]!.id
+    const nextSheet = insertSheetChild(xml, el("drawing", { "r:id": relId, "xmlns:r": relationships }))
+    pkg = Opc.setXml(pkg, path, nextSheet)
+  }
+  const [pkgWithMedia, imgRelId] = Opc.addBinary(pkg, drawingPath, {
+    prefix: "xl/media/image",
+    extension: info.extension,
+    type: "image",
+    contentType: info.contentType,
+    bytes
+  })
+  const curDr = Opc.getXml(pkgWithMedia, drawingPath) ??
+    el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
+  const picId = String(elements(curDr).length + 2)
+  const anchor = el("xdr:oneCellAnchor", {}, [
+    el("xdr:from", {}, [
+      el("xdr:col", {}, [String(column - 1)]),
+      el("xdr:colOff", {}, ["0"]),
+      el("xdr:row", {}, [String(row - 1)]),
+      el("xdr:rowOff", {}, ["0"])
+    ]),
+    el("xdr:ext", { cx, cy }),
+    el("xdr:pic", {}, [
+      el("xdr:nvPicPr", {}, [
+        el("xdr:cNvPr", {
+          id: picId,
+          name: `Picture ${picId}`,
+          ...(options.alt === undefined ? {} : { descr: options.alt })
+        }),
+        el("xdr:cNvPicPr", {}, [el("a:picLocks", { noChangeAspect: "1" })])
+      ]),
+      el("xdr:blipFill", {}, [
+        el("a:blip", { "r:embed": imgRelId }),
+        el("a:stretch", {}, [el("a:fillRect")])
+      ]),
+      el("xdr:spPr", {}, [
+        el("a:xfrm", {}, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx, cy })]),
+        el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+      ])
+    ]),
+    el("xdr:clientData")
+  ])
+  return make(Opc.setXml(pkgWithMedia, drawingPath, withChildren(curDr, [...curDr.children, anchor])), self.main)
 })
 
 const lastRow = (sheet: Xml.Element): Position | undefined => {
@@ -1268,13 +2324,19 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError>
 )(
   function*(bytes: Uint8Array) {
     const workbook = yield* openFile("Workbook", bytes, { root: "workbook", xmlns: "xmlns", namespace })
-    const pkg = yield* Opc.parseParts(
-      workbook.package,
-      Arr.flatMap(
-        ["worksheet", "styles", "sharedStrings"],
-        (type) => Opc.related(workbook.package, workbook.main, type)
-      )
-    )
+    const sheets = Opc.related(workbook.package, workbook.main, "worksheet")
+    const sheetExtras = Arr.flatMap(sheets, (s) => [
+      ...Opc.related(workbook.package, s, "comments"),
+      ...Opc.related(workbook.package, s, "drawing")
+    ])
+    const corePath = corePropsPath(workbook.package)
+    const pkg = yield* Opc.parseParts(workbook.package, [
+      ...sheets,
+      ...Opc.related(workbook.package, workbook.main, "styles"),
+      ...Opc.related(workbook.package, workbook.main, "sharedStrings"),
+      ...sheetExtras,
+      ...(corePath === undefined ? [] : [corePath])
+    ])
     return make(pkg, workbook.main)
   }
 )

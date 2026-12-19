@@ -149,4 +149,141 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       ["Idle", null, false]
     ])
   })
+
+  it.effect("supports merges, freeze panes, autoFilter, hyperlinks, comments, and metadata", () =>
+    Effect.gen(function*() {
+      const wb = Xlsx.empty.pipe(
+        Xlsx.setMetadata({ title: "Metrics", author: "Ada Lovelace", subject: "Q4" }),
+        Xlsx.addSheet("Summary", [
+          ["Quarterly Report", null, null],
+          ["Region", "Revenue", "Link"],
+          ["North", 120, null]
+        ]),
+        Xlsx.mergeCells("Summary", "C1:A1"),
+        Xlsx.freezePanes("Summary", { rows: 2, columns: 1 }),
+        Xlsx.setAutoFilter("Summary", "A2:C3"),
+        Xlsx.setHyperlink("Summary", "C3", "https://effect.website", "Effect"),
+        Xlsx.setComment("Summary", "B3", "Verified against ledger", "Grace"),
+        Xlsx.setColumns("Summary", { A: { width: 20 }, C: { width: 14, hidden: true } }),
+        Xlsx.setRows("Summary", { 1: { height: 28 }, 3: { height: 20, hidden: false } })
+      )
+      const reopened = yield* wb.pipe(Xlsx.encode, Effect.flatMap(Xlsx.decode))
+      assert.deepStrictEqual(Xlsx.metadata(reopened), { title: "Metrics", author: "Ada Lovelace", subject: "Q4" })
+      assert.deepStrictEqual(Xlsx.mergedCells(reopened, "Summary"), ["A1:C1"])
+      assert.deepStrictEqual(Xlsx.hyperlinks(reopened, "Summary"), [{ address: "C3", url: "https://effect.website" }])
+      assert.deepStrictEqual(Xlsx.comments(reopened, "Summary"), [{
+        address: "B3",
+        author: "Grace",
+        text: "Verified against ledger"
+      }])
+      const sheetPath = Opc.related(reopened.package, reopened.main, "worksheet")[0]!
+      const sheetXml = Opc.getXml(reopened.package, sheetPath)!
+      assert.strictEqual(descendants(sheetXml, "pane")[0]?.attributes.topLeftCell, "B3")
+      assert.strictEqual(descendants(sheetXml, "autoFilter")[0]?.attributes.ref, "A2:C3")
+      assert.strictEqual(descendants(sheetXml, "col").find((c) => c.attributes.min === "3")?.attributes.hidden, "1")
+      assert.strictEqual(descendants(sheetXml, "row")[0]?.attributes.ht, "28")
+    }))
+
+  it.effect("supports data validation, conditional formatting, print setup, sheet rename/remove, and images", () =>
+    Effect.gen(function*() {
+      const png = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0,
+        0,
+        0,
+        13,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        8,
+        2,
+        0,
+        0,
+        0
+      ])
+      const wb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Draft", [["Status", "Score"], ["Open", 85], ["Done", 42]]),
+        Xlsx.addSheet("Temp", [["x"]]),
+        Xlsx.removeSheet("Temp"),
+        Xlsx.renameSheet("Draft", "Scores"),
+        Xlsx.addDataValidation("Scores", {
+          range: "A2:A10",
+          type: "list",
+          values: ["Open", "In Progress", "Done"],
+          promptTitle: "Status",
+          prompt: "Choose a status"
+        }),
+        Xlsx.addDataValidation("Scores", { range: "B2:B10", type: "whole", min: 0, max: 100 }),
+        Xlsx.addConditionalFormat("Scores", {
+          range: "B2:B10",
+          type: "cellIs",
+          operator: "greaterThan",
+          formula: 80,
+          style: { bold: true, fill: "DCFCE7", color: "166534" }
+        }),
+        Xlsx.addConditionalFormat("Scores", {
+          range: "B2:B10",
+          type: "colorScale",
+          colors: ["FCA5A5", "FDE047", "86EFAC"]
+        }),
+        Xlsx.addConditionalFormat("Scores", { range: "B2:B10", type: "dataBar", color: "2B7CD3" }),
+        Xlsx.setPrintSetup("Scores", {
+          orientation: "landscape",
+          paperSize: "a4",
+          fitToWidth: 1,
+          fitToHeight: 0,
+          margins: { left: 0.5, right: 0.5 }
+        }),
+        Xlsx.addImage("Scores", png, { address: "D2", width: 80, alt: "Chart" })
+      )
+      const reopened = yield* wb.pipe(Xlsx.encode, Effect.flatMap(Xlsx.decode))
+      assert.deepStrictEqual(Xlsx.sheetNames(reopened), ["Scores"])
+      const sheetPath = Opc.related(reopened.package, reopened.main, "worksheet")[0]!
+      const sheetXml = Opc.getXml(reopened.package, sheetPath)!
+      assert.strictEqual(descendants(sheetXml, "dataValidation").length, 2)
+      assert.strictEqual(descendants(sheetXml, "conditionalFormatting").length, 3)
+      assert.strictEqual(descendants(sheetXml, "pageSetup")[0]?.attributes.orientation, "landscape")
+      assert.strictEqual(descendants(sheetXml, "pageSetup")[0]?.attributes.paperSize, "9")
+      const drawingPath = Opc.related(reopened.package, sheetPath, "drawing")[0]!
+      assert.strictEqual(descendants(Opc.getXml(reopened.package, drawingPath)!, "xdr:oneCellAnchor").length, 1)
+    }))
+
+  it.effect("inserts and deletes rows/columns while shifting formulas, merges, and autoFilter", () =>
+    Effect.gen(function*() {
+      const wb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Calc", [
+          ["Header", null],
+          ["A", 10],
+          ["B", 20],
+          ["Total", Xlsx.formula("SUM(B2:B3)+$B$2+Other!B2+\"B2\"")]
+        ]),
+        Xlsx.mergeCells("Calc", "A1:B1"),
+        Xlsx.setAutoFilter("Calc", "A2:B3"),
+        Xlsx.insertRows("Calc", 2, 2),
+        Xlsx.insertColumns("Calc", "A", 1)
+      )
+      const total = wb.pipe(Xlsx.cell("Calc", "C6"), Option.getOrThrow)
+      assert.strictEqual(total.formula, "SUM(C4:C5)+$B$2+Other!B2+\"B2\"")
+      assert.deepStrictEqual(Xlsx.mergedCells(wb, "Calc"), ["B1:C1"])
+
+      const deleted = yield* wb.pipe(Xlsx.deleteRows("Calc", 2, 2), Xlsx.encode, Effect.flatMap(Xlsx.decode))
+      const totalAfter = deleted.pipe(Xlsx.cell("Calc", "C4"), Option.getOrThrow)
+      assert.strictEqual(totalAfter.formula, "SUM(C2:C3)+$B$2+Other!B2+\"B2\"")
+    }))
 })
