@@ -894,37 +894,39 @@ export const collectReachable = (
     const typeVal = value.entries.get("Type")
     return isName(typeVal) && (typeVal.value === "Page" || typeVal.value === "Pages")
   }
-  const visit = (value: PdfValue | undefined): void => {
-    if (!isPdfObject(value)) return
+  const worklist: Array<PdfValue | undefined> = []
+  for (const id of startIds) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      worklist.push(objects.get(id))
+    }
+  }
+  while (worklist.length > 0) {
+    const value = worklist.pop()
+    if (!isPdfObject(value)) continue
     switch (value._tag) {
       case "Ref":
         if (!seen.has(value.id)) {
           const target = objects.get(value.id)
-          if (!startSet.has(value.id) && isPageOrPages(target)) return
+          if (!startSet.has(value.id) && isPageOrPages(target)) break
           seen.add(value.id)
-          visit(target)
+          worklist.push(target)
         }
         break
       case "Array":
-        for (const item of value.items) visit(item)
+        for (const item of value.items) worklist.push(item)
         break
       case "Dict": {
         const isPageTree = isPageOrPages(value)
         for (const [key, item] of value.entries) {
           if (key === "Parent" && isPageTree) continue
-          visit(item)
+          worklist.push(item)
         }
         break
       }
       case "Stream":
-        visit(value.dict)
+        worklist.push(value.dict)
         break
-    }
-  }
-  for (const id of startIds) {
-    if (!seen.has(id)) {
-      seen.add(id)
-      visit(objects.get(id))
     }
   }
   return seen

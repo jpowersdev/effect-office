@@ -8,6 +8,10 @@ import * as fs from "node:fs"
 import { computeEncryptionKey, computeObjectKey, computeUserEntry, rc4 } from "../src/internal/pdfCrypto.ts"
 import {
   deflateZlib,
+  isArray,
+  isDict,
+  isRef,
+  parsePdf,
   pdfArray,
   pdfDict,
   pdfName,
@@ -1224,6 +1228,135 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
       Effect.flatMap(Pdf.decode)
     )
     assert.strictEqual(Pdf.formFields(mergedTwoForms).length, 4)
+
+    // 4j. Flattening duplicated form pages stamps every occurrence, merge shifts generated #page:N links,
+    // non-ASCII /URI links are percent-encoded, conflicting AcroForm /DR /Font names are renamed + /DA preserved,
+    // and collectReachable handles 20,000-object indirect chains iteratively
+    const dupFlattened = yield* Pdf.merge([secondFormDoc, secondFormDoc]).pipe(
+      Pdf.fillForm({ Extra: "Stamped" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    const dupTexts = yield* Pdf.extractText(dupFlattened)
+    assert.strictEqual(dupTexts.length, 2)
+    assert.include(dupTexts[0]!, "Stamped")
+    assert.include(dupTexts[1]!, "Stamped")
+
+    const coverDoc = Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Cover")])]))
+    const mergedLinkedSrc = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("Jump", { link: "#page:2" }),
+          Pdf.paragraph("Unicode Link", { link: "https://example.com/東京?q=é" })
+        ]),
+        Pdf.page([Pdf.paragraph("Target page")])
+      ])
+    )
+    const mergedLinkedBytes = yield* Pdf.merge([coverDoc, mergedLinkedSrc]).pipe(Pdf.encode)
+    const mergedLinkedRaw = new TextDecoder("latin1").decode(mergedLinkedBytes)
+    assert.include(mergedLinkedRaw, "/URI (https://example.com/%E6%9D%B1%E4%BA%AC?q=%C3%A9)")
+    const mergedLinkedParsed = yield* parsePdf(mergedLinkedBytes)
+    const mergedPagesDict = mergedLinkedParsed.objects.get(2)
+    assert.isTrue(isDict(mergedPagesDict))
+    if (isDict(mergedPagesDict)) {
+      const kids = mergedPagesDict.entries.get("Kids")
+      assert.isTrue(isArray(kids) && kids.items.length === 3)
+      if (isArray(kids)) {
+        const page2Ref = kids.items[1]
+        const page3Ref = kids.items[2]
+        assert.isTrue(isRef(page2Ref) && isRef(page3Ref))
+        if (isRef(page2Ref) && isRef(page3Ref)) {
+          const page2Dict = mergedLinkedParsed.objects.get(page2Ref.id)
+          assert.isTrue(isDict(page2Dict))
+          if (isDict(page2Dict)) {
+            const annots = page2Dict.entries.get("Annots")
+            assert.isTrue(isArray(annots))
+            if (isArray(annots)) {
+              const firstAnnotRef = annots.items[0]
+              assert.isTrue(isRef(firstAnnotRef))
+              if (isRef(firstAnnotRef)) {
+                const annotDict = mergedLinkedParsed.objects.get(firstAnnotRef.id)
+                assert.isTrue(isDict(annotDict))
+                if (isDict(annotDict)) {
+                  const dest = annotDict.entries.get("Dest")
+                  assert.isTrue(isArray(dest) && isRef(dest.items[0]) && dest.items[0].id === page3Ref.id)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const makeStyledForm = (fieldName: string, baseFont: string, da: string, q: number) =>
+      Pdf.decode(
+        writePdf(
+          new Map<number, PdfValue>([
+            [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+            [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+            [
+              3,
+              pdfDict([
+                ["Type", pdfName("Page")],
+                ["Parent", pdfRef(2)],
+                ["MediaBox", pdfArray([0, 0, 400, 200])],
+                ["Annots", pdfArray([pdfRef(11)])]
+              ])
+            ],
+            [
+              10,
+              pdfDict([
+                ["Fields", pdfArray([pdfRef(11)])],
+                ["DA", pdfString(da)],
+                ["Q", q],
+                ["DR", pdfDict([["Font", pdfDict([["F1", pdfRef(12)]])]])]
+              ])
+            ],
+            [
+              11,
+              pdfDict([
+                ["Type", pdfName("Annot")],
+                ["Subtype", pdfName("Widget")],
+                ["FT", pdfName("Tx")],
+                ["T", pdfString(fieldName)],
+                ["Rect", pdfArray([10, 20, 200, 40])]
+              ])
+            ],
+            [12, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName(baseFont)]])]
+          ]),
+          1
+        )
+      )
+    const formHelv = yield* makeStyledForm("FHelv", "Helvetica", "/F1 12 Tf 0 g", 0)
+    const formCour = yield* makeStyledForm("FCour", "Courier", "/F1 10 Tf 0 g", 2)
+    const mergedStyledBytes = yield* Pdf.merge([formHelv, formCour]).pipe(Pdf.encode)
+    const mergedStyledRaw = new TextDecoder("latin1").decode(mergedStyledBytes)
+    assert.include(mergedStyledRaw, "/BaseFont /Helvetica")
+    assert.include(mergedStyledRaw, "/BaseFont /Courier")
+    assert.include(mergedStyledRaw, "/F1_2 10 Tf 0 g")
+    assert.include(mergedStyledRaw, "/Q 2")
+
+    // Long indirect object chain (20,000 linked dicts) encodes cleanly via iterative collectReachable
+    const chainObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 200, 200])],
+          ["B", pdfRef(4)]
+        ])
+      ]
+    ])
+    for (let id = 4; id < 20004; id++) {
+      chainObjs.set(id, pdfDict([["N", pdfRef(id + 1)]]))
+    }
+    chainObjs.set(20004, pdfDict([["End", true]]))
+    const chainDoc = yield* Pdf.decode(writePdf(chainObjs, 1))
+    const chainReencoded = yield* Pdf.encode(chainDoc)
+    assert.isTrue(chainReencoded.length > 0)
 
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([

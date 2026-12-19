@@ -436,6 +436,11 @@ export interface PageNode {
   readonly item: PageItem
 }
 
+interface SourceCatalog {
+  readonly objects: ReadonlyMap<number, PdfValue>
+  readonly rootId: number
+}
+
 /**
  * A PDF document.
  *
@@ -451,12 +456,7 @@ export interface Document extends Pipeable.Pipeable {
   readonly outlines: ReadonlyArray<OutlineItem>
   readonly sourceObjects?: ReadonlyMap<number, PdfValue> | undefined
   readonly sourceRootId?: number | undefined
-  readonly sourceCatalogs?:
-    ReadonlyArray<{
-      readonly objects: ReadonlyMap<number, PdfValue>
-      readonly rootId: number
-    }> |
-    undefined
+  readonly sourceCatalogs?: ReadonlyArray<SourceCatalog> | undefined
 }
 
 const make = (
@@ -466,7 +466,7 @@ const make = (
   outlines: ReadonlyArray<OutlineItem> = [],
   sourceObjects?: ReadonlyMap<number, PdfValue>,
   sourceRootId?: number,
-  sourceCatalogs?: ReadonlyArray<{ readonly objects: ReadonlyMap<number, PdfValue>; readonly rootId: number }>
+  sourceCatalogs?: ReadonlyArray<SourceCatalog>
 ): Document => ({
   _tag: "Document",
   items,
@@ -481,9 +481,7 @@ const make = (
   }
 })
 
-const catalogsOf = (
-  self: Document
-): ReadonlyArray<{ readonly objects: ReadonlyMap<number, PdfValue>; readonly rootId: number }> => {
+const catalogsOf = (self: Document): ReadonlyArray<SourceCatalog> => {
   if (self.sourceCatalogs !== undefined && self.sourceCatalogs.length > 0) return self.sourceCatalogs
   if (self.sourceObjects !== undefined && self.sourceRootId !== undefined) {
     return [{ objects: self.sourceObjects, rootId: self.sourceRootId }]
@@ -1294,9 +1292,13 @@ export const fillForm: {
       const flattenedWidgets = new Set<number>()
       const flattenStampsByPage = new Map<number, Array<DrawOp>>()
 
-      const pageIdToIndex = new Map<number, number>()
+      const pageIdToIndices = new Map<number, Array<number>>()
       Arr.forEach(curItems, (item, idx) => {
-        if (item._tag === "Existing" && item.objects === srcObjects) pageIdToIndex.set(item.pageId, idx)
+        if (item._tag === "Existing" && item.objects === srcObjects) {
+          const list = pageIdToIndices.get(item.pageId)
+          if (list === undefined) pageIdToIndices.set(item.pageId, [idx])
+          else list.push(idx)
+        }
       })
 
       const detectOnState = (widgetDict: PdfDict): string => {
@@ -1310,22 +1312,22 @@ export const fillForm: {
         return "Yes"
       }
 
-      const findWidgetPage = (widgetDict: PdfDict, widgetId: number | undefined): number | undefined => {
+      const findWidgetPages = (widgetDict: PdfDict, widgetId: number | undefined): ReadonlyArray<number> => {
         const pRef = widgetDict.entries.get("P")
         if (isRef(pRef)) {
-          const idx = pageIdToIndex.get(pRef.id)
-          if (idx !== undefined) return idx
+          const idxs = pageIdToIndices.get(pRef.id)
+          if (idxs !== undefined && idxs.length > 0) return idxs
         }
         if (widgetId !== undefined) {
-          for (const [pid, idx] of pageIdToIndex) {
+          for (const [pid, idxs] of pageIdToIndices) {
             const pObj = objects.get(pid)
             const annots = isDict(pObj) ? resolveObj(objects, pObj.entries.get("Annots")) : undefined
             if (isArray(annots) && Arr.some(annots.items, (a) => isRef(a) && a.id === widgetId)) {
-              return idx
+              return idxs
             }
           }
         }
-        return undefined
+        return []
       }
 
       const stampWidget = (
@@ -1333,24 +1335,27 @@ export const fillForm: {
         widgetId: number | undefined,
         display: string
       ): boolean => {
-        const pageIdx = findWidgetPage(widgetDict, widgetId)
+        const pageIndices = findWidgetPages(widgetDict, widgetId)
         const rect = resolveObj(objects, widgetDict.entries.get("Rect"))
-        if (pageIdx === undefined || !isArray(rect) || rect.items.length < 4) return false
+        if (pageIndices.length === 0 || !isArray(rect) || rect.items.length < 4) return false
         const [x0, y0, , y1] = rect.items
         if (typeof x0 !== "number" || typeof y0 !== "number" || typeof y1 !== "number") return false
         if (widgetId !== undefined) flattenedWidgets.add(widgetId)
         if (display.length > 0) {
-          const ops = flattenStampsByPage.get(pageIdx) ?? []
           const fontSize = Num.clamp((y1 - y0) * 0.65, { minimum: 8, maximum: 14 })
-          ops.push({
+          const drawOp: DrawOp = {
             op: "text",
             text: display,
             x: x0 + 2,
             y: y0 + (y1 - y0 - fontSize) / 2 + 2,
             size: fontSize,
             color: "0F172A"
-          })
-          flattenStampsByPage.set(pageIdx, ops)
+          }
+          for (const pageIdx of pageIndices) {
+            const ops = flattenStampsByPage.get(pageIdx) ?? []
+            ops.push(drawOp)
+            flattenStampsByPage.set(pageIdx, ops)
+          }
         }
         return true
       }
@@ -1633,7 +1638,7 @@ export const fillForm: {
       }
 
       if (flatten && flattenedWidgets.size > 0) {
-        for (const pid of pageIdToIndex.keys()) {
+        for (const pid of pageIdToIndices.keys()) {
           const pObj = objects.get(pid)
           if (!isDict(pObj)) continue
           const annots = resolveObj(objects, pObj.entries.get("Annots"))
@@ -1807,6 +1812,34 @@ const remapOutlines = (
   return rootOut
 }
 
+const mapInternalPageUrl = (url: string, mapZeroBased: (pageIdx: number) => number | undefined): string => {
+  const m = /^#page:(\d+)$/.exec(url)
+  if (m === null) return url
+  const pageNum = Number(m[1]!)
+  if (!Number.isInteger(pageNum) || pageNum < 1) return url
+  const nextIdx = mapZeroBased(pageNum - 1)
+  return nextIdx === undefined ? url : `#page:${nextIdx + 1}`
+}
+
+const mapPageItemLinks = (
+  item: PageItem,
+  mapZeroBased: (pageIdx: number) => number | undefined
+): PageItem => {
+  if (item._tag !== "Page") return item
+  const nextBlocks = Arr.map(item.blocks, (b) =>
+    b._tag === "Paragraph" && b.link !== undefined
+      ? { ...b, link: mapInternalPageUrl(b.link, mapZeroBased) }
+      : b)
+  const nextAnnots = item.annotations === undefined
+    ? undefined
+    : Arr.map(item.annotations, (a) => ({ ...a, url: mapInternalPageUrl(a.url, mapZeroBased) }))
+  return {
+    ...item,
+    blocks: nextBlocks,
+    ...(nextAnnots === undefined ? {} : { annotations: nextAnnots })
+  }
+}
+
 /**
  * Replaces each page with the pages returned by `f`, remapping document
  * outlines to their updated page indices.
@@ -1825,6 +1858,7 @@ export const flatMap: {
   (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document
 } = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document => {
   const nextItems: Array<PageItem> = []
+  const fromExistingNode: Array<boolean> = []
   const oldToNew = new Map<number, number>()
   const records: Array<{
     readonly nodeIndex: number
@@ -1840,6 +1874,7 @@ export const flatMap: {
       if (replacement._tag === "PageNode" && !oldToNew.has(replacement.index)) {
         oldToNew.set(replacement.index, nextIndex)
       }
+      fromExistingNode.push(replacement._tag === "PageNode")
       nextItems.push(replacement._tag === "PageNode" ? replacement.item : replacement)
     }
   }
@@ -1848,9 +1883,13 @@ export const flatMap: {
       oldToNew.set(rec.nodeIndex, rec.firstNextIndex)
     }
   }
+  const remappedItems = Arr.map(
+    nextItems,
+    (item, i) => fromExistingNode[i] === true ? mapPageItemLinks(item, (idx) => oldToNew.get(idx)) : item
+  )
   const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, oldToNew)
   return make(
-    nextItems,
+    remappedItems,
     self.metadata,
     self.fonts,
     nextOutlines,
@@ -1909,12 +1948,17 @@ const shiftOutlines = (items: ReadonlyArray<OutlineItem>, offset: number): Reado
 export const merge = (documents: ReadonlyArray<Document>): Document => {
   const mergedFonts = new Map<string, Uint8Array>()
   const mergedOutlines: Array<OutlineItem> = []
+  const mergedItems: Array<PageItem> = []
   const seenSources = new Set<ReadonlyMap<number, PdfValue>>()
-  const mergedCatalogs: Array<{ readonly objects: ReadonlyMap<number, PdfValue>; readonly rootId: number }> = []
+  const mergedCatalogs: Array<SourceCatalog> = []
   let pageOffset = 0
   for (const doc of documents) {
     for (const [k, v] of doc.fonts) mergedFonts.set(k, v)
     for (const o of shiftOutlines(doc.outlines, pageOffset)) mergedOutlines.push(o)
+    const offset = pageOffset
+    for (const item of doc.items) {
+      mergedItems.push(offset === 0 ? item : mapPageItemLinks(item, (idx) => idx + offset))
+    }
     for (const cat of catalogsOf(doc)) {
       if (!seenSources.has(cat.objects)) {
         seenSources.add(cat.objects)
@@ -1924,7 +1968,7 @@ export const merge = (documents: ReadonlyArray<Document>): Document => {
     pageOffset += doc.items.length
   }
   return make(
-    Arr.flatMap(documents, (doc) => doc.items),
+    mergedItems,
     documents[0]?.metadata ?? {},
     mergedFonts,
     mergedOutlines,
@@ -2628,6 +2672,22 @@ const finalizeCustomFont = (
     )
   })
 
+const encodePdfUri = (url: string): string => {
+  let ascii = true
+  for (let i = 0; i < url.length; i++) {
+    if (Option.getOrElse(Str.charCodeAt(i)(url), () => 0) > 0x7f) {
+      ascii = false
+      break
+    }
+  }
+  if (ascii) return url
+  try {
+    return new URL(url).href
+  } catch {
+    return encodeURI(url)
+  }
+}
+
 const cropBoxToPdfRect = ([x, y, width, height]: readonly [number, number, number, number]): ReadonlyArray<number> => [
   x,
   y,
@@ -2909,7 +2969,14 @@ const renderNewPage = (
               ["Subtype", pdfName("Link")],
               ["Rect", pdfArray([...annot.rect])],
               ["Border", pdfArray([0, 0, 0])],
-              ["A", pdfDict([["Type", pdfName("Action")], ["S", pdfName("URI")], ["URI", pdfString(annot.url)]])]
+              [
+                "A",
+                pdfDict([
+                  ["Type", pdfName("Action")],
+                  ["S", pdfName("URI")],
+                  ["URI", pdfString(encodePdfUri(annot.url))]
+                ])
+              ]
             ])
           )
         )
@@ -3536,24 +3603,107 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     } else if (importedAcroForms.length > 1) {
       const mergedFields: Array<PdfValue> = []
       const mergedDrFonts = new Map<string, PdfValue>()
+      const rewriteDaFonts = (da: string, renames: ReadonlyMap<string, string>): string => {
+        if (renames.size === 0) return da
+        const re = /\/([^\s/<>()[\]{}%]+)(\s+[-+]?(?:\d+\.?\d*|\.\d+)\s+Tf\b)/g
+        let out = ""
+        let last = 0
+        for (let m = re.exec(da); m !== null; m = re.exec(da)) {
+          out += Str.slice(last, m.index)(da)
+          const next = renames.get(m[1]!)
+          out += next === undefined ? m[0] : `/${next}${m[2]!}`
+          last = m.index + m[0].length
+        }
+        return out + Str.slice(last)(da)
+      }
       let needAppearances = false
       let defaultDa: PdfValue | undefined
       for (const formVal of importedAcroForms) {
         const formDict = resolveObj(state.objects, formVal)
         if (!isDict(formDict)) continue
-        const fArr = resolveObj(state.objects, formDict.entries.get("Fields"))
-        if (isArray(fArr)) {
-          for (const f of fArr.items) mergedFields.push(f)
-        }
-        if (formDict.entries.get("NeedAppearances") === true) needAppearances = true
-        if (defaultDa === undefined && formDict.entries.has("DA")) defaultDa = formDict.entries.get("DA")
+        const fontRenameMap = new Map<string, string>()
         const dr = resolveObj(state.objects, formDict.entries.get("DR"))
         const drFont = isDict(dr) ? resolveObj(state.objects, dr.entries.get("Font")) : undefined
         if (isDict(drFont)) {
           for (const [k, v] of drFont.entries) {
-            if (!mergedDrFonts.has(k)) mergedDrFonts.set(k, v)
+            if (!mergedDrFonts.has(k)) {
+              mergedDrFonts.set(k, v)
+            } else {
+              let suffix = 2
+              let candidate = `${k}_${suffix}`
+              while (mergedDrFonts.has(candidate) || drFont.entries.has(candidate)) {
+                suffix++
+                candidate = `${k}_${suffix}`
+              }
+              mergedDrFonts.set(candidate, v)
+              fontRenameMap.set(k, candidate)
+            }
           }
         }
+        const rawFormDa = resolveObj(state.objects, formDict.entries.get("DA"))
+        const formDaStr = isString(rawFormDa) ? rewriteDaFonts(decodePdfString(rawFormDa), fontRenameMap) : undefined
+        const formQVal = formDict.entries.get("Q")
+        if (formDict.entries.get("NeedAppearances") === true) needAppearances = true
+        if (defaultDa === undefined && formDaStr !== undefined) defaultDa = pdfTextString(formDaStr)
+        const fArr = resolveObj(state.objects, formDict.entries.get("Fields"))
+        if (isArray(fArr)) {
+          const needsFieldUpdate = fontRenameMap.size > 0 || formDaStr !== undefined || formQVal !== undefined
+          const visitedFieldIds = new Set<number>()
+          const updateSubtree = (rootFieldVal: PdfValue): PdfValue => {
+            if (!needsFieldUpdate) return rootFieldVal
+            const updateOne = (val: PdfValue, isRoot: boolean): PdfValue => {
+              const targetId = isRef(val) ? val.id : undefined
+              if (targetId !== undefined) {
+                if (visitedFieldIds.has(targetId)) return val
+                visitedFieldIds.add(targetId)
+              }
+              const dict = resolveObj(state.objects, val)
+              if (!isDict(dict)) return val
+              let changed = false
+              const nextEntries = new Map(dict.entries)
+              const ownDa = resolveObj(state.objects, dict.entries.get("DA"))
+              if (isString(ownDa) && fontRenameMap.size > 0) {
+                const origDa = decodePdfString(ownDa)
+                const nextDa = rewriteDaFonts(origDa, fontRenameMap)
+                if (nextDa !== origDa) {
+                  nextEntries.set("DA", pdfTextString(nextDa))
+                  changed = true
+                }
+              } else if (isRoot && ownDa === undefined && formDaStr !== undefined) {
+                nextEntries.set("DA", pdfTextString(formDaStr))
+                changed = true
+              }
+              if (isRoot && !dict.entries.has("Q") && formQVal !== undefined) {
+                nextEntries.set("Q", formQVal)
+                changed = true
+              }
+              const kidsVal = resolveObj(state.objects, dict.entries.get("Kids"))
+              if (isArray(kidsVal)) {
+                let kidsChanged = false
+                const nextKids: Array<PdfValue> = []
+                for (const kid of kidsVal.items) {
+                  const updatedKid = updateOne(kid, false)
+                  if (updatedKid !== kid) kidsChanged = true
+                  nextKids.push(updatedKid)
+                }
+                if (kidsChanged) {
+                  nextEntries.set("Kids", pdfArray(nextKids))
+                  changed = true
+                }
+              }
+              if (!changed) return val
+              const updatedDict: PdfDict = { _tag: "Dict", entries: nextEntries }
+              if (targetId !== undefined) {
+                state.objects.set(targetId, updatedDict)
+                return val
+              }
+              return updatedDict
+            }
+            return updateOne(rootFieldVal, true)
+          }
+          for (const f of fArr.items) mergedFields.push(updateSubtree(f))
+        }
+        if (isRef(formVal)) state.objects.delete(formVal.id)
       }
       if (mergedFields.length > 0) {
         const entries: Array<readonly [string, PdfValue]> = [
