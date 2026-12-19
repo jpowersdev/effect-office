@@ -329,4 +329,33 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
       Arr.map(Arr.filter(year2024, (o) => o.uid === "fri13@example.com"), (o) => DateTime.formatIsoDateUtc(o.start)),
       ["2024-09-13", "2024-12-13"]
     )
+
+    // Standalone RECURRENCE-ID override without DTEND inherits master's duration even when master's original date is out of window
+    const overrideCal = yield* Ical.decodeString([
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//test//EN",
+      "BEGIN:VEVENT",
+      "UID:standup-override@example.com",
+      "SUMMARY:Workshop",
+      "DTSTART:20240101T100000Z",
+      "DTEND:20240101T120000Z",
+      "RRULE:FREQ=DAILY;COUNT=5",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:standup-override@example.com",
+      "RECURRENCE-ID:20240103T100000Z",
+      "SUMMARY:Moved Workshop",
+      "DTSTART:20240101T150000Z",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].join("\r\n"))
+    const narrowQuery = Ical.expand(
+      overrideCal,
+      DateTime.makeUnsafe("2024-01-01T16:00:00Z"),
+      DateTime.makeUnsafe("2024-01-01T16:30:00Z")
+    )
+    assert.strictEqual(narrowQuery.length, 1)
+    assert.strictEqual(narrowQuery[0]?.summary, "Moved Workshop")
+    assert.strictEqual(DateTime.formatIso(narrowQuery[0]!.end!), "2024-01-01T17:00:00.000Z")
   }))

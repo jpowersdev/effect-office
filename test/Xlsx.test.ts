@@ -392,5 +392,62 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.include(afterMainText, "Data!$A$1:$B$5")
     assert.include(afterMainText, "\"localSheetId\":\"0\"")
     assert.notInclude(afterMainText, "\"localSheetId\":\"1\"")
+
+    // Excel grid bounds (XFE2 / A1048577), lowercase refs (a2 / a:a), structured refs, spaced functions, and table columns
+    const boundsWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [
+        [1, Xlsx.formula("XFE2+A1048577+a2+SUM(a:a)+Table1[Sales Q1]+LOG10 (A1)")],
+        [2, null]
+      ]),
+      Xlsx.insertRows("S", 1, 1),
+      Xlsx.insertColumns("S", "A", 1)
+    )
+    assert.strictEqual(
+      boundsWb.pipe(Xlsx.cell("S", "C2"), Option.getOrThrow).formula,
+      "XFE2+A1048577+B3+SUM(B:B)+Table1[Sales Q1]+LOG10 (B2)"
+    )
+
+    // Worksheet table part reconciliation across interior column insert, column delete, and full/header deletion
+    const baseTableWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("T", [["A", "B", "C"], [1, 2, 3]])
+    )
+    const tSheetPath = Opc.related(baseTableWb.package, baseTableWb.main, "worksheet")[0]!
+    const tableXml = el("table", { id: "1", name: "Table1", displayName: "Table1", ref: "A1:C2" }, [
+      el("autoFilter", { ref: "A1:C2" }),
+      el("tableColumns", { count: "3" }, [
+        el("tableColumn", { id: "1", name: "A" }),
+        el("tableColumn", { id: "2", name: "B" }),
+        el("tableColumn", { id: "3", name: "C" })
+      ])
+    ])
+    const pkgWithTable = Opc.addPart(baseTableWb.package, tSheetPath, {
+      path: "xl/tables/table1.xml",
+      type: "table",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+      xml: tableXml
+    })
+    const tableRelId = Opc.relationships(pkgWithTable, tSheetPath).find((r) => r.type === "table")!.id
+    const tSheetXml = Opc.getXml(pkgWithTable, tSheetPath)!
+    const wbWithTable: Xlsx.Workbook = {
+      ...baseTableWb,
+      package: Opc.setXml(pkgWithTable, tSheetPath, {
+        ...tSheetXml,
+        children: [...tSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": tableRelId })])]
+      })
+    }
+
+    const afterColInsert = Xlsx.insertColumns(wbWithTable, "T", "B", 1)
+    const insTable = Opc.getXml(afterColInsert.package, "xl/tables/table1.xml")!
+    assert.strictEqual(insTable.attributes.ref, "A1:D2")
+    assert.strictEqual(descendants(insTable, "tableColumn").length, 4)
+
+    const afterColDelete = Xlsx.deleteColumns(wbWithTable, "T", "B", 1)
+    const delTable = Opc.getXml(afterColDelete.package, "xl/tables/table1.xml")!
+    assert.strictEqual(delTable.attributes.ref, "A1:B2")
+    assert.strictEqual(descendants(delTable, "tableColumn").length, 2)
+
+    const afterHeaderDelete = Xlsx.deleteRows(wbWithTable, "T", 1, 1)
+    assert.isUndefined(Opc.getXml(afterHeaderDelete.package, "xl/tables/table1.xml"))
+    assert.strictEqual(Opc.related(afterHeaderDelete.package, tSheetPath, "table").length, 0)
   })
 })

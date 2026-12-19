@@ -119,6 +119,7 @@ const sanitizeHtmlUrl = (url: string, allowDataImage: boolean): string | undefin
   }
   const scheme = Str.toLowerCase(schemeMatch[1]!)
   if (safeLinkSchemes.has(scheme)) return url
+  if (allowDataImage && scheme === "cid") return url
   if (allowDataImage && scheme === "data" && /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon);/i.test(cleaned)) {
     return url
   }

@@ -170,4 +170,16 @@ it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access
     const streamed8 = yield* splitWithEmpty.pipe(Mbox.decodeStream, Stream.runCollect)
     assert.strictEqual(streamed8.length, 1)
     assert.strictEqual(Eml.text(streamed8[0]!.email), "café")
+
+    // Re-encoding 8-bit ISO-8859-1 messages through Mbox.encode and Mbox.encodeStream preserves bytes losslessly
+    const reencoded8 = yield* Mbox.encode(decoded8)
+    const roundTripped8 = yield* Stream.runCollect(Mbox.decode(reencoded8))
+    assert.strictEqual(Eml.text(roundTripped8[0]!.email), "café")
+
+    const reencodedStream8 = yield* Stream.fromIterable(decoded8).pipe(
+      Mbox.encodeStream,
+      Mbox.decodeStream,
+      Stream.runCollect
+    )
+    assert.strictEqual(Eml.text(reencodedStream8[0]!.email), "café")
   }))

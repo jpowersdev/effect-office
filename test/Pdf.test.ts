@@ -833,4 +833,139 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
       (n) => n.index === 1 ? [Pdf.page([Pdf.paragraph("Rebuilt Page 2")])] : [n]
     )
     assert.deepStrictEqual(Pdf.outline(replaced), [{ title: "Second", page: 1 }])
+
+    // 3. Reordering pages with flatMap swaps outline destinations accurately
+    const swapSrc = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("A")]), Pdf.page([Pdf.paragraph("B")])]),
+      Pdf.setOutline([{ title: "A", page: 0 }, { title: "B", page: 1 }])
+    )
+    const allNodes = Pdf.pages(swapSrc)
+    const swapped = Pdf.flatMap(swapSrc, (n) => [allNodes[1 - n.index]!])
+    assert.deepStrictEqual(Pdf.outline(swapped), [{ title: "A", page: 1 }, { title: "B", page: 0 }])
+
+    // 4. Multi-widget checkbox with distinct on-states (/A and /B) writes /V /B and ticks only the matching widget
+    const multiBoxObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Annots", pdfArray([pdfRef(12), pdfRef(13)])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11)])]])],
+      [11, pdfDict([["FT", pdfName("Btn")], ["T", pdfString("Pick")], ["Kids", pdfArray([pdfRef(12), pdfRef(13)])]])],
+      [
+        12,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(11)],
+          ["Rect", pdfArray([10, 10, 20, 20])],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["A", pdfRef(14)], ["Off", pdfRef(14)]])]])]
+        ])
+      ],
+      [
+        13,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(11)],
+          ["Rect", pdfArray([30, 10, 40, 20])],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["B", pdfRef(14)], ["Off", pdfRef(14)]])]])]
+        ])
+      ],
+      [14, pdfStream([], new Uint8Array(0))]
+    ])
+    const multiDoc = yield* Pdf.decode(writePdf(multiBoxObjs, 1))
+    const filledMultiBytes = yield* multiDoc.pipe(Pdf.fillForm({ Pick: "B" }), Pdf.encode)
+    const filledMultiRaw = new TextDecoder("latin1").decode(filledMultiBytes)
+    assert.include(filledMultiRaw, "/V /B")
+    assert.include(filledMultiRaw, "/AS /B")
+    assert.include(filledMultiRaw, "/AS /Off")
+    assert.notInclude(filledMultiRaw, "/AS /A")
+
+    // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
+    const leakObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3), pdfRef(4)])], ["Count", 2]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(5)]])]])],
+          ["Contents", pdfRef(6)],
+          ["Annots", pdfArray([pdfRef(32)])]
+        ])
+      ],
+      [
+        4,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(5)]])]])],
+          ["Contents", pdfRef(7)],
+          ["Annots", pdfArray([pdfRef(33), pdfRef(34)])]
+        ])
+      ],
+      [5, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [6, pdfStream([], new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (PUBLIC PAGE ONE) Tj ET"))],
+      [7, pdfStream([], new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (SECRET PAGE TWO) Tj ET"))],
+      [30, pdfDict([["Fields", pdfArray([pdfRef(31), pdfRef(34)])]])],
+      [31, pdfDict([["FT", pdfName("Tx")], ["T", pdfString("Shared")], ["Kids", pdfArray([pdfRef(32), pdfRef(33)])]])],
+      [
+        32,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(31)],
+          ["P", pdfRef(3)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ],
+      [
+        33,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(31)],
+          ["P", pdfRef(4)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ],
+      [
+        34,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("SecretField")],
+          ["V", pdfString("TOPSECRET")],
+          ["P", pdfRef(4)],
+          ["Rect", pdfArray([10, 50, 100, 70])]
+        ])
+      ]
+    ])
+    const leakDoc = yield* Pdf.decode(writePdf(leakObjs, 1))
+    const trimmedBytes = yield* leakDoc.pipe(
+      Pdf.flatMap((n) => n.index === 0 ? [n] : []),
+      Pdf.encode
+    )
+    const trimmedRaw = new TextDecoder("latin1").decode(trimmedBytes)
+    assert.include(trimmedRaw, "PUBLIC PAGE ONE")
+    assert.notInclude(trimmedRaw, "SECRET PAGE TWO")
+    assert.notInclude(trimmedRaw, "TOPSECRET")
+    const trimmedDoc = yield* Pdf.decode(trimmedBytes)
+    assert.deepStrictEqual(
+      trimmedDoc.pipe(Pdf.formFields, Arr.map((f) => f.name)),
+      ["Shared"]
+    )
   }))

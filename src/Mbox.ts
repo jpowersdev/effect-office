@@ -487,19 +487,84 @@ export const encodeString = (entries: Iterable<Eml.Email | Entry>, options?: Mbo
   return Arr.join(Arr.map(Arr.fromIterable(entries), (e) => encodeOne(e, mode)), "")
 }
 
+const lfByte = new Uint8Array([0x0a])
+const gtByte = new Uint8Array([0x3e])
+
+const escapeMboxLineBytes = (line: Uint8Array, mode: MboxMode): Uint8Array => {
+  if (mode === "mboxcl2") return line
+  if (mode === "mboxo" || mode === "mboxcl") {
+    return hasFromPrefixAt(line, 0) ? Bytes.concat([gtByte, line]) : line
+  }
+  let quotes = 0
+  while (quotes < line.length && line[quotes] === 0x3e) quotes++
+  return hasFromPrefixAt(line, quotes) ? Bytes.concat([gtByte, line]) : line
+}
+
+const joinByteLinesLf = (lines: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const parts: Array<Uint8Array> = []
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) parts.push(lfByte)
+    parts.push(lines[i]!)
+  }
+  return Bytes.concat(parts)
+}
+
+const encodeOneBytes = (item: Eml.Email | Entry, mode: MboxMode): Effect.Effect<Uint8Array> => {
+  const email = item._tag === "Entry" ? item.email : item
+  return email.pipe(
+    Eml.encode,
+    Effect.map((raw) => {
+      const sender = item._tag === "Entry" ? item.envelopeFrom : extractEnvelopeSender(email)
+      const dateStr = item._tag === "Entry" && item.envelopeDate.length > 0
+        ? item.envelopeDate
+        : formatAsctime(Eml.date(email) ?? DateTime.makeUnsafe(0))
+      const rawLines = splitByteLines(raw)
+      const escapedLines = Arr.map(rawLines, (l) => escapeMboxLineBytes(l, mode))
+      const fromHeader = utf8Encode(`From ${sender} ${dateStr}\n`)
+      if (mode === "mboxcl" || mode === "mboxcl2") {
+        const blankIdx = Arr.findFirstIndex(escapedLines, (l) => l.length === 0)
+        if (Option.isSome(blankIdx)) {
+          const headerLines = Arr.filter(
+            Arr.take(escapedLines, blankIdx.value),
+            (l) => !/^Content-Length:/i.test(utf8Decode(l))
+          )
+          const bodyLines = Arr.drop(escapedLines, blankIdx.value + 1)
+          const bodyJoined = joinByteLinesLf(bodyLines)
+          const trailingBody = bodyJoined.length > 0 && bodyJoined[bodyJoined.length - 1] === 0x0a
+            ? bodyJoined
+            : Bytes.concat([bodyJoined, lfByte])
+          const clLine = utf8Encode(`Content-Length: ${trailingBody.length}`)
+          const finalHeaderBytes = joinByteLinesLf([...headerLines, clLine])
+          return Bytes.concat([fromHeader, finalHeaderBytes, lfByte, lfByte, trailingBody, lfByte])
+        }
+      }
+      const bodyAll = joinByteLinesLf(escapedLines)
+      const trailing = bodyAll.length > 0 && bodyAll[bodyAll.length - 1] === 0x0a
+        ? bodyAll
+        : Bytes.concat([bodyAll, lfByte])
+      return Bytes.concat([fromHeader, trailing, lfByte])
+    })
+  )
+}
+
 /**
- * Serializes a sequence of emails or entries into UTF-8 `.mbox` bytes.
+ * Serializes a sequence of emails or entries into `.mbox` bytes, preserving
+ * raw 8-bit MIME leaf payloads.
  *
  * @stability experimental
  * @category encoding
  * @since 0.1.0
  */
-export const encode = (entries: Iterable<Eml.Email | Entry>, options?: MboxOptions): Effect.Effect<Uint8Array> =>
-  Effect.sync(() => utf8Encode(encodeString(entries, options)))
+export const encode = (entries: Iterable<Eml.Email | Entry>, options?: MboxOptions): Effect.Effect<Uint8Array> => {
+  const mode: MboxMode = options?.mode ?? "mboxrd"
+  return Effect.forEach(Arr.fromIterable(entries), (e) => encodeOneBytes(e, mode), { concurrency: 1 }).pipe(
+    Effect.map((chunks) => Bytes.concat(chunks))
+  )
+}
 
 /**
- * Incrementally serializes a stream of emails or entries into UTF-8 `.mbox`
- * byte chunks.
+ * Incrementally serializes a stream of emails or entries into `.mbox` byte
+ * chunks, preserving raw 8-bit MIME leaf payloads.
  *
  * @stability experimental
  * @category encoding
@@ -510,7 +575,7 @@ export const encodeStream = <E, R>(
   options?: MboxOptions
 ): Stream.Stream<Uint8Array, E, R> => {
   const mode: MboxMode = options?.mode ?? "mboxrd"
-  return entries.pipe(Stream.map((entry) => utf8Encode(encodeOne(entry, mode))))
+  return entries.pipe(Stream.mapEffect((entry) => encodeOneBytes(entry, mode)))
 }
 
 /**

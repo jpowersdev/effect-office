@@ -1120,14 +1120,18 @@ export const expand: {
   const rangeEndMs = DateTime.toEpochMillis(end)
   const allEvents = events(self)
   const overrides = new Map<string, Map<number, EventNode>>()
+  const masterDurationByUid = new Map<string, number>()
   for (const ev of allEvents) {
-    if (ev.uid !== undefined && ev.recurrenceId !== undefined) {
+    if (ev.uid === undefined) continue
+    if (ev.recurrenceId !== undefined) {
       let byRec = overrides.get(ev.uid)
       if (byRec === undefined) {
         byRec = new Map<number, EventNode>()
         overrides.set(ev.uid, byRec)
       }
       byRec.set(DateTime.toEpochMillis(ev.recurrenceId), ev)
+    } else if (ev.start !== undefined && ev.end !== undefined) {
+      masterDurationByUid.set(ev.uid, DateTime.toEpochMillis(ev.end) - DateTime.toEpochMillis(ev.start))
     }
   }
   const occurrences: Array<Occurrence> = []
@@ -1193,13 +1197,17 @@ export const expand: {
   for (const ev of allEvents) {
     if (ev.recurrenceId === undefined || emittedOverrides.has(ev) || ev.start === undefined) continue
     const ovStartMs = DateTime.toEpochMillis(ev.start)
-    const ovEndMs = ev.end === undefined ? ovStartMs : DateTime.toEpochMillis(ev.end)
+    const inheritedDuration = ev.uid === undefined ? undefined : masterDurationByUid.get(ev.uid)
+    const ovEndMs = ev.end === undefined
+      ? (inheritedDuration === undefined ? ovStartMs : ovStartMs + inheritedDuration)
+      : DateTime.toEpochMillis(ev.end)
     if (ovEndMs >= rangeStartMs && ovStartMs <= rangeEndMs) {
       occurrences.push({
         uid: ev.uid,
         summary: ev.summary,
         start: ev.start,
-        end: ev.end,
+        end: ev.end ??
+          (inheritedDuration === undefined ? undefined : DateTime.makeUnsafe(ovStartMs + inheritedDuration)),
         location: ev.location,
         description: ev.description,
         status: ev.status,

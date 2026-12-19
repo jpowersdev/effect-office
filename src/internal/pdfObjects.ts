@@ -843,27 +843,38 @@ export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): Pd
   }
 }
 
-/** Collects all indirect object ids reachable from `startIds` (excluding `/Page` and `/Pages` `/Parent` links). */
+/**
+ * Collects all indirect object ids reachable from `startIds`, never descending
+ * into `/Page` or `/Pages` dicts that are not themselves in `startIds` and
+ * skipping page-tree `/Parent` links.
+ */
 export const collectReachable = (
   objects: ReadonlyMap<number, PdfValue>,
   startIds: ReadonlyArray<number>
 ): ReadonlySet<number> => {
+  const startSet = new Set(startIds)
   const seen = new Set<number>()
+  const isPageOrPages = (value: PdfValue | undefined): boolean => {
+    if (!isDict(value)) return false
+    const typeVal = value.entries.get("Type")
+    return isName(typeVal) && (typeVal.value === "Page" || typeVal.value === "Pages")
+  }
   const visit = (value: PdfValue | undefined): void => {
     if (!isPdfObject(value)) return
     switch (value._tag) {
       case "Ref":
         if (!seen.has(value.id)) {
+          const target = objects.get(value.id)
+          if (!startSet.has(value.id) && isPageOrPages(target)) return
           seen.add(value.id)
-          visit(objects.get(value.id))
+          visit(target)
         }
         break
       case "Array":
         for (const item of value.items) visit(item)
         break
       case "Dict": {
-        const typeVal = value.entries.get("Type")
-        const isPageTree = isName(typeVal) && (typeVal.value === "Page" || typeVal.value === "Pages")
+        const isPageTree = isPageOrPages(value)
         for (const [key, item] of value.entries) {
           if (key === "Parent" && isPageTree) continue
           visit(item)

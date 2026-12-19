@@ -441,9 +441,9 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     })
     assert.include(quotedTheme, "&quot;Inter&quot;")
 
-    // Executable URL schemes in reference links / images are stripped in HTML output while safe URLs stay
+    // Executable URL schemes in reference links / images are stripped in HTML output while safe URLs (including cid:) stay
     const unsafeMd = Markdown.decodeString(
-      "See [click][x], [ok][y], ![bad](data:text/html,<script>alert(1)</script>), and ![dot](" +
+      "See [click][x], [ok][y], ![bad](data:text/html,<script>alert(1)</script>), ![cid](cid:logo123), and ![dot](" +
         tinyPngDataUrl +
         ").\n\n[x]: javascript:void(0)\n[y]: https://effect.website\n"
     )
@@ -452,6 +452,7 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     assert.notInclude(safeHtml, "data:text/html")
     assert.include(safeHtml, "<a>click</a>")
     assert.include(safeHtml, "<a href=\"https://effect.website\">ok</a>")
+    assert.include(safeHtml, "<img src=\"cid:logo123\" alt=\"cid\">")
     assert.include(safeHtml, `src="${tinyPngDataUrl}"`)
 
     // LibreOffice-style nested text:list > text:list-item > text:p inside ODP slides survives conversion

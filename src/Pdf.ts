@@ -1391,21 +1391,36 @@ export const fillForm: {
         } else if ((ft === "Btn" && !isPushButton) || typeof resolvedVal === "boolean") {
           const checked = resolvedVal === true ||
             (typeof resolvedVal === "string" && resolvedVal.length > 0 && resolvedVal !== "Off")
+          const allApKeys = new Set<string>()
+          for (const w of widgets) {
+            for (const k of apStateNames(w.dict)) {
+              if (k !== "Off") allApKeys.add(k)
+            }
+          }
           const onState = detectOnState(widgets[0]!.dict)
-          const apKeys = apStateNames(widgets[0]!.dict)
           const stateName = !checked
             ? "Off"
-            : typeof resolvedVal === "string" && (apKeys.size === 0 || apKeys.has(resolvedVal))
+            : typeof resolvedVal === "string" && (allApKeys.size === 0 || allApKeys.has(resolvedVal))
             ? resolvedVal
             : onState
           entries.set("V", pdfName(stateName))
           if (separateWidgets.length === 0) {
             entries.set("AS", pdfName(stateName))
           } else {
+            const explicitString = typeof resolvedVal === "string"
             updateSeparateWidgets((wDict) => {
               const wOn = detectOnState(wDict)
               const wKeys = apStateNames(wDict)
-              const wState = !checked ? "Off" : wKeys.size === 0 || wKeys.has(stateName) ? stateName : wOn
+              let wState: string
+              if (!checked) {
+                wState = "Off"
+              } else if (explicitString && allApKeys.size > 0) {
+                wState = wKeys.has(stateName) ? stateName : "Off"
+              } else if (explicitString) {
+                wState = stateName
+              } else {
+                wState = wOn
+              }
               const wEntries = new Map(wDict.entries)
               wEntries.set("AS", pdfName(wState))
               return { _tag: "Dict", entries: wEntries }
@@ -1632,20 +1647,26 @@ export const flatMap: {
 } = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document => {
   const nextItems: Array<PageItem> = []
   const oldToNew = new Map<number, number>()
+  const records: Array<{
+    readonly nodeIndex: number
+    readonly replacements: ReadonlyArray<Page | PageNode>
+    readonly firstNextIndex: number
+  }> = []
   for (const node of pages(self)) {
     const replacements = f(node)
     const firstNextIndex = nextItems.length
-    let mappedViaNode = false
+    records.push({ nodeIndex: node.index, replacements, firstNextIndex })
     for (const replacement of replacements) {
       const nextIndex = nextItems.length
-      if (replacement._tag === "PageNode") {
-        if (!oldToNew.has(replacement.index)) oldToNew.set(replacement.index, nextIndex)
-        if (replacement.index === node.index) mappedViaNode = true
+      if (replacement._tag === "PageNode" && !oldToNew.has(replacement.index)) {
+        oldToNew.set(replacement.index, nextIndex)
       }
       nextItems.push(replacement._tag === "PageNode" ? replacement.item : replacement)
     }
-    if (replacements.length > 0 && !mappedViaNode && !oldToNew.has(node.index)) {
-      oldToNew.set(node.index, firstNextIndex)
+  }
+  for (const rec of records) {
+    if (!oldToNew.has(rec.nodeIndex) && Arr.some(rec.replacements, (r) => r._tag === "Page")) {
+      oldToNew.set(rec.nodeIndex, rec.firstNextIndex)
     }
   }
   const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, oldToNew)
@@ -2831,6 +2852,165 @@ const buildOutlines = (
   return rootId
 }
 
+const sanitizeSourceGraphForRetainedPages = (
+  srcObjects: ReadonlyMap<number, PdfValue>,
+  retainedPageIds: ReadonlySet<number>
+): {
+  readonly objects: ReadonlyMap<number, PdfValue>
+  readonly droppedPageIds: ReadonlySet<number>
+  readonly droppedWidgetIds: ReadonlySet<number>
+} => {
+  const droppedPageIds = new Set<number>()
+  for (const [id, val] of srcObjects) {
+    if (isDict(val)) {
+      const typeVal = val.entries.get("Type")
+      if (isName(typeVal) && typeVal.value === "Page" && !retainedPageIds.has(id)) {
+        droppedPageIds.add(id)
+      }
+    }
+  }
+  if (droppedPageIds.size === 0) {
+    return { objects: srcObjects, droppedPageIds, droppedWidgetIds: new Set() }
+  }
+
+  const retainedAnnotIds = new Set<number>()
+  for (const pageId of retainedPageIds) {
+    const pageObj = srcObjects.get(pageId)
+    if (!isDict(pageObj)) continue
+    const annots = resolveObj(srcObjects, pageObj.entries.get("Annots"))
+    if (isArray(annots)) {
+      for (const a of annots.items) {
+        if (isRef(a)) retainedAnnotIds.add(a.id)
+      }
+    }
+  }
+
+  const droppedWidgetIds = new Set<number>()
+  for (const pageId of droppedPageIds) {
+    const pageObj = srcObjects.get(pageId)
+    if (!isDict(pageObj)) continue
+    const annots = resolveObj(srcObjects, pageObj.entries.get("Annots"))
+    if (isArray(annots)) {
+      for (const a of annots.items) {
+        if (isRef(a) && !retainedAnnotIds.has(a.id)) droppedWidgetIds.add(a.id)
+      }
+    }
+  }
+  for (const [id, val] of srcObjects) {
+    if (isDict(val)) {
+      const pVal = val.entries.get("P")
+      if (isRef(pVal) && droppedPageIds.has(pVal.id)) {
+        droppedWidgetIds.add(id)
+      }
+    }
+  }
+
+  const isDroppedWidget = (val: PdfValue): boolean => {
+    if (isRef(val)) return droppedWidgetIds.has(val.id)
+    if (isDict(val)) {
+      const pVal = val.entries.get("P")
+      return isRef(pVal) && droppedPageIds.has(pVal.id)
+    }
+    return false
+  }
+
+  const stripDroppedRefs = (val: PdfValue): PdfValue => {
+    if (val === null || typeof val !== "object") return val
+    switch (val._tag) {
+      case "Array":
+        return pdfArray(Arr.map(val.items, stripDroppedRefs))
+      case "Dict": {
+        const nextEntries = new Map<string, PdfValue>()
+        for (const [k, v] of val.entries) {
+          if (k === "P" && isRef(v) && droppedPageIds.has(v.id)) continue
+          if (k === "Dest") {
+            if (isRef(v) && droppedPageIds.has(v.id)) continue
+            if (isArray(v) && isRef(v.items[0]) && droppedPageIds.has(v.items[0].id)) continue
+          }
+          if (k === "Kids" && isArray(v)) {
+            const kept = Arr.filter(v.items, (kid) => !isDroppedWidget(kid))
+            nextEntries.set(k, pdfArray(Arr.map(kept, stripDroppedRefs)))
+            continue
+          }
+          nextEntries.set(k, stripDroppedRefs(v))
+        }
+        return { _tag: "Dict", entries: nextEntries }
+      }
+      case "Stream": {
+        const nextDict = stripDroppedRefs(val.dict)
+        return isDict(nextDict) ? { _tag: "Stream", dict: nextDict, data: val.data } : val
+      }
+      default:
+        return val
+    }
+  }
+
+  const sanitized = new Map<number, PdfValue>()
+  for (const [id, val] of srcObjects) {
+    if (droppedPageIds.has(id) || droppedWidgetIds.has(id)) continue
+    sanitized.set(id, stripDroppedRefs(val))
+  }
+  return { objects: sanitized, droppedPageIds, droppedWidgetIds }
+}
+
+const pruneAcroFormFields = (
+  objects: Map<number, PdfValue>,
+  acroRef: PdfValue,
+  droppedPageIds: ReadonlySet<number>,
+  droppedWidgetIds: ReadonlySet<number>
+): PdfValue | undefined => {
+  const isDroppedWidget = (val: PdfValue): boolean => {
+    if (isRef(val)) return droppedWidgetIds.has(val.id)
+    if (isDict(val)) {
+      const pVal = val.entries.get("P")
+      return isRef(pVal) && droppedPageIds.has(pVal.id)
+    }
+    return false
+  }
+  const pruneNode = (refVal: PdfValue): PdfValue | undefined => {
+    if (isDroppedWidget(refVal)) return undefined
+    const dict = resolveObj(objects, refVal)
+    if (!isDict(dict)) return undefined
+    const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
+    if (isArray(kidsVal)) {
+      const prunedKids: Array<PdfValue> = []
+      for (const kid of kidsVal.items) {
+        const kept = pruneNode(kid)
+        if (kept !== undefined) prunedKids.push(kept)
+      }
+      if (prunedKids.length === 0) return undefined
+      const entries = new Map(dict.entries)
+      entries.set("Kids", pdfArray(prunedKids))
+      const updated: PdfDict = { _tag: "Dict", entries }
+      if (isRef(refVal)) {
+        objects.set(refVal.id, updated)
+        return refVal
+      }
+      return updated
+    }
+    return refVal
+  }
+
+  const acroDict = resolveObj(objects, acroRef)
+  if (!isDict(acroDict)) return undefined
+  const fieldsVal = resolveObj(objects, acroDict.entries.get("Fields"))
+  if (!isArray(fieldsVal)) return acroRef
+  const keptFields: Array<PdfValue> = []
+  for (const f of fieldsVal.items) {
+    const kept = pruneNode(f)
+    if (kept !== undefined) keptFields.push(kept)
+  }
+  if (keptFields.length === 0) return undefined
+  const nextAcroEntries = new Map(acroDict.entries)
+  nextAcroEntries.set("Fields", pdfArray(keptFields))
+  const updatedAcro: PdfDict = { _tag: "Dict", entries: nextAcroEntries }
+  if (isRef(acroRef)) {
+    objects.set(acroRef.id, updatedAcro)
+    return acroRef
+  }
+  return updatedAcro
+}
+
 /**
  * Serializes a PDF document to bytes.
  *
@@ -2862,11 +3042,41 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     }
     const pagesId = 2
     const pageIds: Array<number> = []
+    // Pre-compute retained pages per source object graph so removed pages can never leak via /P, /Dest, or AcroForm
+    const retainedBySource = new Map<ReadonlyMap<number, PdfValue>, Set<number>>()
+    for (const item of self.items) {
+      if (item._tag === "Existing") {
+        let set = retainedBySource.get(item.objects)
+        if (set === undefined) {
+          set = new Set<number>()
+          retainedBySource.set(item.objects, set)
+        }
+        set.add(item.pageId)
+      }
+    }
+    const sanitizedBySource = new Map<
+      ReadonlyMap<number, PdfValue>,
+      {
+        readonly objects: ReadonlyMap<number, PdfValue>
+        readonly droppedPageIds: ReadonlySet<number>
+        readonly droppedWidgetIds: ReadonlySet<number>
+      }
+    >()
+    const getSanitized = (src: ReadonlyMap<number, PdfValue>) => {
+      let cached = sanitizedBySource.get(src)
+      if (cached === undefined) {
+        cached = sanitizeSourceGraphForRetainedPages(src, retainedBySource.get(src) ?? new Set())
+        sanitizedBySource.set(src, cached)
+      }
+      return cached
+    }
+
     // Share an idMap across pages from the same source document so AcroForm widget refs stay unified
     const sharedMaps = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
     const pageUseCount = new Map<string, number>()
     for (const item of self.items) {
       if (item._tag === "Existing") {
+        const sanitized = getSanitized(item.objects)
         const key = `${item.pageId}`
         const seenCount = pageUseCount.get(key) ?? 0
         pageUseCount.set(key, seenCount + 1)
@@ -2877,7 +3087,10 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
             return m
           })())
           : undefined
-        const importedId = yield* importExistingPage(state, item, pagesId, shared)
+        const sanitizedItem: ExistingPageData = sanitized.objects === item.objects
+          ? item
+          : { ...item, objects: sanitized.objects }
+        const importedId = yield* importExistingPage(state, sanitizedItem, pagesId, shared)
         pageIds.push(importedId)
       } else {
         const renderedId = yield* renderNewPage(state, item, pagesId)
@@ -2903,35 +3116,42 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
 
     let acroFormVal: PdfValue | undefined
     if (self.sourceObjects !== undefined && self.sourceRootId !== undefined) {
-      const srcCatalog = self.sourceObjects.get(self.sourceRootId)
-      const acroRef = isDict(srcCatalog) ? srcCatalog.entries.get("AcroForm") : undefined
-      if (acroRef !== undefined) {
-        const idMap = sharedMaps.get(self.sourceObjects) ?? new Map<number, number>()
-        let reachable: ReadonlySet<number>
-        if (isRef(acroRef)) {
-          reachable = collectReachable(self.sourceObjects, [acroRef.id])
-        } else {
-          const tmpObjects = new Map(self.sourceObjects)
-          tmpObjects.set(-1, acroRef)
-          const all = collectReachable(tmpObjects, [-1])
-          const filtered = new Set<number>()
-          for (const id of all) {
-            if (id !== -1) filtered.add(id)
+      const sanitized = getSanitized(self.sourceObjects)
+      const srcCatalog = sanitized.objects.get(self.sourceRootId)
+      const rawAcroRef = isDict(srcCatalog) ? srcCatalog.entries.get("AcroForm") : undefined
+      if (rawAcroRef !== undefined) {
+        const workingObjs = new Map(sanitized.objects)
+        const prunedAcroRef = sanitized.droppedPageIds.size > 0
+          ? pruneAcroFormFields(workingObjs, rawAcroRef, sanitized.droppedPageIds, sanitized.droppedWidgetIds)
+          : rawAcroRef
+        if (prunedAcroRef !== undefined) {
+          const idMap = sharedMaps.get(self.sourceObjects) ?? new Map<number, number>()
+          let reachable: ReadonlySet<number>
+          if (isRef(prunedAcroRef)) {
+            reachable = collectReachable(workingObjs, [prunedAcroRef.id])
+          } else {
+            const tmpObjects = new Map(workingObjs)
+            tmpObjects.set(-1, prunedAcroRef)
+            const all = collectReachable(tmpObjects, [-1])
+            const filtered = new Set<number>()
+            for (const id of all) {
+              if (id !== -1) filtered.add(id)
+            }
+            reachable = filtered
           }
-          reachable = filtered
-        }
-        const toCopy: Array<number> = []
-        for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
-          if (!idMap.has(oldId)) {
-            idMap.set(oldId, state.nextId++)
-            toCopy.push(oldId)
+          const toCopy: Array<number> = []
+          for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
+            if (!idMap.has(oldId)) {
+              idMap.set(oldId, state.nextId++)
+              toCopy.push(oldId)
+            }
           }
+          for (const oldId of toCopy) {
+            const raw = workingObjs.get(oldId)
+            if (raw !== undefined) state.objects.set(idMap.get(oldId)!, remapRefs(raw, idMap))
+          }
+          acroFormVal = remapRefs(prunedAcroRef, idMap)
         }
-        for (const oldId of toCopy) {
-          const raw = self.sourceObjects.get(oldId)
-          if (raw !== undefined) state.objects.set(idMap.get(oldId)!, remapRefs(raw, idMap))
-        }
-        acroFormVal = remapRefs(acroRef, idMap)
       }
     }
 
