@@ -976,11 +976,18 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalData")!), "#REF!")
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalRefErr")!), "#REF!")
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalOther")!), "Mid!$A$1")
-      // Structural shifts also handle space-intersection references before '('
-      const interShifted = Xlsx.insertRows(refBase, "Data", 1, 1)
+      // Structural shifts also handle space-intersection references before '(' (both sheet-qualified and bare)
+      const interShifted = refBase.pipe(
+        Xlsx.setCells("Data", { C1: Xlsx.formula("SUM(A1 (A1:A2))") }),
+        Xlsx.insertRows("Data", 1, 1)
+      )
       assert.strictEqual(
         interShifted.pipe(Xlsx.cell("Summary", "A5"), Option.getOrThrow).formula,
         "SUM(Data!$A$2 (Data!$A$2:$B$3))"
+      )
+      assert.strictEqual(
+        interShifted.pipe(Xlsx.cell("Data", "C2"), Option.getOrThrow).formula,
+        "SUM(A2 (A2:A3))"
       )
 
       // Non-finite structural edit counts throw cleanly instead of hanging

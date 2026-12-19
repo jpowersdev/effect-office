@@ -913,6 +913,79 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const flattenedRadioText = (yield* Pdf.extractText(flattenedRadioDoc)).join("\n")
     assert.strictEqual(flattenedRadioText.split("X").length - 1, 1)
 
+    // 4c. Radio widgets sharing an on-state select only one widget unless RadiosInUnison (1 << 25) is set
+    const sharedRadioObjs = new Map<number, PdfValue>([
+      ...radioFlattenObjs,
+      [
+        13,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(11)],
+          ["Rect", pdfArray([30, 10, 40, 20])],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["A", pdfRef(14)], ["Off", pdfRef(14)]])]])]
+        ])
+      ]
+    ])
+    const sharedRadioDoc = yield* Pdf.decode(writePdf(sharedRadioObjs, 1))
+    const sharedRadioFlat = yield* sharedRadioDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(sharedRadioFlat)).join("\n").split("X").length - 1, 1)
+
+    const unisonRadioObjs = new Map<number, PdfValue>([
+      ...sharedRadioObjs,
+      [
+        11,
+        pdfDict([
+          ["FT", pdfName("Btn")],
+          ["Ff", 32768 | 0x2000000],
+          ["T", pdfString("Pick")],
+          ["V", pdfName("Off")],
+          ["Kids", pdfArray([pdfRef(12), pdfRef(13)])]
+        ])
+      ]
+    ])
+    const unisonRadioDoc = yield* Pdf.decode(writePdf(unisonRadioObjs, 1))
+    const unisonRadioFlat = yield* unisonRadioDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(unisonRadioFlat)).join("\n").split("X").length - 1, 2)
+
+    // 4d. Flattening a multi-widget checkbox stamps only the widget(s) matching the resolved on-state
+    const multiFlatB = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: "B" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFlatB)).join("\n").split("X").length - 1, 1)
+
+    const multiFilledThenFlat = yield* (yield* Pdf.decode(filledMultiBytes)).pipe(
+      Pdf.fillForm({}, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFilledThenFlat)).join("\n").split("X").length - 1, 1)
+
+    const multiFlatFallback = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: "Nope" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFlatFallback)).join("\n").split("X").length - 1, 1)
+
+    const multiFlatTrue = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFlatTrue)).join("\n").split("X").length - 1, 2)
+
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],

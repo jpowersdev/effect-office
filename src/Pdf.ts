@@ -1338,27 +1338,100 @@ export const fillForm: {
 
       const isRadio = ft === "Btn" && (ff & 0x8000) !== 0
       const isPushButton = ft === "Btn" && (ff & 0x10000) !== 0
+      const isCheckbox = (ft === "Btn" && !isRadio && !isPushButton) ||
+        (!isRadio && typeof values[fullName] === "boolean")
+      const radiosInUnison = (ff & 0x2000000) !== 0
       let resolvedVal: string | boolean | undefined = hasNewVal ? values[fullName] : undefined
       let updatedFieldDict: PdfDict = dict
-      const resolveRadioState = (val: string | boolean | undefined): string =>
-        typeof val === "string" && val.length > 0
+      const apStateNames = (wDict: PdfDict): ReadonlySet<string> => {
+        const ap = resolveObj(objects, wDict.entries.get("AP"))
+        const n = isDict(ap) ? resolveObj(objects, ap.entries.get("N")) : undefined
+        return isDict(n) ? new Set(n.entries.keys()) : new Set()
+      }
+      const resolveButtonStates = (
+        val: string | boolean | undefined,
+        respectExistingAs: boolean
+      ): { readonly fieldState: string; readonly widgetStates: ReadonlyArray<string> } => {
+        if (isRadio) {
+          const targetName = typeof val === "string" && val.length > 0
+            ? val
+            : val === true && widgets.length > 0
+            ? detectOnState(widgets[0]!.dict)
+            : "Off"
+          if (targetName === "Off") {
+            return { fieldState: "Off", widgetStates: Arr.map(widgets, () => "Off") }
+          }
+          const existingSelectedIdx = respectExistingAs
+            ? Option.getOrElse(
+              Arr.findFirstIndex(widgets, (w) => {
+                const asVal = resolveObj(objects, w.dict.entries.get("AS"))
+                return isName(asVal) && asVal.value === targetName
+              }),
+              () => -1
+            )
+            : -1
+          let pickedOne = false
+          const widgetStates = Arr.map(widgets, (w, idx) => {
+            const onState = detectOnState(w.dict)
+            if (onState !== targetName) return "Off"
+            if (radiosInUnison) return onState
+            if (existingSelectedIdx >= 0) {
+              return idx === existingSelectedIdx ? onState : "Off"
+            }
+            if (!pickedOne) {
+              pickedOne = true
+              return onState
+            }
+            return "Off"
+          })
+          return { fieldState: targetName, widgetStates }
+        }
+        const checked = val === true || (typeof val === "string" && val.length > 0 && val !== "Off")
+        const allApKeys = new Set<string>()
+        for (const w of widgets) {
+          for (const k of apStateNames(w.dict)) {
+            if (k !== "Off") allApKeys.add(k)
+          }
+        }
+        const onState = widgets.length > 0 ? detectOnState(widgets[0]!.dict) : "Yes"
+        const fieldState = !checked
+          ? "Off"
+          : typeof val === "string" && (allApKeys.size === 0 || allApKeys.has(val))
           ? val
-          : val === true && widgets.length > 0
-          ? detectOnState(widgets[0]!.dict)
-          : "Off"
+          : onState
+        const explicitString = typeof val === "string"
+        const widgetStates = Arr.map(widgets, (w) => {
+          const wOn = detectOnState(w.dict)
+          const wKeys = apStateNames(w.dict)
+          if (!checked) return "Off"
+          if (explicitString && allApKeys.size > 0) return wKeys.has(fieldState) ? fieldState : "Off"
+          if (explicitString) return fieldState
+          return wOn
+        })
+        return { fieldState, widgetStates }
+      }
+
+      if (!hasNewVal) {
+        const existingV = resolveObj(objects, dict.entries.get("V"))
+        if (isString(existingV)) {
+          resolvedVal = decodePdfString(existingV)
+        } else if (isName(existingV)) {
+          resolvedVal = existingV.value
+        }
+      }
+
+      const buttonStates = (isRadio || isCheckbox) && resolvedVal !== undefined
+        ? resolveButtonStates(resolvedVal, !hasNewVal)
+        : undefined
 
       if (hasNewVal) {
         const entries = new Map(dict.entries)
-        const apStateNames = (wDict: PdfDict): ReadonlySet<string> => {
-          const ap = resolveObj(objects, wDict.entries.get("AP"))
-          const n = isDict(ap) ? resolveObj(objects, ap.entries.get("N")) : undefined
-          return isDict(n) ? new Set(n.entries.keys()) : new Set()
-        }
         const updateSeparateWidgets = (
-          updateFn: (wDict: PdfDict) => PdfDict
+          updateFn: (wDict: PdfDict, idx: number) => PdfDict
         ): void => {
           if (!isArray(kidsVal)) return
           let hasInline = false
+          let wIdx = 0
           const nextKids: Array<PdfValue> = []
           for (const k of kidsVal.items) {
             const kd = resolveObj(objects, k)
@@ -1366,7 +1439,7 @@ export const fillForm: {
               nextKids.push(k)
               continue
             }
-            const updatedW = updateFn(kd)
+            const updatedW = updateFn(kd, wIdx++)
             if (isRef(k)) {
               objects.set(k.id, updatedW)
               nextKids.push(k)
@@ -1377,54 +1450,14 @@ export const fillForm: {
           }
           if (hasInline) entries.set("Kids", pdfArray(nextKids))
         }
-        if (isRadio) {
-          const targetName = resolveRadioState(resolvedVal)
-          entries.set("V", pdfName(targetName))
+        if (buttonStates !== undefined) {
+          entries.set("V", pdfName(buttonStates.fieldState))
           if (separateWidgets.length === 0) {
-            entries.set("AS", pdfName(targetName))
+            entries.set("AS", pdfName(buttonStates.widgetStates[0] ?? buttonStates.fieldState))
           } else {
-            updateSeparateWidgets((wDict) => {
-              const onState = detectOnState(wDict)
+            updateSeparateWidgets((wDict, idx) => {
               const wEntries = new Map(wDict.entries)
-              wEntries.set("AS", pdfName(targetName !== "Off" && onState === targetName ? onState : "Off"))
-              return { _tag: "Dict", entries: wEntries }
-            })
-          }
-        } else if ((ft === "Btn" && !isPushButton) || typeof resolvedVal === "boolean") {
-          const checked = resolvedVal === true ||
-            (typeof resolvedVal === "string" && resolvedVal.length > 0 && resolvedVal !== "Off")
-          const allApKeys = new Set<string>()
-          for (const w of widgets) {
-            for (const k of apStateNames(w.dict)) {
-              if (k !== "Off") allApKeys.add(k)
-            }
-          }
-          const onState = detectOnState(widgets[0]!.dict)
-          const stateName = !checked
-            ? "Off"
-            : typeof resolvedVal === "string" && (allApKeys.size === 0 || allApKeys.has(resolvedVal))
-            ? resolvedVal
-            : onState
-          entries.set("V", pdfName(stateName))
-          if (separateWidgets.length === 0) {
-            entries.set("AS", pdfName(stateName))
-          } else {
-            const explicitString = typeof resolvedVal === "string"
-            updateSeparateWidgets((wDict) => {
-              const wOn = detectOnState(wDict)
-              const wKeys = apStateNames(wDict)
-              let wState: string
-              if (!checked) {
-                wState = "Off"
-              } else if (explicitString && allApKeys.size > 0) {
-                wState = wKeys.has(stateName) ? stateName : "Off"
-              } else if (explicitString) {
-                wState = stateName
-              } else {
-                wState = wOn
-              }
-              const wEntries = new Map(wDict.entries)
-              wEntries.set("AS", pdfName(wState))
+              wEntries.set("AS", pdfName(buttonStates.widgetStates[idx] ?? "Off"))
               return { _tag: "Dict", entries: wEntries }
             })
           }
@@ -1441,33 +1474,17 @@ export const fillForm: {
         }
         updatedFieldDict = { _tag: "Dict", entries }
         if (objId !== undefined) objects.set(objId, updatedFieldDict)
-      } else {
-        const existingV = resolveObj(objects, dict.entries.get("V"))
-        if (ft === "Btn" && !isRadio && !isPushButton) {
-          resolvedVal = isName(existingV) && existingV.value !== "Off"
-        } else if (isString(existingV)) {
-          resolvedVal = decodePdfString(existingV)
-        } else if (isName(existingV)) {
-          resolvedVal = existingV.value
-        }
       }
 
       if (flatten) {
         let anyStamped = false
-        const selectedRadio = isRadio ? resolveRadioState(resolvedVal) : undefined
-        for (const w of widgets) {
+        for (let i = 0; i < widgets.length; i++) {
+          const w = widgets[i]!
           let display = ""
-          if (resolvedVal !== undefined) {
-            if (isRadio) {
-              const onState = detectOnState(w.dict)
-              display = selectedRadio !== undefined && selectedRadio !== "Off" && selectedRadio === onState ? "X" : ""
-            } else if (typeof resolvedVal === "boolean") {
-              display = resolvedVal ? "X" : ""
-            } else if (ft === "Btn" && !isPushButton) {
-              display = resolvedVal !== "Off" ? "X" : ""
-            } else {
-              display = String(resolvedVal)
-            }
+          if (buttonStates !== undefined) {
+            display = (buttonStates.widgetStates[i] ?? "Off") !== "Off" ? "X" : ""
+          } else if (resolvedVal !== undefined) {
+            display = String(resolvedVal)
           }
           if (stampWidget(w.dict, w.id, display)) anyStamped = true
         }

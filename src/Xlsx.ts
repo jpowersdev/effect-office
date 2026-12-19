@@ -2354,6 +2354,9 @@ const shiftSingleCell = (
   return `${prefix}${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
 }
 
+// Excel built-in function names that match cell-reference syntax (1-3 letters + digits)
+const spacedExcelFunctions = new Set(["LOG10", "LOG2"])
+
 const shiftFormulaSegment = (
   seg: string,
   prevChar: string,
@@ -2445,12 +2448,13 @@ const shiftFormulaSegment = (
     } else {
       const col1 = tryParseExcelColumn(col1Str!)
       const row1 = tryParseExcelRow(row1Str!)
-      const isBareFunctionCall = sheet1Raw === undefined &&
+      const isSpacedFunctionCall = sheet1Raw === undefined &&
         col1Abs === "" &&
         row1Abs === "" &&
         col2Str === undefined &&
-        /^\s*\(/.test(Str.slice(m.index + whole.length)(input))
-      if (col1 === undefined || row1 === undefined || isBareFunctionCall) {
+        spacedExcelFunctions.has(Str.toUpperCase(`${col1Str!}${row1Str!}`)) &&
+        /^\s+\(/.test(Str.slice(m.index + whole.length)(input))
+      if (col1 === undefined || row1 === undefined || isSpacedFunctionCall) {
         out += whole
       } else if (col2Str !== undefined && row2Str !== undefined) {
         const col2 = tryParseExcelColumn(col2Str)
