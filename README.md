@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="effect-office logo" width="128" height="128" />
+  <img src="https://raw.githubusercontent.com/jpowersdev/effect-office/main/assets/logo.svg" alt="effect-office logo" width="128" height="128" />
 </p>
 
 <h1 align="center">effect-office</h1>
@@ -8,33 +8,39 @@
   Create, read, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, EPUB, OpenDocument, iCalendar, vCard, and email files with Effect.
 </p>
 
-Runnable scripts and their generated output files live side by side in [examples/](examples/). Run `pnpm example` to regenerate them all.
+Zero runtime dependencies beyond `effect` (`>= 4.2.0`). Runnable scripts and their generated output files live side by side in [examples/](examples/). Run `pnpm example` to regenerate them all.
+
+## Install
+
+```sh
+pnpm add @jpowersdev/effect-office effect
+```
 
 ## Modules
 
-| Module                                 | Formats                                               | Highlights                                                            | Example                                                                         |
-| -------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [`Docx`](#docx)                        | `.docx`, `.dotx`, `.docm`                             | Immutable blocks, `flatMap`, styles, tables, links, bookmarks, images | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
-| [`Xlsx`](#xlsx)                        | `.xlsx`, `.xltx`, `.xlsm`                             | Cell & column styles, formulas, `Schema` rows, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
-| [`Pptx`](#pptx)                        | `.pptx`, `.potx`, `.pptm`                             | Layouts, slide `flatMap`, shapes, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
-| [`Pdf`](#pdf)                          | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`)                 | `flatMap`, `merge`, `flow` pagination, `extractText`, TTF/OTF fonts   | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
-| [`Markdown`](#markdown)                | `.md`                                                 | CommonMark/GFM AST, parser, serializer, `flatMap`                     | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
-| [`Convert`](#convert)                  | Markdown ↔ HTML ↔ Word ↔ EPUB ↔ ODT, Pptx/Xlsx, → PDF | Cross-format semantic conversions, template append, styled HTML       | [release-notes.ts](examples/release-notes.ts)                                   |
-| [`Ical`](#ical)                        | `.ics`                                                | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE`    | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
-| [`Vcard`](#vcard)                      | `.vcf`                                                | RFC 6350 multi-card files, `flatMap`, preserves unknown properties    | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
-| [`Eml` & `Mime`](#eml--mime)           | `.eml`, MIME entities                                 | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments  | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
-| [`Mbox`](#mbox)                        | `.mbox` (RFC 4155 / mboxrd)                           | Incremental `Stream` decoder & encoder over `Eml`                     | [archive.ts](examples/archive.ts) → [mbox](examples/archive.mbox)               |
-| [`Epub`](#epub)                        | `.epub` (EPUB 3)                                      | Immutable chapters, `flatMap`, assets, uncompressed `mimetype`        | [handbook.ts](examples/handbook.ts) → [epub](examples/handbook.epub)            |
-| [`Odt` / `Ods` / `Odp`](#opendocument) | `.odt`, `.ods`, `.odp`                                | OpenDocument text, spreadsheets, and presentations                    | [open-doc.ts](examples/open-doc.ts) → [odt](examples/open-doc.odt)              |
-| [`Detect`](#detect)                    | All supported formats                                 | Sniff format, MIME type, and extension from raw `Uint8Array` bytes    | —                                                                               |
+| Module                                 | Formats                                                    | Highlights                                                                    | Example                                                                         |
+| -------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [`Docx`](#docx)                        | `.docx`, `.dotx`, `.docm`                                  | Immutable blocks, `flatMap`, styles, headers/footers, tables, links, images   | [why-effect.ts](examples/why-effect.ts) → [docx](examples/why-effect.docx)      |
+| [`Xlsx`](#xlsx)                        | `.xlsx`, `.xltx`, `.xlsm`                                  | Cell & column styles, formulas, `Schema` rows, `rows`, CSV/TSV interop        | [fibers.ts](examples/fibers.ts) → [xlsx](examples/fibers.xlsx)                  |
+| [`Pptx`](#pptx)                        | `.pptx`, `.potx`, `.pptm`                                  | Layouts, slide `flatMap`, shapes, tables, backgrounds, deduplicated images    | [effect-ui.ts](examples/effect-ui.ts) → [pptx](examples/effect-ui.pptx)         |
+| [`Pdf`](#pdf)                          | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`)                      | `flatMap`, `merge`, `flow` pagination, `extractText`, TTF/OTF font subsetting | [cheatsheet.ts](examples/cheatsheet.ts) → [pdf](examples/cheatsheet.pdf)        |
+| [`Markdown`](#markdown)                | `.md`                                                      | CommonMark/GFM AST, YAML/TOML frontmatter + `Schema`, parser, serializer      | [release-notes.ts](examples/release-notes.ts) → [md](examples/release-notes.md) |
+| [`Convert`](#convert)                  | Markdown ↔ HTML ↔ Word ↔ EPUB ↔ ODT, Pptx/Xlsx/Ods/CSV → … | Cross-format semantic conversions, template append, styled/standalone HTML    | [release-notes.ts](examples/release-notes.ts)                                   |
+| [`Ical`](#ical)                        | `.ics`                                                     | RFC 5545 folding, `DateTime.Utc`, `flatMap`, preserves `VTIMEZONE` & `VALARM` | [meetup.ts](examples/meetup.ts) → [ics](examples/meetup.ics)                    |
+| [`Vcard`](#vcard)                      | `.vcf`                                                     | RFC 6350 + vCard 2.1/3.0 multi-card files, `flatMap`, preserves custom fields | [contact.ts](examples/contact.ts) → [vcf](examples/contact.vcf)                 |
+| [`Eml` & `Mime`](#eml--mime)           | `.eml`, MIME entities                                      | RFC 5322/2045/2047 headers, `base64`/`quoted-printable`, attachments          | [invite.ts](examples/invite.ts) → [eml](examples/invite.eml)                    |
+| [`Mbox`](#mbox)                        | `.mbox` (RFC 4155 / mboxrd)                                | Incremental `Stream` & `Channel` decoder/encoder over `Eml`                   | [archive.ts](examples/archive.ts) → [mbox](examples/archive.mbox)               |
+| [`Epub`](#epub)                        | `.epub` (EPUB 3)                                           | Immutable chapters, `flatMap`, assets, uncompressed leading `mimetype`        | [handbook.ts](examples/handbook.ts) → [epub](examples/handbook.epub)            |
+| [`Odt` / `Ods` / `Odp`](#opendocument) | `.odt`, `.ods`, `.odp`                                     | OpenDocument text, spreadsheets (`Schema` records + CSV), and presentations   | [open-doc.ts](examples/open-doc.ts) → [odt](examples/open-doc.odt)              |
+| [`Detect`](#detect)                    | All supported formats                                      | Sniff format, MIME type, and extension from raw `Uint8Array` bytes            | —                                                                               |
 
 ---
 
 ### `Docx`
 
-Build documents from blocks, replace placeholders across runs and headers, and transform existing blocks with `flatMap`.
+Build documents from blocks, set headers and footers with page fields, replace placeholders across runs, and transform existing blocks with `flatMap`.
 
-```ts
+```ts import.meta.vitest name="Docx README example"
 import { Docx } from "@jpowersdev/effect-office"
 import { Effect } from "effect"
 
@@ -47,14 +53,15 @@ const doc = Docx.empty.pipe(
   Docx.replaceText("{{customer}}", "Acme & Sons")
 )
 
-const bytes = Effect.runPromise(Docx.encode(doc))
+const bytes = await Effect.runPromise(Docx.encode(doc))
+bytes.length > 0 // => true
 ```
 
 ### `Xlsx`
 
-Edit cells and column widths by address, or decode and append rows through an Effect `Schema` (reporting errors by cell, such as `Sales!B4`).
+Edit cells and column widths by address, export/import CSV & TSV, or decode and append rows through an Effect `Schema` (reporting errors by cell, such as `Sales!B4`).
 
-```ts
+```ts import.meta.vitest name="Xlsx README example"
 import { Xlsx } from "@jpowersdev/effect-office"
 import { Effect, Schema } from "effect"
 
@@ -71,13 +78,16 @@ const program = Effect.gen(function*() {
   )
   return yield* Xlsx.encode(styled)
 })
+
+const bytes = await Effect.runPromise(program)
+bytes.length > 0 // => true
 ```
 
 ### `Pptx`
 
-Fill slide layouts, place styled text boxes and images, and keep, duplicate, or drop slides with `flatMap`.
+Fill slide layouts, place styled text boxes, tables, and images, and keep, duplicate, or drop slides with `flatMap`.
 
-```ts
+```ts import.meta.vitest name="Pptx README example"
 import { Pptx } from "@jpowersdev/effect-office"
 
 const deck = Pptx.empty.pipe(
@@ -89,13 +99,15 @@ const deck = Pptx.empty.pipe(
   Pptx.replaceText("{{team}}", "Effect 4.2"),
   Pptx.flatMap((slide) => slide.title === "Draft" ? [] : [slide])
 )
+
+Pptx.nodes(deck).length // => 2
 ```
 
 ### `Pdf`
 
-Generate PDFs from layout blocks, or decode existing PDF 1.4/1.5+ files to reorder, filter, and merge pages without touching their streams.
+Generate auto-paginated PDFs from layout blocks (including custom TTF/OTF font subsetting), extract text, or decode existing PDF 1.4/1.5+ files to reorder, filter, and merge pages without touching their streams.
 
-```ts
+```ts import.meta.vitest name="Pdf README example"
 import { Pdf } from "@jpowersdev/effect-office"
 import { Effect } from "effect"
 
@@ -114,27 +126,30 @@ const program = Effect.gen(function*() {
   const reopened = yield* Pdf.decode(bytes)
   return yield* Pdf.encode(Pdf.merge([reopened, reopened]))
 })
+
+const merged = await Effect.runPromise(program)
+merged.length > 0 // => true
 ```
 
 ### `Markdown`
 
-Parse and transform CommonMark/GFM ASTs and serialize back to canonical Markdown.
+Parse and transform CommonMark/GFM ASTs (including YAML `---` and TOML `+++` frontmatter with `Schema` decoding, strikethrough, task lists, and tables) and serialize back to canonical Markdown.
 
-```ts
+```ts import.meta.vitest name="Markdown README example"
 import { Markdown } from "@jpowersdev/effect-office"
 
 const doc = Markdown.decodeString("# Release\n\n- Shipped **Pdf** and `Convert`.\n\n---\n").pipe(
   Markdown.flatMap((block) => block._tag === "Rule" ? [] : [block])
 )
 
-const text = Markdown.encodeString(doc)
+Markdown.encodeString(doc) // => "# Release\n\n- Shipped **Pdf** and `Convert`.\n"
 ```
 
 ### `Convert`
 
-Convert semantically across Markdown, HTML, Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), and PDF. Unlike native edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format conversions are lossy and carry semantic structure rather than format-specific layout or CSS.
+Convert semantically across Markdown, HTML, Word (`.docx`), EPUB, OpenDocument (`.odt`, `.ods`), PowerPoint (`.pptx`), Excel (`.xlsx`), CSV, and PDF. Unlike native edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format conversions are lossy and carry semantic structure rather than format-specific layout or CSS.
 
-```ts
+```ts import.meta.vitest name="Convert README example"
 import { Convert, Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
 import { Effect } from "effect"
 
@@ -146,13 +161,16 @@ const program = Effect.gen(function*() {
   const pdfBytes = yield* Convert.htmlToPdf(html).pipe(Pdf.encode)
   return { html, backToMd, pdfBytes, docxBytes: yield* Docx.encode(docx) }
 })
+
+const out = await Effect.runPromise(program)
+out.pdfBytes.length > 0 && out.docxBytes.length > 0 // => true
 ```
 
 ### `Ical`
 
 Create and edit RFC 5545 calendars using `DateTime.Utc`, while keeping `VTIMEZONE`, `VALARM`, and custom properties intact.
 
-```ts
+```ts import.meta.vitest name="Ical README example"
 import { Ical } from "@jpowersdev/effect-office"
 import { DateTime } from "effect"
 
@@ -168,13 +186,15 @@ const calendar = Ical.empty.pipe(
     })
   ])
 )
+
+Ical.events(calendar).length // => 1
 ```
 
 ### `Vcard`
 
-Read, edit, and serialize RFC 6350 contact files with `flatMap`.
+Read, edit, and serialize RFC 6350 (and vCard 2.1/3.0) contact files with `flatMap`.
 
-```ts
+```ts import.meta.vitest name="Vcard README example"
 import { Vcard } from "@jpowersdev/effect-office"
 
 const contacts = Vcard.empty.pipe(
@@ -186,13 +206,15 @@ const contacts = Vcard.empty.pipe(
     })
   ])
 )
+
+Vcard.contacts(contacts).length // => 1
 ```
 
 ### `Eml` & `Mime`
 
 Build multipart `.eml` messages with plain text, HTML, and binary attachments—or use `Mime` directly for raw RFC 5322/2045/2047 entities.
 
-```ts
+```ts import.meta.vitest name="Eml README example"
 import { Convert, Eml, Markdown } from "@jpowersdev/effect-office"
 import { DateTime } from "effect"
 
@@ -208,55 +230,67 @@ const email = Eml.make({
 }).pipe(
   Eml.replaceText("{{city}}", "San Francisco")
 )
+
+Eml.subject(email) // => "Effect Meetup — San Francisco"
 ```
 
 ### `Mbox`
 
-Stream `.mbox` archives incrementally into and out of `Eml.Email` values with reversible mboxrd `From` escaping.
+Stream `.mbox` archives incrementally into and out of `Eml.Email` values via `Stream` or `Channel` with reversible mboxrd `From` escaping.
 
-```ts
+```ts import.meta.vitest name="Mbox README example"
 import { Eml, Mbox } from "@jpowersdev/effect-office"
-import { Stream } from "effect"
+import { Effect, Stream } from "effect"
 
 const subjects = (chunks: Stream.Stream<Uint8Array>) =>
   chunks.pipe(
     Mbox.decodeStream,
     Stream.map((entry) => Eml.subject(entry.email))
   )
+
+const email = Eml.make({ from: "ada@example.com", to: "team@example.com", subject: "Hello", text: "Hi" })
+const raw = await Effect.runPromise(Mbox.encode([email]))
+await Effect.runPromise(Stream.runCollect(subjects(Stream.make(raw)))) // => ["Hello"]
 ```
 
 ### `Epub`
 
 Read, edit, and write EPUB 3 e-books with ordered XHTML chapters, navigation TOC, and bundled assets.
 
-```ts
+```ts import.meta.vitest name="Epub README example"
 import { Convert, Epub, Markdown } from "@jpowersdev/effect-office"
 import { Effect } from "effect"
 
 const md = Markdown.decodeString("# Chapter 1\n\nHello.\n\n## Chapter 2\n\nWorld.\n")
-const bytes = Effect.runPromise(Convert.markdownToEpub(md, { author: "Effect Team" }).pipe(Epub.encode))
+const bytes = await Effect.runPromise(Convert.markdownToEpub(md, { author: "Effect Team" }).pipe(Epub.encode))
+bytes.length > 0 // => true
 ```
 
 ### `OpenDocument`
 
-Create, read, and edit LibreOffice / OpenDocument `.odt`, `.ods`, and `.odp` files while preserving untouched package parts.
+Create, read, and edit LibreOffice / OpenDocument `.odt`, `.ods` (including `Schema` records and CSV interop), and `.odp` files while preserving untouched package parts.
 
-```ts
+```ts import.meta.vitest name="OpenDocument README example"
 import { Ods, Odt } from "@jpowersdev/effect-office"
 
 const doc = Odt.empty.pipe(Odt.append([Odt.heading(1, "Notes"), Odt.paragraph("Ready.")]))
 const sheet = Ods.empty.pipe(Ods.addSheet("Data", [["Name", "Count"], ["Fibers", 42]]))
+
+Odt.nodes(doc).length // => 2
+Ods.sheetNames(sheet) // => ["Data"]
 ```
 
 ### `Detect`
 
 Identify which format raw bytes represent before decoding (inspecting magic bytes, ZIP manifests, and text headers).
 
-```ts
-import { Detect } from "@jpowersdev/effect-office"
-import { Effect } from "effect"
+```ts import.meta.vitest name="Detect README example"
+import { Detect, Pdf } from "@jpowersdev/effect-office"
+import { Effect, Option } from "effect"
 
-const format = (bytes: Uint8Array) => Effect.runPromise(Detect.detect(bytes))
+const bytes = await Effect.runPromise(Pdf.encode(Pdf.empty))
+const detected = await Effect.runPromise(Detect.detect(bytes))
+Option.map(detected, (d) => d.format) // => Option.some("pdf")
 ```
 
 ---
