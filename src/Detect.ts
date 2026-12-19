@@ -162,7 +162,14 @@ const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
   if (Str.startsWith("BEGIN:VCARD")(trimmed)) return Option.some(formats.vcf)
   if (Str.startsWith("From ")(trimmed)) {
     const rest = Str.split(/\r?\n/)(trimmed)
-    if (Arr.some(Arr.drop(rest, 1), (line) => /^(?:From|To|Subject|Date|Message-ID|MIME-Version):/i.test(line))) {
+    if (
+      Arr.some(
+        Arr.drop(rest, 1),
+        (line) =>
+          /^(?:From|To|Subject|Date|Message-ID|MIME-Version|Content-Type|Content-Transfer-Encoding|Return-Path|Delivered-To|Received):/i
+            .test(line)
+      )
+    ) {
       return Option.some(formats.mbox)
     }
   }

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 164" fill="none" role="img" aria-label="effect-office logo">
+  <defs>
+    <!-- Microsoft Office Fluent brand palette: Word #185ABD, Excel #107C41, PowerPoint #C43E1C -->
+    <linearGradient id="eo-word" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#2B7CD3" />
+      <stop offset="55%" stop-color="#185ABD" />
+      <stop offset="100%" stop-color="#185ABD" />
+    </linearGradient>
+    <linearGradient id="eo-excel" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#21A366" />
+      <stop offset="55%" stop-color="#107C41" />
+      <stop offset="100%" stop-color="#107C41" />
+    </linearGradient>
+    <linearGradient id="eo-ppt" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#D24726" />
+      <stop offset="55%" stop-color="#C43E1C" />
+      <stop offset="100%" stop-color="#C43E1C" />
+    </linearGradient>
+    <linearGradient id="eo-curl" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#60B8F5" />
+      <stop offset="100%" stop-color="#41A5EE" />
+    </linearGradient>
+
+    <path id="eo-note" d="M76.8 2.2 L4.2 44.0 C1.2 45.7 1.2 49.9 4.2 51.6 L76.8 93.4 C79.1 94.7 81.9 94.7 84.2 93.4 L156.8 51.6 C159.8 49.9 159.8 45.7 156.8 44.0 L84.2 2.2 C81.9 0.9 79.1 0.9 76.8 2.2 Z" />
+
+    <clipPath id="eo-clip-mid">
+      <use href="#eo-note" transform="translate(0, 32)" />
+    </clipPath>
+    <clipPath id="eo-clip-bot">
+      <use href="#eo-note" transform="translate(0, 64)" />
+    </clipPath>
+  </defs>
+
+  <g transform="translate(1.5, 2.5)">
+    <!-- Layer 3: PowerPoint (#C43E1C) -->
+    <use href="#eo-note" transform="translate(0, 64)" fill="url(#eo-ppt)" stroke="#8F2D14" stroke-width="2.5" stroke-linejoin="round" />
+
+    <!-- Cast shadow from Layer 2 onto Layer 3 -->
+    <g clip-path="url(#eo-clip-bot)">
+      <use href="#eo-note" transform="translate(0, 39)" fill="#450A0A" opacity="0.28" />
+    </g>
+
+    <!-- Layer 2: Excel (#107C41) -->
+    <use href="#eo-note" transform="translate(0, 32)" fill="url(#eo-excel)" stroke="#0B5A2F" stroke-width="2.5" stroke-linejoin="round" />
+
+    <!-- Cast shadow from Layer 1 onto Layer 2 (lifted under peeled corner) -->
+    <g clip-path="url(#eo-clip-mid)">
+      <path d="M76.8 9.2 L4.2 51.0 C1.2 52.7 1.2 56.9 4.2 58.6 L53.5 87.0 Q80.5 84.8 107.5 87.0 L156.8 58.6 C159.8 56.9 159.8 52.7 156.8 51.0 L84.2 9.2 Z" fill="#052E16" opacity="0.28" />
+    </g>
+
+    <!-- Layer 1: Word (#185ABD) with upturned front corner -->
+    <path d="M76.8 2.2 L4.2 44.0 C1.2 45.7 1.2 49.9 4.2 51.6 L53.5 80.0 Q80.5 82.8 107.5 80.0 L156.8 51.6 C159.8 49.9 159.8 45.7 156.8 44.0 L84.2 2.2 C81.9 0.9 79.1 0.9 76.8 2.2 Z" fill="url(#eo-word)" stroke="#103F91" stroke-width="2.5" stroke-linejoin="round" />
+
+    <!-- Subtle Post-it adhesive strip along top-left edge -->
+    <path d="M76.8 3.6 L5.6 44.6 C3.9 45.6 3.5 47.4 4.4 48.9 L18.5 57.0 L98.5 11.2 L83.4 2.7 C81.3 1.7 78.7 2.4 76.8 3.6 Z" fill="#41A5EE" opacity="0.34" />
+
+    <!-- Soft shadow cast by the upturned flap onto Layer 1 -->
+    <path d="M56 79.2 Q75 70 80.5 61.5 Q86 70 105 79.2 Q80.5 76 56 79.2 Z" fill="#0A275C" opacity="0.22" />
+
+    <!-- Upturned front corner flap (#41A5EE Fluent Word light blue) -->
+    <path d="M53.5 80.0 Q73.5 73.2 78.8 64.8 Q80.5 62.2 82.2 64.8 Q87.5 73.2 107.5 80.0 Q80.5 82.8 53.5 80.0 Z" fill="url(#eo-curl)" stroke="#103F91" stroke-width="2.4" stroke-linejoin="round" />
+  </g>
+</svg>

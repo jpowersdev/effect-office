@@ -22,6 +22,7 @@ import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
 import {
   collectReachable,
+  decodePdfString,
   decodePngForPdf,
   deflateZlib,
   isArray,
@@ -864,7 +865,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
     const info = parsed.infoId === undefined ? undefined : parsed.objects.get(parsed.infoId)
     const readInfo = (key: string): string | undefined => {
       const val = isDict(info) ? info.entries.get(key) : undefined
-      return isString(val) ? val.value : undefined
+      return isString(val) ? decodePdfString(val) : undefined
     }
     const metadata: Metadata = {
       ...(readInfo("Title") === undefined ? {} : { title: readInfo("Title") }),

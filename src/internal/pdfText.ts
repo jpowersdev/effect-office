@@ -31,7 +31,8 @@ interface ToUnicodeMap {
 const utf16beDecode = new TextDecoder("utf-16be")
 
 const decodeUtf16Hex = (hex: string): string => {
-  const padded = hex.length % 2 === 1 ? `0${hex}` : hex
+  const compact = Str.replace(/\s+/g, "")(hex)
+  const padded = compact.length % 2 === 1 ? `0${compact}` : compact
   const decoded = Hex.decode(padded)
   if (Result.isFailure(decoded)) return ""
   const bytes = decoded.success
@@ -46,8 +47,8 @@ const parseToUnicode = (cmapText: string): ToUnicodeMap => {
   const bfcharBlocks = Str.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)(cmapText)
   for (const block of bfcharBlocks) {
     const body = block[1] ?? ""
-    for (const pair of Str.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g)(body)) {
-      const srcHex = pair[1]!
+    for (const pair of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>/g)(body)) {
+      const srcHex = Str.replace(/\s+/g, "")(pair[1]!)
       const dstHex = pair[2]!
       if (srcHex.length >= 4) codeBytes = 2
       map.set(Number.parseInt(srcHex, 16), decodeUtf16Hex(dstHex))
@@ -58,10 +59,10 @@ const parseToUnicode = (cmapText: string): ToUnicodeMap => {
   for (const block of bfrangeBlocks) {
     const body = block[1] ?? ""
     // <start> <end> <dstStart>
-    for (const entry of Str.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g)(body)) {
-      const startHex = entry[1]!
-      const endHex = entry[2]!
-      const dstHex = entry[3]!
+    for (const entry of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>/g)(body)) {
+      const startHex = Str.replace(/\s+/g, "")(entry[1]!)
+      const endHex = Str.replace(/\s+/g, "")(entry[2]!)
+      const dstHex = Str.replace(/\s+/g, "")(entry[3]!)
       if (startHex.length >= 4) codeBytes = 2
       const start = Number.parseInt(startHex, 16)
       const end = Number.parseInt(endHex, 16)
@@ -72,13 +73,13 @@ const parseToUnicode = (cmapText: string): ToUnicodeMap => {
       }
     }
     // <start> <end> [<dst1> <dst2> ...]
-    for (const entry of Str.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\[([^\]]+)\]/g)(body)) {
-      const startHex = entry[1]!
+    for (const entry of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>\s*\[([^\]]+)\]/g)(body)) {
+      const startHex = Str.replace(/\s+/g, "")(entry[1]!)
       const list = entry[3] ?? ""
       if (startHex.length >= 4) codeBytes = 2
       const start = Number.parseInt(startHex, 16)
       let idx = 0
-      for (const hexMatch of Str.matchAll(/<([0-9a-fA-F]+)>/g)(list)) {
+      for (const hexMatch of Str.matchAll(/<([0-9a-fA-F\s]+)>/g)(list)) {
         map.set(start + idx, decodeUtf16Hex(hexMatch[1]!))
         idx++
       }

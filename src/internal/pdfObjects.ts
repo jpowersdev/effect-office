@@ -1,10 +1,13 @@
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
+import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { utf8Decode } from "./text.ts"
 
 export interface PdfName {
   readonly _tag: "Name"
@@ -66,6 +69,29 @@ export const isStream = (v: PdfValue | undefined): v is PdfStream =>
   v !== null && typeof v === "object" && v._tag === "Stream"
 export const isString = (v: PdfValue | undefined): v is PdfString =>
   v !== null && typeof v === "object" && v._tag === "String"
+
+const utf16beDecode = new TextDecoder("utf-16be")
+const winAnsiDecode = new TextDecoder("windows-1252")
+
+/** Decodes a PDF literal or hex string (UTF-16BE BOM, UTF-8 BOM, or PDFDocEncoding/WinAnsi) to a JS string. */
+export const decodePdfString = (str: PdfString): string => {
+  let raw: Uint8Array
+  if (str.hex === true) {
+    const padded = str.value.length % 2 === 1 ? `${str.value}0` : str.value
+    const decoded = Hex.decode(padded)
+    if (Result.isFailure(decoded)) return str.value
+    raw = decoded.success
+  } else {
+    raw = latin1Encode(str.value)
+  }
+  if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
+    return utf16beDecode.decode(raw.subarray(2))
+  }
+  if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+    return utf8Decode(raw.subarray(3))
+  }
+  return winAnsiDecode.decode(raw)
+}
 
 const byteAt = (text: string, index: number): number => Option.getOrElse(Str.charCodeAt(index)(text), () => 0) & 0xff
 
@@ -529,6 +555,29 @@ const parseXrefStreamEntries = (
     }
   })
 
+/** Scans raw PDF bytes for `N G obj` definitions and the final `trailer` dictionary when xref offsets are damaged. */
+const scanIndirectObjects = (
+  bytes: Uint8Array
+): { readonly offsets: Map<number, number>; readonly trailer: PdfDict | undefined } => {
+  const offsets = new Map<number, number>()
+  const text = new TextDecoder("latin1").decode(bytes)
+  for (const match of Str.matchAll(/(?:^|[\r\n])\s*(\d+)\s+(\d+)\s+obj(?=[\s\r\n<[/(])/g)(text)) {
+    const id = Number(match[1])
+    if (Number.isInteger(id) && id > 0) {
+      const start = (match.index ?? 0) + (match[0].length - Str.trimStart(match[0]).length)
+      offsets.set(id, start)
+    }
+  }
+  let trailer: PdfDict | undefined
+  const trailerPos = findLastAscii(bytes, "trailer")
+  if (trailerPos >= 0) {
+    const sc = new Scanner(bytes, trailerPos + 7)
+    const val = sc.readValue()
+    if (isDict(val)) trailer = val
+  }
+  return { offsets, trailer }
+}
+
 /** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, and `/ObjStm` object streams. */
 export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeError> =>
   Effect.gen(function*() {
@@ -549,6 +598,7 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
     let trailer: PdfDict | undefined
     const visited = new Set<number>()
     const queue: Array<number> = [firstXref]
+    let xrefDamaged = false
 
     while (queue.length > 0) {
       const xrefPos = queue.shift()!
@@ -575,7 +625,10 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
           }
         }
         const nextTrailer = sc.readValue()
-        if (!isDict(nextTrailer)) return yield* unsupported("PDF trailer dictionary is missing")
+        if (!isDict(nextTrailer)) {
+          xrefDamaged = true
+          break
+        }
         if (trailer === undefined) trailer = nextTrailer
         const xrefStm = nextTrailer.entries.get("XRefStm")
         if (typeof xrefStm === "number") queue.push(xrefStm)
@@ -585,7 +638,8 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
         const obj = parseObjectAt(bytes, xrefPos)
         const objType = isStream(obj) ? obj.dict.entries.get("Type") : undefined
         if (!isStream(obj) || !isName(objType) || objType.value !== "XRef") {
-          return yield* unsupported("PDF has an invalid cross-reference stream")
+          xrefDamaged = true
+          break
         }
         yield* parseXrefStreamEntries(obj, offsets, compressed, seen)
         if (trailer === undefined) trailer = obj.dict
@@ -594,7 +648,16 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
       }
     }
 
-    if (trailer === undefined) return yield* unsupported("PDF has no trailer")
+    if (xrefDamaged || trailer === undefined) {
+      const scanned = scanIndirectObjects(bytes)
+      if (scanned.trailer === undefined) {
+        return yield* unsupported("PDF has an invalid cross-reference table or stream")
+      }
+      trailer = scanned.trailer
+      offsets.clear()
+      for (const [id, pos] of scanned.offsets) offsets.set(id, pos)
+    }
+
     if (trailer.entries.has("Encrypt")) return yield* unsupported("Encrypted PDFs are not supported")
     const rootRef = trailer.entries.get("Root")
     if (!isRef(rootRef)) return yield* unsupported("PDF trailer is missing /Root")
@@ -610,6 +673,15 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
     const objects = new Map<number, PdfValue>()
     for (const [id, pos] of offsets) {
       objects.set(id, parseObjectAt(bytes, pos, resolveLength))
+    }
+    if (!objects.has(rootRef.id) || objects.get(rootRef.id) === null) {
+      const scanned = scanIndirectObjects(bytes)
+      for (const [id, pos] of scanned.offsets) {
+        if (!objects.has(id) || objects.get(id) === null) {
+          offsets.set(id, pos)
+          objects.set(id, parseObjectAt(bytes, pos, resolveLength))
+        }
+      }
     }
 
     const objStmIds = new Set<number>()

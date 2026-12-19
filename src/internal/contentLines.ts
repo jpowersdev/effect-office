@@ -21,16 +21,28 @@ export interface Component {
 
 const syntaxError = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
 
-/** Strips a leading BOM, normalizes line endings, and unfolds continuation lines (RFC 5545 §3.1). */
+const isQuotedPrintableLine = (line: string): boolean => {
+  const colon = Option.getOrElse(Str.indexOf(":")(line), () => -1)
+  if (colon <= 0) return false
+  return Str.includes("QUOTED-PRINTABLE")(Str.toUpperCase(Str.slice(0, colon)(line)))
+}
+
+/** Strips a leading BOM, normalizes line endings, and unfolds continuation lines (RFC 5545 §3.1 and vCard 2.1 QP). */
 export const unfold = (text: string): ReadonlyArray<string> => {
   const clean = Str.startsWith("\uFEFF")(text) ? Str.slice(1)(text) : text
   const raw = Str.split(/\r\n|\n|\r/)(clean)
   const out: Array<string> = []
+  let qpContinuation = false
   for (const line of raw) {
-    if ((Str.startsWith(" ")(line) || Str.startsWith("\t")(line)) && out.length > 0) {
+    if (qpContinuation && out.length > 0) {
+      const prev = out[out.length - 1]!
+      out[out.length - 1] = `${Str.slice(0, -1)(prev)}${line}`
+      qpContinuation = Str.endsWith("=")(line)
+    } else if ((Str.startsWith(" ")(line) || Str.startsWith("\t")(line)) && out.length > 0) {
       out[out.length - 1] = `${out[out.length - 1]!}${Str.slice(1)(line)}`
     } else if (line.length > 0) {
       out.push(line)
+      qpContinuation = isQuotedPrintableLine(line) && Str.endsWith("=")(line)
     }
   }
   return out
@@ -109,7 +121,12 @@ export const parseLine = (raw: string, lineNumber: number): Result.Result<Conten
   const params: Array<readonly [string, ReadonlyArray<string>]> = []
   for (const segment of Arr.drop(segments, 1)) {
     const eq = Option.getOrElse(Str.indexOf("=")(segment), () => -1)
-    if (eq <= 0) return Result.fail(syntaxError(`Line ${lineNumber}: invalid parameter "${segment}"`))
+    if (eq === 0) return Result.fail(syntaxError(`Line ${lineNumber}: invalid parameter "${segment}"`))
+    if (eq < 0) {
+      const bare = Str.trim(segment)
+      if (bare.length > 0) params.push([Str.toUpperCase(bare), []])
+      continue
+    }
     const key = Str.toUpperCase(Str.slice(0, eq)(segment))
     const values = Arr.map(splitUnquoted(Str.slice(eq + 1)(segment), ","), unquote)
     params.push([key, values])
@@ -124,7 +141,7 @@ export const formatLine = (line: ContentLine): string => {
   const head = line.group === undefined ? line.name : `${line.group}.${line.name}`
   const params = Arr.map(
     line.params,
-    ([key, values]) => `;${key}=${Arr.join(Arr.map(values, formatParamValue), ",")}`
+    ([key, values]) => values.length === 0 ? `;${key}` : `;${key}=${Arr.join(Arr.map(values, formatParamValue), ",")}`
   )
   return fold(`${head}${Arr.join(params, "")}:${line.value}`)
 }

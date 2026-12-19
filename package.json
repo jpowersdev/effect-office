@@ -76,6 +76,7 @@
     "@effect/vitest": "4.2.1",
     "@jpowersdev/effect-library-kit": "0.1.2",
     "@types/node": "^24.10.0",
+    "@vitest/coverage-v8": "5.1.2",
     "dprint": "0.59.0",
     "effect": "4.2.1",
     "oxlint": "1.97.0",

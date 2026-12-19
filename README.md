@@ -1,6 +1,12 @@
-# effect-office
+<p align="center">
+  <img src="assets/logo.svg" alt="effect-office logo" width="128" height="128" />
+</p>
 
-Create, read, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, iCalendar, vCard, and email files with Effect.
+<h1 align="center">effect-office</h1>
+
+<p align="center">
+  Create, read, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, EPUB, OpenDocument, iCalendar, vCard, and email files with Effect.
+</p>
 
 Runnable scripts and their generated output files live side by side in [examples/](examples/). Run `pnpm example` to regenerate them all.
 

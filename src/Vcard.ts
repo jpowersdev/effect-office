@@ -11,6 +11,7 @@
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
+import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
 import {
@@ -119,7 +120,11 @@ export const contact = (options: Omit<Contact, "_tag">): Contact => ({ _tag: "Co
 export const empty: AddressBook = make([])
 
 const toContactValue = (item: ContentLine): ContactValue => {
-  const type = getParam(item, "TYPE")[0]
+  const type = getParam(item, "TYPE")[0] ??
+    Arr.findFirst(item.params, ([key, vals]) => vals.length === 0 && key !== "PREF").pipe(
+      Option.map(([key]) => key),
+      Option.getOrUndefined
+    )
   return {
     value: item.value,
     ...(type === undefined ? {} : { type: Str.toLowerCase(type) })
