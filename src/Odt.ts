@@ -590,16 +590,18 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
  * @category accessors
  * @since 0.2.0
  */
-export const footnotes = (doc: Document): ReadonlyArray<FootnoteInfo> =>
-  Arr.map(descendants(getBody(doc.pkg, "office:text"), "text:note"), (note): FootnoteInfo => {
+export const footnotes = (doc: Document): ReadonlyArray<FootnoteInfo> => {
+  const budget = makeOdfBudget()
+  return Arr.map(descendants(getBody(doc.pkg, "office:text"), "text:note"), (note): FootnoteInfo => {
     const cit = child(note, "text:note-citation")
     const body = child(note, "text:note-body")
     return {
       id: note.attributes["text:id"],
-      citation: cit === undefined ? "" : collectOdfText(cit),
-      text: body === undefined ? "" : Str.trim(collectOdfText(body))
+      citation: cit === undefined ? "" : collectOdfText(cit, budget),
+      text: body === undefined ? "" : Str.trim(collectOdfText(body, budget))
     }
   })
+}
 
 /**
  * Reads the document's metadata (`meta.xml`).
@@ -630,7 +632,7 @@ const readMasterPart = (doc: Document, tag: "style:header" | "style:footer"): st
   const masterStyles = child(styles, "office:master-styles")
   const page = masterStyles === undefined ? undefined : childrenNamed(masterStyles, "style:master-page")[0]
   const part = page === undefined ? undefined : child(page, tag)
-  return part === undefined ? undefined : collectOdfText(part)
+  return part === undefined ? undefined : collectOdfText(part, makeOdfBudget())
 }
 
 const setMasterPart = (self: Document, tag: "style:header" | "style:footer", text: string): Document => {

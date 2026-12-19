@@ -659,4 +659,42 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     }
     assert.throws(() => Odt.nodes(bigTextOdt))
     assert.throws(() => Convert.odtToHtml(bigTextOdt))
+
+    // ODT conversion enforces a cumulative rectangular cell budget across multiple tables
+    const multiRectOdtXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:text>",
+      ...Arr.makeBy(
+        2,
+        () =>
+          "<table:table><table:table-row><table:table-cell table:number-columns-repeated=\"600\"><text:p>h</text:p></table:table-cell></table:table-row><table:table-row table:number-rows-repeated=\"499\"><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row></table:table>"
+      ),
+      "</office:text></office:body></office:document-content>"
+    ].join("")
+    const multiRectOdt = yield* Odt.empty.pipe(
+      Odt.encode,
+      Effect.flatMap(Odt.decode),
+      Effect.flatMap((decoded) =>
+        Odt.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(multiRectOdtXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Odt.decode)
+    )
+    assert.throws(() => Convert.odtToMarkdown(multiRectOdt))
+
+    // Markdown table serialization falls back to compact GFM instead of amplifying a single wide cell across all rows
+    const wideMdWb = Ods.empty.pipe(
+      Ods.addSheet("WideMd", [[`a${" ".repeat(10_000)}z`], ...Arr.makeBy(1000, () => ["x"])])
+    )
+    const wideMdOut = wideMdWb.pipe(Convert.odsSheetToMarkdown("WideMd"), Markdown.encodeString)
+    assert.isBelow(wideMdOut.length, 50_000)
+    assert.include(wideMdOut, "| --- |\n| x |")
   }))

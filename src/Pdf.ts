@@ -588,16 +588,16 @@ const cellColSpan = (c: string | TableCell | undefined): number => {
 
 const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): number => {
   let cols = Math.max(1, block.widths?.length ?? 0)
-  let authoredCells = 0
+  let authoredSlots = 0
   for (const r of block.rows) {
-    authoredCells += r.length
     let rowCols = 0
     for (const c of r) rowCols += cellColSpan(c)
+    authoredSlots += rowCols
     if (rowCols > cols) cols = rowCols
   }
   if (block.rows.length > 0) {
     const limit = paddingBudget === undefined ? 500_000 : paddingBudget.remaining
-    if (cols > Math.floor((authoredCells + limit) / block.rows.length)) {
+    if (cols > Math.floor((authoredSlots + limit) / block.rows.length)) {
       throw OfficeError.make({
         reason: Unsupported.make({
           message: `PDF table (${block.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit`
@@ -605,7 +605,7 @@ const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): 
       })
     }
     if (paddingBudget !== undefined) {
-      const implicitPadding = Math.max(0, block.rows.length * cols - authoredCells)
+      const implicitPadding = Math.max(0, block.rows.length * cols - authoredSlots)
       paddingBudget.remaining -= implicitPadding
     }
   }

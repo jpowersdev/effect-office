@@ -534,7 +534,7 @@ export const mapBody = (
 
 export const collectOdfText = (
   element: Xml.Element,
-  budget: OdfExpansionBudget = makeOdfBudget()
+  budget: OdfExpansionBudget
 ): string => {
   const parts: Array<string> = []
   for (const node of element.children) {

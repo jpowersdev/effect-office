@@ -1148,10 +1148,40 @@ const serializeBlock = (block: Block): string => {
         Str.replaceAll("|", "\\|")(serializeInlines(inlines))
       const headerCells = Arr.map(block.headers, serializeCell)
       const bodyCells = Arr.map(block.rows, (row) => Arr.map(row, serializeCell))
-      const widths = Arr.map(
-        headerCells,
-        (cell, idx) => Math.max(3, cell.length, ...Arr.map(bodyCells, (row) => (row[idx] ?? "").length))
-      )
+      const widths = Arr.map(headerCells, (cell, idx) => {
+        let w = Math.max(3, cell.length)
+        for (const row of bodyCells) {
+          const len = (row[idx] ?? "").length
+          if (len > w) w = len
+        }
+        return w
+      })
+      let totalCellChars = 0
+      for (const c of headerCells) totalCellChars += c.length
+      for (const row of bodyCells) {
+        for (let idx = 0; idx < widths.length; idx++) totalCellChars += (row[idx] ?? "").length
+      }
+      const totalRows = 1 + bodyCells.length
+      let rowWidthSum = 0
+      for (const w of widths) rowWidthSum += w
+      const compact = rowWidthSum > Math.floor((totalCellChars + 250_000) / totalRows)
+      if (compact) {
+        const formatCompact = (cells: ReadonlyArray<string>) =>
+          `| ${Arr.join(Arr.map(widths, (_w, idx) => cells[idx] ?? ""), " | ")} |`
+        const sepRow = `| ${
+          Arr.join(
+            Arr.map(widths, (_w, idx) => {
+              const a = block.align[idx]
+              if (a === "center") return ":---:"
+              if (a === "right") return "---:"
+              if (a === "left") return ":---"
+              return "---"
+            }),
+            " | "
+          )
+        } |`
+        return Arr.join([formatCompact(headerCells), sepRow, ...Arr.map(bodyCells, formatCompact)], "\n")
+      }
       const formatRow = (cells: ReadonlyArray<string>) =>
         `| ${Arr.join(Arr.map(widths, (w, idx) => Str.padEnd(w, " ")(cells[idx] ?? "")), " | ")} |`
       const sepRow = `| ${

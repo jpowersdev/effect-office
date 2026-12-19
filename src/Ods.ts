@@ -243,7 +243,7 @@ const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
 export const sheetNames = (wb: Workbook): ReadonlyArray<string> =>
   wb.pipe(tableElements, Arr.map((t) => t.attributes["table:name"] ?? ""))
 
-const readCell = (cell: Xml.Element, budget?: OdfExpansionBudget): CellValue => {
+const readCell = (cell: Xml.Element, budget: OdfExpansionBudget): CellValue => {
   const type = cell.attributes["office:value-type"]
   if (type === "float" || type === "percentage" || type === "currency") {
     const raw = cell.attributes["office:value"]
@@ -1108,7 +1108,9 @@ export const records: {
       const record: { [column: string]: CellValue } = {}
       for (const [col, name] of names) {
         const val = row[col]
-        if (val !== undefined && val !== null) record[name] = val
+        if (val !== undefined && val !== null) {
+          Object.defineProperty(record, name, { value: val, enumerable: true, writable: true, configurable: true })
+        }
       }
       if (Record.keys(record).length === 0) continue
       const decoded = yield* decodeRow(record)
@@ -1126,30 +1128,31 @@ const parseOdfRepeat = (raw: string | undefined): number => {
 const headerSlotName = (value: CellValue): string | undefined =>
   typeof value === "string" && Str.trim(value).length > 0 ? value : undefined
 
-const isEmptyOdfRow = (tr: Xml.Element): boolean => {
+const isEmptyOdfRow = (tr: Xml.Element, budget: OdfExpansionBudget): boolean => {
   for (const tc of elements(tr)) {
     if (tc.name === "table:covered-table-cell") return false
     if (tc.name !== "table:table-cell") continue
     const formula = tc.attributes["table:formula"]
     if (formula !== undefined && formula.length > 0) return false
     if (descendants(tc, "office:annotation").length > 0) return false
-    if (readCell(tc) !== null) return false
+    if (readCell(tc, budget) !== null) return false
   }
   return true
 }
 
-const hasPopulatedRow = (node: string | Xml.Element): boolean => {
+const hasPopulatedRow = (node: string | Xml.Element, budget: OdfExpansionBudget): boolean => {
   if (typeof node === "string") return false
-  if (node.name === "table:table-row") return !isEmptyOdfRow(node)
+  if (node.name === "table:table-row") return !isEmptyOdfRow(node, budget)
   if (rowContainerTags.has(node.name)) {
-    return Arr.some(tableRowElements(node), (tr) => !isEmptyOdfRow(tr))
+    return Arr.some(tableRowElements(node), (tr) => !isEmptyOdfRow(tr, budget))
   }
   return false
 }
 
 const consumeLeadingEmptyRows = (
   nodes: ReadonlyArray<string | Xml.Element>,
-  toConsume: number
+  toConsume: number,
+  budget: OdfExpansionBudget
 ): readonly [ReadonlyArray<string | Xml.Element>, number] => {
   if (toConsume <= 0) return [nodes, 0] as const
   let remaining = toConsume
@@ -1159,7 +1162,7 @@ const consumeLeadingEmptyRows = (
       out.push(node)
       continue
     }
-    if (node.name === "table:table-row" && isEmptyOdfRow(node)) {
+    if (node.name === "table:table-row" && isEmptyOdfRow(node, budget)) {
       const rep = parseOdfRepeat(node.attributes["table:number-rows-repeated"])
       if (rep <= remaining) {
         remaining -= rep
@@ -1177,8 +1180,8 @@ const consumeLeadingEmptyRows = (
       }
       continue
     }
-    if (rowContainerTags.has(node.name) && !hasPopulatedRow(node)) {
-      const [nextKids, nextRemaining] = consumeLeadingEmptyRows(node.children, remaining)
+    if (rowContainerTags.has(node.name) && !hasPopulatedRow(node, budget)) {
+      const [nextKids, nextRemaining] = consumeLeadingEmptyRows(node.children, remaining, budget)
       remaining = nextRemaining
       if (Arr.some(nextKids, (c) => typeof c !== "string")) {
         out.push(withChildren(node, nextKids))
@@ -1192,11 +1195,12 @@ const consumeLeadingEmptyRows = (
 
 const insertRowsIntoChildren = (
   children: ReadonlyArray<string | Xml.Element>,
-  newRows: ReadonlyArray<Xml.Element>
+  newRows: ReadonlyArray<Xml.Element>,
+  budget: OdfExpansionBudget
 ): readonly [ReadonlyArray<string | Xml.Element>, number] => {
   let lastPopulatedIdx = -1
   for (let i = children.length - 1; i >= 0; i--) {
-    if (hasPopulatedRow(children[i]!)) {
+    if (hasPopulatedRow(children[i]!, budget)) {
       lastPopulatedIdx = i
       break
     }
@@ -1207,7 +1211,7 @@ const insertRowsIntoChildren = (
       (c) => typeof c !== "string" && (c.name === "table:table-row" || rowContainerTags.has(c.name))
     )
     const insertAt = Option.getOrElse(firstRowIdx, () => children.length)
-    const [tail, remaining] = consumeLeadingEmptyRows(children.slice(insertAt), newRows.length)
+    const [tail, remaining] = consumeLeadingEmptyRows(children.slice(insertAt), newRows.length, budget)
     return [[...children.slice(0, insertAt), ...newRows, ...tail], remaining] as const
   }
   const lastPopulated = children[lastPopulatedIdx]! as Xml.Element
@@ -1216,14 +1220,14 @@ const insertRowsIntoChildren = (
     lastPopulated.name !== "table:table-header-rows" &&
     rowContainerTags.has(lastPopulated.name)
   ) {
-    const [updatedKids, remaining] = insertRowsIntoChildren(lastPopulated.children, newRows)
-    const [tail, finalRemaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), remaining)
+    const [updatedKids, remaining] = insertRowsIntoChildren(lastPopulated.children, newRows, budget)
+    const [tail, finalRemaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), remaining, budget)
     return [
       [...children.slice(0, lastPopulatedIdx), withChildren(lastPopulated, updatedKids), ...tail],
       finalRemaining
     ] as const
   }
-  const [tail, remaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), newRows.length)
+  const [tail, remaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), newRows.length, budget)
   return [[...children.slice(0, lastPopulatedIdx + 1), ...newRows, ...tail], remaining] as const
 }
 
@@ -1293,6 +1297,7 @@ export const appendRecords: {
     ]
     const newRowEls = Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
     const lower = Str.toLowerCase(sheet)
+    const budget = makeOdfBudget()
     return make(
       mapBody(
         self.pkg,
@@ -1303,7 +1308,7 @@ export const appendRecords: {
             typeof node !== "string" &&
               node.name === "table:table" &&
               Str.toLowerCase(node.attributes["table:name"] ?? "") === lower
-              ? withChildren(node, insertRowsIntoChildren(node.children, newRowEls)[0])
+              ? withChildren(node, insertRowsIntoChildren(node.children, newRowEls, budget)[0])
               : node)
         }),
         newRowEls

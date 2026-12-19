@@ -3464,8 +3464,12 @@ export const addImage: {
 })
 
 const lastRow = (sheet: Xml.Element): Position | undefined => {
-  const filled = Arr.filter(rowsOf(sheet), (row) => Arr.some(elements(row.element), (cell) => cell.children.length > 0))
-  return filled[filled.length - 1]
+  let best: Position | undefined
+  for (const row of rowsOf(sheet)) {
+    if (!Arr.some(elements(row.element), (cell) => cell.children.length > 0)) continue
+    if (best === undefined || row.index > best.index) best = row
+  }
+  return best
 }
 
 const appendCells = (
@@ -3605,7 +3609,9 @@ export const records: {
       for (const { element, index } of cellsOf(row.element)) {
         const name = names.get(index)
         const value = readValue(reader, element)
-        if (name !== undefined && value !== null) record[name] = value
+        if (name !== undefined && value !== null) {
+          Object.defineProperty(record, name, { value, enumerable: true, writable: true, configurable: true })
+        }
       }
       if (Record.keys(record).length === 0) continue
       const decoded = yield* decode(record).pipe(
@@ -3737,7 +3743,14 @@ export const toCsv: {
     }
   ) {
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const grid = Arr.map(readRows(self, xml), (row) => Arr.map(row, formatCsvCell))
+    const rawGrid = yield* Effect.try({
+      try: () => readRows(self, xml),
+      catch: (cause) =>
+        Schema.is(OfficeError)(cause)
+          ? cause
+          : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    })
+    const grid = Arr.map(rawGrid, (row) => Arr.map(row, formatCsvCell))
     return yield* encodeCsvGrid(grid, options)
   })
 )

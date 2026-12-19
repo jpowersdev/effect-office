@@ -1701,4 +1701,11 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const flowPadRes = yield* Pdf.empty.pipe(Pdf.appendFlow([padBombTable]), Effect.result)
     assert.isTrue(Result.isFailure(flowPadRes))
     if (Result.isFailure(flowPadRes)) assert.isTrue(Schema.is(OfficeError)(flowPadRes.failure))
+
+    // Fully spanned tables with zero implicit padding are NOT rejected by the implicit padding budget
+    const spannedTable = Pdf.table(
+      Arr.makeBy(55_000, () => [Pdf.cell("a", { colSpan: 6 }), Pdf.cell("b", { colSpan: 6 })])
+    )
+    const spannedPages = Pdf.flow([spannedTable])
+    assert.isAbove(spannedPages.length, 100)
   }))

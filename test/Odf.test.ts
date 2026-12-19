@@ -862,6 +862,65 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
       Effect.flatMap(Odt.decode)
     )
     assertThrowsOfficeError(() => Odt.nodes(multiTableOdt))
+
+    // CSV export bounds rectangular implicit padding in the typed OfficeError channel
+    const csvPadXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"CsvPad\">",
+      "<table:table-row><table:table-cell table:number-columns-repeated=\"10000\" office:value-type=\"string\"><text:p>h</text:p></table:table-cell></table:table-row>",
+      "<table:table-row table:number-rows-repeated=\"1000\"><table:table-cell office:value-type=\"string\"><text:p>v</text:p></table:table-cell></table:table-row>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const csvPadWb = yield* Ods.empty.pipe(
+      Ods.addSheet("CsvPad", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(csvPadXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const csvPadRes = yield* csvPadWb.pipe(Ods.toCsv("CsvPad"), Effect.result)
+    assert.isTrue(Result.isFailure(csvPadRes))
+    if (Result.isFailure(csvPadRes)) assert.isTrue(Schema.is(OfficeError)(csvPadRes.failure))
+
+    // Ods.records preserves __proto__ column values as own properties
+    const protoKeyWb = Ods.empty.pipe(Ods.addSheet("ProtoKey", [["__proto__"], ["abc"]]))
+    const protoKeyRecs = yield* Ods.records(protoKeyWb, "ProtoKey", Schema.Record(Schema.String, Schema.String))
+    assert.strictEqual(protoKeyRecs.length, 1)
+    assert.strictEqual(protoKeyRecs[0]!["__proto__"], "abc")
+
+    // Odt.footnotes shares a single text expansion budget across all footnotes
+    const fnBombXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:text><text:p>",
+      "<text:note text:id=\"ftn1\" text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>x<text:s text:c=\"5000001\"/>x</text:p></text:note-body></text:note>",
+      "<text:note text:id=\"ftn2\" text:note-class=\"footnote\"><text:note-citation>2</text:note-citation><text:note-body><text:p>x<text:s text:c=\"5000001\"/>x</text:p></text:note-body></text:note>",
+      "</text:p></office:text></office:body></office:document-content>"
+    ].join("")
+    const fnBombDoc = yield* Odt.empty.pipe(
+      Odt.encode,
+      Effect.flatMap(Odt.decode),
+      Effect.flatMap((decoded) =>
+        Odt.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(fnBombXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Odt.decode)
+    )
+    assertThrowsOfficeError(() => Odt.footnotes(fnBombDoc))
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

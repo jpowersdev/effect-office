@@ -33,6 +33,7 @@ const readOdtList = (listEl: Xml.Element, budget: OdfExpansionBudget): IrBlock |
 
 export const readOdt = (doc: Odt.Document): IrDocument => {
   const budget = makeOdfBudget()
+  const rectBudget = { remaining: 500_000 }
   const blocks: Array<IrBlock> = []
   for (const node of Odt.nodes(doc)) {
     switch (node.kind) {
@@ -55,7 +56,7 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
       }
       case "Table": {
-        const tbl = readOdfTable(node.element, budget)
+        const tbl = readOdfTable(node.element, budget, rectBudget)
         if (tbl !== undefined) blocks.push(tbl)
         break
       }
@@ -128,18 +129,23 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
   return Odt.append(base, odtBlocks)
 }
 
-const readOdfTable = (tbl: Xml.Element, budget: OdfExpansionBudget): IrBlock | undefined => {
+const readOdfTable = (
+  tbl: Xml.Element,
+  budget: OdfExpansionBudget,
+  rectBudget: { remaining: number }
+): IrBlock | undefined => {
   const grid = readOdfTableGrid(tbl, budget)
   const first = grid[0]
   if (first === undefined || first.length === 0) return undefined
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
-  if (cols > Math.floor(500_000 / grid.length)) {
+  if (cols > Math.floor(rectBudget.remaining / grid.length)) {
     throw OfficeError.make({
       reason: Unsupported.make({
-        message: `ODF table (${grid.length} rows x ${cols} columns) exceeds the maximum conversion size (500000 cells)`
+        message: "ODF tables exceed the maximum conversion size (500000 cells)"
       })
     })
   }
+  rectBudget.remaining -= grid.length * cols
   const toCell = (raw: string): ReadonlyArray<{ readonly _tag: "Text"; readonly text: string }> => {
     const text = Str.trim(raw)
     return text.length > 0 ? [{ _tag: "Text" as const, text }] : []
@@ -167,6 +173,7 @@ const collectSlideFrames = (container: Xml.Element): ReadonlyArray<Xml.Element> 
 
 export const readOdp = (deck: Odp.Presentation): IrDocument => {
   const budget = makeOdfBudget()
+  const rectBudget = { remaining: 500_000 }
   const slides = Odp.nodes(deck)
   const blocks: Array<IrBlock> = []
   for (let i = 0; i < slides.length; i++) {
@@ -182,7 +189,7 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
       const tbls = childrenNamed(frame, "table:table")
       if (tbls.length > 0) {
         for (const tbl of tbls) {
-          const parsed = readOdfTable(tbl, budget)
+          const parsed = readOdfTable(tbl, budget, rectBudget)
           if (parsed !== undefined) slideTables.push(parsed)
         }
         continue

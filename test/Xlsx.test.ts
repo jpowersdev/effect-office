@@ -4,8 +4,10 @@ import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { descendants, el, ownText } from "../src/internal/xml.ts"
+import { OfficeError } from "../src/OfficeError.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Xlsx from "../src/Xlsx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -1095,9 +1097,20 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         el("row", { r: "2" }, [el("c", { r: "A2" }, [el("v", {}, ["20"])])])
       ])
       assert.deepStrictEqual(Xlsx.rows(oooWb, "OOO"), [[], [20], [], [], [50]])
+      const oooAppended = Xlsx.appendRows(oooWb, "OOO", [[99]])
+      assert.deepStrictEqual(Xlsx.rows(oooAppended, "OOO"), [[], [20], [], [], [50], [99]])
       const badRowWb = patchSheetData([
         el("row", { r: "5000000000" }, [el("c", { r: "A1" }, [el("v", {}, ["1"])])])
       ])
       assert.throws(() => Xlsx.rows(badRowWb, "OOO"))
+      const badCsvRes = yield* badRowWb.pipe(Xlsx.toCsv("OOO"), Effect.result)
+      assert.isTrue(Result.isFailure(badCsvRes))
+      if (Result.isFailure(badCsvRes)) assert.isTrue(Schema.is(OfficeError)(badCsvRes.failure))
+
+      // Xlsx.records preserves __proto__ header values as own properties
+      const protoXlsx = Xlsx.empty.pipe(Xlsx.addSheet("ProtoKey", [["__proto__"], ["abc"]]))
+      const protoXlsxRecs = yield* Xlsx.records(protoXlsx, "ProtoKey", Schema.Record(Schema.String, Schema.String))
+      assert.strictEqual(protoXlsxRecs.length, 1)
+      assert.strictEqual(protoXlsxRecs[0]!["__proto__"], "abc")
     }))
 })
