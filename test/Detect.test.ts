@@ -45,4 +45,28 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
 
     const unknown = yield* Detect.detect(new Uint8Array([0x00, 0x01, 0x02, 0x03]))
     assert.isTrue(Option.isNone(unknown))
+
+    // RTF and OLE2 (legacy .doc/.xls/.ppt + encrypted OOXML)
+    const makeOle2 = (entryName: string): Uint8Array => {
+      const header = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]
+      const utf16: Array<number> = []
+      for (let i = 0; i < entryName.length; i++) {
+        utf16.push(entryName.charCodeAt(i), 0)
+      }
+      return new Uint8Array([...header, ...utf16])
+    }
+    const extraCases: ReadonlyArray<readonly [string, Uint8Array, Detect.FormatId]> = [
+      ["rtf", new TextEncoder().encode("{\\rtf1\\ansi Hello}"), "rtf"],
+      ["doc", makeOle2("WordDocument"), "doc"],
+      ["xls", makeOle2("Workbook"), "xls"],
+      ["ppt", makeOle2("PowerPoint Document"), "ppt"],
+      ["encrypted-ooxml", makeOle2("EncryptedPackage"), "encrypted-ooxml"]
+    ]
+    for (const [label, bytes, expected] of extraCases) {
+      const detected = yield* Detect.detect(bytes)
+      assert.isTrue(Option.isSome(detected), `expected format for ${label}`)
+      if (Option.isSome(detected)) {
+        assert.strictEqual(detected.value.format, expected, `mismatch for ${label}`)
+      }
+    }
   }))

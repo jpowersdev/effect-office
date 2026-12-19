@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
+import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { flattenListItems, type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText } from "./odf.ts"
@@ -37,8 +38,15 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
       }
       case "Table": {
+        const allRows = [
+          ...Arr.flatMap(
+            childrenNamed(node.element, "table:table-header-rows"),
+            (h) => childrenNamed(h, "table:table-row")
+          ),
+          ...childrenNamed(node.element, "table:table-row")
+        ]
         const rows = Arr.map(
-          childrenNamed(node.element, "table:table-row"),
+          allRows,
           (tr) =>
             Arr.map(childrenNamed(tr, "table:table-cell"), (tc) => {
               const text = Str.trim(collectOdfText(tc))
@@ -92,4 +100,34 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
     }
   })
   return Odt.append(Odt.empty, odtBlocks)
+}
+
+export const readOdp = (deck: Odp.Presentation): IrDocument => {
+  const slides = Odp.nodes(deck)
+  const blocks: Array<IrBlock> = []
+  for (let i = 0; i < slides.length; i++) {
+    const s = slides[i]!
+    if (i > 0) blocks.push({ _tag: "Rule" })
+    if (s.title !== undefined && s.title.length > 0) {
+      blocks.push({ _tag: "Heading", level: 2, children: [{ _tag: "Text", text: s.title }] })
+    }
+    const lines = Arr.filter(Str.split("\n")(s.text), (line) => line.length > 0 && line !== s.title)
+    if (lines.length > 0) {
+      blocks.push({
+        _tag: "List",
+        ordered: false,
+        items: Arr.map(lines, (line): ReadonlyArray<IrBlock> => [
+          { _tag: "Paragraph", children: [{ _tag: "Text", text: line }] }
+        ])
+      })
+    }
+    const speakerNotes = Odp.notes(deck, s)
+    if (speakerNotes !== undefined && Str.trim(speakerNotes).length > 0) {
+      blocks.push({
+        _tag: "Blockquote",
+        blocks: [{ _tag: "Paragraph", children: [{ _tag: "Text", text: Str.trim(speakerNotes) }] }]
+      })
+    }
+  }
+  return { blocks }
 }

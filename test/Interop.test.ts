@@ -244,3 +244,192 @@ it.effect("verifies Mbox stream round-trip preserves multi-message bodies with m
     assert.strictEqual(Str.replaceAll("\r\n", "\n")(Eml.text(decoded[0]!.email) ?? ""), body)
     assert.strictEqual(Str.replaceAll("\r\n", "\n")(Eml.text(decoded[1]!.email) ?? ""), body)
   }))
+
+it.effect("validates Tier 2 rich outputs across Python zipfile/XML/email, Poppler pdftotext, and Pandoc", () =>
+  Effect.gen(function*() {
+    const tinyPng = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x04,
+      0x00,
+      0x00,
+      0x00,
+      0x04
+    ])
+    const docxBytes = yield* Docx.empty.pipe(
+      Docx.setMetadata({ title: "Tier 2 Doc", author: "Effect Team" }),
+      Docx.setPageSetup({ orientation: "landscape", margins: { top: 0.75, right: 0.75, bottom: 0.75, left: 0.75 } }),
+      Docx.setFirstHeader([Docx.paragraph("First Page Only")]),
+      Docx.append([
+        Docx.heading(1, "Tier 2 Spec"),
+        Docx.paragraph([
+          "Body text with ",
+          Docx.inserted("revision", { author: "Ada" }),
+          Docx.footnote("Footnote body."),
+          Docx.comment("Checked", "Looks great", { author: "Grace" })
+        ]),
+        Docx.bullets([{ content: "Level 0", items: ["Level 1"] }]),
+        Docx.table([
+          [Docx.cell("Span", { colSpan: 2, fill: "0F172A", color: "FFFFFF", bold: true })],
+          ["Left", "Right"]
+        ])
+      ]),
+      Docx.encode
+    )
+    const xlsxBytes = yield* Xlsx.empty.pipe(
+      Xlsx.setMetadata({ title: "Tier 2 Sheet", author: "Finance" }),
+      Xlsx.addSheet("Plan", [
+        ["Metric", "Q1", "Q2"],
+        ["Rev", 100, 150],
+        ["Total", Xlsx.formula("SUM(B2:C2)"), null]
+      ]),
+      Xlsx.mergeCells("Plan", "A1:A1"),
+      Xlsx.freezePanes("Plan", { rows: 1 }),
+      Xlsx.setAutoFilter("Plan", "A1:C3"),
+      Xlsx.setComment("Plan", "B2", "Verified", "Ops"),
+      Xlsx.addDataValidation("Plan", { range: "B2:C2", type: "whole", operator: "greaterThan", min: 0 }),
+      Xlsx.addConditionalFormat("Plan", { range: "B2:C2", type: "dataBar", color: "2563EB" }),
+      Xlsx.setPrintSetup("Plan", { orientation: "landscape", fitToWidth: 1, fitToHeight: 0 }),
+      Xlsx.encode
+    )
+    const pptxBytes = yield* Pptx.empty.pipe(
+      Pptx.setMetadata({ title: "Tier 2 Deck", author: "Product" }),
+      Pptx.append([
+        Pptx.slide("Title Only", {
+          title: "Architecture",
+          notes: "Speaker note for slide 1",
+          transition: { kind: "fade", speed: "fast" },
+          shapes: [
+            Pptx.textBox(
+              { x: 1, y: 2, width: 4, height: 1.5, geometry: "rightArrow", fill: "2563EB", opacity: 0.85, rotation: 5 },
+              ["Flow"]
+            ),
+            Pptx.table({ x: 1, y: 4, width: 10, height: 2 }, [
+              [Pptx.cell("Header", { colSpan: 2, bold: true })],
+              ["A", "B"]
+            ])
+          ]
+        })
+      ]),
+      Pptx.encode
+    )
+    const odtBytes = yield* Odt.empty.pipe(
+      Odt.setMetadata({ title: "Tier 2 ODT", author: "Effect" }),
+      Odt.setHeader("ODT Header"),
+      Odt.append([
+        Odt.paragraph(["Link: ", Odt.link("Effect", "https://effect.website"), Odt.footnote("1", "Note")]),
+        Odt.table([[Odt.cell("Merged", { colSpan: 2 })], ["1", "2"]], { header: true }),
+        Odt.image(tinyPng, { width: 5 })
+      ]),
+      Odt.encode
+    )
+    const epubBytes = yield* Epub.empty.pipe(
+      Epub.setMetadata({ title: "Tier 2 Book", author: "Ada", publisher: "Effect Press", subjects: ["TS"] }),
+      Epub.setCover(tinyPng),
+      Epub.addStylesheet("body { margin: 1em; }"),
+      Epub.append([Epub.chapter("Part 1", "<h1>Part 1</h1>", "p1", [Epub.chapter("Sec 1.1", "<p>Body</p>", "s1")])]),
+      Epub.encode
+    )
+    const basePdf = Pdf.empty.pipe(
+      Pdf.append(
+        Pdf.flow([
+          Pdf.title("Tier 2 PDF"),
+          Pdf.paragraph("Visit Effect docs", { link: "https://effect.website" }),
+          Pdf.drawing(200, 60, [
+            { op: "rect", x: 0, y: 0, width: 180, height: 40, fill: "2563EB", radius: 6, opacity: 0.5 },
+            { op: "text", x: 10, y: 15, text: "Vector Label", size: 12, color: "FFFFFF" }
+          ])
+        ])
+      ),
+      Pdf.setOutline([{ title: "Cover", page: 0 }])
+    )
+    const basePdfBytes = yield* Pdf.encode(basePdf)
+    const stampedPdfBytes = yield* Pdf.decode(basePdfBytes).pipe(
+      Effect.map((doc) => Pdf.stamp(doc, { text: "CONFIDENTIAL STAMP", x: 72, y: 40, size: 14 })),
+      Effect.flatMap(Pdf.encode)
+    )
+    const emlBytes = yield* Eml.make({
+      from: "alice@example.com",
+      to: "bob@example.com",
+      subject: "Inline & RFC 2231",
+      messageId: "<t2-1@example.com>",
+      text: "Fallback",
+      html: "<p><img src=\"cid:pic1@example.com\"/></p>",
+      inline: [{ cid: "pic1@example.com", contentType: "image/png", bytes: tinyPng, filename: "pic.png" }],
+      attachments: [{ filename: "café 日本語.txt", contentType: "text/plain", bytes: new TextEncoder().encode("hi") }]
+    }).pipe(Eml.encode)
+
+    yield* withTempDir((dir) =>
+      Effect.sync(() => {
+        if (hasTool("python3")) {
+          const zips: ReadonlyArray<readonly [string, Uint8Array, string | null]> = [
+            ["t2.docx", docxBytes, null],
+            ["t2.xlsx", xlsxBytes, null],
+            ["t2.pptx", pptxBytes, null],
+            ["t2.odt", odtBytes, "application/vnd.oasis.opendocument.text"],
+            ["t2.epub", epubBytes, "application/epub+zip"]
+          ]
+          for (const [name, data] of zips) Fs.writeFileSync(Path.join(dir, name), data)
+          const emlPath = Path.join(dir, "t2.eml")
+          Fs.writeFileSync(emlPath, emlBytes)
+          const script = [
+            "import email, email.policy, json, sys, zipfile, xml.etree.ElementTree as ET",
+            "for path, expected_mime in json.loads(sys.argv[1]):",
+            "  with zipfile.ZipFile(path, 'r') as zf:",
+            "    assert zf.testzip() is None",
+            "    if expected_mime is not None:",
+            "      assert zf.infolist()[0].filename == 'mimetype'",
+            "      assert zf.infolist()[0].compress_type == zipfile.ZIP_STORED",
+            "    for info in zf.infolist():",
+            "      if info.filename.endswith(('.xml', '.rels', '.opf', '.xhtml', '.ncx')):",
+            "        ET.fromstring(zf.read(info.filename))",
+            "with open(sys.argv[2], 'rb') as f:",
+            "  msg = email.message_from_bytes(f.read(), policy=email.policy.default)",
+            "atts = list(msg.iter_attachments())",
+            "assert any(a.get_filename() == 'café 日本語.txt' for a in atts), [a.get_filename() for a in atts]",
+            "print('TIER2_INTEROP_OK')"
+          ].join("\n")
+          const payload = JSON.stringify(zips.map(([name, , mime]) => [Path.join(dir, name), mime]))
+          const res = ChildProcess.spawnSync("python3", ["-c", script, payload, emlPath], { encoding: "utf8" })
+          assert.strictEqual(res.status, 0, res.stderr || res.stdout)
+          assert.isTrue(Str.includes("TIER2_INTEROP_OK")(res.stdout))
+        }
+        if (hasTool("pdftotext")) {
+          const pdfPath = Path.join(dir, "t2.pdf")
+          Fs.writeFileSync(pdfPath, stampedPdfBytes)
+          const res = ChildProcess.spawnSync("pdftotext", [pdfPath, "-"], { encoding: "utf8" })
+          assert.strictEqual(res.status, 0, res.stderr)
+          assert.strictEqual(Str.trim(res.stderr), "")
+          assert.isTrue(Str.includes("Tier 2 PDF")(res.stdout))
+          assert.isTrue(Str.includes("CONFIDENTIAL STAMP")(res.stdout))
+        }
+        if (hasTool("pandoc")) {
+          const docxPath = Path.join(dir, "t2-pandoc.docx")
+          Fs.writeFileSync(docxPath, docxBytes)
+          const res = ChildProcess.spawnSync("pandoc", ["-s", "-f", "docx", "-t", "plain", docxPath], {
+            encoding: "utf8"
+          })
+          assert.strictEqual(res.status, 0, res.stderr)
+          assert.isTrue(Str.includes("Tier 2 Spec")(res.stdout))
+          assert.isTrue(Str.includes("Footnote body.")(res.stdout))
+        }
+      })
+    )
+  }))

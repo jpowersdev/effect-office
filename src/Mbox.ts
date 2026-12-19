@@ -22,6 +22,8 @@ import type { OfficeError } from "./OfficeError.ts"
 /**
  * Mbox variant controlling `From ` escaping and `Content-Length` handling.
  *
+ * **Details**
+ *
  * - `"mboxrd"` (default): reversible `>*From ` escaping
  * - `"mboxo"`: escapes only unquoted `From ` lines
  * - `"mboxcl"`: `mboxo` escaping plus `Content-Length` header

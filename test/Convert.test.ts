@@ -5,7 +5,10 @@ import * as fs from "node:fs"
 import * as Convert from "../src/Convert.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
+import * as Epub from "../src/Epub.ts"
 import * as Markdown from "../src/Markdown.ts"
+import * as Odp from "../src/Odp.ts"
+import * as Odt from "../src/Odt.ts"
 import * as Pdf from "../src/Pdf.ts"
 import * as Pptx from "../src/Pptx.ts"
 import * as Xlsx from "../src/Xlsx.ts"
@@ -373,3 +376,42 @@ it("annotates every top-level dual() export in Convert with /*#__PURE__*/ for tr
   const unannotated = source.match(/\}\s*=\s*dual\(/g) ?? []
   assert.deepStrictEqual(unannotated, [])
 })
+
+it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and epubToPdf", () =>
+  Effect.gen(function*() {
+    const md = Markdown.decodeString("# Branded\n\nSee [docs](https://effect.website) and `code`.\n")
+    const themed = Convert.markdownToHtml(md, {
+      theme: {
+        accentColor: "#7c3aed",
+        headingColor: "#111827",
+        backgroundColor: "#fafafa"
+      }
+    })
+    assert.include(themed, "color:#7c3aed;")
+    assert.include(themed, "color:#111827;")
+    assert.include(themed, "background:#fafafa;")
+
+    const deck = Odp.empty.pipe(
+      Odp.append([
+        Odp.slide({ title: "Intro", body: ["First bullet"], notes: "Speaker tip" }),
+        Odp.slide({ title: "Next", body: ["Second bullet"] })
+      ])
+    )
+    const deckMd = deck.pipe(Convert.odpToMarkdown, Markdown.encodeString)
+    assert.include(deckMd, "## Intro")
+    assert.include(deckMd, "> Speaker tip")
+    assert.include(deckMd, "---")
+    assert.include(Convert.odpToHtml(deck), "<blockquote>")
+
+    const odtDoc = Odt.empty.pipe(Odt.append([Odt.heading(1, "ODT PDF"), Odt.paragraph("Hello PDF")]))
+    const odtPdf = yield* odtDoc.pipe(Convert.odtToPdf, Pdf.encode)
+    const decodedOdtPdf = yield* Pdf.decode(odtPdf)
+    const odtText = yield* Pdf.extractText(decodedOdtPdf)
+    assert.include(Arr.join(odtText, "\n"), "ODT PDF")
+
+    const epubBook = Epub.empty.pipe(Epub.append([Epub.chapter("Ch 1", "<h1>Book PDF</h1><p>Content</p>")]))
+    const epubPdf = yield* epubBook.pipe(Convert.epubToPdf, Pdf.encode)
+    const decodedEpubPdf = yield* Pdf.decode(epubPdf)
+    const epubText = yield* Pdf.extractText(decodedEpubPdf)
+    assert.include(Arr.join(epubText, "\n"), "Book PDF")
+  }))

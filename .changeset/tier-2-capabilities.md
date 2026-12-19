@@ -1,0 +1,15 @@
+---
+"@jpowersdev/effect-office": minor
+---
+
+Add Tier 2 capabilities across all document, spreadsheet, presentation, PDF, OpenDocument, calendar, contact, email, Markdown, EPUB, conversion, and detection modules, plus `/*#__PURE__*/` tree-shaking annotations across all public exports:
+
+- **Docx**: page setup, section breaks, different-first-page headers/footers, merged & styled table cells (`colSpan`/`rowSpan`), `tableRows`/`setTableCell`, nested multi-level lists, headings 1–6, fields (`date`/`title`/`author`/`toc`), tab stops, first-line/hanging indents, footnotes, comments, tracked changes (`inserted`/`deleted`/`acceptTrackedChanges`), floating images, and `docProps/core.xml` metadata.
+- **Xlsx**: extended cell styling (`underline`/`strike`/`font`/`vAlign`/`wrapText`), sheet rename/remove, row/column sizing & hiding, merged cells, freeze panes, auto-filters, hyperlinks, comments, data validations, conditional formatting (`cellIs`/`expression`/`colorScale`/`dataBar`), print setup, formula-aware `insertRows`/`deleteRows`/`insertColumns`, embedded images, and core metadata.
+- **Pdf**: vector `drawing` blocks with `/ExtGState` opacity, spanning & styled table cells, clickable link annotations, `/Outlines` bookmarks read/write, page `rotate` & `setCropBox`, lossless `stamp` overlays, AcroForm `formFields` & `fillForm` (with flattening), `extractImages`, and password-protected PDF decoding (RC4-40/128 and AES-128).
+- **Pptx**: speaker notes (`notes`/`setNotes`), preset shape geometry, rotation, opacity, shape hyperlinks, slide transitions, merged & styled table cells, `layoutInfo`, and core metadata.
+- **Odt, Ods, Odp**: shared `meta.xml` metadata, `Odt` headers/footers/links/footnotes/images/nested lists/merged tables, `Ods` OpenFormula cells/styles/merges/column widths/named ranges/rename, and `Odp` shapes/images/tables/speaker notes.
+- **Ical & Vcard**: structured `RRule` parsing/formatting, RFC 5545 `expand` recurrence engine (`DAILY`/`WEEKLY`/`MONTHLY`/`YEARLY`, `BYDAY` ordinals, `EXDATE`/`RDATE`, `RECURRENCE-ID` overrides), `VTODO`/`VJOURNAL`/`VALARM`, `attendeeDetails`/`organizer`/`tzid`, structured vCard `N`/`ADR`/`ORG`/`PHOTO`/`BDAY`/`CATEGORIES`/`GEO`/`SOCIALPROFILE`, and `normalizeVersion`.
+- **Mime, Eml, Mbox**: non-UTF-8 charset decoding (`decodeText`), RFC 2231 `filename*=` & continuations, inline `cid:` `multipart/related` assets, threading (`reply`/`inReplyTo`/`references`), S/MIME inspection (`isSigned`/`isEncrypted`), `mboxo`/`mboxrd`/`mboxcl`/`mboxcl2` modes, and byte-offset `Mbox.index`.
+- **Markdown & Epub**: Markdown footnotes, inline & display math, definition lists, GFM autolinks, reference-style links, HTML entities; EPUB hierarchical TOC (`Chapter.children`) + EPUB 2 `toc.ncx` fallback, cover images, stylesheets, embedded fonts, and full Dublin Core metadata.
+- **Convert & Detect**: customizable `HtmlTheme` tokens in `HtmlOptions`, `odpToMarkdown`/`odpToHtml`/`odtToPdf`/`epubToPdf`, and byte-level detection for `.rtf`, legacy OLE2 (`.doc`/`.xls`/`.ppt`), and encrypted OOXML packages.

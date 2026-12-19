@@ -134,8 +134,7 @@ const isAscii = (s: string): boolean => /^[\x20-\x7e]*$/.test(s)
 const formatDisposition = (kind: "attachment" | "inline", filename?: string): string => {
   if (filename === undefined) return kind
   if (isAscii(filename)) return Mime.formatParams(kind, [["filename", filename]])
-  const fallback = Str.replace(/[^\x20-\x7e]/g, "_")(filename)
-  return `${Mime.formatParams(kind, [["filename", fallback]])}; filename*=${Mime.encodeRfc2231(filename)}`
+  return `${kind}; filename*=${Mime.encodeRfc2231(filename)}`
 }
 
 const attachmentPart = (attachment: Attachment): Mime.LeafEntity => ({
@@ -145,9 +144,7 @@ const attachmentPart = (attachment: Attachment): Mime.LeafEntity => ({
       name: "Content-Type",
       value: isAscii(attachment.filename)
         ? Mime.formatParams(attachment.contentType, [["name", attachment.filename]])
-        : `${
-          Mime.formatParams(attachment.contentType, [["name", Str.replace(/[^\x20-\x7e]/g, "_")(attachment.filename)]])
-        }; name*=${Mime.encodeRfc2231(attachment.filename)}`
+        : `${attachment.contentType}; name*=${Mime.encodeRfc2231(attachment.filename)}`
     },
     { name: "Content-Disposition", value: formatDisposition("attachment", attachment.filename) },
     { name: "Content-Transfer-Encoding", value: "base64" }

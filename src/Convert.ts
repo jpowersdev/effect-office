@@ -19,18 +19,28 @@ import type * as Docx from "./Docx.ts"
 import type * as Epub from "./Epub.ts"
 import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readEpub, writeEpub } from "./internal/epubIr.ts"
-import { readHtml, writeHtml } from "./internal/html.ts"
+import { type HtmlTheme as InternalHtmlTheme, readHtml, writeHtml } from "./internal/html.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
-import { readOdt, writeOdt } from "./internal/odfIr.ts"
+import { readOdp, readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
 import { readCsv, readOdsSheet, readXlsxSheet } from "./internal/tabularIr.ts"
 import type * as Markdown from "./Markdown.ts"
+import type * as Odp from "./Odp.ts"
 import type * as Ods from "./Ods.ts"
 import type * as Odt from "./Odt.ts"
 import type * as Pdf from "./Pdf.ts"
 import type * as Pptx from "./Pptx.ts"
 import type * as Xlsx from "./Xlsx.ts"
+
+/**
+ * Custom styling tokens for email-safe inline HTML emitted by `Convert.*ToHtml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type HtmlTheme = InternalHtmlTheme
 
 /**
  * Options for HTML output in `Convert.*ToHtml`.
@@ -43,6 +53,7 @@ export interface HtmlOptions {
   readonly standalone?: boolean | undefined
   readonly styled?: boolean | undefined
   readonly title?: string | undefined
+  readonly theme?: HtmlTheme | undefined
 }
 
 /**
@@ -395,6 +406,15 @@ export const epubToMarkdown = (book: Epub.Book): Markdown.Document => book.pipe(
  */
 export const epubToHtml = (book: Epub.Book, options?: HtmlOptions): string => writeHtml(readEpub(book), options)
 
+/**
+ * Converts an EPUB `Epub.Book` into a paginated `Pdf.Document`.
+ *
+ * @stability experimental
+ * @category EPUB
+ * @since 0.2.0
+ */
+export const epubToPdf = (book: Epub.Book): Pdf.Document => book.pipe(readEpub, writePdf)
+
 // -- OpenDocument bridges ---------------------------------------------------
 
 /**
@@ -438,6 +458,35 @@ export const odtToMarkdown = (doc: Odt.Document): Markdown.Document => doc.pipe(
  * @since 0.1.0
  */
 export const odtToHtml = (doc: Odt.Document, options?: HtmlOptions): string => writeHtml(readOdt(doc), options)
+
+/**
+ * Converts an OpenDocument Text (`Odt.Document`) into a paginated `Pdf.Document`.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.2.0
+ */
+export const odtToPdf = (doc: Odt.Document): Pdf.Document => doc.pipe(readOdt, writePdf)
+
+/**
+ * Extracts slide titles, content, and speaker notes from an OpenDocument
+ * Presentation (`Odp.Presentation`) into a Markdown document.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.2.0
+ */
+export const odpToMarkdown = (deck: Odp.Presentation): Markdown.Document => deck.pipe(readOdp, writeMarkdown)
+
+/**
+ * Extracts slide titles, content, and speaker notes from an OpenDocument
+ * Presentation (`Odp.Presentation`) into escaped semantic HTML.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.2.0
+ */
+export const odpToHtml = (deck: Odp.Presentation, options?: HtmlOptions): string => writeHtml(readOdp(deck), options)
 
 /**
  * Converts one worksheet of an OpenDocument Spreadsheet (`Ods.Workbook`) into
