@@ -19,6 +19,10 @@ const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>): ReadonlyA
         return { _tag: "Link", url: node.url, children: fromMarkdownInlines(node.children) }
       case "Image":
         return { _tag: "Image", url: node.url, alt: node.alt }
+      case "Math":
+        return { _tag: "Code", code: node.tex }
+      case "FootnoteRef":
+        return { _tag: "Text", text: `[${node.id}]` }
     }
   })
 
@@ -55,6 +59,31 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArra
         }
       case "Rule":
         return { _tag: "Rule" }
+      case "MathBlock":
+        return { _tag: "CodeBlock", language: "math", code: block.tex }
+      case "FootnoteDef":
+        return {
+          _tag: "Paragraph",
+          children: [{ _tag: "Text", text: `[${block.id}] ` }, ...fromMarkdownInlines(block.children)]
+        }
+      case "DefinitionList":
+        return {
+          _tag: "List",
+          ordered: false,
+          items: Arr.map(block.items, (item): ReadonlyArray<IrBlock> => [
+            {
+              _tag: "Paragraph",
+              children: [
+                { _tag: "Strong", children: fromMarkdownInlines(item.term) },
+                { _tag: "Text", text: ": " },
+                ...Arr.flatMap(item.definitions, (d, idx) =>
+                  idx === 0
+                    ? fromMarkdownInlines(d)
+                    : [{ _tag: "Text", text: "; " } as IrInline, ...fromMarkdownInlines(d)])
+              ]
+            }
+          ])
+        }
     }
   })
 
