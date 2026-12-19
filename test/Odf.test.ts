@@ -498,6 +498,56 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.strictEqual(partialCols[0]?.attributes["table:default-cell-style-name"], "ce_def")
     assert.strictEqual(partialCols[1]?.attributes["table:style-name"], "co_w2_00")
     assert.strictEqual(partialCols[2]?.attributes["table:style-name"], "co_w3_00")
+
+    // Grouped columns, header/grouped rows, shared col+row repeat budget, and rounded width bounds
+    const groupedXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"Grp\">",
+      "<table:title>Sheet Title</table:title>",
+      "<table:table-column-group><table:table-column table:number-columns-repeated=\"3\" table:visibility=\"collapse\"/></table:table-column-group>",
+      "<table:table-header-rows><table:table-row><table:table-cell table:formula=\"of:=10\" office:value-type=\"float\" office:value=\"10\"><text:p>10</text:p></table:table-cell></table:table-row></table:table-header-rows>",
+      "<table:table-row-group><table:table-row><table:table-cell table:formula=\"of:=20\" office:value-type=\"float\" office:value=\"20\"><text:p>20</text:p></table:table-cell></table:table-row></table:table-row-group>",
+      "<table:table-row table:number-rows-repeated=\"2\">",
+      ...Arr.makeBy(
+        9,
+        () =>
+          "<table:table-cell table:number-columns-repeated=\"1024\" table:formula=\"of:=1\" office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell>"
+      ),
+      "</table:table-row>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const grpWb = yield* Ods.empty.pipe(
+      Ods.addSheet("Grp", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(groupedXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const grpFormulas = Ods.formulas(grpWb, "Grp")
+    assert.deepStrictEqual(grpFormulas[0], { row: 1, col: 1, formula: "10" })
+    assert.deepStrictEqual(grpFormulas[1], { row: 2, col: 1, formula: "20" })
+    // Combined col + row repeat budget caps the 9×1024×2 block to 9216 entries (<= 10000 copies)
+    assert.strictEqual(grpFormulas.length, 2 + 9 * 1024)
+
+    const grpColsUpdated = Ods.setColumnWidths(grpWb, "Grp", [4])
+    const grpTable = descendants(grpColsUpdated.pkg.parts.get("content.xml")!.xml!, "table:table")[0]!
+    const grpColGroup = descendants(grpTable, "table:table-column-group")[0]!
+    const innerCols = descendants(grpColGroup, "table:table-column")
+    assert.strictEqual(descendants(grpTable, "table:table-column").length, 2)
+    assert.strictEqual(innerCols[0]?.attributes["table:style-name"], "co_w4_00")
+    assert.strictEqual(innerCols[0]?.attributes["table:visibility"], "collapse")
+    assert.strictEqual(innerCols[1]?.attributes["table:number-columns-repeated"], "2")
+    assert.throws(() => Ods.setColumnWidths(grpWb, "Grp", [0.001]))
+    assert.throws(() => Ods.setColumnWidths(grpWb, "Grp", [1e21]))
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

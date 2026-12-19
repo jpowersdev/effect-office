@@ -253,6 +253,35 @@ const readCell = (cell: Xml.Element): CellValue => {
   return text.length === 0 && type === undefined ? null : text
 }
 
+const rowContainerTags = new Set(["table:table-header-rows", "table:table-rows", "table:table-row-group"])
+const colContainerTags = new Set(["table:table-header-columns", "table:table-columns", "table:table-column-group"])
+const preColumnTags = new Set([
+  "table:title",
+  "table:desc",
+  "table:table-source",
+  "office:dde-source",
+  "table:scenario",
+  "office:forms",
+  "table:shapes"
+])
+
+const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const out: Array<Xml.Element> = []
+  const kids = elements(table)
+  const stack: Array<Xml.Element> = []
+  for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!)
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    if (cur.name === "table:table-row") {
+      out.push(cur)
+    } else if (rowContainerTags.has(cur.name)) {
+      const inner = elements(cur)
+      for (let i = inner.length - 1; i >= 0; i--) stack.push(inner[i]!)
+    }
+  }
+  return out
+}
+
 /**
  * Reads all rows of a named sheet as arrays of `CellValue`.
  *
@@ -273,7 +302,7 @@ export const rows: {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
   const result: Array<ReadonlyArray<CellValue>> = []
-  for (const tr of childrenNamed(found, "table:table-row")) {
+  for (const tr of tableRowElements(found)) {
     const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const cells: Array<CellValue> = []
     for (const tc of elements(tr)) {
@@ -371,11 +400,11 @@ export const formulas: {
   const maxRepeatExpansion = 10000
   const out: Array<FormulaEntry> = []
   let rowNum = 1
-  for (const tr of childrenNamed(found, "table:table-row")) {
+  for (const tr of tableRowElements(found)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const rowFormulas: Array<{ readonly col: number; readonly formula: string }> = []
-    let colRepeatBudget = maxRepeatExpansion
+    let repeatBudget = maxRepeatExpansion
     let colNum = 1
     for (const tc of elements(tr)) {
       if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
@@ -385,11 +414,11 @@ export const formulas: {
         const f = tc.attributes["table:formula"]
         if (f !== undefined && f.length > 0) {
           const expr = stripOpenFormula(f)
-          // Always preserve explicitly authored formula cells; cap only repeated-column expansion
+          // Always preserve explicitly authored formula cells; share one repeat budget across columns and rows
           rowFormulas.push({ col: colNum, formula: expr })
-          if (colRepeat > 1 && colRepeatBudget > 0) {
-            const extraCols = Math.min(colRepeat - 1, 1023, colRepeatBudget)
-            colRepeatBudget -= extraCols
+          if (colRepeat > 1 && repeatBudget > 0) {
+            const extraCols = Math.min(colRepeat - 1, 1023, repeatBudget)
+            repeatBudget -= extraCols
             for (let c = 1; c <= extraCols; c++) {
               rowFormulas.push({ col: colNum + c, formula: expr })
             }
@@ -402,8 +431,8 @@ export const formulas: {
       for (const entry of rowFormulas) {
         out.push({ row: rowNum, col: entry.col, formula: entry.formula })
       }
-      if (rowRepeat > 1) {
-        const maxExtraRows = Math.floor(maxRepeatExpansion / rowFormulas.length)
+      if (rowRepeat > 1 && repeatBudget > 0) {
+        const maxExtraRows = Math.floor(repeatBudget / rowFormulas.length)
         const extraRows = Math.min(rowRepeat - 1, 1023, maxExtraRows)
         for (let r = 1; r <= extraRows; r++) {
           for (const entry of rowFormulas) {
@@ -733,10 +762,17 @@ export const setColumnWidths: {
   if (widthsCm.length === 0) return self
   let pkg = self.pkg
   const styleNames = Arr.map(widthsCm, (w) => {
-    if (!Number.isFinite(w) || w <= 0) {
-      throw OfficeError.make({ reason: Unsupported.make({ message: `Column width must be positive, got ${w}` }) })
+    if (!Number.isFinite(w) || w <= 0 || w > 10000) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Column width must be between 0.01 and 10000 cm, got ${w}` })
+      })
     }
     const rounded = w.toFixed(2)
+    if (Number(rounded) <= 0) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Column width must round to at least 0.01 cm, got ${w}` })
+      })
+    }
     const styleName = `co_w${Str.replaceAll(".", "_")(rounded)}`
     pkg = upsertAutomaticStyle(
       pkg,
@@ -757,44 +793,75 @@ export const setColumnWidths: {
           ) {
             return node
           }
-          const existingCols = childrenNamed(node, "table:table-column")
-          const nextCols: Array<Xml.Element> = []
           let colCursor = 0
-          for (const col of existingCols) {
-            const rawRep = Option.getOrElse(
-              Num.parse(col.attributes["table:number-columns-repeated"] ?? "1"),
-              () => 1
-            )
-            const rep = Number.isFinite(rawRep) ? Math.max(1, Math.trunc(rawRep)) : 1
-            if (colCursor >= styleNames.length) {
-              nextCols.push(col)
-              colCursor += rep
-              continue
-            }
-            const overlapEnd = Math.min(colCursor + rep, styleNames.length)
-            const baseAttrs = Record.filter(col.attributes, (_v, k) => k !== "table:number-columns-repeated")
-            for (let idx = colCursor; idx < overlapEnd; idx++) {
-              nextCols.push(
-                el("table:table-column", { ...baseAttrs, "table:style-name": styleNames[idx]! }, col.children)
-              )
-            }
-            const remaining = colCursor + rep - overlapEnd
-            if (remaining > 0) {
-              nextCols.push(
-                el(
-                  "table:table-column",
-                  remaining === 1 ? baseAttrs : { ...baseAttrs, "table:number-columns-repeated": String(remaining) },
-                  col.children
+          const rewriteColChildren = (
+            kids: ReadonlyArray<string | Xml.Element>
+          ): ReadonlyArray<string | Xml.Element> =>
+            Arr.flatMap(kids, (c): ReadonlyArray<string | Xml.Element> => {
+              if (typeof c === "string") return [c]
+              if (c.name === "table:table-column") {
+                const rawRep = Option.getOrElse(
+                  Num.parse(c.attributes["table:number-columns-repeated"] ?? "1"),
+                  () => 1
                 )
-              )
-            }
-            colCursor += rep
+                const rep = Number.isFinite(rawRep) ? Math.max(1, Math.trunc(rawRep)) : 1
+                if (colCursor >= styleNames.length) {
+                  colCursor += rep
+                  return [c]
+                }
+                const overlapEnd = Math.min(colCursor + rep, styleNames.length)
+                const baseAttrs = Record.filter(c.attributes, (_v, k) => k !== "table:number-columns-repeated")
+                const outCols: Array<Xml.Element> = []
+                for (let idx = colCursor; idx < overlapEnd; idx++) {
+                  outCols.push(
+                    el("table:table-column", { ...baseAttrs, "table:style-name": styleNames[idx]! }, c.children)
+                  )
+                }
+                const remaining = colCursor + rep - overlapEnd
+                if (remaining > 0) {
+                  outCols.push(
+                    el(
+                      "table:table-column",
+                      remaining === 1
+                        ? baseAttrs
+                        : { ...baseAttrs, "table:number-columns-repeated": String(remaining) },
+                      c.children
+                    )
+                  )
+                }
+                colCursor += rep
+                return outCols
+              }
+              if (colContainerTags.has(c.name)) {
+                return [withChildren(c, rewriteColChildren(c.children))]
+              }
+              return [c]
+            })
+          const rewritten = rewriteColChildren(node.children)
+          if (colCursor >= styleNames.length) {
+            return withChildren(node, rewritten)
           }
+          const extraCols: Array<Xml.Element> = []
           for (let idx = colCursor; idx < styleNames.length; idx++) {
-            nextCols.push(el("table:table-column", { "table:style-name": styleNames[idx]! }))
+            extraCols.push(el("table:table-column", { "table:style-name": styleNames[idx]! }))
           }
-          const nonCols = Arr.filter(node.children, (c) => typeof c === "string" || c.name !== "table:table-column")
-          return withChildren(node, [...nextCols, ...nonCols])
+          let lastColIdx = -1
+          let afterPreIdx = 0
+          for (let i = 0; i < rewritten.length; i++) {
+            const c = rewritten[i]!
+            if (typeof c === "string") continue
+            if (c.name === "table:table-column" || colContainerTags.has(c.name)) {
+              lastColIdx = i
+            } else if (lastColIdx === -1 && preColumnTags.has(c.name)) {
+              afterPreIdx = i + 1
+            }
+          }
+          const insertAt = lastColIdx >= 0 ? lastColIdx + 1 : afterPreIdx
+          return withChildren(node, [
+            ...rewritten.slice(0, insertAt),
+            ...extraCols,
+            ...rewritten.slice(insertAt)
+          ])
         })
       ))
   )

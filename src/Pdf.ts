@@ -1769,7 +1769,7 @@ export const appendFlow: {
 
 const remapOutlines = (
   items: ReadonlyArray<OutlineItem>,
-  oldToNew: ReadonlyMap<number, number>
+  mapPageIndex: (idx: number) => number | undefined
 ): ReadonlyArray<OutlineItem> => {
   const rootOut: Array<OutlineItem> = []
   interface Frame {
@@ -1797,7 +1797,7 @@ const remapOutlines = (
       continue
     }
     const item = frame.items[frame.index++]!
-    const nextPage = oldToNew.get(item.page)
+    const nextPage = mapPageIndex(item.page)
     const children = item.children
     if (children !== undefined && children.length > 0) {
       if (nextPage === undefined) {
@@ -1896,14 +1896,13 @@ export const flatMap: {
     }
   }
   const originalCount = records.length
+  const countDelta = nextItems.length - originalCount
+  const mapPageIndex = (idx: number): number | undefined => idx >= originalCount ? idx + countDelta : oldToNew.get(idx)
   const remappedItems = Arr.map(
     nextItems,
-    (item, i) =>
-      fromExistingNode[i] === true
-        ? mapPageItemLinks(item, (idx) => idx >= originalCount ? idx : oldToNew.get(idx))
-        : item
+    (item, i) => fromExistingNode[i] === true ? mapPageItemLinks(item, mapPageIndex) : item
   )
-  const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, oldToNew)
+  const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, mapPageIndex)
   return make(
     remappedItems,
     self.metadata,

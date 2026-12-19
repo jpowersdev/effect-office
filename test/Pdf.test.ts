@@ -1378,13 +1378,32 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     assert.include(prunedLinksRaw, "/URI (../%C3%A9%20a)")
     assert.include(prunedLinksRaw, "/URI (/rel/%EF%BF%BD)")
 
-    // Identity flatMap preserves forward #page:N links to pages that have not been appended yet
+    // flatMap shifts forward #page:N links and forward outlines by page-count delta
     const forwardAfterFlatMap = Pdf.empty.pipe(
-      Pdf.append([Pdf.page([Pdf.paragraph("To future p3", { link: "#page:3" })]), Pdf.page([Pdf.paragraph("p2")])]),
-      Pdf.flatMap((p) => [p]),
-      Pdf.append([Pdf.page([Pdf.paragraph("p3")])])
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("To existing p3", { link: "#page:3" }),
+          Pdf.paragraph("To future p4", { link: "#page:4" })
+        ]),
+        Pdf.page([Pdf.paragraph("p2")]),
+        Pdf.page([Pdf.paragraph("p3")])
+      ]),
+      Pdf.setOutline([{ title: "p1", page: 0 }, { title: "fwd", page: 3 }]),
+      Pdf.flatMap((p) => p.index === 0 ? [p, p] : [p])
     )
-    const forwardFlatBytes = yield* Pdf.encode(forwardAfterFlatMap)
+    const p0Item = forwardAfterFlatMap.items[0]
+    assert.isTrue(p0Item !== undefined && p0Item._tag === "Page")
+    if (p0Item !== undefined && p0Item._tag === "Page") {
+      const b0 = p0Item.blocks[0]
+      const b1 = p0Item.blocks[1]
+      assert.strictEqual(b0?._tag === "Paragraph" ? b0.link : undefined, "#page:4")
+      assert.strictEqual(b1?._tag === "Paragraph" ? b1.link : undefined, "#page:5")
+    }
+    assert.deepStrictEqual(Pdf.outline(forwardAfterFlatMap), [{ title: "p1", page: 0 }, { title: "fwd", page: 4 }])
+    const forwardFlatBytes = yield* forwardAfterFlatMap.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("p5")])]),
+      Pdf.encode
+    )
     assert.include(new TextDecoder("latin1").decode(forwardFlatBytes), "/Dest [")
 
     const deepKidsObjs = new Map<number, PdfValue>([
