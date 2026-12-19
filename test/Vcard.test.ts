@@ -127,4 +127,12 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     assert.include(v3Out, "VERSION:3.0")
     assert.include(v3Out, "GEO:37.7749;-122.4194")
     assert.include(v3Out, "PHOTO;ENCODING=b;TYPE=PNG:iVBORwEC")
+
+    // vCard 2.1 bare BASE64 and media subtype parameters
+    const v21 = yield* Vcard.decodeString(
+      "BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Bare Photo\r\nPHOTO;BASE64;PNG:iVBORwEC\r\nEND:VCARD\r\n"
+    )
+    const barePhoto = Vcard.contacts(v21)[0]?.photo
+    assert.isDefined(barePhoto)
+    assert.isTrue(barePhoto !== undefined && "bytes" in barePhoto && barePhoto.mediaType === "image/png")
   }))

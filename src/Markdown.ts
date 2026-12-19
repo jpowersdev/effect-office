@@ -15,6 +15,7 @@ import * as Yaml from "effect/encoding/Yaml"
 import { dual } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
@@ -615,22 +616,34 @@ const parseInlinesWithRefs = (
       }
     }
     if ((ch === "*" && input[i + 1] === "*") || (ch === "_" && input[i + 1] === "_")) {
-      const marker = `${ch}${ch}`
-      const close = findClosing(input, marker, i + 2)
-      if (close > i + 2) {
-        flush()
-        out.push({ _tag: "Strong", children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink) })
-        i = close + 2
-        continue
+      const isIntraword = ch === "_" && i > 0 && /[a-zA-Z0-9_]/.test(input[i - 1]!)
+      if (!isIntraword) {
+        const marker = `${ch}${ch}`
+        let close = findClosing(input, marker, i + 2)
+        while (ch === "_" && close > i + 2 && /[a-zA-Z0-9_]/.test(input[close + 2] ?? "")) {
+          close = findClosing(input, marker, close + 2)
+        }
+        if (close > i + 2) {
+          flush()
+          out.push({ _tag: "Strong", children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink) })
+          i = close + 2
+          continue
+        }
       }
     }
     if (ch === "*" || ch === "_") {
-      const close = findClosing(input, ch, i + 1)
-      if (close > i + 1 && input[i + 1] !== " ") {
-        flush()
-        out.push({ _tag: "Emphasis", children: parseInlinesWithRefs(Str.slice(i + 1, close)(input), refs, inLink) })
-        i = close + 1
-        continue
+      const isIntraword = ch === "_" && i > 0 && /[a-zA-Z0-9_]/.test(input[i - 1]!)
+      if (!isIntraword) {
+        let close = findClosing(input, ch, i + 1)
+        while (ch === "_" && close > i + 1 && /[a-zA-Z0-9_]/.test(input[close + 1] ?? "")) {
+          close = findClosing(input, ch, close + 1)
+        }
+        if (close > i + 1 && input[i + 1] !== " ") {
+          flush()
+          out.push({ _tag: "Emphasis", children: parseInlinesWithRefs(Str.slice(i + 1, close)(input), refs, inLink) })
+          i = close + 1
+          continue
+        }
       }
     }
     buffer += ch
@@ -931,7 +944,7 @@ const extractFrontmatter = (
   const parsed = kind === "yaml" ? Yaml.parse(source) : Toml.parse(source)
   if (Result.isFailure(parsed)) return { frontmatter: undefined, body: lines }
   const value = parsed.success
-  if (typeof value !== "object" || value === null || Arr.isArray(value)) {
+  if (!Predicate.isObject(value) || Arr.isArray(value)) {
     return { frontmatter: undefined, body: lines }
   }
   return {

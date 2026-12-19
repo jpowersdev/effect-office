@@ -13,7 +13,7 @@ export const el = (
   children: ReadonlyArray<Node> = []
 ): Xml.Element => ({ name, attributes, children })
 
-export const isElement = (node: Node): node is Xml.Element => typeof node !== "string"
+const isElement = (node: Node): node is Xml.Element => typeof node !== "string"
 
 export const elements = (element: Xml.Element): ReadonlyArray<Xml.Element> => Arr.filter(element.children, isElement)
 

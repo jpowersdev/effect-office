@@ -163,4 +163,11 @@ Effect
   // Round-trip through encodeString -> decodeString
   const reparsed = doc.pipe(Markdown.encodeString, Markdown.decodeString)
   assert.deepStrictEqual(reparsed.blocks, doc.blocks)
+
+  // Intraword underscores stay plain text while standalone _italic_ and __bold__ parse
+  const underscoreInlines = Markdown.parseInlines("foo_bar_baz and foo__bar__baz with _italic_ and __bold__")
+  assert.isTrue(underscoreInlines.some((n) => n._tag === "Text" && n.text.includes("foo_bar_baz")))
+  assert.isTrue(underscoreInlines.some((n) => n._tag === "Text" && n.text.includes("foo__bar__baz")))
+  assert.isTrue(underscoreInlines.some((n) => n._tag === "Emphasis" && Markdown.plainText(n.children) === "italic"))
+  assert.isTrue(underscoreInlines.some((n) => n._tag === "Strong" && Markdown.plainText(n.children) === "bold"))
 })

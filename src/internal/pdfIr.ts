@@ -27,6 +27,10 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
         ) {
           return [Pdf.image(block.children[0]!.bytes, { width: 160 })]
         }
+        if (block.children.length === 1 && block.children[0]!._tag === "Link") {
+          const link = block.children[0]!
+          return [Pdf.paragraph(plainText(link.children), { link: link.url })]
+        }
         return [Pdf.paragraph(plainText(block.children))]
       }
       case "CodeBlock":

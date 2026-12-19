@@ -159,6 +159,7 @@ it.effect("Odt supports headers/footers, links, footnotes, images, nested lists,
           " for details",
           Odt.footnote("1", "Official documentation site.")
         ]),
+        Odt.paragraph(["Follow-up", Odt.footnote("2", "Second note.")]),
         Odt.bullets([
           { text: "Parent", children: ["Child A", "Child B"] },
           "Sibling"
@@ -181,9 +182,11 @@ it.effect("Odt supports headers/footers, links, footnotes, images, nested lists,
     assert.strictEqual(Odt.header(reopened), "Confidential Header")
     assert.strictEqual(Odt.footer(reopened), "Page Footer")
     const notes = Odt.footnotes(reopened)
-    assert.strictEqual(notes.length, 1)
+    assert.strictEqual(notes.length, 2)
     assert.strictEqual(notes[0]?.citation, "1")
     assert.strictEqual(notes[0]?.text, "Official documentation site.")
+    assert.strictEqual(notes[1]?.citation, "2")
+    assert.notStrictEqual(notes[0]?.id, notes[1]?.id)
     assert.isTrue(reopened.pkg.parts.has("Pictures/image1.png"))
     const content = reopened.pkg.parts.get("content.xml")!.xml!
     assert.strictEqual(descendants(content, "text:a")[0]?.attributes["xlink:href"], "https://effect.website")

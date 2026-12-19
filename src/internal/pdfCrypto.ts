@@ -114,7 +114,7 @@ const MD5_S = [
 
 const MD5_K = Arr.makeBy(64, (i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0)
 
-export const md5 = (input: Uint8Array): Uint8Array => {
+const md5 = (input: Uint8Array): Uint8Array => {
   const bitLen = input.length * 8
   const padLen = ((56 - ((input.length + 1) % 64)) + 64) % 64
   const msg = new Uint8Array(input.length + 1 + padLen + 8)

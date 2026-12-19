@@ -94,7 +94,7 @@ const unquote = (value: string): string =>
     : value
 
 /** Parses a single unfolded RFC 5545 / RFC 6350 content line. */
-export const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, OfficeError> => {
+const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, OfficeError> => {
   let colon = -1
   let quoted = false
   for (let i = 0; i < raw.length; i++) {
@@ -137,7 +137,7 @@ export const parseLine = (raw: string, lineNumber: number): Result.Result<Conten
 const formatParamValue = (value: string): string =>
   /[:;,]/.test(value) ? `"${Str.replaceAll("\"", "'")(value)}"` : value
 
-export const formatLine = (line: ContentLine): string => {
+const formatLine = (line: ContentLine): string => {
   const head = line.group === undefined ? line.name : `${line.group}.${line.name}`
   const params = Arr.map(
     line.params,

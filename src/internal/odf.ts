@@ -9,7 +9,7 @@ import { utf8Decode, utf8Encode } from "./text.ts"
 import { child, childrenNamed, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
 import { readZipFiles, writeZipFiles } from "./zip.ts"
 
-export const odfNamespaces: Readonly<Record<string, string>> = {
+const odfNamespaces: Readonly<Record<string, string>> = {
   "xmlns:office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
   "xmlns:text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
   "xmlns:table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
@@ -79,9 +79,9 @@ export const makeOdfPackage = (
   }
 }
 
-export const getContentXml = (pkg: OdfPackage): Xml.Element => pkg.parts.get("content.xml")!.xml!
+const getContentXml = (pkg: OdfPackage): Xml.Element => pkg.parts.get("content.xml")!.xml!
 
-export const setContentXml = (pkg: OdfPackage, xml: Xml.Element): OdfPackage => {
+const setContentXml = (pkg: OdfPackage, xml: Xml.Element): OdfPackage => {
   const prev = pkg.parts.get("content.xml")
   if (prev?.xml === xml) return pkg
   const next = new Map(pkg.parts)
@@ -99,7 +99,7 @@ export const setStylesXml = (pkg: OdfPackage, xml: Xml.Element): OdfPackage => {
   return ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, "styles.xml", "text/xml")
 }
 
-export const ensureManifestEntry = (pkg: OdfPackage, fullPath: string, mediaType: string): OdfPackage => {
+const ensureManifestEntry = (pkg: OdfPackage, fullPath: string, mediaType: string): OdfPackage => {
   const manifestPart = pkg.parts.get("META-INF/manifest.xml")
   const manifest = manifestPart?.xml ?? el(
     "manifest:manifest",

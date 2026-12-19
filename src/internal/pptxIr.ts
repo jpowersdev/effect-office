@@ -29,7 +29,9 @@ const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
       continue
     }
     let part: IrInline = { _tag: "Text", text }
-    if (rPr?.attributes.strike === "sngStrike") part = { _tag: "Strike", children: [part] }
+    if (rPr?.attributes.strike === "sngStrike" || rPr?.attributes.strike === "dblStrike") {
+      part = { _tag: "Strike", children: [part] }
+    }
     if (rPr?.attributes.i === "1") part = { _tag: "Emphasis", children: [part] }
     if (rPr?.attributes.b === "1") part = { _tag: "Strong", children: [part] }
     out.push(part)
@@ -119,8 +121,12 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
     const notesPath = Opc.related(presentation.package, slide.path, "notesSlide")[0]
     const notesXml = notesPath === undefined ? undefined : Opc.getXml(presentation.package, notesPath)
     if (notesXml !== undefined) {
+      const notesSpTree = descend(notesXml, "p:cSld", "p:spTree")
+      const notesBody = notesSpTree === undefined
+        ? undefined
+        : Arr.filter(childrenNamed(notesSpTree, "p:sp"), (sp) => placeholderType(sp) === "body")[0]
       const noteParagraphs = Arr.filter(
-        Arr.map(descendants(notesXml, "a:p"), readParagraphInlines),
+        Arr.map(descendants(notesBody ?? notesXml, "a:p"), readParagraphInlines),
         (inlines) => inlines.length > 0
       )
       if (noteParagraphs.length > 0) {
@@ -137,8 +143,17 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
     }
   }
 
+  const coreMeta = Pptx.metadata(presentation)
+  const title = coreMeta.title ?? titleText
+  const author = coreMeta.author
+  const metadata = title !== undefined || author !== undefined
+    ? {
+      ...(title === undefined ? {} : { title }),
+      ...(author === undefined ? {} : { author })
+    }
+    : undefined
   return {
-    ...(titleText === undefined ? {} : { metadata: { title: titleText } }),
+    ...(metadata === undefined ? {} : { metadata }),
     blocks
   }
 }

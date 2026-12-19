@@ -1,10 +1,12 @@
 import { assert, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
+import * as Zip from "effect/encoding/Zip"
 import * as Option from "effect/Option"
 import * as fs from "node:fs"
 import * as Detect from "../src/Detect.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
+import { writeZipFiles } from "../src/internal/zip.ts"
 import * as Mbox from "../src/Mbox.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
@@ -68,5 +70,13 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
       if (Option.isSome(detected)) {
         assert.strictEqual(detected.value.format, expected, `mismatch for ${label}`)
       }
+    }
+    const epubWithoutMimetype = yield* writeZipFiles([
+      Zip.file("META-INF/container.xml", new TextEncoder().encode("<container version=\"1.0\"/>"))
+    ])
+    const detectedEpubFallback = yield* Detect.detect(epubWithoutMimetype)
+    assert.isTrue(Option.isSome(detectedEpubFallback))
+    if (Option.isSome(detectedEpubFallback)) {
+      assert.strictEqual(detectedEpubFallback.value.format, "epub")
     }
   }))

@@ -230,7 +230,7 @@ const splitUnescaped = (raw: string, delimiter: string): ReadonlyArray<string> =
 
 const firstType = (item: ContentLine): string | undefined => {
   const type = getParam(item, "TYPE")[0] ??
-    Arr.findFirst(item.params, ([key, vals]) => vals.length === 0 && key !== "PREF").pipe(
+    Arr.findFirst(item.params, ([key, vals]) => vals.length === 0 && key !== "PREF" && key !== "BASE64").pipe(
       Option.map(([key]) => key),
       Option.getOrUndefined
     )
@@ -297,21 +297,22 @@ const parsePhoto = (item: ContentLine | undefined): Photo | undefined => {
   const val = Str.trim(item.value)
   const dataUri = /^data:([^;,]+);base64,(.+)$/i.exec(val)
   if (dataUri !== null) {
-    const decoded = Base64.decode(dataUri[2]!)
+    const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(dataUri[2]!))
     if (Result.isSuccess(decoded)) {
       return { bytes: decoded.success, mediaType: Str.toLowerCase(dataUri[1]!) }
     }
   }
   const encoding = Str.toUpperCase(getParam(item, "ENCODING")[0] ?? "")
-  if (encoding === "B" || encoding === "BASE64") {
-    const decoded = Base64.decode(val)
+  const hasBareBase64 = Arr.some(item.params, ([k, vals]) => vals.length === 0 && k === "BASE64")
+  if (encoding === "B" || encoding === "BASE64" || hasBareBase64) {
+    const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(val))
     if (Result.isSuccess(decoded)) {
-      const rawType = Str.toLowerCase(getParam(item, "TYPE")[0] ?? "jpeg")
+      const rawType = firstType(item) ?? "jpeg"
       const mediaType = Str.includes("/")(rawType) ? rawType : `image/${rawType}`
       return { bytes: decoded.success, mediaType }
     }
   }
-  const mediaType = getParam(item, "MEDIATYPE")[0] ?? getParam(item, "TYPE")[0]
+  const mediaType = getParam(item, "MEDIATYPE")[0] ?? firstType(item)
   return { uri: val, ...(mediaType !== undefined ? { mediaType } : {}) }
 }
 

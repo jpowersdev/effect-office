@@ -367,13 +367,16 @@ const renderList = (ordered: boolean, items: ReadonlyArray<ListItem>): Xml.Eleme
     })
   )
 
-const renderInlines = (inlines: ReadonlyArray<Inline>): ReadonlyArray<Xml.Element | string> =>
-  Arr.map(inlines, (seg, idx): Xml.Element | string => {
+const renderInlines = (
+  inlines: ReadonlyArray<Inline>,
+  footnoteCounter: { next: number }
+): ReadonlyArray<Xml.Element | string> =>
+  Arr.map(inlines, (seg): Xml.Element | string => {
     if (typeof seg === "string") return seg
     if (seg._tag === "Link") {
       return el("text:a", { "xlink:type": "simple", "xlink:href": seg.url }, [seg.text])
     }
-    return el("text:note", { "text:id": `ftn${idx + 1}`, "text:note-class": "footnote" }, [
+    return el("text:note", { "text:id": `ftn${footnoteCounter.next++}`, "text:note-class": "footnote" }, [
       el("text:note-citation", {}, [seg.citation]),
       el("text:note-body", {}, [el("text:p", {}, [seg.text])])
     ])
@@ -425,7 +428,11 @@ const renderTable = (tbl: Table): Xml.Element => {
   ])
 }
 
-const renderBlockWithPkg = (pkg: OdfPackage, item: Block | Node): readonly [OdfPackage, Xml.Element] => {
+const renderBlockWithPkg = (
+  pkg: OdfPackage,
+  item: Block | Node,
+  footnoteCounter: { next: number }
+): readonly [OdfPackage, Xml.Element] => {
   switch (item._tag) {
     case "Node":
       return [pkg, item.element] as const
@@ -434,7 +441,7 @@ const renderBlockWithPkg = (pkg: OdfPackage, item: Block | Node): readonly [OdfP
     case "Paragraph":
       return [
         pkg,
-        el("text:p", {}, item.inlines !== undefined ? renderInlines(item.inlines) : [item.text])
+        el("text:p", {}, item.inlines !== undefined ? renderInlines(item.inlines, footnoteCounter) : [item.text])
       ] as const
     case "List":
       return [pkg, renderList(item.ordered, item.items)] as const
@@ -660,9 +667,10 @@ export const append: {
   (self: Document, blocks: ReadonlyArray<Block | Node>): Document
 } = dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document => {
   let pkg = self.pkg
+  const footnoteCounter = { next: descendants(getBody(pkg, "office:text"), "text:note").length + 1 }
   const rendered: Array<Xml.Element> = []
   for (const block of blocks) {
-    const [nextPkg, element] = renderBlockWithPkg(pkg, block)
+    const [nextPkg, element] = renderBlockWithPkg(pkg, block, footnoteCounter)
     pkg = nextPkg
     rendered.push(element)
   }
@@ -686,10 +694,11 @@ export const flatMap: {
   (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document
 } = dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
   let pkg = self.pkg
+  const footnoteCounter = { next: descendants(getBody(pkg, "office:text"), "text:note").length + 1 }
   const next: Array<Xml.Element> = []
   for (const node of nodes(self)) {
     for (const replacement of f(node)) {
-      const [nextPkg, element] = renderBlockWithPkg(pkg, replacement)
+      const [nextPkg, element] = renderBlockWithPkg(pkg, replacement, footnoteCounter)
       pkg = nextPkg
       next.push(element)
     }
