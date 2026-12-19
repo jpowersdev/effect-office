@@ -351,4 +351,17 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     const customTokenBackV4 = customTokenV3.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
     assert.include(customTokenBackV4, "PHOTO;TYPE=profile:data:image/png;base64,AQID")
     assert.include(customTokenBackV4, "PHOTO;MEDIATYPE=image/png;TYPE=logo:https://example.org/p")
+
+    // vCard 4.0 URI PHOTO without MEDIATYPE keeps custom TYPE classification and does not invent image/<type>
+    const v4ClassifiedPhoto = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Classified Photo",
+      "PHOTO;TYPE=profile:https://example.org/photo",
+      "END:VCARD"
+    ].join("\r\n"))
+    assert.deepStrictEqual(Vcard.contacts(v4ClassifiedPhoto)[0]?.photo, { uri: "https://example.org/photo" })
+    const v4ClassifiedNorm = v4ClassifiedPhoto.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(v4ClassifiedNorm, "PHOTO;TYPE=profile:https://example.org/photo")
+    assert.notInclude(v4ClassifiedNorm, "MEDIATYPE=image/profile")
   }))

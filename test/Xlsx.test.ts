@@ -927,7 +927,9 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
           A1: Xlsx.formula("Data!A1+SUM(Data!A1:Data!B2)"),
           A2: Xlsx.formula("SUM(Other!A1:Data!B2)+SUM(A1:Data!B2)"),
           A3: Xlsx.formula("SUM(Data:Last!A1)+SUM('Data:Last'!A1)"),
-          A4: Xlsx.formula("SUM([1]Data!A1)+\"Data!A1\"")
+          A4: Xlsx.formula("SUM([1]Data!A1)+\"Data!A1\""),
+          A5: Xlsx.formula("SUM(Data!$A$1 (Data!$A$1:$B$2))"),
+          A6: Xlsx.formula("Data!#REF!+'Data'!#REF!")
         })
       )
       const refMain = Opc.getXml(refBase.package, refBase.main)!
@@ -939,6 +941,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
             ...refMain.children,
             el("definedNames", {}, [
               el("definedName", { name: "GlobalData" }, ["Data!$A$1:$B$2"]),
+              el("definedName", { name: "GlobalRefErr" }, ["Data!#REF!"]),
               el("definedName", { name: "GlobalOther" }, ["Mid!$A$1"])
             ])
           ]
@@ -961,9 +964,24 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         afterRemoveData.pipe(Xlsx.cell("Summary", "A4"), Option.getOrThrow).formula,
         "SUM([1]Data!A1)+\"Data!A1\""
       )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A5"), Option.getOrThrow).formula,
+        "SUM(#REF! (#REF!))"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A6"), Option.getOrThrow).formula,
+        "#REF!+#REF!"
+      )
       const remainingDns = descendants(Opc.getXml(afterRemoveData.package, afterRemoveData.main)!, "definedName")
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalData")!), "#REF!")
+      assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalRefErr")!), "#REF!")
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalOther")!), "Mid!$A$1")
+      // Structural shifts also handle space-intersection references before '('
+      const interShifted = Xlsx.insertRows(refBase, "Data", 1, 1)
+      assert.strictEqual(
+        interShifted.pipe(Xlsx.cell("Summary", "A5"), Option.getOrThrow).formula,
+        "SUM(Data!$A$2 (Data!$A$2:$B$3))"
+      )
 
       // Non-finite structural edit counts throw cleanly instead of hanging
       assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))

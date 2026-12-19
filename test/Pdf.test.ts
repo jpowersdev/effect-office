@@ -890,6 +890,29 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     assert.include(filledMultiRaw, "/AS /Off")
     assert.notInclude(filledMultiRaw, "/AS /A")
 
+    // 4b. Flattening a radio group with boolean true selects only the first option, not every widget
+    const radioFlattenObjs = new Map<number, PdfValue>([
+      ...multiBoxObjs,
+      [
+        11,
+        pdfDict([
+          ["FT", pdfName("Btn")],
+          ["Ff", 32768],
+          ["T", pdfString("Pick")],
+          ["V", pdfName("Off")],
+          ["Kids", pdfArray([pdfRef(12), pdfRef(13)])]
+        ])
+      ]
+    ])
+    const radioFlattenDoc = yield* Pdf.decode(writePdf(radioFlattenObjs, 1))
+    const flattenedRadioBytes = yield* radioFlattenDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode
+    )
+    const flattenedRadioDoc = yield* Pdf.decode(flattenedRadioBytes)
+    const flattenedRadioText = (yield* Pdf.extractText(flattenedRadioDoc)).join("\n")
+    assert.strictEqual(flattenedRadioText.split("X").length - 1, 1)
+
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],

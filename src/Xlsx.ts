@@ -1535,7 +1535,7 @@ const invalidateRemovedSheetRefs = (
       const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
       const offset = prevChar.length
       const re =
-        /(?:\[[^\]]+\]|(?<=\]))[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*|\\?[\p{L}_][\p{L}\p{N}_.]*)?|(?<![\p{L}\p{N}_.#\]!$:\\])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!(\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*|\\?[\p{L}_][\p{L}\p{N}_.]*)(?![\p{L}\p{N}_.!]|\s*\()|(?<![\p{L}\p{N}_.#\]!$\\])('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!(?:(\$?[A-Za-z]{1,3}\$?[1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3}\$?[1-9]\d*))?|(\$?[A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3})|(\$?[1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[1-9]\d*)|(\\?[\p{L}_][\p{L}\p{N}_.]*))(?![\p{L}\p{N}_.!]|\s*\()|(?<![\p{L}\p{N}_.#\]])'(?:[^']|'')+'!/gu
+        /(?:\[[^\]]+\]|(?<=\]))[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*|#REF!|\\?[\p{L}_][\p{L}\p{N}_.]*)?|(?<![\p{L}\p{N}_.#\]!$:\\])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!(\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*|#REF!))?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*|#REF!|\\?[\p{L}_][\p{L}\p{N}_.]*(?!\())(?![\p{L}\p{N}_.!])|(?<![\p{L}\p{N}_.#\]!$\\])('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!(?:(\$?[A-Za-z]{1,3}\$?[1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3}\$?[1-9]\d*|#REF!))?|(\$?[A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3})|(\$?[1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[1-9]\d*)|(#REF!)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3}\$?[1-9]\d*|#REF!))?|(\\?[\p{L}_][\p{L}\p{N}_.]*)(?!\())(?![\p{L}\p{N}_.!])|(?<![\p{L}\p{N}_.#\]])'(?:[^']|'')+'!/gu
       let out = ""
       let last = offset
       re.lastIndex = offset
@@ -1556,6 +1556,9 @@ const invalidateRemovedSheetRefs = (
           row1,
           rowS2,
           row2,
+          err1,
+          errS2,
+          err2,
           name1
         ] = m
         if (bare3dS1 !== undefined && bare3dS2 !== undefined && bare3dTail !== undefined) {
@@ -1571,9 +1574,9 @@ const invalidateRemovedSheetRefs = (
         } else if (sheet1 !== undefined) {
           const isQuoted = Str.startsWith("'")(sheet1) && Str.endsWith("'")(sheet1)
           const rawSheet1 = isQuoted ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheet1)) : sheet1
-          const ref1 = cell1 ?? col1 ?? row1 ?? name1!
-          const sheet2 = cellS2 ?? colS2 ?? rowS2
-          const ref2 = cell2 ?? col2 ?? row2
+          const ref1 = cell1 ?? col1 ?? row1 ?? err1 ?? name1!
+          const sheet2 = cellS2 ?? colS2 ?? rowS2 ?? errS2
+          const ref2 = cell2 ?? col2 ?? row2 ?? err2
           const fullTail = ref2 === undefined
             ? ref1
             : sheet2 === undefined
@@ -2364,7 +2367,7 @@ const shiftFormulaSegment = (
   const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
   const offset = prevChar.length
   const re =
-    /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*))(?![\p{L}\p{N}_.!]|\s*\()|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
+    /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*))(?![\p{L}\p{N}_.!(])|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
   let out = ""
   let last = offset
   re.lastIndex = offset
@@ -2442,7 +2445,12 @@ const shiftFormulaSegment = (
     } else {
       const col1 = tryParseExcelColumn(col1Str!)
       const row1 = tryParseExcelRow(row1Str!)
-      if (col1 === undefined || row1 === undefined) {
+      const isBareFunctionCall = sheet1Raw === undefined &&
+        col1Abs === "" &&
+        row1Abs === "" &&
+        col2Str === undefined &&
+        /^\s*\(/.test(Str.slice(m.index + whole.length)(input))
+      if (col1 === undefined || row1 === undefined || isBareFunctionCall) {
         out += whole
       } else if (col2Str !== undefined && row2Str !== undefined) {
         const col2 = tryParseExcelColumn(col2Str)

@@ -1340,6 +1340,12 @@ export const fillForm: {
       const isPushButton = ft === "Btn" && (ff & 0x10000) !== 0
       let resolvedVal: string | boolean | undefined = hasNewVal ? values[fullName] : undefined
       let updatedFieldDict: PdfDict = dict
+      const resolveRadioState = (val: string | boolean | undefined): string =>
+        typeof val === "string" && val.length > 0
+          ? val
+          : val === true && widgets.length > 0
+          ? detectOnState(widgets[0]!.dict)
+          : "Off"
 
       if (hasNewVal) {
         const entries = new Map(dict.entries)
@@ -1372,11 +1378,7 @@ export const fillForm: {
           if (hasInline) entries.set("Kids", pdfArray(nextKids))
         }
         if (isRadio) {
-          const targetName = typeof resolvedVal === "string" && resolvedVal.length > 0
-            ? resolvedVal
-            : resolvedVal === true
-            ? detectOnState(widgets[0]!.dict)
-            : "Off"
+          const targetName = resolveRadioState(resolvedVal)
           entries.set("V", pdfName(targetName))
           if (separateWidgets.length === 0) {
             entries.set("AS", pdfName(targetName))
@@ -1452,13 +1454,13 @@ export const fillForm: {
 
       if (flatten) {
         let anyStamped = false
+        const selectedRadio = isRadio ? resolveRadioState(resolvedVal) : undefined
         for (const w of widgets) {
           let display = ""
           if (resolvedVal !== undefined) {
             if (isRadio) {
               const onState = detectOnState(w.dict)
-              const selected = typeof resolvedVal === "string" ? resolvedVal : resolvedVal === true ? onState : "Off"
-              display = selected !== "Off" && selected === onState ? "X" : ""
+              display = selectedRadio !== undefined && selectedRadio !== "Off" && selectedRadio === onState ? "X" : ""
             } else if (typeof resolvedVal === "boolean") {
               display = resolvedVal ? "X" : ""
             } else if (ft === "Btn" && !isPushButton) {

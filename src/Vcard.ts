@@ -435,7 +435,9 @@ const parseAddress = (item: ContentLine): Address => {
   }
 }
 
-const parsePhoto = (item: ContentLine | undefined): Photo | undefined => {
+const isVcard4 = (component: Component): boolean => Str.trim(getLine(component, "VERSION")?.value ?? "") === "4.0"
+
+const parsePhoto = (item: ContentLine | undefined, allowLegacyType = true): Photo | undefined => {
   if (item === undefined) return undefined
   const val = Str.trim(decodedRawValue(item))
   const dataUri = /^data:([a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*);base64,(.+)$/i.exec(val)
@@ -451,12 +453,12 @@ const parsePhoto = (item: ContentLine | undefined): Photo | undefined => {
   if (encoding === "B" || encoding === "BASE64" || hasBareBase64) {
     const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(val))
     if (Result.isSuccess(decoded)) {
-      const rawType = firstImageType(item) ?? "jpeg"
+      const rawType = getParam(item, "MEDIATYPE")[0] ?? firstImageType(item) ?? "jpeg"
       const mediaType = canonicalImageMediaType(rawType) ?? "image/jpeg"
       return { bytes: decoded.success, mediaType }
     }
   }
-  const rawMedia = getParam(item, "MEDIATYPE")[0] ?? firstImageType(item)
+  const rawMedia = getParam(item, "MEDIATYPE")[0] ?? (allowLegacyType ? firstImageType(item) : undefined)
   const mediaType = rawMedia === undefined ? undefined : canonicalImageMediaType(rawMedia)
   return { uri: val, ...(mediaType !== undefined ? { mediaType } : {}) }
 }
@@ -505,7 +507,7 @@ const toContactNode = (component: Component): ContactNode => {
     emails: Arr.map(getLines(component, "EMAIL"), toContactValue),
     phones: Arr.map(getLines(component, "TEL"), toContactValue),
     addresses: Arr.map(getLines(component, "ADR"), parseAddress),
-    photo: parsePhoto(getLine(component, "PHOTO")),
+    photo: parsePhoto(getLine(component, "PHOTO"), !isVcard4(component)),
     birthday: readRaw(component, "BDAY"),
     categories,
     geo: parseGeo(readRaw(component, "GEO")),
@@ -690,13 +692,14 @@ const structuredSemicolonProps = new Set(["N", "ADR", "ORG"])
 const textValuedProps = new Set(["FN", "TITLE", "NOTE", "NICKNAME", "ROLE", "LABEL", "X-ABLABEL"])
 
 const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component => {
+  const allowLegacyType = !isVcard4(card)
   const normalizedLines: Array<ContentLine> = [line("VERSION", target)]
   for (const item of card.lines) {
     if (item.name === "VERSION") continue
     const isQp = isQuotedPrintableLine(item)
     if (item.name === "PHOTO") {
       const hasExplicitMediaType = getParam(item, "MEDIATYPE").length > 0
-      const parsed = parsePhoto(item)
+      const parsed = parsePhoto(item, allowLegacyType)
       if (parsed !== undefined && "bytes" in parsed) {
         const isDataUri = /^data:/i.test(Str.trim(decodedRawValue(item)))
         const dropFirstType = !hasExplicitMediaType && !isDataUri ? firstImageType(item) : undefined
@@ -726,7 +729,7 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
       }
       if (parsed !== undefined && "uri" in parsed) {
         const safeUri = sanitizeLineValue(parsed.uri)
-        const dropFirstType = !hasExplicitMediaType ? firstImageType(item) : undefined
+        const dropFirstType = allowLegacyType && !hasExplicitMediaType ? firstImageType(item) : undefined
         if (target === "4.0") {
           normalizedLines.push({
             ...item,
