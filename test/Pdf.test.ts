@@ -1708,4 +1708,9 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     )
     const spannedPages = Pdf.flow([spannedTable])
     assert.isAbove(spannedPages.length, 100)
+
+    // Wide table with >150,000 padded cells does not overflow the JS argument stack in Math.max
+    const wideSpanTable = Pdf.table([Arr.makeBy(150, () => Pdf.cell("x", { colSpan: 1024 })), []])
+    const wideSpanBytes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([wideSpanTable])]), Pdf.encode)
+    assert.isAbove(wideSpanBytes.length, 0)
   }))

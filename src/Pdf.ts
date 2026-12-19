@@ -2903,6 +2903,7 @@ const renderNewPage = (
             }> = []
             let col = 0
             let cx = pageSpec.margin
+            let maxLines = 1
             for (let idx = 0; col < cols; idx++) {
               const raw = row[idx]
               const tc = raw !== undefined && typeof raw !== "string" ? raw : undefined
@@ -2911,6 +2912,7 @@ const renderNewPage = (
               const font: FontKey = tc?.bold === true ? "F2" : defaultFont
               const color = tc?.color ?? defaultColor
               const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
+              if (lines.length > maxLines) maxLines = lines.length
               cellInfos.push({
                 x: cx,
                 w,
@@ -2923,7 +2925,6 @@ const renderNewPage = (
               cx += w
               col += span
             }
-            const maxLines = Math.max(1, ...Arr.map(cellInfos, (ci) => ci.lines.length))
             const rowHeight = maxLines * lineHeight + padY * 2
             const rowBottom = y - rowHeight
             for (const ci of cellInfos) {

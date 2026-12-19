@@ -1148,26 +1148,26 @@ const serializeBlock = (block: Block): string => {
         Str.replaceAll("|", "\\|")(serializeInlines(inlines))
       const headerCells = Arr.map(block.headers, serializeCell)
       const bodyCells = Arr.map(block.rows, (row) => Arr.map(row, serializeCell))
-      const widths = Arr.map(headerCells, (cell, idx) => {
-        let w = Math.max(3, cell.length)
-        for (const row of bodyCells) {
-          const len = (row[idx] ?? "").length
-          if (len > w) w = len
-        }
-        return w
-      })
+      const widths = Arr.map(headerCells, (cell) => Math.max(3, cell.length))
       let totalCellChars = 0
       for (const c of headerCells) totalCellChars += c.length
+      let totalBodyCells = 0
       for (const row of bodyCells) {
-        for (let idx = 0; idx < widths.length; idx++) totalCellChars += (row[idx] ?? "").length
+        const len = Math.min(row.length, widths.length)
+        totalBodyCells += len
+        for (let idx = 0; idx < len; idx++) {
+          const cellLen = row[idx]!.length
+          totalCellChars += cellLen
+          if (cellLen > widths[idx]!) widths[idx] = cellLen
+        }
       }
       const totalRows = 1 + bodyCells.length
       let rowWidthSum = 0
       for (const w of widths) rowWidthSum += w
-      const compact = rowWidthSum > Math.floor((totalCellChars + 250_000) / totalRows)
+      const compact = rowWidthSum > Math.floor((totalCellChars + 250_000) / totalRows) ||
+        (bodyCells.length > 0 && widths.length > Math.floor((totalBodyCells + 250_000) / bodyCells.length))
       if (compact) {
-        const formatCompact = (cells: ReadonlyArray<string>) =>
-          `| ${Arr.join(Arr.map(widths, (_w, idx) => cells[idx] ?? ""), " | ")} |`
+        const formatCompact = (cells: ReadonlyArray<string>) => `| ${Arr.join(cells.slice(0, widths.length), " | ")} |`
         const sepRow = `| ${
           Arr.join(
             Arr.map(widths, (_w, idx) => {

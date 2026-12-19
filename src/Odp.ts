@@ -28,7 +28,7 @@ import {
   writeOdfMetadata
 } from "./internal/odf.ts"
 import { child, childrenNamed, descendants, el, withChildren } from "./internal/xml.ts"
-import type { OfficeError } from "./OfficeError.ts"
+import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.presentation"
 
@@ -311,7 +311,20 @@ const renderSlideWithPkg = (
         )
       )
     } else {
-      const cols = Math.max(1, ...Arr.map(s.rows, (r) => r.length))
+      let cols = 1
+      let authoredCells = 0
+      for (const r of s.rows) {
+        authoredCells += r.length
+        if (r.length > cols) cols = r.length
+      }
+      if (s.rows.length > 0 && cols > Math.floor((authoredCells + 500_000) / s.rows.length)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message:
+              `ODP table (${s.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (500000 cells)`
+          })
+        })
+      }
       frames.push(
         el(
           "draw:frame",

@@ -697,4 +697,9 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     const wideMdOut = wideMdWb.pipe(Convert.odsSheetToMarkdown("WideMd"), Markdown.encodeString)
     assert.isBelow(wideMdOut.length, 50_000)
     assert.include(wideMdOut, "| --- |\n| x |")
+
+    // Compact Markdown table preserves short body rows without quadratic expansion
+    const sparseWideMdInput = `${"|h".repeat(1000)}|\n${"|---".repeat(1000)}|\n${"|x|\n".repeat(1000)}`
+    const sparseWideMdOut = Markdown.encodeString(Markdown.decodeString(sparseWideMdInput))
+    assert.isBelow(sparseWideMdOut.length, 50_000)
   }))

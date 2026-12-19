@@ -6,7 +6,7 @@ import { OfficeError, Unsupported } from "../OfficeError.ts"
 
 export const isNumericText = (value: string): boolean => /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)
 
-const maxCsvImplicitPadding = 500_000
+const maxCsvCells = 5_000_000
 
 export const encodeCsvGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
@@ -19,21 +19,19 @@ export const encodeCsvGrid = (
   Effect.gen(function*() {
     if (grid.length === 0) return options?.bom === true ? "\uFEFF" : ""
     let maxCol = 0
-    let authoredCells = 0
     for (const row of grid) {
-      authoredCells += row.length
       if (row.length > maxCol) maxCol = row.length
     }
-    if (maxCol > Math.floor((authoredCells + maxCsvImplicitPadding) / grid.length)) {
+    if (maxCol > Math.floor(maxCsvCells / grid.length)) {
       return yield* OfficeError.make({
         reason: Unsupported.make({
           message:
-            `CSV export (${grid.length} rows x ${maxCol} columns) exceeds the maximum implicit padding limit (${maxCsvImplicitPadding} cells)`
+            `CSV export (${grid.length} rows x ${maxCol} columns) exceeds the maximum size (${maxCsvCells} cells)`
         })
       })
     }
-    const padded = Arr.map(grid, (row) => row.length === maxCol ? row : Arr.makeBy(maxCol, (c) => row[c] ?? ""))
-    const body = yield* Stream.fromIterable(padded).pipe(
+    const body = yield* Stream.fromIterable(grid).pipe(
+      Stream.map((row) => row.length === maxCol ? row : Arr.makeBy(maxCol, (c) => row[c] ?? "")),
       Stream.pipeThroughChannel(Csv.encodeString({ delimiter: options?.delimiter, newline: options?.newline })),
       Stream.runCollect,
       Effect.map(Arr.join(""))

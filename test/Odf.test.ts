@@ -921,6 +921,54 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
       Effect.flatMap(Odt.decode)
     )
     assertThrowsOfficeError(() => Odt.footnotes(fnBombDoc))
+
+    // Ods.appendRecords memoizes isEmptyOdfRow so grouped rows with 6M spaces are charged once, not double-charged
+    const groupedSpaceXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"S\">",
+      "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>name</text:p></table:table-cell></table:table-row>",
+      "<table:table-row-group><table:table-row><table:table-cell office:value-type=\"string\"><text:p>x<text:s text:c=\"6000000\"/>y</text:p></table:table-cell></table:table-row></table:table-row-group>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const groupedSpaceWb = yield* Ods.empty.pipe(
+      Ods.addSheet("S", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(groupedSpaceXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const NameRec = Schema.Struct({ name: Schema.String })
+    const appendedGroupedSpace = yield* Ods.appendRecords(groupedSpaceWb, "S", NameRec, [{ name: "z" }])
+    const appendedGroupedRows = Ods.rows(appendedGroupedSpace, "S")
+    assert.strictEqual(appendedGroupedRows.length, 3)
+    assert.deepStrictEqual(appendedGroupedRows[2], ["z"])
+
+    // Odp.table rejects excessive implicit rectangular padding with OfficeError
+    assertThrowsOfficeError(() =>
+      Odp.empty.pipe(
+        Odp.append([
+          Odp.slide({
+            shapes: [
+              Odp.table(
+                { x: 1, y: 1, width: 10, height: 5 },
+                [Arr.makeBy(1000, () => "x"), ...Arr.makeBy(1000, () => [])]
+              )
+            ]
+          })
+        ])
+      )
+    )
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

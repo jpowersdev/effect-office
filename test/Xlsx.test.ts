@@ -1112,5 +1112,54 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const protoXlsxRecs = yield* Xlsx.records(protoXlsx, "ProtoKey", Schema.Record(Schema.String, Schema.String))
       assert.strictEqual(protoXlsxRecs.length, 1)
       assert.strictEqual(protoXlsxRecs[0]!["__proto__"], "abc")
+
+      // Sparse XFD-only rows fail fast in readRows and Xlsx.toCsv (typed OfficeError), while ordinary tall sparse CSV exports succeed
+      const xfdBombWb = patchSheetData(
+        Arr.makeBy(32, (i) => el("row", { r: String(i + 1) }, [el("c", { r: `XFD${i + 1}` }, [el("v", {}, ["1"])])]))
+      )
+      assert.throws(() => Xlsx.rows(xfdBombWb, "OOO"))
+      const xfdCsvRes = yield* xfdBombWb.pipe(Xlsx.toCsv("OOO"), Effect.result)
+      assert.isTrue(Result.isFailure(xfdCsvRes))
+      if (Result.isFailure(xfdCsvRes)) assert.isTrue(Schema.is(OfficeError)(xfdCsvRes.failure))
+
+      const tallSparseWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Tall", [["id", "note", "error"], ...Arr.makeBy(260_000, (i) => [i])])
+      )
+      const tallCsv = yield* tallSparseWb.pipe(Xlsx.toCsv("Tall"))
+      assert.isTrue(tallCsv.startsWith("id,note,error\r\n0,,\r\n"))
+
+      // Out-of-order rows select the lowest logical index as header and decode records in ascending row order
+      const NameSchema = Schema.Struct({ name: Schema.String })
+      const oooRecWb = patchSheetData([
+        el("row", { r: "3" }, [el("c", { r: "A3", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Carol"])])])]),
+        el("row", { r: "2" }, [el("c", { r: "A2", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Bob"])])])]),
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])])
+      ])
+      const oooDecoded = yield* Xlsx.records(oooRecWb, "OOO", NameSchema)
+      assert.deepStrictEqual(oooDecoded, [{ name: "Bob" }, { name: "Carol" }])
+      const oooRecAppended = yield* Xlsx.appendRecords(oooRecWb, "OOO", NameSchema, [{ name: "Ada" }])
+      const oooAfterAppend = yield* Xlsx.records(oooRecAppended, "OOO", NameSchema)
+      assert.deepStrictEqual(oooAfterAppend, [{ name: "Bob" }, { name: "Carol" }, { name: "Ada" }])
+
+      // Xlsx.records and Xlsx.appendRecords surface invalid addresses and 1,048,576-row overflow as typed OfficeError
+      const badHeaderWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "XFE1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])])
+      ])
+      const badHeaderRes = yield* badHeaderWb.pipe(Xlsx.records("OOO", NameSchema), Effect.result)
+      assert.isTrue(Result.isFailure(badHeaderRes))
+      if (Result.isFailure(badHeaderRes)) assert.isTrue(Schema.is(OfficeError)(badHeaderRes.failure))
+
+      const maxRowWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])]),
+        el("row", { r: "1048576" }, [
+          el("c", { r: "A1048576", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["End"])])])
+        ])
+      ])
+      const maxRowAppendRes = yield* maxRowWb.pipe(
+        Xlsx.appendRecords("OOO", NameSchema, [{ name: "Overflow" }]),
+        Effect.result
+      )
+      assert.isTrue(Result.isFailure(maxRowAppendRes))
+      if (Result.isFailure(maxRowAppendRes)) assert.isTrue(Schema.is(OfficeError)(maxRowAppendRes.failure))
     }))
 })

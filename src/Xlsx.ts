@@ -630,18 +630,19 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
   const reader = makeReader(self)
   const rawRows = rowsOf(xml)
   if (rawRows.length === 0) return []
-  let maxRow = 0
+  const maxSparseRows = 100_000
+  const maxSparseCells = 500_000
+  let maxPopulatedRow = 0
+  let sparseCells = 0
+  const rowEntries = new Map<number, Array<Value | null>>()
   for (const row of rawRows) {
     if (!Number.isInteger(row.index) || row.index < 1 || row.index > 1_048_576) {
       throw OfficeError.make({
         reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got ${row.index}` })
       })
     }
-    if (row.index > maxRow) maxRow = row.index
-  }
-  const grid: Array<Array<Value | null>> = Arr.makeBy(maxRow, () => [])
-  for (const row of rawRows) {
-    const out = grid[row.index - 1]!
+    const existing = rowEntries.get(row.index)
+    const out: Array<Value | null> = existing ?? []
     for (const { element, index } of cellsOf(row.element)) {
       if (!Number.isInteger(index) || index < 1 || index > 16_384) {
         throw OfficeError.make({
@@ -651,13 +652,41 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
         })
       }
       const val = readValue(reader, element)
-      while (out.length < index) out.push(null)
+      if (val === null) {
+        if (index <= out.length) out[index - 1] = null
+        continue
+      }
+      if (index > out.length) {
+        const gap = index - 1 - out.length
+        if (gap > maxSparseCells - sparseCells) {
+          throw OfficeError.make({
+            reason: Unsupported.make({
+              message: `Worksheet exceeds the maximum sparse cell limit (${maxSparseCells})`
+            })
+          })
+        }
+        sparseCells += gap
+        while (out.length < index) out.push(null)
+      }
       out[index - 1] = val
     }
     while (out.length > 0 && out[out.length - 1] === null) out.pop()
+    if (out.length > 0) {
+      rowEntries.set(row.index, out)
+      if (row.index > maxPopulatedRow) maxPopulatedRow = row.index
+    }
   }
-  while (grid.length > 0 && grid[grid.length - 1]!.length === 0) grid.pop()
-  return grid
+  if (maxPopulatedRow === 0) return []
+  const missingRows = maxPopulatedRow - rowEntries.size
+  if (missingRows > maxSparseRows) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Worksheet exceeds the maximum sparse row limit (${maxSparseRows})`
+      })
+    })
+  }
+  const emptyRow: ReadonlyArray<Value | null> = []
+  return Arr.makeBy(maxPopulatedRow, (idx) => rowEntries.get(idx + 1) ?? emptyRow)
 }
 
 /**
@@ -3480,6 +3509,13 @@ const appendCells = (
 ): Workbook => {
   const last = lastRow(getSheet(self, sheet).xml)
   const first = (last?.index ?? 0) + 1
+  if (rows.length > 0 && first + rows.length - 1 > 1_048_576) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Cannot append ${rows.length} row(s) at row ${first}: exceeds Excel's 1048576-row limit`
+      })
+    })
+  }
   // New records look like the one above them, but not like the header
   const styles = last === undefined || header === undefined || last.index <= header
     ? new Map<number, number>()
@@ -3538,8 +3574,19 @@ interface Header {
   readonly columns: ReadonlyMap<string, number>
 }
 
+const tryOffice = <A>(f: () => A): Effect.Effect<A, OfficeError> =>
+  Effect.try({
+    try: f,
+    catch: (cause) =>
+      Schema.is(OfficeError)(cause)
+        ? cause
+        : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+  })
+
 const readHeader = (reader: Reader, sheet: Xml.Element): Option.Option<Header> => {
+  let best: Header | undefined
   for (const row of rowsOf(sheet)) {
+    if (best !== undefined && row.index >= best.row) continue
     const columns = new Map<string, number>()
     for (const { element, index } of cellsOf(row.element)) {
       const value = readValue(reader, element)
@@ -3547,9 +3594,9 @@ const readHeader = (reader: Reader, sheet: Xml.Element): Option.Option<Header> =
       const name = Str.trim(Predicate.isTagged(value, "CellError") ? value.code : String(value))
       if (!columns.has(name)) columns.set(name, index)
     }
-    if (columns.size > 0) return Option.some({ row: row.index, columns })
+    if (columns.size > 0) best = { row: row.index, columns }
   }
-  return Option.none()
+  return Option.fromNullishOr(best)
 }
 
 /** Points the issues of a record at the cells they came from. */
@@ -3597,22 +3644,31 @@ export const records: {
   Effect.fnUntraced(function*<S extends RecordSchema>(self: Workbook, sheet: string, schema: S) {
     const reader = makeReader(self)
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const found = readHeader(reader, xml)
+    const found = yield* tryOffice(() => readHeader(reader, xml))
     if (Option.isNone(found)) return []
     const header = found.value
     const names = new Map(Arr.map([...header.columns], ([name, column]) => [column, name]))
     const decode = Schema.decodeUnknownEffect(schema, { errors: "all" })
+    const dataRows = yield* tryOffice(() =>
+      Arr.sortWith(
+        Arr.filter(rowsOf(xml), (row) => row.index > header.row),
+        (row: Position) => row.index,
+        Num.Order
+      )
+    )
     const out: Array<S["Type"]> = []
-    for (const row of rowsOf(xml)) {
-      if (row.index <= header.row) continue
-      const record: { [column: string]: Value } = {}
-      for (const { element, index } of cellsOf(row.element)) {
-        const name = names.get(index)
-        const value = readValue(reader, element)
-        if (name !== undefined && value !== null) {
-          Object.defineProperty(record, name, { value, enumerable: true, writable: true, configurable: true })
+    for (const row of dataRows) {
+      const record = yield* tryOffice(() => {
+        const rec: { [column: string]: Value } = {}
+        for (const { element, index } of cellsOf(row.element)) {
+          const name = names.get(index)
+          const value = readValue(reader, element)
+          if (name !== undefined && value !== null) {
+            Object.defineProperty(rec, name, { value, enumerable: true, writable: true, configurable: true })
+          }
         }
-      }
+        return rec
+      })
       if (Record.keys(record).length === 0) continue
       const decoded = yield* decode(record).pipe(
         Effect.mapError((error) => new Schema.SchemaError(locate(error.issue, sheet, row.index, header)))
@@ -3662,10 +3718,10 @@ export const appendRecords: {
     const fields = Arr.dedupe(Arr.flatMap(rows, (row) => Record.keys(row)))
     if (fields.length === 0) return self
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const found = readHeader(makeReader(self), xml)
+    const found = yield* tryOffice(() => readHeader(makeReader(self), xml))
     const workbook = Option.isSome(found)
       ? self
-      : appendRows(self, sheet, [Arr.map(fields, (field) => styled(field, { bold: true }))])
+      : yield* tryOffice(() => appendRows(self, sheet, [Arr.map(fields, (field) => styled(field, { bold: true }))]))
     const header = Option.getOrElse(found, (): Header => ({
       row: 1,
       columns: new Map(Arr.map(fields, (field, index) => [field, index + 1]))
@@ -3683,7 +3739,7 @@ export const appendRecords: {
           ([field, value]) => value === undefined ? [] : [[header.columns.get(field)!, value] as const]
         )
     )
-    return appendCells(workbook, sheet, cells, header.row)
+    return yield* tryOffice(() => appendCells(workbook, sheet, cells, header.row))
   })
 )
 
