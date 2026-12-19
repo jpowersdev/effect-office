@@ -333,6 +333,7 @@ const isImageTypeValue = (v: string): boolean => {
   const lower = Str.toLowerCase(Str.trim(v))
   if (lower.length === 0 || nonImagePhotoTypes.has(lower)) return false
   if (Str.includes("/")(lower)) return validMimeType(lower) !== undefined
+  if (Str.startsWith("x-")(lower)) return false
   return /^[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(lower)
 }
 
@@ -345,8 +346,13 @@ const canonicalImageMediaType = (raw: string): string | undefined => {
   return validMimeType(`image/${lower}`)
 }
 
-const imageSubtypeOf = (mediaType: string): string =>
-  Str.toUpperCase(Str.replace(/\+xml$/i, "")(Str.replace(/^image\//i, "")(mediaType)))
+const imageSubtypeOf = (mediaType: string): string => {
+  const lower = Str.toLowerCase(Str.trim(mediaType))
+  if (lower === "image/svg+xml") return "SVG"
+  if (!Str.startsWith("image/")(lower)) return lower
+  const sub = Str.slice(6)(lower)
+  return Str.startsWith("x-")(sub) ? lower : Str.toUpperCase(sub)
+}
 
 const firstImageType = (item: ContentLine): string | undefined => {
   const fromType = Arr.findFirst(allParamValues(item, "TYPE"), isImageTypeValue)
@@ -672,15 +678,17 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
     if (item.name === "VERSION") continue
     const isQp = isQuotedPrintableLine(item)
     if (item.name === "PHOTO") {
+      const hasExplicitMediaType = getParam(item, "MEDIATYPE").length > 0
       const parsed = parsePhoto(item)
       if (parsed !== undefined && "bytes" in parsed) {
+        const dropImageTypes = !hasExplicitMediaType && !/^data:/i.test(Str.trim(decodedRawValue(item)))
         if (target === "4.0") {
           normalizedLines.push({
             ...item,
             value: `data:${parsed.mediaType};base64,${Base64.encode(parsed.bytes)}`,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes: true
+              dropImageTypes
             })
           })
         } else {
@@ -690,7 +698,7 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
             value: Base64.encode(parsed.bytes),
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes: true,
+              dropImageTypes,
               extraParams: [["ENCODING", ["b"]]],
               extraTypes: [subtype]
             })
@@ -700,13 +708,14 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
       }
       if (parsed !== undefined && "uri" in parsed) {
         const safeUri = sanitizeLineValue(parsed.uri)
+        const dropImageTypes = !hasExplicitMediaType
         if (target === "4.0") {
           normalizedLines.push({
             ...item,
             value: safeUri,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes: true,
+              dropImageTypes,
               extraParams: parsed.mediaType === undefined ? [] : [["MEDIATYPE", [parsed.mediaType]]]
             })
           })
@@ -716,7 +725,7 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
             value: safeUri,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes: true,
+              dropImageTypes,
               extraParams: [["VALUE", ["URI"]]],
               extraTypes: parsed.mediaType === undefined ? [] : [imageSubtypeOf(parsed.mediaType)]
             })

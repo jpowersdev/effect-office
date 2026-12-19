@@ -851,6 +851,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         "table",
         { id: "1", name: "TotTbl", displayName: "TotTbl", ref: "A1:A4", totalsRowCount: "1" },
         [
+          el("autoFilter", { ref: "A1:A3" }),
           el("tableColumns", { count: "1" }, [
             el("tableColumn", { id: "1", name: "H", totalsRowFunction: "sum" }, [
               el("totalsRowFormula", {}, ["SUBTOTAL(109,[H])"])
@@ -872,6 +873,11 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
           children: [...totSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": totRelId })])]
         })
       }
+      // Inserting a row immediately before the totals row expands both table ref and its autoFilter data range
+      const afterInsBeforeTotals = Xlsx.insertRows(totWb, "Tot", 4, 1)
+      const insTotTbl = Opc.getXml(afterInsBeforeTotals.package, "xl/tables/table1.xml")!
+      assert.strictEqual(insTotTbl.attributes.ref, "A1:A5")
+      assert.strictEqual(descendants(insTotTbl, "autoFilter")[0]?.attributes.ref, "A1:A4")
       const afterDelTotals = Xlsx.deleteRows(totWb, "Tot", 4, 1)
       const nextTotTbl = Opc.getXml(afterDelTotals.package, "xl/tables/table1.xml")!
       assert.strictEqual(nextTotTbl.attributes.ref, "A1:A3")

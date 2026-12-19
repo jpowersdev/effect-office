@@ -591,4 +591,21 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
       Arr.map(yearlyOrdOccs, (o) => DateTime.formatIsoDateUtc(o.start)),
       ["2026-01-05", "2027-01-04", "2028-01-03"]
     )
+
+    // RFC 6868 reversible quoting: organizer/attendee names with embedded quotes round-trip cleanly
+    const quotedParamCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "quoted-cn@example.com",
+          summary: "Quote Test",
+          start: DateTime.makeUnsafe("2026-06-01T10:00:00Z"),
+          organizer: { email: "pat@example.com", name: "Pat 6\" Smith" },
+          attendees: [{ email: "bob@example.com", name: "Bob \"Bobby" }]
+        })
+      ])
+    )
+    const reopenedQuotedParam = yield* quotedParamCal.pipe(Ical.encodeString, Ical.decodeString)
+    const quotedEv = Ical.events(reopenedQuotedParam)[0]!
+    assert.deepStrictEqual(Ical.organizer(quotedEv), { email: "pat@example.com", name: "Pat 6\" Smith" })
+    assert.strictEqual(Ical.attendeeDetails(quotedEv)[0]?.name, "Bob \"Bobby")
   }))

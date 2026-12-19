@@ -282,4 +282,42 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     const jxlFromV3 = yield* Vcard.decodeString(jxlV3Str)
     const jxlPhoto = Vcard.contacts(jxlFromV3)[0]?.photo
     assert.isTrue(jxlPhoto !== undefined && "bytes" in jxlPhoto && jxlPhoto.mediaType === "image/jxl")
+
+    // Custom X- contact classifications on PHOTO survive normalization, arbitrary +xml suffixes stay intact,
+    // and embedded quotes in parameter values round-trip via RFC 6868.
+    const customPhotoBook = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Custom Photo",
+      "PHOTO;TYPE=X-PRIVATE;MEDIATYPE=image/jxl:https://example.org/p",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:No MediaType",
+      "PHOTO;TYPE=X-PRIVATE:https://example.org/p2",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Vendor XML",
+      "PHOTO:data:image/vnd.example+xml;base64,AQID",
+      "END:VCARD"
+    ].join("\r\n"))
+    const customNormV4 = customPhotoBook.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(customNormV4, "PHOTO;MEDIATYPE=image/jxl;TYPE=x-private:https://example.org/p")
+    assert.include(customNormV4, "PHOTO;TYPE=x-private:https://example.org/p2")
+    assert.notInclude(customNormV4, "image/x-private")
+    const vendorRoundTrip = yield* customPhotoBook.pipe(
+      Vcard.normalizeVersion("3.0"),
+      Vcard.encodeString,
+      Vcard.decodeString
+    )
+    const vendorPhoto = Vcard.contacts(vendorRoundTrip)[2]?.photo
+    assert.isTrue(
+      vendorPhoto !== undefined && "bytes" in vendorPhoto && vendorPhoto.mediaType === "image/vnd.example+xml"
+    )
+    const quotedTypeBook = Vcard.empty.pipe(
+      Vcard.append([Vcard.contact({ fullName: "Quote Type", emails: [{ value: "a@b", type: "5\" x" }] })])
+    )
+    const quotedTypeDecoded = yield* quotedTypeBook.pipe(Vcard.encodeString, Vcard.decodeString)
+    assert.strictEqual(Vcard.contacts(quotedTypeDecoded)[0]?.emails[0]?.type, "5\" x")
   }))

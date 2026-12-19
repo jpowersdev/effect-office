@@ -119,10 +119,39 @@ const splitUnquoted = (input: string, separator: string): ReadonlyArray<string> 
   return parts
 }
 
-const unquote = (value: string): string =>
-  value.length >= 2 && Str.startsWith("\"")(value) && Str.endsWith("\"")(value)
+const decodeRfc6868 = (value: string): string => {
+  if (!Str.includes("^")(value)) return value
+  let out = ""
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === "^" && i + 1 < value.length) {
+      const next = value[i + 1]!
+      if (next === "^") {
+        out += "^"
+        i++
+        continue
+      }
+      if (next === "'") {
+        out += "\""
+        i++
+        continue
+      }
+      if (next === "n") {
+        out += "\n"
+        i++
+        continue
+      }
+    }
+    out += value[i]!
+  }
+  return out
+}
+
+const unquote = (value: string): string => {
+  const stripped = value.length >= 2 && Str.startsWith("\"")(value) && Str.endsWith("\"")(value)
     ? Str.slice(1, -1)(value)
     : value
+  return decodeRfc6868(stripped)
+}
 
 /** Parses a single unfolded RFC 5545 / RFC 6350 content line. */
 const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, OfficeError> => {
@@ -168,8 +197,13 @@ const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, 
 const stripLineBreaks = (value: string): string => Str.replace(/\r\n|\r|\n/g, "\\n")(value)
 
 const formatParamValue = (value: string): string => {
-  const safe = Str.replace(/\r\n|\r|\n/g, " ")(value)
-  return /[:;,]/.test(safe) ? `"${Str.replaceAll("\"", "'")(safe)}"` : safe
+  const escaped = pipe(
+    value,
+    Str.replaceAll("^", "^^"),
+    Str.replace(/\r\n|\r|\n/g, "^n"),
+    Str.replaceAll("\"", "^'")
+  )
+  return /[:;,]/.test(escaped) ? `"${escaped}"` : escaped
 }
 
 const formatLine = (line: ContentLine): string => {

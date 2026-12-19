@@ -2728,10 +2728,37 @@ const shiftSheetGrid = (
     let nextTable = el(tableXml.name, { ...baseTableAttrs, ref: nextTableRef }, tableXml.children)
     const tAf = child(nextTable, "autoFilter")
     if (tAf?.attributes.ref !== undefined) {
-      const shiftedTAf = shiftAutoFilterElement(tAf, rowFrom, rowDelta, colFrom, colDelta)
+      let shiftedTAf = shiftAutoFilterElement(tAf, rowFrom, rowDelta, colFrom, colDelta)
+      if (shiftedTAf?.attributes.ref !== undefined) {
+        // Reconcile table autoFilter end row with the table's updated data boundary
+        // (e.g. inserting a row immediately above a totals row expands data rows)
+        const oldAfParts = Str.split(":")(Str.trim(tAf.attributes.ref))
+        const oldAfEndRow = oldAfParts.length === 2
+          ? Math.max(parseAddress(oldAfParts[0]!).row, parseAddress(oldAfParts[1]!).row)
+          : oldAfParts.length === 1
+          ? parseAddress(oldAfParts[0]!).row
+          : undefined
+        const nextDataEnd = nextRows[1] - (totalsDeleted ? 0 : totalsCount)
+        if (oldAfEndRow === oldDataEnd && nextDataEnd >= nextRows[0]) {
+          const nextAfParts = Str.split(":")(Str.trim(shiftedTAf.attributes.ref))
+          if (nextAfParts.length === 1 || nextAfParts.length === 2) {
+            const na = parseAddress(nextAfParts[0]!)
+            const nb = nextAfParts.length === 2 ? parseAddress(nextAfParts[1]!) : na
+            const afC1 = Math.min(na.column, nb.column)
+            const afC2 = Math.max(na.column, nb.column)
+            const afR1 = Math.min(na.row, nb.row)
+            if (nextDataEnd >= afR1) {
+              const reconciledRef = afC1 === afC2 && afR1 === nextDataEnd && nextAfParts.length === 1
+                ? formatAddress(afC1, afR1)
+                : `${formatAddress(afC1, afR1)}:${formatAddress(afC2, nextDataEnd)}`
+              shiftedTAf = withAttributes(shiftedTAf, { ref: reconciledRef })
+            }
+          }
+        }
+      }
       nextTable = shiftedTAf === undefined
         ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "autoFilter"))
-        : updateChild(nextTable, "autoFilter", [], () => shiftedTAf)
+        : updateChild(nextTable, "autoFilter", [], () => shiftedTAf!)
     }
     const tSort = child(nextTable, "sortState")
     if (tSort !== undefined) {
