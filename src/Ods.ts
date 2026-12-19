@@ -1332,7 +1332,7 @@ export const appendRecords: {
         cells.push(makeCellElement(val))
         cursor = colIdx + 1
       }
-      return el("table:table-row", {}, cells)
+      return el("table:table-row", {}, cells.length > 0 ? cells : [el("table:table-cell")])
     }
     const newRowEls: Array<Xml.Element> = [
       ...(Option.isSome(headerRow)

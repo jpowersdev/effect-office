@@ -1013,6 +1013,16 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     )
     const sparseReadBack = yield* Ods.records(sparseAppended, "SH", SparseRecSchema)
     assert.deepStrictEqual(sparseReadBack, [{ id: 1 }, { id: 2, other: "x" }])
+
+    // All-empty appended record rows still emit at least one <table:table-cell/> for ODF schema validity
+    const OptSchema = Schema.Struct({
+      id: Schema.optional(Schema.Finite),
+      other: Schema.String.pipe(Schema.NullOr, Schema.optional)
+    })
+    const optWb = Ods.empty.pipe(Ods.addSheet("Opt", [["id", "other"]]))
+    const optAppended = yield* Ods.appendRecords(optWb, "Opt", OptSchema, [{ id: 1 }, { other: null }, { id: 3 }])
+    const optRows = descendants(optAppended.pkg.parts.get("content.xml")!.xml!, "table:table-row")
+    assert.strictEqual(descendants(optRows[2]!, "table:table-cell").length, 1)
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

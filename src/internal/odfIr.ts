@@ -74,8 +74,11 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   return { ...(metadata === undefined ? {} : { metadata }), blocks }
 }
 
+const isInlineableOdtFirst = (b: IrBlock): boolean =>
+  b._tag === "Paragraph" || b._tag === "Heading" || b._tag === "CodeBlock" || b._tag === "Blockquote"
+
 const isSimpleOdtListEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
-  if (itemBlocks.length === 0 || itemBlocks[0]!._tag === "List") return false
+  if (itemBlocks.length === 0 || !isInlineableOdtFirst(itemBlocks[0]!)) return false
   for (let i = 1; i < itemBlocks.length; i++) {
     const sub = itemBlocks[i]!
     if (sub._tag !== "List" || !Arr.every(sub.items, isSimpleOdtListEntry)) return false
@@ -123,7 +126,7 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Bloc
             continue
           }
           let idx = 0
-          if (itemBlocks[0]!._tag !== "List") {
+          if (isInlineableOdtFirst(itemBlocks[0]!)) {
             const first = itemBlocks[0]!
             const text = first._tag === "Paragraph" ? plainText(first.children) : plainBlocksText([first])
             idx = 1

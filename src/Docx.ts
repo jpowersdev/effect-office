@@ -408,6 +408,7 @@ export interface List {
   readonly kind: "bullet" | "number"
   readonly items: ReadonlyArray<ListItem>
   readonly style: string
+  readonly start?: number | undefined
 }
 
 /**
@@ -680,7 +681,14 @@ export const bullets = (items: ReadonlyArray<ListItem>, options?: {
  */
 export const numbered = (items: ReadonlyArray<ListItem>, options?: {
   readonly style?: string | undefined
-}): List => ({ _tag: "List", kind: "number", items, style: options?.style ?? "List Paragraph" })
+  readonly start?: number | undefined
+}): List => ({
+  _tag: "List",
+  kind: "number",
+  items,
+  style: options?.style ?? "List Paragraph",
+  ...(options?.start === undefined ? {} : { start: options.start })
+})
 
 /**
  * Creates a table. Short rows are filled with empty cells. Cells may be plain
@@ -1710,7 +1718,7 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
     case "Paragraph":
       return [paragraphElement(context, block.content, block)]
     case "List": {
-      const list = addList(context, block.kind)
+      const list = addList(context, block.kind, block.start)
       const flat = flattenListItems(block.items, 0)
       return Arr.map(
         flat,
@@ -2461,7 +2469,8 @@ const abstractListLevels = (kind: List["kind"]): ReadonlyArray<Xml.Element> =>
     ]))
 
 /** Adds a list with an id of its own, which is what restarts numbering at 1. */
-const addList = (context: Context, kind: List["kind"]): number => {
+const addList = (context: Context, kind: List["kind"], start = 1): number => {
+  const startVal = Number.isInteger(start) && start >= 1 ? start : 1
   let id = 1
   context.doc = updatePart(context.doc, "numbering", el("w:numbering", w), (xml) => {
     const nextId = (name: string, attribute: string) =>
@@ -2475,7 +2484,7 @@ const addList = (context: Context, kind: List["kind"]): number => {
       ])
     const list = el("w:num", { "w:numId": String(id) }, [
       val("w:abstractNumId", definition.attributes["w:abstractNumId"] ?? ""),
-      ...(kind === "bullet" ? [] : [el("w:lvlOverride", { "w:ilvl": "0" }, [val("w:startOverride", 1)])])
+      ...(kind === "bullet" ? [] : [el("w:lvlOverride", { "w:ilvl": "0" }, [val("w:startOverride", startVal)])])
     ])
     // The schema fixes the order: definitions, then lists, then a cleanup marker
     const children = elements(xml)

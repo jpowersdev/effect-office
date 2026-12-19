@@ -40,6 +40,7 @@ import { inspectImage } from "./internal/images.ts"
 import {
   child,
   childrenNamed,
+  descendants,
   el,
   elements,
   ownText,
@@ -1502,15 +1503,9 @@ const rewriteWorksheetFormulas = (
       if (n.name !== "conditionalFormatting") return n
       const rules = Arr.map(elements(n), (rule) => {
         if (rule.name !== "cfRule") return rule
-        const ruleChildren = Arr.map(elements(rule), (rc) => {
-          if (rc.name !== "formula") return rc
-          const orig = ownText(rc)
-          const updated = transform(orig)
-          if (updated === orig) return rc
-          cfChanged = true
-          return withChildren(rc, [updated])
-        })
-        return withChildren(rule, ruleChildren)
+        const [nextRule, ruleChanged] = rewriteCfRule(rule, transform)
+        if (ruleChanged) cfChanged = true
+        return nextRule
       })
       return withChildren(n, rules)
     })
@@ -2182,6 +2177,54 @@ export const setComment: {
   }
 )
 
+const cfvoContainers = new Set(["dataBar", "colorScale", "iconSet"])
+
+const rewriteCfRule = (
+  rule: Xml.Element,
+  transform: (formula: string) => string
+): readonly [Xml.Element, boolean] => {
+  let changed = false
+  const ruleChildren = Arr.map(elements(rule), (rc) => {
+    if (rc.name === "formula") {
+      const orig = ownText(rc)
+      const updated = transform(orig)
+      if (updated === orig) return rc
+      changed = true
+      return withChildren(rc, [updated])
+    }
+    if (cfvoContainers.has(rc.name)) {
+      let containerChanged = false
+      const subChildren = Arr.map(elements(rc), (sub) => {
+        if (sub.name !== "cfvo" || sub.attributes.type !== "formula" || sub.attributes.val === undefined) return sub
+        const orig = sub.attributes.val
+        const updated = transform(orig)
+        if (updated === orig) return sub
+        containerChanged = true
+        changed = true
+        return withAttributes(sub, { val: updated })
+      })
+      return containerChanged ? withChildren(rc, subChildren) : rc
+    }
+    return rc
+  })
+  return [changed ? withChildren(rule, ruleChildren) : rule, changed] as const
+}
+
+const formatInlineListValidation = (values: ReadonlyArray<string>): string => {
+  const escaped = Arr.map(values, (v) => {
+    if (Str.includes(",")(v) || Str.includes("\r")(v) || Str.includes("\n")(v)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message:
+            `Inline list validation choice "${v}" cannot contain commas or line breaks; pass a cell range formula such as "=Sheet1!$A$1:$A$10" instead`
+        })
+      })
+    }
+    return Str.replaceAll("\"", "\"\"")(v)
+  })
+  return `"${Arr.join(escaped, ",")}"`
+}
+
 /**
  * Adds a data validation rule (dropdown list or numeric/date bounds) to a sheet.
  *
@@ -2214,7 +2257,7 @@ export const addDataValidation: {
         el("formula1", {}, [
           typeof rule.values === "string"
             ? rule.values
-            : `"${Arr.join(rule.values, ",")}"`
+            : formatInlineListValidation(rule.values)
         ])
       ]
     )
@@ -2279,8 +2322,12 @@ export const addConditionalFormat: {
   (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook
 } = dual(3, (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook => {
   const { path, xml } = getSheet(self, sheet)
-  const existingCount = childrenNamed(xml, "conditionalFormatting").length
-  const priority = String(existingCount + 1)
+  let maxPriority = 0
+  for (const cfRuleEl of descendants(xml, "cfRule")) {
+    const p = Number(cfRuleEl.attributes.priority)
+    if (Number.isInteger(p) && p > maxPriority) maxPriority = p
+  }
+  const priority = String(maxPriority + 1)
   let wb = self
   let cfRule: Xml.Element
   if (rule.type === "cellIs") {
@@ -2952,11 +2999,10 @@ const shiftSheetGrid = (
       if (s === undefined) return []
       const rules = Arr.map(elements(n), (rule) => {
         if (rule.name !== "cfRule") return rule
-        const ruleChildren = Arr.map(elements(rule), (rc) =>
-          rc.name === "formula"
-            ? withChildren(rc, [shiftFormulaRefs(ownText(rc), sheet, true, rowFrom, rowDelta, colFrom, colDelta)])
-            : rc)
-        return withChildren(rule, ruleChildren)
+        return rewriteCfRule(
+          rule,
+          (orig) => shiftFormulaRefs(orig, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+        )[0]
       })
       return [withChildren(withAttributes(n, { sqref: s }), rules)]
     })
@@ -3252,15 +3298,12 @@ const shiftSheetGrid = (
         if (n.name !== "conditionalFormatting") return n
         const rules = Arr.map(elements(n), (rule) => {
           if (rule.name !== "cfRule") return rule
-          const ruleChildren = Arr.map(elements(rule), (rc) => {
-            if (rc.name !== "formula") return rc
-            const orig = ownText(rc)
-            const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
-            if (shifted === orig) return rc
-            cfChanged = true
-            return withChildren(rc, [shifted])
-          })
-          return withChildren(rule, ruleChildren)
+          const [nextRule, ruleChanged] = rewriteCfRule(
+            rule,
+            (orig) => shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          )
+          if (ruleChanged) cfChanged = true
+          return nextRule
         })
         return withChildren(n, rules)
       })

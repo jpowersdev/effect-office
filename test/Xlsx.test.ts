@@ -1189,5 +1189,85 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const gapRowRead = Xlsx.rows(gapRowWb, "OOO")
       assert.strictEqual(gapRowRead.length, 100_005)
       assert.deepStrictEqual(gapRowRead[100_004], [42])
+
+      // Conditional formatting priorities never collide after deleting an earlier rule
+      const cfPrioWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("CFP", [[1], [2]]),
+        Xlsx.addConditionalFormat("CFP", { range: "A1", type: "dataBar", color: "FF0000" }),
+        Xlsx.addConditionalFormat("CFP", { range: "A2", type: "dataBar", color: "00FF00" }),
+        Xlsx.deleteRows("CFP", 1),
+        Xlsx.addConditionalFormat("CFP", { range: "A1", type: "dataBar", color: "0000FF" })
+      )
+      const cfPrioPath = Opc.related(cfPrioWb.package, cfPrioWb.main, "worksheet")[0]!
+      const cfPrioValues = Arr.map(
+        descendants(Opc.getXml(cfPrioWb.package, cfPrioPath)!, "cfRule"),
+        (r) => r.attributes.priority
+      )
+      assert.deepStrictEqual(cfPrioValues, ["2", "3"])
+
+      // Formula-valued <cfvo type="formula" val="..."/> shifts on row insertion and rewrites on sheet rename
+      const cfvoBase = Xlsx.empty.pipe(Xlsx.addSheet("S", [[1], [2]]), Xlsx.addSheet("Other", [[3]]))
+      const cfvoSPath = Opc.related(cfvoBase.package, cfvoBase.main, "worksheet")[0]!
+      const cfvoOtherPath = Opc.related(cfvoBase.package, cfvoBase.main, "worksheet")[1]!
+      const cfvoSXml = Opc.getXml(cfvoBase.package, cfvoSPath)!
+      const cfvoOtherXml = Opc.getXml(cfvoBase.package, cfvoOtherPath)!
+      const cfvoWb: Xlsx.Workbook = {
+        ...cfvoBase,
+        package: Opc.setXml(
+          Opc.setXml(cfvoBase.package, cfvoSPath, {
+            ...cfvoSXml,
+            children: [
+              ...cfvoSXml.children,
+              el("conditionalFormatting", { sqref: "A1" }, [
+                el("cfRule", { type: "dataBar", priority: "1" }, [
+                  el("dataBar", {}, [
+                    el("cfvo", { type: "formula", val: "$A$1" }),
+                    el("cfvo", { type: "max" }),
+                    el("color", { rgb: "FFFF0000" })
+                  ])
+                ])
+              ])
+            ]
+          }),
+          cfvoOtherPath,
+          {
+            ...cfvoOtherXml,
+            children: [
+              ...cfvoOtherXml.children,
+              el("conditionalFormatting", { sqref: "A1" }, [
+                el("cfRule", { type: "dataBar", priority: "1" }, [
+                  el("dataBar", {}, [
+                    el("cfvo", { type: "formula", val: "S!$A$1" }),
+                    el("cfvo", { type: "max" }),
+                    el("color", { rgb: "FF00FF00" })
+                  ])
+                ])
+              ])
+            ]
+          }
+        )
+      }
+      const cfvoShifted = cfvoWb.pipe(Xlsx.insertRows("S", 1), Xlsx.renameSheet("S", "S2"))
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoSPath)!, "cfvo")[0]?.attributes.val,
+        "$A$2"
+      )
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoOtherPath)!, "cfvo")[0]?.attributes.val,
+        "'S2'!$A$2"
+      )
+
+      // Inline list validation escapes quotes and rejects commas or line breaks
+      const dvWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("DV", [[1]]),
+        Xlsx.addDataValidation("DV", { range: "B1", type: "list", values: ["a\"b", "ok"] })
+      )
+      const dvPath = Opc.related(dvWb.package, dvWb.main, "worksheet")[0]!
+      assert.strictEqual(
+        ownText(descendants(Opc.getXml(dvWb.package, dvPath)!, "formula1")[0]!),
+        "\"a\"\"b,ok\""
+      )
+      assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: ["c,d"] }))
+      assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: ["a\nb"] }))
     }))
 })

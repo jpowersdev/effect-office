@@ -9,12 +9,13 @@ import * as Convert from "../src/Convert.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
-import { el } from "../src/internal/xml.ts"
+import { descendants, el } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
 import * as Odt from "../src/Odt.ts"
 import { OfficeError } from "../src/OfficeError.ts"
+import * as Opc from "../src/Opc.ts"
 import * as Pdf from "../src/Pdf.ts"
 import * as Pptx from "../src/Pptx.ts"
 import * as Xlsx from "../src/Xlsx.ts"
@@ -727,4 +728,27 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     assert.include(mergedHdrMd, "Combined")
     assert.include(mergedHdrMd, "alpha")
     assert.include(mergedHdrMd, "beta")
+
+    // Rich ordered lists continue numbering after multi-block items and preserve leading tables inside list items
+    const richOlDocx = Convert.htmlToDocx("<ol><li><p>A</p><p>B</p></li><li>C</li></ol>")
+    assert.deepStrictEqual(richOlDocx.pipe(Docx.nodes, Arr.map((n) => n.text)), ["A", "B", "C"])
+    const richOlNumXml = Opc.getXml(richOlDocx.package, "word/numbering.xml")!
+    assert.deepStrictEqual(
+      Arr.map(descendants(richOlNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
+      ["1", "2"]
+    )
+
+    const tblInLiDocx = Convert.htmlToDocx(
+      "<ol><li><table><tr><th>h</th></tr><tr><td>v</td></tr></table></li><li>last</li></ol>"
+    )
+    const tblInLiNodes = Docx.nodes(tblInLiDocx)
+    assert.strictEqual(tblInLiNodes[0]?.kind, "Table")
+    assert.include(tblInLiNodes[0]!.text, "h")
+    assert.include(tblInLiNodes[0]!.text, "v")
+    assert.strictEqual(tblInLiNodes[1]?.text, "last")
+    const tblInLiNumXml = Opc.getXml(tblInLiDocx.package, "word/numbering.xml")!
+    assert.deepStrictEqual(
+      Arr.map(descendants(tblInLiNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
+      ["2"]
+    )
   }))

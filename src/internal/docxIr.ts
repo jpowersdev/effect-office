@@ -597,10 +597,21 @@ const renderDocxBlocks = (
         return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
       }
       case "List": {
+        const isStandaloneImage = (b: IrBlock): boolean =>
+          b._tag === "Paragraph" &&
+          b.children.length === 1 &&
+          b.children[0]!._tag === "Image" &&
+          b.children[0]!.bytes !== undefined &&
+          tryInspectImage(b.children[0]!.bytes) !== undefined
+        const isInlineableFirst = (b: IrBlock): boolean =>
+          (b._tag === "Paragraph" && !isStandaloneImage(b)) ||
+          b._tag === "Heading" ||
+          b._tag === "CodeBlock" ||
+          b._tag === "Blockquote"
         const inlineContentOf = (b: IrBlock): Docx.Content =>
           b._tag === "Paragraph" ? toDocxInlines(b.children) : [plainBlocksText([b])]
         const isSimpleEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
-          if (itemBlocks.length === 0 || itemBlocks[0]!._tag === "List") return false
+          if (itemBlocks.length === 0 || !isInlineableFirst(itemBlocks[0]!)) return false
           for (let i = 1; i < itemBlocks.length; i++) {
             const sub = itemBlocks[i]!
             if (sub._tag !== "List" || !Arr.every(sub.items, isSimpleEntry)) return false
@@ -617,19 +628,27 @@ const renderDocxBlocks = (
         }
         const out: Array<Docx.Block> = []
         let pending: Array<Docx.ListItem> = []
+        let nextStart = 1
+        let chunkStart = 1
         const flushPending = (): void => {
           if (pending.length === 0) return
-          out.push(block.ordered ? Docx.numbered(pending) : Docx.bullets(pending))
+          out.push(
+            block.ordered
+              ? Docx.numbered(pending, chunkStart === 1 ? undefined : { start: chunkStart })
+              : Docx.bullets(pending)
+          )
           pending = []
+          chunkStart = nextStart
         }
         for (const itemBlocks of block.items) {
           if (itemBlocks.length === 0) continue
           if (isSimpleEntry(itemBlocks)) {
             pending.push(toSimpleListItem(itemBlocks))
+            nextStart++
             continue
           }
           let idx = 0
-          if (itemBlocks[0]!._tag !== "List") {
+          if (isInlineableFirst(itemBlocks[0]!)) {
             const content = inlineContentOf(itemBlocks[0]!)
             idx = 1
             const nested: Array<Docx.ListItem> = []
@@ -643,8 +662,13 @@ const renderDocxBlocks = (
               }
             }
             pending.push(nested.length > 0 ? { content, items: nested } : content)
+            nextStart++
+            flushPending()
+          } else {
+            flushPending()
+            nextStart++
+            chunkStart = nextStart
           }
-          flushPending()
           for (; idx < itemBlocks.length; idx++) {
             for (const extra of renderDocxBlocks([itemBlocks[idx]!], state)) out.push(extra)
           }
