@@ -10,20 +10,94 @@ import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
+import { inspectImage } from "./internal/images.ts"
 import {
+  addAutomaticStyle,
+  addOdfMedia,
   collectOdfText,
   decodeOdf,
   encodeOdf,
   getBody,
   makeOdfPackage,
   mapBody,
+  type OdfMetadata,
   type OdfPackage,
-  replaceOdfText
+  readOdfMetadata,
+  replaceOdfText,
+  writeOdfMetadata
 } from "./internal/odf.ts"
-import { childrenNamed, descendants, el } from "./internal/xml.ts"
+import { child, childrenNamed, descendants, el, withChildren } from "./internal/xml.ts"
 import type { OfficeError } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.presentation"
+
+/**
+ * Presentation metadata stored in `meta.xml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = OdfMetadata
+
+/**
+ * A positioned text box shape on an `.odp` slide (dimensions in cm).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TextBox {
+  readonly _tag: "OdpTextBox"
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly fill?: string | undefined
+  readonly paragraphs: ReadonlyArray<string>
+}
+
+/**
+ * A positioned PNG or JPEG image on an `.odp` slide (dimensions in cm).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Image {
+  readonly _tag: "OdpImage"
+  readonly bytes: Uint8Array
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height?: number | undefined
+  readonly alt?: string | undefined
+}
+
+/**
+ * A positioned table on an `.odp` slide (dimensions in cm).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Table {
+  readonly _tag: "OdpTable"
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly rows: ReadonlyArray<ReadonlyArray<string>>
+}
+
+/**
+ * A shape placed on an `.odp` slide.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Shape = TextBox | Image | Table
 
 /**
  * A new slide to append to an `.odp` presentation.
@@ -37,6 +111,8 @@ export interface Slide {
   readonly name?: string | undefined
   readonly title?: string | undefined
   readonly body?: ReadonlyArray<string> | undefined
+  readonly shapes?: ReadonlyArray<Shape> | undefined
+  readonly notes?: string | undefined
 }
 
 /**
@@ -94,10 +170,68 @@ export const slide = (options: {
   readonly name?: string | undefined
   readonly title?: string | undefined
   readonly body?: ReadonlyArray<string> | undefined
+  readonly shapes?: ReadonlyArray<Shape> | undefined
+  readonly notes?: string | undefined
 }): Slide => ({ _tag: "OdpSlide", ...options })
 
-const renderSlide = (item: Slide | SlideNode, index: number): Xml.Element => {
-  if (item._tag === "OdpSlideNode") return item.element
+/**
+ * Creates a positioned text box shape (coordinates and size in cm).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const textBox = (
+  box: Omit<TextBox, "_tag" | "paragraphs">,
+  paragraphs: ReadonlyArray<string>
+): TextBox => ({ _tag: "OdpTextBox", ...box, paragraphs })
+
+/**
+ * Creates a positioned PNG or JPEG image shape (coordinates and size in cm).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const image = (
+  bytes: Uint8Array,
+  box: Omit<Image, "_tag" | "bytes">
+): Image => ({ _tag: "OdpImage", bytes, ...box })
+
+/**
+ * Creates a positioned table shape (coordinates and size in cm).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const table = (
+  box: Omit<Table, "_tag" | "rows">,
+  rows: ReadonlyArray<ReadonlyArray<string>>
+): Table => ({ _tag: "OdpTable", ...box, rows })
+
+const makeNotesElement = (text: string): Xml.Element =>
+  el("presentation:notes", {}, [
+    el(
+      "draw:frame",
+      {
+        "presentation:class": "notes",
+        "svg:x": "2cm",
+        "svg:y": "14cm",
+        "svg:width": "17cm",
+        "svg:height": "12cm"
+      },
+      [el("draw:text-box", {}, Arr.map(Str.split("\n")(text), (line) => el("text:p", {}, [line])))]
+    )
+  ])
+
+const renderSlideWithPkg = (
+  pkg: OdfPackage,
+  item: Slide | SlideNode,
+  index: number
+): readonly [OdfPackage, Xml.Element] => {
+  if (item._tag === "OdpSlideNode") return [pkg, item.element] as const
+  let nextPkg = pkg
   const frames: Array<Xml.Element> = []
   if (item.title !== undefined) {
     frames.push(
@@ -123,8 +257,116 @@ const renderSlide = (item: Slide | SlideNode, index: number): Xml.Element => {
       )
     )
   }
-  return el("draw:page", { "draw:name": item.name ?? `page${index + 1}` }, frames)
+  for (const s of item.shapes ?? []) {
+    if (s._tag === "OdpTextBox") {
+      let styleAttr: { readonly [k: string]: string } = {}
+      if (s.fill !== undefined) {
+        const hex = Str.startsWith("#")(s.fill) ? s.fill : `#${s.fill}`
+        const styleName = `gr_${Str.replaceAll("#", "")(hex)}`
+        nextPkg = addAutomaticStyle(
+          nextPkg,
+          el("style:style", { "style:name": styleName, "style:family": "graphic" }, [
+            el("style:graphic-properties", { "draw:fill": "solid", "draw:fill-color": hex })
+          ])
+        )
+        styleAttr = { "draw:style-name": styleName }
+      }
+      frames.push(
+        el(
+          "draw:frame",
+          {
+            ...styleAttr,
+            "svg:x": `${s.x.toFixed(2)}cm`,
+            "svg:y": `${s.y.toFixed(2)}cm`,
+            "svg:width": `${s.width.toFixed(2)}cm`,
+            "svg:height": `${s.height.toFixed(2)}cm`
+          },
+          [el("draw:text-box", {}, Arr.map(s.paragraphs, (line) => el("text:p", {}, [line])))]
+        )
+      )
+    } else if (s._tag === "OdpImage") {
+      const info = inspectImage(s.bytes)
+      const height = s.height ?? s.width * (info.height / info.width)
+      const [updatedPkg, mediaPath] = addOdfMedia(nextPkg, s.bytes, info.extension, info.contentType)
+      nextPkg = updatedPkg
+      frames.push(
+        el(
+          "draw:frame",
+          {
+            "svg:x": `${s.x.toFixed(2)}cm`,
+            "svg:y": `${s.y.toFixed(2)}cm`,
+            "svg:width": `${s.width.toFixed(2)}cm`,
+            "svg:height": `${height.toFixed(2)}cm`
+          },
+          [
+            el("draw:image", {
+              "xlink:href": mediaPath,
+              "xlink:type": "simple",
+              "xlink:show": "embed",
+              "xlink:actuate": "onLoad"
+            }),
+            ...(s.alt === undefined ? [] : [el("svg:desc", {}, [s.alt])])
+          ]
+        )
+      )
+    } else {
+      const cols = Math.max(1, ...Arr.map(s.rows, (r) => r.length))
+      frames.push(
+        el(
+          "draw:frame",
+          {
+            "svg:x": `${s.x.toFixed(2)}cm`,
+            "svg:y": `${s.y.toFixed(2)}cm`,
+            "svg:width": `${s.width.toFixed(2)}cm`,
+            "svg:height": `${s.height.toFixed(2)}cm`
+          },
+          [
+            el("table:table", {}, [
+              el("table:table-column", { "table:number-columns-repeated": String(cols) }),
+              ...Arr.map(s.rows, (row) =>
+                el(
+                  "table:table-row",
+                  {},
+                  Arr.makeBy(
+                    cols,
+                    (c) => el("table:table-cell", { "office:value-type": "string" }, [el("text:p", {}, [row[c] ?? ""])])
+                  )
+                ))
+            ])
+          ]
+        )
+      )
+    }
+  }
+  if (item.notes !== undefined) {
+    frames.push(makeNotesElement(item.notes))
+  }
+  return [nextPkg, el("draw:page", { "draw:name": item.name ?? `page${index + 1}` }, frames)] as const
 }
+
+/**
+ * Reads the presentation's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (self: Presentation): Metadata => readOdfMetadata(self.pkg)
+
+/**
+ * Updates the presentation's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (meta: Metadata): (self: Presentation) => Presentation
+  (self: Presentation, meta: Metadata): Presentation
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Presentation, meta: Metadata): Presentation => make(writeOdfMetadata(self.pkg, meta))
+)
 
 /**
  * Lists the slides in an `.odp` presentation, in order.
@@ -136,14 +378,21 @@ const renderSlide = (item: Slide | SlideNode, index: number): Xml.Element => {
 export const nodes = (self: Presentation): ReadonlyArray<SlideNode> => {
   const body = getBody(self.pkg, "office:presentation")
   return Arr.map(childrenNamed(body, "draw:page"), (page, idx): SlideNode => {
+    const pageFrames = childrenNamed(page, "draw:frame")
     const titleFrame = Arr.filter(
-      childrenNamed(page, "draw:frame"),
+      pageFrames,
       (f) => f.attributes["presentation:class"] === "title"
     )[0]
     const titleText = titleFrame === undefined
       ? undefined
       : Arr.join(Arr.filter(Arr.map(descendants(titleFrame, "text:p"), collectOdfText), Str.isNonEmpty), "\n")
-    const allText = Arr.join(Arr.filter(Arr.map(descendants(page, "text:p"), collectOdfText), Str.isNonEmpty), "\n")
+    const allText = Arr.join(
+      Arr.filter(
+        Arr.flatMap(pageFrames, (frame) => Arr.map(descendants(frame, "text:p"), collectOdfText)),
+        Str.isNonEmpty
+      ),
+      "\n"
+    )
     return {
       _tag: "OdpSlideNode",
       name: page.attributes["draw:name"] ?? `page${idx + 1}`,
@@ -153,6 +402,49 @@ export const nodes = (self: Presentation): ReadonlyArray<SlideNode> => {
     }
   })
 }
+
+/**
+ * Reads the speaker notes attached to a slide, or `undefined` if none exist.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const notes: {
+  (slide: SlideNode): (self: Presentation) => string | undefined
+  (self: Presentation, slide: SlideNode): string | undefined
+} = /*#__PURE__*/ dual(2, (_self: Presentation, slide: SlideNode): string | undefined => {
+  const notesEl = child(slide.element, "presentation:notes")
+  if (notesEl === undefined) return undefined
+  return Arr.join(Arr.map(descendants(notesEl, "text:p"), collectOdfText), "\n")
+})
+
+/**
+ * Sets or replaces speaker notes on an existing slide.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setNotes: {
+  (slide: SlideNode, text: string): (self: Presentation) => Presentation
+  (self: Presentation, slide: SlideNode, text: string): Presentation
+} = /*#__PURE__*/ dual(3, (self: Presentation, slide: SlideNode, text: string): Presentation =>
+  make(
+    mapBody(self.pkg, "office:presentation", (body) =>
+      withChildren(
+        body,
+        Arr.map(body.children, (node) => {
+          if (typeof node === "string" || node.name !== "draw:page") return node
+          if (node !== slide.element && node.attributes["draw:name"] !== slide.name) return node
+          const withoutNotes = Arr.filter(
+            node.children,
+            (c) => typeof c === "string" || c.name !== "presentation:notes"
+          )
+          return withChildren(node, [...withoutNotes, makeNotesElement(text)])
+        })
+      ))
+  ))
 
 /**
  * Appends slides to an `.odp` presentation.
@@ -166,10 +458,17 @@ export const append: {
   (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation
 } = /*#__PURE__*/ dual(2, (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation => {
   const start = nodes(self).length
+  let pkg = self.pkg
+  const rendered: Array<Xml.Element> = []
+  for (let i = 0; i < slides.length; i++) {
+    const [nextPkg, elNode] = renderSlideWithPkg(pkg, slides[i]!, start + i)
+    pkg = nextPkg
+    rendered.push(elNode)
+  }
   return make(
-    mapBody(self.pkg, "office:presentation", (body) => ({
+    mapBody(pkg, "office:presentation", (body) => ({
       ...body,
-      children: [...body.children, ...Arr.map(slides, (s, i) => renderSlide(s, start + i))]
+      children: [...body.children, ...rendered]
     }))
   )
 })
@@ -188,10 +487,17 @@ export const flatMap: {
   2,
   (self: Presentation, f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): Presentation => {
     const next = Arr.flatMap(nodes(self), f)
+    let pkg = self.pkg
+    const rendered: Array<Xml.Element> = []
+    for (let i = 0; i < next.length; i++) {
+      const [nextPkg, elNode] = renderSlideWithPkg(pkg, next[i]!, i)
+      pkg = nextPkg
+      rendered.push(elNode)
+    }
     return make(
-      mapBody(self.pkg, "office:presentation", (body) => ({
+      mapBody(pkg, "office:presentation", (body) => ({
         ...body,
-        children: Arr.map(next, (s, i) => renderSlide(s, i))
+        children: rendered
       }))
     )
   }

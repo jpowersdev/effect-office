@@ -5,10 +5,38 @@ import * as Zip from "effect/encoding/Zip"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Convert from "../src/Convert.ts"
+import { descendants } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
 import * as Odt from "../src/Odt.ts"
+
+const samplePng = new Uint8Array([
+  0x89,
+  0x50,
+  0x4e,
+  0x47,
+  0x0d,
+  0x0a,
+  0x1a,
+  0x0a,
+  0x00,
+  0x00,
+  0x00,
+  0x0d,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x04,
+  0x00,
+  0x00,
+  0x00,
+  0x02
+])
 
 it.effect("creates, edits, round-trips Odt and converts to/from Markdown and HTML", () =>
   Effect.gen(function*() {
@@ -116,4 +144,115 @@ it.effect("creates, edits, and round-trips Odp presentations", () =>
       ["Welcome Effect", "Summary"]
     )
     assert.include(Odp.nodes(reopened)[0]!.text, "Point two")
+  }))
+
+it.effect("Odt supports headers/footers, links, footnotes, images, nested lists, merged tables, and metadata", () =>
+  Effect.gen(function*() {
+    const doc = Odt.empty.pipe(
+      Odt.setMetadata({ title: "Odt Spec", author: "Effect Team", keywords: "odf, text" }),
+      Odt.setHeader("Confidential Header"),
+      Odt.setFooter("Page Footer"),
+      Odt.append([
+        Odt.paragraph([
+          "See ",
+          Odt.link("Effect", "https://effect.website"),
+          " for details",
+          Odt.footnote("1", "Official documentation site.")
+        ]),
+        Odt.bullets([
+          { text: "Parent", children: ["Child A", "Child B"] },
+          "Sibling"
+        ]),
+        Odt.table(
+          [
+            [Odt.cell("Category", { rowSpan: 2 }), Odt.cell("Metrics", { colSpan: 2 })],
+            ["Q1", "Q2"],
+            ["Sales", "100", "150"]
+          ],
+          { header: true }
+        ),
+        Odt.image(samplePng, { width: 8, alt: "Chart" })
+      ])
+    )
+    const bytes = yield* Odt.encode(doc)
+    const reopened = yield* Odt.decode(bytes)
+    assert.strictEqual(Odt.metadata(reopened).title, "Odt Spec")
+    assert.strictEqual(Odt.metadata(reopened).author, "Effect Team")
+    assert.strictEqual(Odt.header(reopened), "Confidential Header")
+    assert.strictEqual(Odt.footer(reopened), "Page Footer")
+    const notes = Odt.footnotes(reopened)
+    assert.strictEqual(notes.length, 1)
+    assert.strictEqual(notes[0]?.citation, "1")
+    assert.strictEqual(notes[0]?.text, "Official documentation site.")
+    assert.isTrue(reopened.pkg.parts.has("Pictures/image1.png"))
+    const content = reopened.pkg.parts.get("content.xml")!.xml!
+    assert.strictEqual(descendants(content, "text:a")[0]?.attributes["xlink:href"], "https://effect.website")
+    assert.strictEqual(descendants(content, "table:table-header-rows").length, 1)
+    assert.isTrue(
+      descendants(content, "table:table-cell").some((c) => c.attributes["table:number-columns-spanned"] === "2")
+    )
+    assert.isTrue(
+      descendants(content, "table:table-cell").some((c) => c.attributes["table:number-rows-spanned"] === "2")
+    )
+    assert.isAtLeast(descendants(content, "table:covered-table-cell").length, 2)
+  }))
+
+it.effect("Ods supports formulas, styled & merged cells, column widths, named ranges, rename, and metadata", () =>
+  Effect.gen(function*() {
+    const wb = Ods.empty.pipe(
+      Ods.setMetadata({ title: "Budget", author: "Finance" }),
+      Ods.addSheet("Raw", [
+        [
+          Ods.cell("Item", { style: { bold: true, fill: "0F172A", color: "FFFFFF" } }),
+          Ods.cell("H1", { colSpan: 2, style: { align: "center" } })
+        ],
+        ["Hosting", 100, 120],
+        ["Total", Ods.formula("SUM([.B2:.C2])", 220), null]
+      ]),
+      Ods.setColumnWidths("Raw", [5, 3.5, 3.5]),
+      Ods.renameSheet("Raw", "Budget"),
+      Ods.defineName("HostingRow", "$Budget.$B$2:$C$2", "$Budget.$A$1")
+    )
+    const bytes = yield* Ods.encode(wb)
+    const reopened = yield* Ods.decode(bytes)
+    assert.strictEqual(Ods.metadata(reopened).title, "Budget")
+    assert.deepStrictEqual(Ods.sheetNames(reopened), ["Budget"])
+    assert.deepStrictEqual(Ods.formulas(reopened, "Budget"), [{ row: 3, col: 2, formula: "SUM([.B2:.C2])" }])
+    assert.deepStrictEqual(Ods.namedRanges(reopened), [
+      { name: "HostingRow", range: "$Budget.$B$2:$C$2", baseCell: "$Budget.$A$1" }
+    ])
+    const rows = Ods.rows(reopened, "Budget")
+    assert.strictEqual(rows[2]?.[1], 220)
+  }))
+
+it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>
+  Effect.gen(function*() {
+    const deck = Odp.empty.pipe(
+      Odp.setMetadata({ title: "Launch Deck", author: "Product" }),
+      Odp.append([
+        Odp.slide({
+          title: "Overview",
+          notes: "Speak slowly on slide 1.\nHighlight metrics.",
+          shapes: [
+            Odp.textBox({ x: 2, y: 5, width: 10, height: 3, fill: "EFF6FF" }, ["Callout box"]),
+            Odp.image(samplePng, { x: 14, y: 5, width: 6, alt: "Logo" }),
+            Odp.table({ x: 2, y: 9, width: 18, height: 5 }, [["K", "V"], ["Users", "10k"]])
+          ]
+        })
+      ])
+    )
+    const bytes = yield* Odp.encode(deck)
+    const reopened = yield* Odp.decode(bytes)
+    assert.strictEqual(Odp.metadata(reopened).title, "Launch Deck")
+    const s0 = Odp.nodes(reopened)[0]!
+    assert.include(s0.text, "Callout box")
+    assert.include(s0.text, "10k")
+    assert.notInclude(s0.text, "Speak slowly")
+    assert.strictEqual(Odp.notes(reopened, s0), "Speak slowly on slide 1.\nHighlight metrics.")
+    assert.isTrue(reopened.pkg.parts.has("Pictures/image1.png"))
+
+    const updated = Odp.setNotes(reopened, s0, "Revised speaker notes")
+    const updatedBytes = yield* Odp.encode(updated)
+    const reopened2 = yield* Odp.decode(updatedBytes)
+    assert.strictEqual(Odp.notes(reopened2, Odp.nodes(reopened2)[0]!), "Revised speaker notes")
   }))

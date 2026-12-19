@@ -5,7 +5,7 @@ import * as Zip from "effect/encoding/Zip"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Decode, utf8Encode } from "./text.ts"
-import { child, el, mapChildren, parse, print, withChildren } from "./xml.ts"
+import { child, childrenNamed, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
 import { readZipFiles, writeZipFiles } from "./zip.ts"
 
 export const odfNamespaces: Readonly<Record<string, string>> = {
@@ -18,7 +18,21 @@ export const odfNamespaces: Readonly<Record<string, string>> = {
   "xmlns:fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
   "xmlns:svg": "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
   "xmlns:xlink": "http://www.w3.org/1999/xlink",
+  "xmlns:of": "urn:oasis:names:tc:opendocument:xmlns:of:1.2",
+  "xmlns:dc": "http://purl.org/dc/elements/1.1/",
+  "xmlns:meta": "urn:oasis:names:tc:opendocument:xmlns:meta:1.0",
   "office:version": "1.2"
+}
+
+export interface OdfMetadata {
+  readonly title?: string | undefined
+  readonly subject?: string | undefined
+  readonly description?: string | undefined
+  readonly author?: string | undefined
+  readonly keywords?: string | undefined
+  readonly language?: string | undefined
+  readonly created?: string | undefined
+  readonly modified?: string | undefined
 }
 
 export interface OdfPart {
@@ -72,6 +86,139 @@ export const setContentXml = (pkg: OdfPackage, xml: Xml.Element): OdfPackage => 
   const next = new Map(pkg.parts)
   next.set("content.xml", { ...prev, xml })
   return { mimeType: pkg.mimeType, parts: next }
+}
+
+export const getStylesXml = (pkg: OdfPackage): Xml.Element =>
+  pkg.parts.get("styles.xml")?.xml ?? el("office:document-styles", odfNamespaces, [el("office:styles")])
+
+export const setStylesXml = (pkg: OdfPackage, xml: Xml.Element): OdfPackage => {
+  const next = new Map(pkg.parts)
+  const prev = pkg.parts.get("styles.xml")
+  next.set("styles.xml", { ...prev, xml })
+  return ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, "styles.xml", "text/xml")
+}
+
+export const ensureManifestEntry = (pkg: OdfPackage, fullPath: string, mediaType: string): OdfPackage => {
+  const manifestPart = pkg.parts.get("META-INF/manifest.xml")
+  const manifest = manifestPart?.xml ?? el(
+    "manifest:manifest",
+    {
+      "xmlns:manifest": "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0",
+      "manifest:version": "1.2"
+    },
+    [el("manifest:file-entry", { "manifest:full-path": "/", "manifest:media-type": pkg.mimeType })]
+  )
+  const exists = Arr.some(
+    childrenNamed(manifest, "manifest:file-entry"),
+    (entry) => entry.attributes["manifest:full-path"] === fullPath
+  )
+  if (exists) return pkg
+  const updated = withChildren(manifest, [
+    ...manifest.children,
+    el("manifest:file-entry", { "manifest:full-path": fullPath, "manifest:media-type": mediaType })
+  ])
+  const next = new Map(pkg.parts)
+  next.set("META-INF/manifest.xml", { ...manifestPart, xml: updated })
+  return { mimeType: pkg.mimeType, parts: next }
+}
+
+export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPackage => {
+  const content = getContentXml(pkg)
+  const name = style.attributes["style:name"]
+  const auto = child(content, "office:automatic-styles")
+  if (auto !== undefined) {
+    const existing = Arr.some(elements(auto), (e) => e.attributes["style:name"] === name)
+    if (existing) return pkg
+    const updated = mapChildren(content, (node) =>
+      node.name === "office:automatic-styles"
+        ? withChildren(node, [...node.children, style])
+        : node)
+    return setContentXml(pkg, updated)
+  }
+  return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
+}
+
+const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+export const addOdfMedia = (
+  pkg: OdfPackage,
+  bytes: Uint8Array,
+  extension: string,
+  mediaType: string
+): readonly [OdfPackage, string] => {
+  for (const [path, part] of pkg.parts) {
+    if (Str.startsWith("Pictures/")(path) && part.bytes !== undefined && bytesEqual(part.bytes, bytes)) {
+      return [pkg, path] as const
+    }
+  }
+  let idx = 1
+  while (pkg.parts.has(`Pictures/image${idx}.${extension}`)) idx++
+  const path = `Pictures/image${idx}.${extension}`
+  const next = new Map(pkg.parts)
+  next.set(path, { bytes })
+  return [ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, path, mediaType), path] as const
+}
+
+export const readOdfMetadata = (pkg: OdfPackage): OdfMetadata => {
+  const metaXml = pkg.parts.get("meta.xml")?.xml
+  const meta = child(metaXml, "office:meta")
+  if (meta === undefined) return {}
+  const text = (name: string): string | undefined => {
+    const elNode = child(meta, name)
+    if (elNode === undefined) return undefined
+    const v = Str.trim(ownText(elNode))
+    return v.length === 0 ? undefined : v
+  }
+  const kwElements = childrenNamed(meta, "meta:keyword")
+  const keywords = kwElements.length > 0
+    ? Arr.join(Arr.map(kwElements, (k) => Str.trim(ownText(k))), ", ")
+    : undefined
+  return {
+    ...(text("dc:title") !== undefined ? { title: text("dc:title") } : {}),
+    ...(text("dc:subject") !== undefined ? { subject: text("dc:subject") } : {}),
+    ...(text("dc:description") !== undefined ? { description: text("dc:description") } : {}),
+    ...(text("dc:creator") !== undefined
+      ? { author: text("dc:creator") }
+      : text("meta:initial-creator") !== undefined
+      ? { author: text("meta:initial-creator") }
+      : {}),
+    ...(keywords !== undefined && keywords.length > 0 ? { keywords } : {}),
+    ...(text("dc:language") !== undefined ? { language: text("dc:language") } : {}),
+    ...(text("meta:creation-date") !== undefined ? { created: text("meta:creation-date") } : {}),
+    ...(text("dc:date") !== undefined ? { modified: text("dc:date") } : {})
+  }
+}
+
+export const writeOdfMetadata = (pkg: OdfPackage, metadata: OdfMetadata): OdfPackage => {
+  const merged: OdfMetadata = { ...readOdfMetadata(pkg), ...metadata }
+  const children: Array<Xml.Element> = []
+  if (merged.title !== undefined) children.push(el("dc:title", {}, [merged.title]))
+  if (merged.subject !== undefined) children.push(el("dc:subject", {}, [merged.subject]))
+  if (merged.description !== undefined) children.push(el("dc:description", {}, [merged.description]))
+  if (merged.author !== undefined) {
+    children.push(el("meta:initial-creator", {}, [merged.author]))
+    children.push(el("dc:creator", {}, [merged.author]))
+  }
+  if (merged.keywords !== undefined) {
+    for (const kw of Str.split(",")(merged.keywords)) {
+      const trimmed = Str.trim(kw)
+      if (trimmed.length > 0) children.push(el("meta:keyword", {}, [trimmed]))
+    }
+  }
+  if (merged.language !== undefined) children.push(el("dc:language", {}, [merged.language]))
+  if (merged.created !== undefined) children.push(el("meta:creation-date", {}, [merged.created]))
+  if (merged.modified !== undefined) children.push(el("dc:date", {}, [merged.modified]))
+  const xml = el("office:document-meta", odfNamespaces, [el("office:meta", {}, children)])
+  const next = new Map(pkg.parts)
+  const prev = pkg.parts.get("meta.xml")
+  next.set("meta.xml", { ...prev, xml })
+  return ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, "meta.xml", "text/xml")
 }
 
 export const getBody = (
@@ -158,6 +305,13 @@ export const decodeOdf = (
       })
     }
     parts.set("content.xml", { bytes: contentPart.bytes, xml: contentXml, source: contentXml })
+    for (const extraPath of ["styles.xml", "meta.xml", "META-INF/manifest.xml"] as const) {
+      const extraPart = parts.get(extraPath)
+      if (extraPart?.bytes !== undefined) {
+        const parsed = yield* parse(extraPath, extraPart.bytes)
+        parts.set(extraPath, { bytes: extraPart.bytes, xml: parsed, source: parsed })
+      }
+    }
     return { mimeType: expectedMime, parts }
   })
 

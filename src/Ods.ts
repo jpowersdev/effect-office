@@ -17,18 +17,31 @@ import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
+  addAutomaticStyle,
   collectOdfText,
   decodeOdf,
   encodeOdf,
   getBody,
   makeOdfPackage,
   mapBody,
-  type OdfPackage
+  type OdfMetadata,
+  type OdfPackage,
+  readOdfMetadata,
+  writeOdfMetadata
 } from "./internal/odf.ts"
-import { childrenNamed, el } from "./internal/xml.ts"
+import { child, childrenNamed, el, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
+
+/**
+ * Workbook metadata stored in `meta.xml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = OdfMetadata
 
 /**
  * A cell value in an OpenDocument spreadsheet.
@@ -38,6 +51,85 @@ const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
  * @since 0.1.0
  */
 export type CellValue = string | number | boolean | null
+
+/**
+ * An OpenFormula cell expression with an optional cached value.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Formula {
+  readonly _tag: "Formula"
+  readonly formula: string
+  readonly value?: CellValue | undefined
+}
+
+/**
+ * Visual styling for an `.ods` cell.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface CellStyle {
+  readonly bold?: boolean | undefined
+  readonly italic?: boolean | undefined
+  readonly color?: string | undefined
+  readonly fill?: string | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+}
+
+/**
+ * A styled or spanning cell for `Ods.addSheet`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface StyledCell {
+  readonly _tag: "StyledCell"
+  readonly value: CellValue
+  readonly formula?: string | undefined
+  readonly style?: CellStyle | undefined
+  readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
+}
+
+/**
+ * Anything accepted in a sheet row passed to `Ods.addSheet`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type CellInput = CellValue | Formula | StyledCell
+
+/**
+ * A formula cell read from a sheet (1-based `row` and `col`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FormulaEntry {
+  readonly row: number
+  readonly col: number
+  readonly formula: string
+}
+
+/**
+ * A workbook-level named range (`table:named-range`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface NamedRange {
+  readonly name: string
+  readonly range: string
+  readonly baseCell?: string | undefined
+}
 
 /**
  * Schema whose encoded form is a record of cell values, used by `records` and
@@ -77,6 +169,52 @@ const make = (pkg: OdfPackage): Workbook => ({
  * @since 0.1.0
  */
 export const empty: Workbook = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:spreadsheet"))
+
+/**
+ * Creates a formula cell (`of:=...`), optionally with a cached value.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const formula = (expression: string, value?: CellValue): Formula => ({
+  _tag: "Formula",
+  formula: expression,
+  ...(value === undefined ? {} : { value })
+})
+
+/**
+ * Creates a styled or spanning cell for `Ods.addSheet`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  value: CellValue,
+  options?: Omit<StyledCell, "_tag" | "value">
+): StyledCell => ({ _tag: "StyledCell", value, ...options })
+
+/**
+ * Reads the workbook's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (wb: Workbook): Metadata => readOdfMetadata(wb.pkg)
+
+/**
+ * Updates the workbook's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (meta: Metadata): (self: Workbook) => Workbook
+  (self: Workbook, meta: Metadata): Workbook
+} = /*#__PURE__*/ dual(2, (self: Workbook, meta: Metadata): Workbook => make(writeOdfMetadata(self.pkg, meta)))
 
 const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
   childrenNamed(getBody(wb.pkg, "office:spreadsheet"), "table:table")
@@ -144,50 +282,331 @@ export const rows: {
   return result
 })
 
-const makeCellElement = (value: CellValue): Xml.Element => {
-  if (value === null) return el("table:table-cell")
+const normalizeHex = (color: string): string => Str.startsWith("#")(color) ? color : `#${color}`
+
+const makeCellStyleElement = (name: string, style: CellStyle): Xml.Element => {
+  const cellProps: { [k: string]: string } = {}
+  const textProps: { [k: string]: string } = {}
+  const paraProps: { [k: string]: string } = {}
+  if (style.fill !== undefined) cellProps["fo:background-color"] = normalizeHex(style.fill)
+  if (style.bold === true) textProps["fo:font-weight"] = "bold"
+  if (style.italic === true) textProps["fo:font-style"] = "italic"
+  if (style.color !== undefined) textProps["fo:color"] = normalizeHex(style.color)
+  if (style.align !== undefined) {
+    paraProps["fo:text-align"] = style.align === "left" ? "start" : style.align === "right" ? "end" : "center"
+  }
+  return el("style:style", { "style:name": name, "style:family": "table-cell" }, [
+    ...(Record.keys(cellProps).length > 0 ? [el("style:table-cell-properties", cellProps)] : []),
+    ...(Record.keys(paraProps).length > 0 ? [el("style:paragraph-properties", paraProps)] : []),
+    ...(Record.keys(textProps).length > 0 ? [el("style:text-properties", textProps)] : [])
+  ])
+}
+
+const styleKey = (style: CellStyle): string =>
+  `${style.bold === true ? "b" : ""}|${style.italic === true ? "i" : ""}|${style.color ?? ""}|${style.fill ?? ""}|${
+    style.align ?? ""
+  }`
+
+const formatOpenFormula = (expr: string): string => {
+  const trimmed = Str.trim(expr)
+  if (Str.startsWith("of:")(trimmed)) return trimmed
+  return Str.startsWith("=")(trimmed) ? `of:${trimmed}` : `of:=${trimmed}`
+}
+
+const stripOpenFormula = (raw: string): string => {
+  const noPrefix = Str.startsWith("of:")(raw) ? Str.slice(3)(raw) : raw
+  return Str.startsWith("=")(noPrefix) ? Str.slice(1)(noPrefix) : noPrefix
+}
+
+const makeCellElement = (
+  value: CellValue,
+  extraAttrs: { readonly [name: string]: string } = {}
+): Xml.Element => {
+  if (value === null) return el("table:table-cell", extraAttrs)
   if (typeof value === "number") {
-    return el("table:table-cell", { "office:value-type": "float", "office:value": String(value) }, [
+    return el("table:table-cell", { "office:value-type": "float", "office:value": String(value), ...extraAttrs }, [
       el("text:p", {}, [String(value)])
     ])
   }
   if (typeof value === "boolean") {
     return el(
       "table:table-cell",
-      { "office:value-type": "boolean", "office:boolean-value": value ? "true" : "false" },
+      { "office:value-type": "boolean", "office:boolean-value": value ? "true" : "false", ...extraAttrs },
       [el("text:p", {}, [value ? "TRUE" : "FALSE"])]
     )
   }
-  return el("table:table-cell", { "office:value-type": "string" }, [el("text:p", {}, [value])])
+  return el("table:table-cell", { "office:value-type": "string", ...extraAttrs }, [el("text:p", {}, [value])])
 }
 
 /**
- * Adds a sheet populated with rows to an `.ods` workbook.
+ * Reads all formula cells (`table:formula`) in a named sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const formulas: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<FormulaEntry>
+  (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry>
+} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry> => {
+  const lower = Str.toLowerCase(sheet)
+  const found = self.pipe(
+    tableElements,
+    Arr.filter((t) => Str.toLowerCase(t.attributes["table:name"] ?? "") === lower)
+  )[0]
+  if (found === undefined) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
+  }
+  const out: Array<FormulaEntry> = []
+  let rowNum = 1
+  for (const tr of childrenNamed(found, "table:table-row")) {
+    const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    let colNum = 1
+    for (const tc of childrenNamed(tr, "table:table-cell")) {
+      const colRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const f = tc.attributes["table:formula"]
+      if (f !== undefined && f.length > 0) {
+        out.push({ row: rowNum, col: colNum, formula: stripOpenFormula(f) })
+      }
+      colNum += colRepeat
+    }
+    rowNum += rowRepeat
+  }
+  return out
+})
+
+/**
+ * Adds a sheet populated with rows (values, formulas, or styled/spanning cells)
+ * to an `.ods` workbook.
  *
  * @stability experimental
  * @category editing
  * @since 0.1.0
  */
 export const addSheet: {
-  (name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): (self: Workbook) => Workbook
-  (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook => {
+  (name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): (self: Workbook) => Workbook
+  (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook => {
   const lower = Str.toLowerCase(name)
   if (self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${name}"` }) })
   }
-  const cols = Math.max(1, ...Arr.map(data, (r) => r.length))
+  const isStyled = (v: CellInput): v is StyledCell =>
+    typeof v === "object" && v !== null && "_tag" in v && v._tag === "StyledCell"
+  const isFormula = (v: CellInput): v is Formula =>
+    typeof v === "object" && v !== null && "_tag" in v && v._tag === "Formula"
+  const rowCols = (r: ReadonlyArray<CellInput>): number =>
+    Arr.reduce(r, 0, (sum, c) => sum + (isStyled(c) ? Math.max(1, c.colSpan ?? 1) : 1))
+  const cols = Math.max(1, ...Arr.map(data, rowCols))
+  let pkg = self.pkg
+  const styleNames = new Map<string, string>()
+  let nextStyleId = 1
+  const covered = new Set<string>()
+  const rowElements = Arr.map(data, (row, rIdx) => {
+    const cells: Array<Xml.Element> = []
+    let src = 0
+    for (let c = 0; c < cols; c++) {
+      const key = `${rIdx},${c}`
+      if (covered.has(key)) {
+        cells.push(el("table:covered-table-cell"))
+        continue
+      }
+      if (src >= row.length) {
+        if (cells.length === 0) break
+        break
+      }
+      const entry = row[src++]!
+      let value: CellValue = null
+      let formulaStr: string | undefined
+      let style: CellStyle | undefined
+      let colSpan = 1
+      let rowSpan = 1
+      if (isStyled(entry)) {
+        value = entry.value
+        formulaStr = entry.formula
+        style = entry.style
+        colSpan = Num.clamp(entry.colSpan ?? 1, { minimum: 1, maximum: cols - c })
+        rowSpan = Num.clamp(entry.rowSpan ?? 1, { minimum: 1, maximum: data.length - rIdx })
+      } else if (isFormula(entry)) {
+        value = entry.value ?? null
+        formulaStr = entry.formula
+      } else {
+        value = entry
+      }
+      for (let dr = 0; dr < rowSpan; dr++) {
+        for (let dc = 0; dc < colSpan; dc++) {
+          if (dr === 0 && dc === 0) continue
+          covered.add(`${rIdx + dr},${c + dc}`)
+        }
+      }
+      let styleName: string | undefined
+      if (style !== undefined) {
+        const sk = styleKey(style)
+        styleName = styleNames.get(sk)
+        if (styleName === undefined) {
+          styleName = `ce_${Str.replace(/[^a-zA-Z0-9]/g, "_")(name)}_${nextStyleId++}`
+          styleNames.set(sk, styleName)
+          pkg = addAutomaticStyle(pkg, makeCellStyleElement(styleName, style))
+        }
+      }
+      const attrs: { readonly [k: string]: string } = {
+        ...(formulaStr !== undefined ? { "table:formula": formatOpenFormula(formulaStr) } : {}),
+        ...(styleName !== undefined ? { "table:style-name": styleName } : {}),
+        ...(colSpan > 1 ? { "table:number-columns-spanned": String(colSpan) } : {}),
+        ...(rowSpan > 1 ? { "table:number-rows-spanned": String(rowSpan) } : {})
+      }
+      cells.push(makeCellElement(value, attrs))
+    }
+    return el("table:table-row", {}, cells)
+  })
   const tableEl = el("table:table", { "table:name": name }, [
     el("table:table-column", { "table:number-columns-repeated": String(cols) }),
-    ...Arr.map(data, (row) => el("table:table-row", {}, Arr.map(row, makeCellElement)))
+    ...rowElements
   ])
   return make(
-    mapBody(self.pkg, "office:spreadsheet", (body) => ({
+    mapBody(pkg, "office:spreadsheet", (body) => ({
       ...body,
       children: [...body.children, tableEl]
     }))
   )
 })
+
+/**
+ * Renames a sheet in the workbook.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const renameSheet: {
+  (oldName: string, newName: string): (self: Workbook) => Workbook
+  (self: Workbook, oldName: string, newName: string): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
+  const oldLower = Str.toLowerCase(oldName)
+  const newLower = Str.toLowerCase(newName)
+  const existing = sheetNames(self)
+  if (!Arr.some(existing, (s) => Str.toLowerCase(s) === oldLower)) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${oldName}"` }) })
+  }
+  if (oldLower !== newLower && Arr.some(existing, (s) => Str.toLowerCase(s) === newLower)) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${newName}"` }) })
+  }
+  return make(
+    mapBody(self.pkg, "office:spreadsheet", (body) =>
+      withChildren(
+        body,
+        Arr.map(body.children, (node) =>
+          typeof node !== "string" &&
+            node.name === "table:table" &&
+            Str.toLowerCase(node.attributes["table:name"] ?? "") === oldLower
+            ? el("table:table", { ...node.attributes, "table:name": newName }, node.children)
+            : node)
+      ))
+  )
+})
+
+/**
+ * Sets column widths (in centimeters) on a named sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setColumnWidths: {
+  (sheet: string, widthsCm: ReadonlyArray<number>): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook
+} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook => {
+  const lower = Str.toLowerCase(sheet)
+  if (!self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
+  }
+  let pkg = self.pkg
+  const colEls = Arr.map(widthsCm, (w, idx) => {
+    const styleName = `co_${Str.replace(/[^a-zA-Z0-9]/g, "_")(sheet)}_${idx + 1}`
+    pkg = addAutomaticStyle(
+      pkg,
+      el("style:style", { "style:name": styleName, "style:family": "table-column" }, [
+        el("style:table-column-properties", { "style:column-width": `${w.toFixed(2)}cm` })
+      ])
+    )
+    return el("table:table-column", { "table:style-name": styleName })
+  })
+  return make(
+    mapBody(pkg, "office:spreadsheet", (body) =>
+      withChildren(
+        body,
+        Arr.map(body.children, (node) => {
+          if (
+            typeof node === "string" || node.name !== "table:table" ||
+            Str.toLowerCase(node.attributes["table:name"] ?? "") !== lower
+          ) {
+            return node
+          }
+          const nonCols = Arr.filter(node.children, (c) => typeof c === "string" || c.name !== "table:table-column")
+          return withChildren(node, [...colEls, ...nonCols])
+        })
+      ))
+  )
+})
+
+/**
+ * Lists all workbook-level named ranges (`table:named-range`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const namedRanges = (wb: Workbook): ReadonlyArray<NamedRange> => {
+  const exprs = child(getBody(wb.pkg, "office:spreadsheet"), "table:named-expressions")
+  if (exprs === undefined) return []
+  return Arr.map(childrenNamed(exprs, "table:named-range"), (nr): NamedRange => ({
+    name: nr.attributes["table:name"] ?? "",
+    range: nr.attributes["table:cell-range-address"] ?? "",
+    ...(nr.attributes["table:base-cell-address"] !== undefined
+      ? { baseCell: nr.attributes["table:base-cell-address"] }
+      : {})
+  }))
+}
+
+/**
+ * Defines or replaces a workbook-level named range (`table:named-range`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const defineName: {
+  (name: string, range: string, baseCell?: string): (self: Workbook) => Workbook
+  (self: Workbook, name: string, range: string, baseCell?: string): Workbook
+} = /*#__PURE__*/ dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, name: string, range: string, baseCell?: string): Workbook => {
+    const nrEl = el("table:named-range", {
+      "table:name": name,
+      "table:cell-range-address": range,
+      "table:base-cell-address": baseCell ?? "$Sheet1.$A$1"
+    })
+    return make(
+      mapBody(self.pkg, "office:spreadsheet", (body) => {
+        const existing = child(body, "table:named-expressions")
+        if (existing === undefined) {
+          return withChildren(body, [...body.children, el("table:named-expressions", {}, [nrEl])])
+        }
+        const filtered = Arr.filter(
+          existing.children,
+          (c) => typeof c === "string" || c.name !== "table:named-range" || c.attributes["table:name"] !== name
+        )
+        return withChildren(
+          body,
+          Arr.map(body.children, (node) =>
+            typeof node !== "string" && node.name === "table:named-expressions"
+              ? withChildren(node, [...filtered, nrEl])
+              : node)
+        )
+      })
+    )
+  }
+)
 
 /**
  * Removes a sheet by name.
@@ -339,7 +758,7 @@ export const appendRecords: {
               ...node,
               children: [
                 ...node.children,
-                ...Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, makeCellElement)))
+                ...Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
               ]
             }
             : node)
