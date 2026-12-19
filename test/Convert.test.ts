@@ -129,7 +129,8 @@ it.effect("converts Markdown to Docx, Pdf, and escaped HTML", () =>
     assert.strictEqual(Pdf.pages(reopenedPdf).length, 1)
     assert.strictEqual(reopenedPdf.metadata.title, "Hello Effect")
 
-    const html = Convert.markdownToHtml(doc)
+    const html = doc.pipe(Convert.markdownToHtml)
+    assert.include(doc.pipe(Convert.markdownToHtml({ styled: true })), "style=")
     assert.include(html, "<h1>Hello <strong>Effect</strong></h1>")
     assert.include(
       html,
