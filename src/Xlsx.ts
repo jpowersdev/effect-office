@@ -1203,19 +1203,51 @@ const formatSheetPrefix = (name: string): string =>
 
 const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: string): string => {
   const replacement = formatSheetPrefix(newName)
-  return mapFormulaNonStrings(formulaText, (seg) => {
-    const re = /(?<![\p{L}\p{N}_.\]])(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!/gu
-    let out = ""
-    let last = 0
-    for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
-      out += Str.slice(last, m.index)(seg)
-      const [whole, quoted, bare] = m
-      const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
-      out += isNamed(oldName)(candidate) ? `${replacement}!` : whole
-      last = m.index + whole.length
-    }
-    return out + Str.slice(last)(seg)
+  return mapFormulaNonStrings(
+    formulaText,
+    (seg, prevChar) => {
+      const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
+      const offset = prevChar.length
+      const re = /(?<![\p{L}\p{N}_.#\]])(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!/gu
+      let out = ""
+      let last = offset
+      re.lastIndex = offset
+      for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+        out += Str.slice(last, m.index)(input)
+        const [whole, quoted, bare] = m
+        const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+        out += isNamed(oldName)(candidate) ? `${replacement}!` : whole
+        last = m.index + whole.length
+      }
+      return out + Str.slice(last)(input)
+    },
+    true
+  )
+}
+
+const rewriteExtLstElement = (
+  elem: Xml.Element,
+  rewriteFormula: (text: string) => string,
+  rewriteSqref?: (sqref: string) => string | undefined
+): readonly [Xml.Element, boolean] => {
+  let changed = false
+  if (elem.name === "xm:f") {
+    const orig = ownText(elem)
+    const updated = rewriteFormula(orig)
+    return updated === orig ? [elem, false] : [withChildren(elem, [updated]), true]
+  }
+  if (elem.name === "xm:sqref" && rewriteSqref !== undefined) {
+    const orig = ownText(elem)
+    const updated = rewriteSqref(orig) ?? ""
+    return updated === orig ? [elem, false] : [withChildren(elem, updated.length === 0 ? [] : [updated]), true]
+  }
+  const nextChildren = Arr.map(elem.children, (ch) => {
+    if (typeof ch === "string") return ch
+    const [nextCh, chChanged] = rewriteExtLstElement(ch, rewriteFormula, rewriteSqref)
+    if (chChanged) changed = true
+    return nextCh
   })
+  return changed ? [withChildren(elem, nextChildren), true] : [elem, false]
 }
 
 /**
@@ -1301,6 +1333,14 @@ export const renameSheet: {
       if (cfChanged) {
         sheetChanged = true
         sheetXml = withChildren(sheetXml, mappedEls)
+      }
+    }
+    const extLst = child(sheetXml, "extLst")
+    if (extLst !== undefined) {
+      const [nextExt, extChanged] = rewriteExtLstElement(extLst, (t) => rewriteFormulaSheetName(t, oldName, newName))
+      if (extChanged) {
+        sheetChanged = true
+        sheetXml = updateChild(sheetXml, "extLst", [], () => nextExt)
       }
     }
     if (sheetChanged) {
@@ -2228,10 +2268,12 @@ const shiftSheetGrid = (
   for (const r of rowsOf(xml)) {
     if (rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta) continue
     const newRow = rowDelta !== 0 && r.index >= rowFrom ? r.index + rowDelta : r.index
+    if (newRow > maxExcelRow) continue
     const nextCells: Array<Xml.Element> = []
     for (const c of cellsOf(r.element)) {
       if (colDelta < 0 && c.index >= colFrom && c.index < colFrom - colDelta) continue
       const newCol = colDelta !== 0 && c.index >= colFrom ? c.index + colDelta : c.index
+      if (newCol > maxExcelColumn) continue
       const newAddr = formatAddress(newCol, newRow)
       let cellEl = withAttributes(c.element, { r: newAddr })
       const f = child(cellEl, "f")
@@ -2319,6 +2361,15 @@ const shiftSheetGrid = (
       return [withChildren(withAttributes(n, { sqref: s }), rules)]
     })
     next = withChildren(next, mapped)
+  }
+  const sheetExt = child(next, "extLst")
+  if (sheetExt !== undefined) {
+    const [nextExt, extChanged] = rewriteExtLstElement(
+      sheetExt,
+      (t) => shiftFormulaRefs(t, sheet, true, rowFrom, rowDelta, colFrom, colDelta),
+      (sq) => shiftSqref(sq, rowFrom, rowDelta, colFrom, colDelta)
+    )
+    if (extChanged) next = updateChild(next, "extLst", [], () => nextExt)
   }
 
   let pkg = Opc.setXml(self.package, path, next)
@@ -2534,6 +2585,17 @@ const shiftSheetGrid = (
       if (cfChanged) {
         otherChanged = true
         otherXml = withChildren(otherXml, mappedEls)
+      }
+    }
+    const otherExt = child(otherXml, "extLst")
+    if (otherExt !== undefined) {
+      const [nextExt, extChanged] = rewriteExtLstElement(
+        otherExt,
+        (t) => shiftFormulaRefs(t, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+      )
+      if (extChanged) {
+        otherChanged = true
+        otherXml = updateChild(otherXml, "extLst", [], () => nextExt)
       }
     }
     if (otherChanged) {

@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
+import * as Str from "effect/String"
 import * as Ical from "../src/Ical.ts"
 
 it.effect("round-trips events, folding, escaping, and preserves VTIMEZONE and VALARM", () =>
@@ -465,4 +466,58 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     )
     assert.isTrue(Arr.filter(maxBoundOccs, (o) => o.uid === "thanksgiving@example.com").length > 200_000)
     assert.strictEqual(Arr.filter(maxBoundOccs, (o) => o.uid === "weekly-huge@example.com").length, 1)
+
+    // RFC 5545 §3.6.1: DURATION, implicit 1-day VALUE=DATE, exclusive DTEND overlap, Date-max end guard, and COUNT ceiling
+    const durCal = yield* Ical.decodeString([
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//test//EN",
+      "BEGIN:VEVENT",
+      "UID:allday@example.com",
+      "SUMMARY:Holiday",
+      "DTSTART;VALUE=DATE:20260601",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:dur3h@example.com",
+      "SUMMARY:3h Workshop",
+      "DTSTART:20260601T100000Z",
+      "DURATION:PT3H",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:ends-noon@example.com",
+      "SUMMARY:Morning",
+      "DTSTART:20260601T100000Z",
+      "DTEND:20260601T120000Z",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].join("\r\n"))
+    const atNoon = Ical.expand(
+      durCal,
+      DateTime.makeUnsafe("2026-06-01T12:00:00Z"),
+      DateTime.makeUnsafe("2026-06-01T12:30:00Z")
+    )
+    assert.deepStrictEqual(
+      Arr.sort(Arr.map(atNoon, (o) => o.uid ?? ""), Str.Order),
+      ["allday@example.com", "dur3h@example.com"]
+    )
+
+    // Date-max expansion with nonzero DTEND duration does not throw Invalid date
+    const maxDayMinus1 = 8_640_000_000_000_000 - 86_400_000
+    const maxWithDur = Ical.expand(
+      Ical.empty.pipe(
+        Ical.append([
+          Ical.event({
+            uid: "max-dur@example.com",
+            summary: "Midnight 1h",
+            start: DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+            end: DateTime.makeUnsafe("2026-01-01T01:00:00Z"),
+            rrule: { freq: "DAILY" }
+          })
+        ])
+      ),
+      DateTime.makeUnsafe(maxDayMinus1),
+      DateTime.makeUnsafe(8_640_000_000_000_000)
+    )
+    assert.strictEqual(maxWithDur.length, 2)
+    assert.isUndefined(maxWithDur[1]?.end)
   }))

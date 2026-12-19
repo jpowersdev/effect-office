@@ -207,14 +207,12 @@ const decodeRecord = (record: RawRecord, mode: MboxMode): Effect.Effect<Entry, O
       }))
     )
   }
-  let lines = record.lines
-  while (lines.length > 0 && lines[lines.length - 1]!.length === 0) {
-    lines = Arr.dropRight(lines, 1)
-  }
+  let end = record.lines.length
+  while (end > 0 && record.lines[end - 1]!.length === 0) end--
   const chunks: Array<Uint8Array> = []
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; i < end; i++) {
     if (i > 0) chunks.push(crlfBytes)
-    chunks.push(unescapeMboxLineBytes(lines[i]!, mode))
+    chunks.push(unescapeMboxLineBytes(record.lines[i]!, mode))
   }
   const rawMessage = Bytes.concat(chunks)
   return Eml.decode(rawMessage).pipe(

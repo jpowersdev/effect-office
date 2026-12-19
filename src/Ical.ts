@@ -960,7 +960,7 @@ const expandRRuleTimestamps = (
   const hasCount = rule.count !== undefined
   const maxSafetyOccurrences = 500_000
   const maxStepBudget = 5_000_000
-  const maxCount = rule.count ?? maxSafetyOccurrences
+  const maxCount = Math.min(rule.count ?? maxSafetyOccurrences, maxSafetyOccurrences)
   const sp = localParts(startMs, tzid)
   const startY = sp.year
   const startM = sp.month
@@ -1165,11 +1165,59 @@ const readDateList = (component: Component, name: string): ReadonlyArray<number>
     })
   })
 
+const parseIcalDurationMs = (raw: string | undefined): number | undefined => {
+  if (raw === undefined) return undefined
+  const m = /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/i.exec(Str.trim(raw))
+  if (m === null) return undefined
+  const [, sign, weeks, days, hours, mins, secs] = m
+  if (weeks === undefined && days === undefined && hours === undefined && mins === undefined && secs === undefined) {
+    return undefined
+  }
+  const totalSec = (weeks !== undefined ? Number(weeks) * 7 * 86_400 : 0) +
+    (days !== undefined ? Number(days) * 86_400 : 0) +
+    (hours !== undefined ? Number(hours) * 3_600 : 0) +
+    (mins !== undefined ? Number(mins) * 60 : 0) +
+    (secs !== undefined ? Number(secs) : 0)
+  const ms = totalSec * 1_000
+  return sign === "-" ? Math.max(0, -ms) : ms
+}
+
+const resolveEventDurationMs = (ev: EventNode): number | undefined => {
+  if (ev.start === undefined) return undefined
+  if (ev.end !== undefined) return Math.max(0, DateTime.toEpochMillis(ev.end) - DateTime.toEpochMillis(ev.start))
+  const dur = parseIcalDurationMs(getLine(ev.component, "DURATION")?.value)
+  if (dur !== undefined) return dur
+  const dtStartLine = getLine(ev.component, "DTSTART")
+  if (dtStartLine !== undefined) {
+    const valParam = getParam(dtStartLine, "VALUE")[0]
+    if (
+      (valParam !== undefined && Str.toUpperCase(valParam) === "DATE") ||
+      /^\d{8}$/.test(Str.trim(dtStartLine.value))
+    ) {
+      return 86_400_000
+    }
+  }
+  return undefined
+}
+
+const safeDateTime = (ms: number): DateTime.Utc | undefined => isValidEpochMs(ms) ? DateTime.makeUnsafe(ms) : undefined
+
+const overlapsRange = (
+  occStartMs: number,
+  durationMs: number | undefined,
+  rangeStartMs: number,
+  rangeEndMs: number
+): boolean =>
+  durationMs !== undefined && durationMs > 0
+    ? occStartMs + durationMs > rangeStartMs && occStartMs <= rangeEndMs
+    : Num.between(occStartMs, { minimum: rangeStartMs, maximum: rangeEndMs })
+
 /**
- * Expands all `VEVENT`s (including `RRULE`, `RDATE`, `EXDATE`, and
- * `RECURRENCE-ID` overrides) within the inclusive `[start, end]` window, sorted
- * chronologically. Unbounded recurrence rules are capped at a safety ceiling of
- * 500,000 occurrences per event.
+ * Expands all `VEVENT`s (including `RRULE`, `RDATE`, `EXDATE`, `DURATION`,
+ * implicit 1-day `DATE` events, and `RECURRENCE-ID` overrides) within the
+ * `[start, end]` window, sorted chronologically. Uses RFC 5545 exclusive `DTEND`
+ * overlap for positive-duration events. Recurrence rules are capped at a safety
+ * ceiling of 500,000 occurrences per event.
  *
  * @stability experimental
  * @category accessors
@@ -1193,8 +1241,9 @@ export const expand: {
         overrides.set(ev.uid, byRec)
       }
       byRec.set(DateTime.toEpochMillis(ev.recurrenceId), ev)
-    } else if (ev.start !== undefined && ev.end !== undefined) {
-      masterDurationByUid.set(ev.uid, DateTime.toEpochMillis(ev.end) - DateTime.toEpochMillis(ev.start))
+    } else {
+      const dur = resolveEventDurationMs(ev)
+      if (dur !== undefined) masterDurationByUid.set(ev.uid, dur)
     }
   }
   const occurrences: Array<Occurrence> = []
@@ -1203,7 +1252,7 @@ export const expand: {
     if (ev.recurrenceId !== undefined) continue
     if (ev.start === undefined) continue
     const startMs = DateTime.toEpochMillis(ev.start)
-    const durationMs = ev.end === undefined ? undefined : DateTime.toEpochMillis(ev.end) - startMs
+    const durationMs = resolveEventDurationMs(ev)
     const exdates = new Set(readDateList(ev.component, "EXDATE"))
     const rdates = readDateList(ev.component, "RDATE")
     const rule = ev.rrule === undefined ? undefined : parseRRule(ev.rrule)
@@ -1222,15 +1271,13 @@ export const expand: {
         emittedOverrides.add(override)
         if (override.start === undefined) continue
         const ovStartMs = DateTime.toEpochMillis(override.start)
-        const ovEndMs = override.end === undefined
-          ? (durationMs === undefined ? ovStartMs : ovStartMs + durationMs)
-          : DateTime.toEpochMillis(override.end)
-        if (ovEndMs >= rangeStartMs && ovStartMs <= rangeEndMs) {
+        const ovDurMs = resolveEventDurationMs(override) ?? durationMs
+        if (overlapsRange(ovStartMs, ovDurMs, rangeStartMs, rangeEndMs)) {
           occurrences.push({
             uid: override.uid,
             summary: override.summary,
             start: override.start,
-            end: override.end ?? (durationMs === undefined ? undefined : DateTime.makeUnsafe(ovStartMs + durationMs)),
+            end: override.end ?? (ovDurMs === undefined ? undefined : safeDateTime(ovStartMs + ovDurMs)),
             location: override.location,
             description: override.description,
             status: override.status,
@@ -1240,13 +1287,14 @@ export const expand: {
         }
         continue
       }
-      const occEndMs = durationMs === undefined ? ts : ts + durationMs
-      if (occEndMs >= rangeStartMs && ts <= rangeEndMs) {
+      if (overlapsRange(ts, durationMs, rangeStartMs, rangeEndMs)) {
+        const startDt = safeDateTime(ts)
+        if (startDt === undefined) continue
         occurrences.push({
           uid: ev.uid,
           summary: ev.summary,
-          start: DateTime.makeUnsafe(ts),
-          end: durationMs === undefined ? undefined : DateTime.makeUnsafe(ts + durationMs),
+          start: startDt,
+          end: durationMs === undefined ? undefined : safeDateTime(ts + durationMs),
           location: ev.location,
           description: ev.description,
           status: ev.status,
@@ -1261,16 +1309,13 @@ export const expand: {
     if (ev.recurrenceId === undefined || emittedOverrides.has(ev) || ev.start === undefined) continue
     const ovStartMs = DateTime.toEpochMillis(ev.start)
     const inheritedDuration = ev.uid === undefined ? undefined : masterDurationByUid.get(ev.uid)
-    const ovEndMs = ev.end === undefined
-      ? (inheritedDuration === undefined ? ovStartMs : ovStartMs + inheritedDuration)
-      : DateTime.toEpochMillis(ev.end)
-    if (ovEndMs >= rangeStartMs && ovStartMs <= rangeEndMs) {
+    const ovDurMs = resolveEventDurationMs(ev) ?? inheritedDuration
+    if (overlapsRange(ovStartMs, ovDurMs, rangeStartMs, rangeEndMs)) {
       occurrences.push({
         uid: ev.uid,
         summary: ev.summary,
         start: ev.start,
-        end: ev.end ??
-          (inheritedDuration === undefined ? undefined : DateTime.makeUnsafe(ovStartMs + inheritedDuration)),
+        end: ev.end ?? (ovDurMs === undefined ? undefined : safeDateTime(ovStartMs + ovDurMs)),
         location: ev.location,
         description: ev.description,
         status: ev.status,

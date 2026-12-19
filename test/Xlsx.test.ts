@@ -466,6 +466,49 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.include(renamedCalcText, "\"disablePrompts\":\"1\"")
     assert.include(renamedCalcText, "\"xWindow\":\"22\"")
 
+    // renameSheet leaves structured refs (Table1[[Data!]]) and error literals (#REF!) untouched, and updates extLst xm:f/xm:sqref
+    const structAndRefWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1]]),
+      Xlsx.addSheet("REF", [[2]]),
+      Xlsx.addSheet("Check", [
+        [Xlsx.formula("SUM(Table1[[Data!]])+Data!B1+#REF!+REF!A1")]
+      ])
+    )
+    const checkPath = Opc.related(structAndRefWb.package, structAndRefWb.main, "worksheet")[2]!
+    const checkXml = Opc.getXml(structAndRefWb.package, checkPath)!
+    const wbWithExtLst: Xlsx.Workbook = {
+      ...structAndRefWb,
+      package: Opc.setXml(structAndRefWb.package, checkPath, {
+        ...checkXml,
+        children: [
+          ...checkXml.children,
+          el("extLst", {}, [
+            el("ext", { uri: "{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" }, [
+              el("x14:dataValidations", { count: "1" }, [
+                el("x14:dataValidation", { type: "list" }, [
+                  el("x14:formula1", {}, [el("xm:f", {}, ["Data!$A$1:$A$3"])]),
+                  el("xm:sqref", {}, ["B2"])
+                ])
+              ])
+            ])
+          ])
+        ]
+      })
+    }
+    const renamedExt = wbWithExtLst.pipe(
+      Xlsx.insertRows("Data", 1, 1),
+      Xlsx.insertRows("Check", 1, 1),
+      Xlsx.renameSheet("Data", "Inputs"),
+      Xlsx.renameSheet("REF", "RefSheet")
+    )
+    assert.strictEqual(
+      renamedExt.pipe(Xlsx.cell("Check", "A2"), Option.getOrThrow).formula,
+      "SUM(Table1[[Data!]])+Inputs!B2+#REF!+RefSheet!A1"
+    )
+    const checkExtText = JSON.stringify(Opc.getXml(renamedExt.package, checkPath))
+    assert.include(checkExtText, "Inputs!$A$2:$A$4")
+    assert.include(checkExtText, "\"B3\"")
+
     // Worksheet table part reconciliation across interior column insert, column delete, and full/header deletion
     const baseTableWb = Xlsx.empty.pipe(
       Xlsx.addSheet("T", [["A", "B", "C"], [1, 2, 3]])
@@ -511,8 +554,11 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.isUndefined(Opc.getXml(afterHeaderDelete.package, "xl/tables/table1.xml"))
     assert.strictEqual(Opc.related(afterHeaderDelete.package, tSheetPath, "table").length, 0)
 
-    // Clamped table at grid edge trims displaced <tableColumns> to surviving width
-    const edgeTableWb = Xlsx.empty.pipe(Xlsx.addSheet("E", [["x"]]))
+    // Clamped table at grid edge with populated cells trims displaced cells and <tableColumns> cleanly without throwing
+    const edgeTableWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("E", [["x"]]),
+      Xlsx.setCells("E", { XFC1: "C1", XFD1: "C2", XFC2: 1, XFD2: 2 })
+    )
     const eSheetPath = Opc.related(edgeTableWb.package, edgeTableWb.main, "worksheet")[0]!
     const edgePkg = Opc.addPart(edgeTableWb.package, eSheetPath, {
       path: "xl/tables/table1.xml",
@@ -538,5 +584,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     const clampedXml = Opc.getXml(clampedEdge.package, "xl/tables/table1.xml")!
     assert.strictEqual(clampedXml.attributes.ref, "XFD1:XFD2")
     assert.strictEqual(descendants(clampedXml, "tableColumn").length, 1)
+    assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD1"), Option.getOrThrow).value, "C1")
+    assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD2"), Option.getOrThrow).value, 1)
   })
 })
