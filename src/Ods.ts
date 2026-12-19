@@ -400,7 +400,9 @@ const computeOdsGridCols = (
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
-      const cs = isStyled(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      const rawCs = isStyled(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
       const rs = isStyled(entry)
         ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: data.length - r })
         : 1
@@ -471,7 +473,8 @@ export const addSheet: {
         value = entry.value
         formulaStr = entry.formula
         style = entry.style
-        colSpan = Num.clamp(Math.trunc(entry.colSpan ?? 1), { minimum: 1, maximum: cols - c })
+        const maxCs = Num.clamp(Math.trunc(entry.colSpan ?? 1), { minimum: 1, maximum: cols - c })
+        while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
         rowSpan = Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: data.length - rIdx })
       } else if (isFormula(entry)) {
         value = entry.value ?? null

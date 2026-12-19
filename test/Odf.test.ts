@@ -242,21 +242,43 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.deepStrictEqual(Ods.formulas(mergedWb, "Span"), [{ row: 2, col: 3, formula: "SUM([.B2:.B2])" }])
     assert.deepStrictEqual(Ods.rows(mergedWb, "WideSpan"), [["A"], [null, "B", "C"]])
 
-    // ODT table width accounts for vertical merges so cells after covered positions are preserved
+    // Overlapping merges clamp colSpan cleanly without losing cells or emitting overlapping spans
+    const overlapOds = Ods.empty.pipe(
+      Ods.addSheet("Overlap", [
+        ["A", Ods.cell("B", { rowSpan: 2 })],
+        [Ods.cell("C", { colSpan: 2 }), "D"]
+      ])
+    )
+    assert.deepStrictEqual(Ods.rows(overlapOds, "Overlap"), [["A", "B"], ["C", null, "D"]])
+    const overlapOdsXml = overlapOds.pkg.parts.get("content.xml")!.xml!
+    assert.isFalse(
+      descendants(overlapOdsXml, "table:table-cell").some((c) => c.attributes["table:number-columns-spanned"] === "2")
+    )
+
+    // ODT table width accounts for vertical merges and clamps overlapping merges
     const wideOdt = Odt.empty.pipe(
       Odt.append([
         Odt.table([
           [Odt.cell("A", { rowSpan: 2 })],
           ["B", "C"]
+        ]),
+        Odt.table([
+          ["A", Odt.cell("B", { rowSpan: 2 })],
+          [Odt.cell("C", { colSpan: 2 }), "D"]
         ])
       ])
     )
-    const wideOdtTexts = descendants(wideOdt.pkg.parts.get("content.xml")!.xml!, "text:p").map((p) =>
+    const wideOdtXml = wideOdt.pkg.parts.get("content.xml")!.xml!
+    const wideOdtTexts = descendants(wideOdtXml, "text:p").map((p) =>
       p.children.filter((c): c is string => typeof c === "string").join("")
     )
     assert.include(wideOdtTexts, "A")
     assert.include(wideOdtTexts, "B")
     assert.include(wideOdtTexts, "C")
+    assert.include(wideOdtTexts, "D")
+    assert.isFalse(
+      descendants(wideOdtXml, "table:table-cell").some((c) => c.attributes["table:number-columns-spanned"] === "2")
+    )
 
     // Automatic cell style names stay unique across sheets with colliding sanitized names ("A B" vs "A-B")
     const collidingSheets = Ods.empty.pipe(

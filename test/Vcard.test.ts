@@ -211,4 +211,30 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     ].join("\r\n"))
     const multiPhoto = Vcard.contacts(multiTypePhoto)[0]?.photo
     assert.isTrue(multiPhoto !== undefined && "bytes" in multiPhoto && multiPhoto.mediaType === "image/png")
+
+    // Decoded CR/LF in QP values cannot inject new content lines after normalization,
+    // and folding never splits a QP =XX escape sequence across lines.
+    const injectV21 = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Safe User",
+      "X-DETAIL;ENCODING=QUOTED-PRINTABLE:Line=0D=0AEMAIL:other@example.org",
+      "PHOTO;VALUE=URL;ENCODING=QUOTED-PRINTABLE:https://a.com/?x=3D1=0D=0AEMAIL:evil@example.org",
+      "END:VCARD"
+    ].join("\r\n"))
+    const normalizedInject = injectV21.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    const reopenedInject = yield* Vcard.decodeString(normalizedInject)
+    assert.deepStrictEqual(Vcard.contacts(reopenedInject)[0]?.emails, [])
+
+    const qpBoundaryRaw = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Fold Test",
+      `NOTE;ENCODING=QUOTED-PRINTABLE:${"A".repeat(43)}=C3=A9`,
+      "END:VCARD"
+    ].join("\r\n")
+    const qpBoundaryCard = yield* Vcard.decodeString(qpBoundaryRaw)
+    assert.strictEqual(Vcard.contacts(qpBoundaryCard)[0]?.note, `${"A".repeat(43)}é`)
+    const qpBoundaryRoundTrip = yield* qpBoundaryCard.pipe(Vcard.encodeString, Vcard.decodeString)
+    assert.strictEqual(Vcard.contacts(qpBoundaryRoundTrip)[0]?.note, `${"A".repeat(43)}é`)
   }))

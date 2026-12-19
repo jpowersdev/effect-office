@@ -618,6 +618,8 @@ const normalizeLineParams = (
   return keptParams
 }
 
+const sanitizeLineValue = (value: string): string => Str.replace(/\r\n|\r|\n/g, "\\n")(value)
+
 const photoDroppedParamKeys = new Set(["ENCODING", "VALUE", "MEDIATYPE", "CHARSET"])
 const qpDroppedParamKeys = new Set(["ENCODING", "CHARSET"])
 const structuredSemicolonProps = new Set(["N", "ADR", "ORG"])
@@ -656,10 +658,11 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
         continue
       }
       if (parsed !== undefined && "uri" in parsed) {
+        const safeUri = sanitizeLineValue(parsed.uri)
         if (target === "4.0") {
           normalizedLines.push({
             ...item,
-            value: parsed.uri,
+            value: safeUri,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
               dropImageTypes: true,
@@ -669,7 +672,7 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
         } else {
           normalizedLines.push({
             ...item,
-            value: parsed.uri,
+            value: safeUri,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
               dropImageTypes: true,
@@ -699,7 +702,7 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
         ? Arr.join(Arr.map(splitDecodedFields(item, ","), escapeText), ",")
         : textValuedProps.has(item.name)
         ? escapeText(decodedRawValue(item))
-        : decodedRawValue(item)
+        : sanitizeLineValue(decodedRawValue(item))
       normalizedLines.push({
         ...item,
         value: nextValue,

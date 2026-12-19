@@ -48,23 +48,47 @@ export const unfold = (text: string): ReadonlyArray<string> => {
   return out
 }
 
-/** Folds a content line at 75 UTF-8 octets using CRLF + single space without splitting characters. */
+/** Folds a content line at 75 UTF-8 octets using CRLF + single space without splitting characters or QP escapes. */
 export const fold = (line: string): string => {
   if (utf8Encode(line).length <= 75) return line
+  const qp = isQuotedPrintableLine(line)
+  const colonIdx = qp ? Option.getOrElse(Str.indexOf(":")(line), () => -1) : -1
+  const tokens: Array<string> = []
+  if (!qp || colonIdx < 0) {
+    for (const char of line) tokens.push(char)
+  } else {
+    for (const char of Str.slice(0, colonIdx + 1)(line)) tokens.push(char)
+    const rest = Str.slice(colonIdx + 1)(line)
+    let i = 0
+    while (i < rest.length) {
+      if (rest[i] === "=" && i + 2 < rest.length && /^[0-9A-Fa-f]{2}$/.test(Str.slice(i + 1, i + 3)(rest))) {
+        tokens.push(Str.slice(i, i + 3)(rest))
+        i += 3
+      } else {
+        const cp = Option.getOrElse(Str.codePointAt(i)(rest), () => 0)
+        const ch = String.fromCodePoint(cp)
+        tokens.push(ch)
+        i += ch.length
+      }
+    }
+  }
   const parts: Array<string> = []
   let current = ""
   let bytes = 0
   let limit = 75
-  for (const char of line) {
-    const size = utf8Encode(char).length
-    if (bytes + size > limit && current.length > 0) {
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const token = tokens[idx]!
+    const size = utf8Encode(token).length
+    // Never end a folded QP line on a literal '=' (unfold would treat it as a soft line break)
+    const wouldEndOnEq = qp && token === "=" && idx + 1 < tokens.length && bytes + size === limit
+    if ((bytes + size > limit || wouldEndOnEq) && current.length > 0) {
       parts.push(current)
-      current = char
+      current = token
       bytes = size
       // Continuation lines start with a single leading space (1 octet)
       limit = 74
     } else {
-      current += char
+      current += token
       bytes += size
     }
   }

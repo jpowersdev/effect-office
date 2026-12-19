@@ -391,7 +391,9 @@ const renderTable = (tbl: Table): Xml.Element => {
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
-      const cs = isCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      const rawCs = isCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
       const rs = isCell(entry)
         ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: tbl.rows.length - r })
         : 1
@@ -416,10 +418,12 @@ const renderTable = (tbl: Table): Xml.Element => {
       }
       const entry = row[src++] ?? ""
       const text = isCell(entry) ? entry.text : entry
-      const colSpan = Num.clamp(Math.trunc(isCell(entry) ? (entry.colSpan ?? 1) : 1), {
+      const maxCs = Num.clamp(Math.trunc(isCell(entry) ? (entry.colSpan ?? 1) : 1), {
         minimum: 1,
         maximum: cols - c
       })
+      let colSpan = 1
+      while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
       const rowSpan = Num.clamp(Math.trunc(isCell(entry) ? (entry.rowSpan ?? 1) : 1), {
         minimum: 1,
         maximum: tbl.rows.length - rIdx

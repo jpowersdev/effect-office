@@ -2183,7 +2183,7 @@ const shiftFormulaSegment = (
   const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
   const offset = prevChar.length
   const re =
-    /(?<![\p{L}\p{N}_.!'[\]])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*))(?![\p{L}\p{N}_.!]|\s*\()|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
+    /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*))(?![\p{L}\p{N}_.!]|\s*\()|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
   let out = ""
   let last = offset
   re.lastIndex = offset
@@ -2394,6 +2394,60 @@ const shiftSqref = (
   return shifted.length === 0 ? undefined : Arr.join(shifted, " ")
 }
 
+const rangeColBounds = (range: string): readonly [number, number] | undefined => {
+  const parts = Str.split(":")(Str.trim(range))
+  if (parts.length !== 1 && parts.length !== 2) return undefined
+  const a = parseAddress(parts[0]!)
+  const b = parts.length === 2 ? parseAddress(parts[1]!) : a
+  return [Math.min(a.column, b.column), Math.max(a.column, b.column)]
+}
+
+const shiftAutoFilterElement = (
+  af: Xml.Element,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): Xml.Element | undefined => {
+  const oldRef = af.attributes.ref
+  if (oldRef === undefined) return af
+  const nextRef = shiftRange(oldRef, rowFrom, rowDelta, colFrom, colDelta)
+  if (nextRef === undefined) return undefined
+  const oldBounds = rangeColBounds(oldRef)
+  const nextBounds = rangeColBounds(nextRef)
+  const nextChildren = Arr.flatMap(elements(af), (ch): ReadonlyArray<Xml.Element> => {
+    if (
+      ch.name === "filterColumn" && ch.attributes.colId !== undefined && oldBounds !== undefined &&
+      nextBounds !== undefined
+    ) {
+      const oldColId = Number(ch.attributes.colId)
+      if (!Number.isInteger(oldColId) || oldColId < 0) return [ch]
+      const absCol = oldBounds[0] + oldColId
+      if (colDelta < 0 && absCol >= colFrom && absCol < colFrom - colDelta) return []
+      const nextAbsCol = colDelta !== 0 && absCol >= colFrom ? absCol + colDelta : absCol
+      if (!Num.between(nextAbsCol, { minimum: nextBounds[0], maximum: nextBounds[1] })) return []
+      return [withAttributes(ch, { colId: String(nextAbsCol - nextBounds[0]) })]
+    }
+    if (ch.name === "sortState") {
+      const shiftedSortRef = ch.attributes.ref === undefined
+        ? undefined
+        : shiftRange(ch.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+      if (ch.attributes.ref !== undefined && shiftedSortRef === undefined) return []
+      const hadConds = childrenNamed(ch, "sortCondition").length > 0
+      const mappedSortChildren = Arr.flatMap(elements(ch), (sc): ReadonlyArray<Xml.Element> => {
+        if (sc.name !== "sortCondition" || sc.attributes.ref === undefined) return [sc]
+        const shiftedCondRef = shiftRange(sc.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+        return shiftedCondRef === undefined ? [] : [withAttributes(sc, { ref: shiftedCondRef })]
+      })
+      if (hadConds && !Arr.some(mappedSortChildren, (sc) => sc.name === "sortCondition")) return []
+      const nextSortEl = shiftedSortRef === undefined ? ch : withAttributes(ch, { ref: shiftedSortRef })
+      return [withChildren(nextSortEl, mappedSortChildren)]
+    }
+    return [ch]
+  })
+  return withChildren(withAttributes(af, { ref: nextRef }), nextChildren)
+}
+
 const shiftSheetGrid = (
   self: Workbook,
   sheet: string,
@@ -2454,10 +2508,10 @@ const shiftSheetGrid = (
   }
   const af = child(next, "autoFilter")
   if (af?.attributes.ref !== undefined) {
-    const s = shiftRange(af.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
-    next = s === undefined
+    const shiftedAf = shiftAutoFilterElement(af, rowFrom, rowDelta, colFrom, colDelta)
+    next = shiftedAf === undefined
       ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "autoFilter"))
-      : insertSheetChild(next, withAttributes(af, { ref: s }))
+      : insertSheetChild(next, shiftedAf)
   }
   const hl = child(next, "hyperlinks")
   if (hl !== undefined) {
@@ -2568,10 +2622,10 @@ const shiftSheetGrid = (
     let nextTable = withAttributes(tableXml, { ref: nextTableRef })
     const tAf = child(nextTable, "autoFilter")
     if (tAf?.attributes.ref !== undefined) {
-      const nextAfRef = shiftRange(tAf.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
-      nextTable = nextAfRef === undefined
+      const shiftedTAf = shiftAutoFilterElement(tAf, rowFrom, rowDelta, colFrom, colDelta)
+      nextTable = shiftedTAf === undefined
         ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "autoFilter"))
-        : updateChild(nextTable, "autoFilter", [], () => withAttributes(tAf, { ref: nextAfRef }))
+        : updateChild(nextTable, "autoFilter", [], () => shiftedTAf)
     }
     // Reconcile <tableColumns> when columns are inserted inside or deleted across the table
     const tcEl = child(nextTable, "tableColumns")

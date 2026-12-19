@@ -935,7 +935,9 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         let c = 0
         for (const entry of row) {
           while (occupied.has(`${r},${c}`)) c++
-          const cs = isTableCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+          const rawCs = isTableCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+          let cs = 1
+          while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
           const rs = isTableCell(entry)
             ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: tbl.rows.length - r })
             : 1
@@ -981,8 +983,13 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           const rawEntry = row[srcIndex++] ?? ""
           const cellObj = isTableCell(rawEntry) ? rawEntry : undefined
           const rawContent: RichText.Content = cellObj === undefined ? (rawEntry as RichText.Content) : cellObj.content
-          const colSpan = Num.clamp(cellObj?.colSpan ?? 1, { minimum: 1, maximum: cols - c })
-          const rowSpan = Num.clamp(cellObj?.rowSpan ?? 1, { minimum: 1, maximum: tbl.rows.length - rowIndex })
+          const maxCs = Num.clamp(Math.trunc(cellObj?.colSpan ?? 1), { minimum: 1, maximum: cols - c })
+          let colSpan = 1
+          while (colSpan < maxCs && !covered.has(`${rowIndex},${c + colSpan}`)) colSpan++
+          const rowSpan = Num.clamp(Math.trunc(cellObj?.rowSpan ?? 1), {
+            minimum: 1,
+            maximum: tbl.rows.length - rowIndex
+          })
           for (let dr = 0; dr < rowSpan; dr++) {
             for (let dc = 0; dc < colSpan; dc++) {
               if (dr === 0 && dc === 0) continue

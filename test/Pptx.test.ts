@@ -335,7 +335,7 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       const spTreeElChildren = spTree.children.filter((c) => typeof c !== "string")
       assert.strictEqual(spTreeElChildren[spTreeElChildren.length - 1]?.name, "p:extLst")
 
-      // Vertical merge widening a subsequent row preserves all trailing cells in Pptx.table
+      // Vertical merge widening, overlapping merge clamping, and fractional span truncation in Pptx.table
       const wideTblDeck = Pptx.empty.pipe(
         Pptx.append([
           Pptx.slide("Title Only", {
@@ -344,6 +344,14 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
               Pptx.table(
                 { x: 0.5, y: 1.5, width: 9, height: 2 },
                 [[Pptx.cell("A", { rowSpan: 2 })], ["B", "C"]]
+              ),
+              Pptx.table(
+                { x: 0.5, y: 4, width: 9, height: 2 },
+                [["A", Pptx.cell("B", { rowSpan: 2 })], [Pptx.cell("C", { colSpan: 2 }), "D"]]
+              ),
+              Pptx.table(
+                { x: 0.5, y: 6.2, width: 9, height: 1 },
+                [[Pptx.cell("Frac", { colSpan: 1.5 }), "AfterFrac"]]
               )
             ]
           })
@@ -354,5 +362,10 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       assert.include(wideCellTexts, "A")
       assert.include(wideCellTexts, "B")
       assert.include(wideCellTexts, "C")
+      assert.include(wideCellTexts, "D")
+      assert.include(wideCellTexts, "Frac")
+      assert.include(wideCellTexts, "AfterFrac")
+      assert.isFalse(descendants(wideSlideXml, "a:tc").some((tc) => tc.attributes.gridSpan === "1.5"))
+      assert.isFalse(descendants(wideSlideXml, "a:tc").some((tc) => tc.attributes.gridSpan === "2"))
     }))
 })

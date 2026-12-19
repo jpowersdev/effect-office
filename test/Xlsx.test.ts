@@ -702,17 +702,43 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       "SUM('My Sheet'!A1:'My Sheet'!B1)"
     )
 
-    // Quoted sheet prefixes with cell-like text before defined names are protected during structural edits
+    // Quoted sheet prefixes and backslash-prefixed defined names are protected during structural edits
     const quotedDefWb = Xlsx.empty.pipe(
       Xlsx.addSheet("Data", [[1]]),
       Xlsx.setCells("Data", {
-        B1: Xlsx.formula("SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+A1")
+        B1: Xlsx.formula("SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+\\A1+'Plan A1 Test'!\\A1+A1")
       }),
       Xlsx.insertRows("Data", 1, 1)
     )
     assert.strictEqual(
       quotedDefWb.pipe(Xlsx.cell("Data", "B2"), Option.getOrThrow).formula,
-      "SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+A2"
+      "SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+\\A1+'Plan A1 Test'!\\A1+A2"
+    )
+
+    // Deleting a column inside an autoFilter drops deleted filterColumns and realigns surviving colIds
+    const afBase = Xlsx.empty.pipe(
+      Xlsx.addSheet("AF", [["H1", "H2", "H3"], [1, 2, 3]])
+    )
+    const afSheetPath = Opc.related(afBase.package, afBase.main, "worksheet")[0]!
+    const afSheetXml = Opc.getXml(afBase.package, afSheetPath)!
+    const afEl = el("autoFilter", { ref: "A1:C2" }, [
+      el("filterColumn", { colId: "0" }),
+      el("filterColumn", { colId: "1" }),
+      el("filterColumn", { colId: "2" })
+    ])
+    const afWb: Xlsx.Workbook = {
+      ...afBase,
+      package: Opc.setXml(afBase.package, afSheetPath, {
+        ...afSheetXml,
+        children: [...afSheetXml.children, afEl]
+      })
+    }
+    const afterAfDel = Xlsx.deleteColumns(afWb, "AF", "B", 1)
+    const nextAfEl = descendants(Opc.getXml(afterAfDel.package, afSheetPath)!, "autoFilter")[0]!
+    assert.strictEqual(nextAfEl.attributes.ref, "A1:B2")
+    assert.deepStrictEqual(
+      descendants(nextAfEl, "filterColumn").map((fc) => fc.attributes.colId),
+      ["0", "1"]
     )
 
     // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
