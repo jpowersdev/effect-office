@@ -14,7 +14,7 @@ import { dual } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
-import { utf8Decode, utf8Encode } from "./internal/text.ts"
+import { utf8Encode } from "./internal/text.ts"
 import * as Mime from "./Mime.ts"
 import type { OfficeError } from "./OfficeError.ts"
 
@@ -137,15 +137,15 @@ const formatDisposition = (kind: "attachment" | "inline", filename?: string): st
   return `${kind}; filename*=${Mime.encodeRfc2231(filename)}`
 }
 
+const formatContentTypeName = (contentType: string, filename: string): string =>
+  isAscii(filename)
+    ? Mime.formatParams(contentType, [["name", filename]])
+    : `${contentType}; name*=${Mime.encodeRfc2231(filename)}`
+
 const attachmentPart = (attachment: Attachment): Mime.LeafEntity => ({
   _tag: "Leaf",
   headers: [
-    {
-      name: "Content-Type",
-      value: isAscii(attachment.filename)
-        ? Mime.formatParams(attachment.contentType, [["name", attachment.filename]])
-        : `${attachment.contentType}; name*=${Mime.encodeRfc2231(attachment.filename)}`
-    },
+    { name: "Content-Type", value: formatContentTypeName(attachment.contentType, attachment.filename) },
     { name: "Content-Disposition", value: formatDisposition("attachment", attachment.filename) },
     { name: "Content-Transfer-Encoding", value: "base64" }
   ],
@@ -161,7 +161,7 @@ const inlinePart = (asset: InlineAsset): Mime.LeafEntity => {
         name: "Content-Type",
         value: asset.filename === undefined
           ? asset.contentType
-          : Mime.formatParams(asset.contentType, [["name", Str.replace(/[^\x20-\x7e]/g, "_")(asset.filename)]])
+          : formatContentTypeName(asset.contentType, asset.filename)
       },
       { name: "Content-Disposition", value: formatDisposition("inline", asset.filename) },
       { name: "Content-ID", value: `<${cleanCid}>` },
@@ -572,12 +572,18 @@ const replaceInEntity = (entity: Mime.Entity, search: string, replacement: strin
   if (entity._tag === "Multipart") {
     return { ...entity, parts: Arr.map(entity.parts, (part) => replaceInEntity(part, search, replacement)) }
   }
-  if (isAttachmentLeaf(entity)) return entity
+  if (isAttachmentLeaf(entity) || isInlineCidLeaf(entity)) return entity
   const ct = Mime.parseParams(Mime.getHeader(entity.headers, "Content-Type") ?? "text/plain")
   if (ct.value !== "text/plain" && ct.value !== "text/html") return entity
-  const current = utf8Decode(entity.body)
+  const charset = Mime.getParam(ct, "charset")
+  const current = Mime.decodeText(entity.body, charset)
   const next = Str.replaceAll(search, replacement)(current)
-  return next === current ? entity : { ...entity, body: utf8Encode(next) }
+  if (next === current) return entity
+  const nextHeaders =
+    charset !== undefined && Str.toLowerCase(charset) !== "utf-8" && Str.toLowerCase(charset) !== "utf8"
+      ? Mime.setHeader(entity.headers, "Content-Type", `${ct.value}; charset=utf-8`)
+      : entity.headers
+  return { ...entity, headers: nextHeaders, body: utf8Encode(next) }
 }
 
 /**
@@ -592,16 +598,16 @@ export const replaceText: {
   (search: string, replacement: string): (self: Email) => Email
   (self: Email, search: string, replacement: string): Email
 } = dual(3, (self: Email, search: string, replacement: string): Email => {
+  const replaced = replaceInEntity(self.entity, search, replacement)
   const currentSubject = subject(self)
-  const updatedSubject = currentSubject === undefined
-    ? self.entity.headers
+  const updatedHeaders = currentSubject === undefined
+    ? replaced.headers
     : Mime.setHeader(
-      self.entity.headers,
+      replaced.headers,
       "Subject",
       Mime.encodeHeaderWord(Str.replaceAll(search, replacement)(currentSubject))
     )
-  const replaced = replaceInEntity(self.entity, search, replacement)
-  return wrap({ ...replaced, headers: updatedSubject })
+  return wrap({ ...replaced, headers: updatedHeaders })
 })
 
 /**

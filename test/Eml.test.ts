@@ -80,6 +80,8 @@ it.effect("supports inline cid: assets, RFC 2231 non-ASCII filenames, threading 
     ].join("\r\n")
     const decodedWin = yield* Eml.decodeString(win1252)
     assert.strictEqual(Eml.text(decodedWin), "Total: €99")
+    const replacedWin = yield* decodedWin.pipe(Eml.replaceText("99", "100"), Eml.encodeString, Eml.decodeString)
+    assert.strictEqual(Eml.text(replacedWin), "Total: €100")
 
     // S/MIME detection
     const signedRaw = [

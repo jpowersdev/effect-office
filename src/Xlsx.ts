@@ -1734,11 +1734,17 @@ const shiftFormulaSegment = (
     const [whole, colAbs, colStr, rowAbs, rowStr] = m
     const col = parseColumn(colStr!)
     const row = Number(rowStr!)
-    const nextCol = colDelta !== 0 && colAbs === "" && col >= colFrom ? col + colDelta : col
-    const nextRow = rowDelta !== 0 && rowAbs === "" && row >= rowFrom ? row + rowDelta : row
-    if (nextCol < 1 || nextRow < 1) out += "#REF!"
-    else if (nextCol === col && nextRow === row) out += whole
-    else out += `${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
+    const colDeleted = colDelta < 0 && colAbs === "" && col >= colFrom && col < colFrom - colDelta
+    const rowDeleted = rowDelta < 0 && rowAbs === "" && row >= rowFrom && row < rowFrom - rowDelta
+    if (colDeleted || rowDeleted) {
+      out += "#REF!"
+    } else {
+      const nextCol = colDelta !== 0 && colAbs === "" && col >= colFrom ? col + colDelta : col
+      const nextRow = rowDelta !== 0 && rowAbs === "" && row >= rowFrom ? row + rowDelta : row
+      if (nextCol < 1 || nextRow < 1) out += "#REF!"
+      else if (nextCol === col && nextRow === row) out += whole
+      else out += `${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
+    }
     last = m.index + whole.length
   }
   return out + Str.slice(last)(seg)
@@ -1781,6 +1787,23 @@ const shiftFormulaRefs = (
   return out
 }
 
+const shiftAxisRange = (
+  start: number,
+  end: number,
+  from: number,
+  delta: number
+): readonly [number, number] | undefined => {
+  if (delta === 0) return [start, end]
+  if (delta > 0) {
+    return [start >= from ? start + delta : start, end >= from ? end + delta : end]
+  }
+  const delEnd = from - delta // exclusive
+  if (start >= from && end < delEnd) return undefined
+  const nextStart = start >= delEnd ? start + delta : start >= from ? from : start
+  const nextEnd = end >= delEnd ? end + delta : end >= from ? from - 1 : end
+  return Num.between(nextStart, { minimum: 1, maximum: nextEnd }) ? [nextStart, nextEnd] : undefined
+}
+
 const shiftRange = (
   range: string,
   rowFrom: number,
@@ -1792,14 +1815,10 @@ const shiftRange = (
   if (parts.length !== 2) return range
   const a = parseAddress(parts[0]!)
   const b = parseAddress(parts[1]!)
-  const shiftPos = (p: { readonly column: number; readonly row: number }) => ({
-    column: colDelta !== 0 && p.column >= colFrom ? p.column + colDelta : p.column,
-    row: rowDelta !== 0 && p.row >= rowFrom ? p.row + rowDelta : p.row
-  })
-  const sa = shiftPos(a)
-  const sb = shiftPos(b)
-  if (sa.column < 1 || sb.column < 1 || sa.row < 1 || sb.row < 1) return undefined
-  return `${formatAddress(sa.column, sa.row)}:${formatAddress(sb.column, sb.row)}`
+  const cols = shiftAxisRange(Math.min(a.column, b.column), Math.max(a.column, b.column), colFrom, colDelta)
+  const rows = shiftAxisRange(Math.min(a.row, b.row), Math.max(a.row, b.row), rowFrom, rowDelta)
+  if (cols === undefined || rows === undefined) return undefined
+  return `${formatAddress(cols[0], rows[0])}:${formatAddress(cols[1], rows[1])}`
 }
 
 const shiftSheetGrid = (

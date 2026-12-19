@@ -682,9 +682,6 @@ export const parsePdf = (
     }
 
     const encryptEntry = trailer.entries.get("Encrypt")
-    if (encryptEntry !== undefined && options?.password === undefined) {
-      return yield* unsupported("Encrypted PDFs require a password")
-    }
     const rootRef = trailer.entries.get("Root")
     if (!isRef(rootRef)) return yield* unsupported("PDF trailer is missing /Root")
     const infoRef = trailer.entries.get("Info")
@@ -710,7 +707,7 @@ export const parsePdf = (
       }
     }
 
-    if (encryptEntry !== undefined && options?.password !== undefined) {
+    if (encryptEntry !== undefined) {
       const encryptObjId = isRef(encryptEntry) ? encryptEntry.id : -1
       const encDict = isRef(encryptEntry) ? objects.get(encryptEntry.id) : encryptEntry
       if (!isDict(encDict)) return yield* unsupported("Invalid PDF /Encrypt dictionary")
@@ -760,9 +757,12 @@ export const parsePdf = (
         encryptMetadata,
         aes
       }
-      const fileKey = computeEncryptionKey(info, options.password)
+      const password = options?.password ?? ""
+      const fileKey = computeEncryptionKey(info, password)
       if (!verifyUserPassword(info, fileKey)) {
-        return yield* unsupported("Invalid PDF password")
+        return yield* unsupported(
+          options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
+        )
       }
       const decryptValue = (objId: number, value: PdfValue): Effect.Effect<PdfValue, OfficeError> =>
         Effect.gen(function*() {

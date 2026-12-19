@@ -17,6 +17,7 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
@@ -1181,7 +1182,7 @@ export const fillForm: {
     options?: { readonly flatten?: boolean | undefined }
   ): Document
 } = dual(
-  (args) => "_tag" in args[0] && args[0]._tag === "Document",
+  (args) => Predicate.isTagged(args[0], "Document"),
   (
     self: Document,
     values: { readonly [field: string]: string | boolean },
@@ -1224,53 +1225,57 @@ export const fillForm: {
           return
         }
       }
-      if (!(fullName in values)) return
-      const newVal = values[fullName]
-      if (newVal === undefined) return
-      const entries = new Map(dict.entries)
-      if (ft === "Btn" || typeof newVal === "boolean") {
-        const onName = newVal === true ? "Yes" : "Off"
-        entries.set("V", pdfName(onName))
-        entries.set("AS", pdfName(onName))
+      const hasNewVal = fullName in values && values[fullName] !== undefined
+      if (!hasNewVal && !flatten) return
+      let resolvedVal: string | boolean | undefined = hasNewVal ? values[fullName] : undefined
+      if (hasNewVal) {
+        const entries = new Map(dict.entries)
+        if (ft === "Btn" || typeof resolvedVal === "boolean") {
+          const onName = resolvedVal === true ? "Yes" : "Off"
+          entries.set("V", pdfName(onName))
+          entries.set("AS", pdfName(onName))
+        } else {
+          entries.set("V", pdfString(String(resolvedVal)))
+          entries.delete("AP")
+        }
+        if (objId !== undefined) objects.set(objId, { _tag: "Dict", entries })
       } else {
-        entries.set("V", pdfString(String(newVal)))
-        entries.delete("AP")
+        const existingV = resolveObj(objects, dict.entries.get("V"))
+        if (ft === "Btn") resolvedVal = isName(existingV) && existingV.value !== "Off"
+        else if (isString(existingV)) resolvedVal = decodePdfString(existingV)
+        else if (isName(existingV)) resolvedVal = existingV.value
       }
-      if (objId !== undefined) {
-        objects.set(objId, { _tag: "Dict", entries })
-        if (flatten) {
-          flattenedWidgets.add(objId)
-          const rect = dict.entries.get("Rect")
-          const pRef = dict.entries.get("P")
-          let pageIdx = isRef(pRef) ? pageIdToIndex.get(pRef.id) : undefined
-          if (pageIdx === undefined) {
-            // Find page referencing this widget in /Annots
-            for (const [pid, idx] of pageIdToIndex) {
-              const pObj = objects.get(pid)
-              const annots = isDict(pObj) ? resolveObj(objects, pObj.entries.get("Annots")) : undefined
-              if (isArray(annots) && Arr.some(annots.items, (a) => isRef(a) && a.id === objId)) {
-                pageIdx = idx
-                break
-              }
+      if (flatten && objId !== undefined) {
+        flattenedWidgets.add(objId)
+        const rect = dict.entries.get("Rect")
+        const pRef = dict.entries.get("P")
+        let pageIdx = isRef(pRef) ? pageIdToIndex.get(pRef.id) : undefined
+        if (pageIdx === undefined) {
+          for (const [pid, idx] of pageIdToIndex) {
+            const pObj = objects.get(pid)
+            const annots = isDict(pObj) ? resolveObj(objects, pObj.entries.get("Annots")) : undefined
+            if (isArray(annots) && Arr.some(annots.items, (a) => isRef(a) && a.id === objId)) {
+              pageIdx = idx
+              break
             }
           }
-          if (pageIdx !== undefined && isArray(rect) && rect.items.length >= 4) {
-            const [x0, y0, , y1] = rect.items
-            if (typeof x0 === "number" && typeof y0 === "number" && typeof y1 === "number") {
-              const display = typeof newVal === "boolean" ? (newVal ? "X" : "") : String(newVal)
-              if (display.length > 0) {
-                const ops = flattenStampsByPage.get(pageIdx) ?? []
-                const fontSize = Num.clamp((y1 - y0) * 0.65, { minimum: 8, maximum: 14 })
-                ops.push({
-                  op: "text",
-                  text: display,
-                  x: x0 + 2,
-                  y: y0 + (y1 - y0 - fontSize) / 2 + 2,
-                  size: fontSize,
-                  color: "0F172A"
-                })
-                flattenStampsByPage.set(pageIdx, ops)
-              }
+        }
+        if (pageIdx !== undefined && isArray(rect) && rect.items.length >= 4 && resolvedVal !== undefined) {
+          const [x0, y0, , y1] = rect.items
+          if (typeof x0 === "number" && typeof y0 === "number" && typeof y1 === "number") {
+            const display = typeof resolvedVal === "boolean" ? (resolvedVal ? "X" : "") : String(resolvedVal)
+            if (display.length > 0) {
+              const ops = flattenStampsByPage.get(pageIdx) ?? []
+              const fontSize = Num.clamp((y1 - y0) * 0.65, { minimum: 8, maximum: 14 })
+              ops.push({
+                op: "text",
+                text: display,
+                x: x0 + 2,
+                y: y0 + (y1 - y0 - fontSize) / 2 + 2,
+                size: fontSize,
+                color: "0F172A"
+              })
+              flattenStampsByPage.set(pageIdx, ops)
             }
           }
         }
@@ -1283,7 +1288,14 @@ export const fillForm: {
       const nextAcro = new Map(acroForm.entries)
       nextAcro.set("NeedAppearances", true)
       if (flatten) nextAcro.set("Fields", pdfArray([]))
-      if (isRef(acroRef)) objects.set(acroRef.id, { _tag: "Dict", entries: nextAcro })
+      const updatedAcro: PdfValue = { _tag: "Dict", entries: nextAcro }
+      if (isRef(acroRef)) {
+        objects.set(acroRef.id, updatedAcro)
+      } else if (isDict(catalog)) {
+        const nextCat = new Map(catalog.entries)
+        nextCat.set("AcroForm", updatedAcro)
+        objects.set(self.sourceRootId, { _tag: "Dict", entries: nextCat })
+      }
     }
 
     if (flatten && flattenedWidgets.size > 0) {
@@ -1529,20 +1541,21 @@ export const decode: (
 
     const collected: Array<ExistingPageData> = []
     const pageIdToIndex = new Map<number, number>()
-    const walk = (id: number, inheritedBox: readonly [number, number]): void => {
+    const walk = (id: number, inheritedBox: readonly [number, number], inheritedRotation: number): void => {
       const obj = parsed.objects.get(id)
       if (!isDict(obj)) return
       const type = obj.entries.get("Type")
       const box = boxDimensions(obj.entries.get("MediaBox")) ?? inheritedBox
+      const rotVal = obj.entries.get("Rotate")
+      const rotation = typeof rotVal === "number" ? rotVal : inheritedRotation
       if (isName(type) && type.value === "Pages") {
         const kids = obj.entries.get("Kids")
         if (isArray(kids)) {
           for (const kid of kids.items) {
-            if (isRef(kid)) walk(kid.id, box)
+            if (isRef(kid)) walk(kid.id, box, rotation)
           }
         }
       } else if (isName(type) && type.value === "Page") {
-        const rot = obj.entries.get("Rotate")
         pageIdToIndex.set(id, collected.length)
         collected.push({
           _tag: "Existing",
@@ -1550,11 +1563,11 @@ export const decode: (
           pageId: id,
           width: box[0],
           height: box[1],
-          rotation: typeof rot === "number" ? rot : 0
+          rotation
         })
       }
     }
-    walk(pagesRef.id, [612, 792])
+    walk(pagesRef.id, [612, 792], 0)
 
     const info = parsed.infoId === undefined ? undefined : parsed.objects.get(parsed.infoId)
     const readInfo = (key: string): string | undefined => {

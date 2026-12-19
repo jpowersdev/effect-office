@@ -397,7 +397,10 @@ export const parseRRule = (raw: string): RRule | undefined => {
   const interval = intervalRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(intervalRaw))
   const countRaw = parts.get("COUNT")
   const count = countRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(countRaw))
-  const until = parseIcalDate(parts.get("UNTIL"))
+  const untilRaw = parts.get("UNTIL")
+  const until = untilRaw !== undefined && /^\d{8}$/.test(untilRaw)
+    ? parseIcalDate(`${untilRaw}T235959Z`)
+    : parseIcalDate(untilRaw)
   const byDayRaw = parts.get("BYDAY")
   const byDay = byDayRaw === undefined
     ? undefined
@@ -894,7 +897,7 @@ const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number)
       const y = startY + step * interval
       if (makeUtcMs(y, 1, 1, 0, 0, 0) > hardEnd) break
       const months = rule.byMonth !== undefined && rule.byMonth.length > 0
-        ? Arr.sort(Arr.fromIterable(new Set(rule.byMonth)), Num.Order)
+        ? Arr.sort(Arr.dedupe(rule.byMonth), Num.Order)
         : [startM]
       let stop = false
       for (const m1 of months) {

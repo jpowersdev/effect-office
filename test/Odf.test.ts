@@ -223,6 +223,16 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     ])
     const rows = Ods.rows(reopened, "Budget")
     assert.strictEqual(rows[2]?.[1], 220)
+
+    // Verify covered cells from rowSpan/colSpan preserve column alignment in rows() and formulas()
+    const mergedWb = Ods.empty.pipe(
+      Ods.addSheet("Span", [
+        [Ods.cell("Group", { rowSpan: 2 }), "Q1", "Q2"],
+        [10, Ods.formula("SUM([.B2:.B2])", 10)]
+      ])
+    )
+    assert.deepStrictEqual(Ods.rows(mergedWb, "Span"), [["Group", "Q1", "Q2"], [null, 10, 10]])
+    assert.deepStrictEqual(Ods.formulas(mergedWb, "Span"), [{ row: 2, col: 3, formula: "SUM([.B2:.B2])" }])
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

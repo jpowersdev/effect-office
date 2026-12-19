@@ -30,7 +30,7 @@ import {
   readOdfMetadata,
   writeOdfMetadata
 } from "./internal/odf.ts"
-import { child, childrenNamed, el, withChildren } from "./internal/xml.ts"
+import { child, childrenNamed, el, elements, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
@@ -267,9 +267,10 @@ export const rows: {
   for (const tr of childrenNamed(found, "table:table-row")) {
     const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const cells: Array<CellValue> = []
-    for (const tc of childrenNamed(tr, "table:table-cell")) {
+    for (const tc of elements(tr)) {
+      if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
       const colRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
-      const val = readCell(tc)
+      const val = tc.name === "table:covered-table-cell" ? null : readCell(tc)
       if (val === null && colRepeat > 64) continue
       const count = Math.min(colRepeat, 1024)
       for (let i = 0; i < count; i++) cells.push(val)
@@ -363,11 +364,14 @@ export const formulas: {
   for (const tr of childrenNamed(found, "table:table-row")) {
     const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     let colNum = 1
-    for (const tc of childrenNamed(tr, "table:table-cell")) {
+    for (const tc of elements(tr)) {
+      if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
       const colRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
-      const f = tc.attributes["table:formula"]
-      if (f !== undefined && f.length > 0) {
-        out.push({ row: rowNum, col: colNum, formula: stripOpenFormula(f) })
+      if (tc.name === "table:table-cell") {
+        const f = tc.attributes["table:formula"]
+        if (f !== undefined && f.length > 0) {
+          out.push({ row: rowNum, col: colNum, formula: stripOpenFormula(f) })
+        }
       }
       colNum += colRepeat
     }
@@ -411,8 +415,16 @@ export const addSheet: {
         continue
       }
       if (src >= row.length) {
-        if (cells.length === 0) break
-        break
+        let hasLaterCovered = false
+        for (let k = c + 1; k < cols; k++) {
+          if (covered.has(`${rIdx},${k}`)) {
+            hasLaterCovered = true
+            break
+          }
+        }
+        if (!hasLaterCovered) break
+        cells.push(el("table:table-cell"))
+        continue
       }
       const entry = row[src++]!
       let value: CellValue = null
