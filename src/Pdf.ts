@@ -2401,7 +2401,7 @@ const renderNewPage = (
     }
 
     const fontDictEntries: Array<readonly [string, PdfValue]> = Arr.map(
-      Arr.fromIterable(usedFonts).sort(),
+      Arr.sort(Arr.fromIterable(usedFonts), Str.Order),
       (k): readonly [string, PdfValue] => [k, pdfRef(ensureFont(state, k))]
     )
     for (const custom of state.customFonts.values()) {

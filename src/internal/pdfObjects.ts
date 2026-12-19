@@ -4,11 +4,12 @@ import * as Effect from "effect/Effect"
 import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { computeEncryptionKey, decryptBytes, type PdfEncryptionInfo, verifyUserPassword } from "./pdfCrypto.ts"
-import { utf8Decode } from "./text.ts"
+import { latin1Decode, utf16beDecode, utf8Decode, winAnsiDecode } from "./text.ts"
 
 const pdfStringToBytes = (s: PdfString): Uint8Array => {
   if (s.hex === true) {
@@ -17,15 +18,7 @@ const pdfStringToBytes = (s: PdfString): Uint8Array => {
     const decoded = Hex.decode(padded)
     return Result.isSuccess(decoded) ? decoded.success : new Uint8Array(0)
   }
-  const out = new Uint8Array(s.value.length)
-  for (let i = 0; i < s.value.length; i++) out[i] = Option.getOrElse(Str.charCodeAt(i)(s.value), () => 0) & 0xff
-  return out
-}
-
-const bytesToLatin1 = (bytes: Uint8Array): string => {
-  let out = ""
-  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]!)
-  return out
+  return latin1Encode(s.value)
 }
 
 export interface PdfName {
@@ -77,26 +70,22 @@ export const pdfStream = (entries: ReadonlyArray<readonly [string, PdfValue]>, d
   data
 })
 
-export const isDict = (v: PdfValue | undefined): v is PdfDict =>
-  v !== null && typeof v === "object" && v._tag === "Dict"
-export const isArray = (v: PdfValue | undefined): v is PdfArray =>
-  v !== null && typeof v === "object" && v._tag === "Array"
-export const isRef = (v: PdfValue | undefined): v is PdfRef => v !== null && typeof v === "object" && v._tag === "Ref"
-export const isName = (v: PdfValue | undefined): v is PdfName =>
-  v !== null && typeof v === "object" && v._tag === "Name"
-export const isStream = (v: PdfValue | undefined): v is PdfStream =>
-  v !== null && typeof v === "object" && v._tag === "Stream"
-export const isString = (v: PdfValue | undefined): v is PdfString =>
-  v !== null && typeof v === "object" && v._tag === "String"
+const isPdfObject = (v: PdfValue | undefined): v is PdfName | PdfString | PdfArray | PdfDict | PdfStream | PdfRef =>
+  Predicate.isObject(v)
 
-const utf16beDecode = new TextDecoder("utf-16be")
-const winAnsiDecode = new TextDecoder("windows-1252")
+export const isDict = (v: PdfValue | undefined): v is PdfDict => Predicate.isTagged(v, "Dict")
+export const isArray = (v: PdfValue | undefined): v is PdfArray => Predicate.isTagged(v, "Array")
+export const isRef = (v: PdfValue | undefined): v is PdfRef => Predicate.isTagged(v, "Ref")
+export const isName = (v: PdfValue | undefined): v is PdfName => Predicate.isTagged(v, "Name")
+export const isStream = (v: PdfValue | undefined): v is PdfStream => Predicate.isTagged(v, "Stream")
+export const isString = (v: PdfValue | undefined): v is PdfString => Predicate.isTagged(v, "String")
 
 /** Decodes a PDF literal or hex string (UTF-16BE BOM, UTF-8 BOM, or PDFDocEncoding/WinAnsi) to a JS string. */
 export const decodePdfString = (str: PdfString): string => {
   let raw: Uint8Array
   if (str.hex === true) {
-    const padded = str.value.length % 2 === 1 ? `${str.value}0` : str.value
+    const clean = Str.replaceAll(/\s+/g, "")(str.value)
+    const padded = clean.length % 2 === 1 ? `${clean}0` : clean
     const decoded = Hex.decode(padded)
     if (Result.isFailure(decoded)) return str.value
     raw = decoded.success
@@ -104,12 +93,12 @@ export const decodePdfString = (str: PdfString): string => {
     raw = latin1Encode(str.value)
   }
   if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
-    return utf16beDecode.decode(raw.subarray(2))
+    return utf16beDecode(raw.subarray(2))
   }
   if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
     return utf8Decode(raw.subarray(3))
   }
-  return winAnsiDecode.decode(raw)
+  return winAnsiDecode(raw)
 }
 
 const byteAt = (text: string, index: number): number => Option.getOrElse(Str.charCodeAt(index)(text), () => 0) & 0xff
@@ -580,7 +569,7 @@ const scanIndirectObjects = (
   bytes: Uint8Array
 ): { readonly offsets: Map<number, number>; readonly trailer: PdfDict | undefined } => {
   const offsets = new Map<number, number>()
-  const text = new TextDecoder("latin1").decode(bytes)
+  const text = latin1Decode(bytes)
   for (const match of Str.matchAll(/(?:^|[\r\n])\s*(\d+)\s+(\d+)\s+obj(?=[\s\r\n<[/(])/g)(text)) {
     const id = Number(match[1])
     if (Number.isInteger(id) && id > 0) {
@@ -766,14 +755,14 @@ export const parsePdf = (
       }
       const decryptValue = (objId: number, value: PdfValue): Effect.Effect<PdfValue, OfficeError> =>
         Effect.gen(function*() {
-          if (value === null || typeof value !== "object") return value
+          if (!isPdfObject(value)) return value
           switch (value._tag) {
             case "Name":
             case "Ref":
               return value
             case "String": {
               const plain = yield* decryptBytes(fileKey, objId, 0, pdfStringToBytes(value), aes)
-              return pdfString(bytesToLatin1(plain))
+              return pdfString(latin1Decode(plain))
             }
             case "Array": {
               const items = yield* Effect.forEach(value.items, (item) => decryptValue(objId, item), { concurrency: 1 })
@@ -836,7 +825,7 @@ export const parsePdf = (
 
 /** Remaps every indirect reference inside a `PdfValue` using `map`. */
 export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): PdfValue => {
-  if (value === null || typeof value !== "object") return value
+  if (!isPdfObject(value)) return value
   switch (value._tag) {
     case "Ref":
       return pdfRef(map.get(value.id) ?? value.id, value.gen)
@@ -863,7 +852,7 @@ export const collectReachable = (
 ): ReadonlySet<number> => {
   const seen = new Set<number>()
   const visit = (value: PdfValue | undefined): void => {
-    if (value === undefined || value === null || typeof value !== "object") return
+    if (!isPdfObject(value)) return
     switch (value._tag) {
       case "Ref":
         if (!seen.has(value.id)) {

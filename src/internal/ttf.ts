@@ -392,16 +392,16 @@ export const subsetTrueType = (font: ParsedFont, usedGlyphIds: ReadonlySet<numbe
     return rec === undefined ? undefined : font.bytes.subarray(rec.offset, rec.offset + rec.length)
   }
 
-  const outTables: Array<readonly [string, Uint8Array]> = [
+  const rawTables: Array<readonly [string, Uint8Array]> = [
     ["head", newHead],
     ["glyf", newGlyf],
     ["loca", newLoca]
   ]
   for (const tag of ["cmap", "cvt ", "fpgm", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "prep"]) {
     const data = copyTable(tag)
-    if (data !== undefined) outTables.push([tag, data])
+    if (data !== undefined) rawTables.push([tag, data])
   }
-  outTables.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const outTables = Arr.sortWith(rawTables, ([tag]) => tag, Str.Order)
 
   const numTables = outTables.length
   let searchRange = 16

@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
-import { dual } from "effect/Function"
+import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
@@ -899,7 +899,12 @@ interface Write {
   readonly style?: number | undefined
 }
 
-const bySheetOrder = (a: Position, b: Position) => a.index - b.index
+const sortByIndex = (entries: ReadonlyMap<number, Xml.Element>): ReadonlyArray<Position> =>
+  pipe(
+    Arr.fromIterable(entries),
+    Arr.map(([index, element]): Position => ({ index, element })),
+    Arr.sortWith((entry) => entry.index, Num.Order)
+  )
 
 const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>): Workbook => {
   if (writes.length === 0) return self
@@ -959,12 +964,12 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
   }
 
   for (const [index, cells] of touched) {
-    const sorted = Arr.map([...cells], ([index, element]) => ({ index, element })).sort(bySheetOrder)
+    const sorted = sortByIndex(cells)
     // `spans` is a hint about which columns the row uses
     const { spans: _, ...attributes } = rows.get(index)?.attributes ?? {}
     rows.set(index, el("row", { ...attributes, r: String(index) }, Arr.map(sorted, (cell) => cell.element)))
   }
-  const sorted = Arr.map([...rows], ([index, element]) => ({ index, element })).sort(bySheetOrder)
+  const sorted = sortByIndex(rows)
   const data = updateChild(
     xml,
     "sheetData",
@@ -1279,7 +1284,7 @@ export const setRows: {
     }
     rowMap.set(rowNum, withChildren(el("row", attrs), current.children))
   }
-  const sorted = Arr.map([...rowMap], ([index, element]) => ({ index, element })).sort(bySheetOrder)
+  const sorted = sortByIndex(rowMap)
   const next = updateChild(
     xml,
     "sheetData",
