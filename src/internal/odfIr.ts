@@ -1,11 +1,34 @@
 import * as Arr from "effect/Array"
+import type * as Xml from "effect/encoding/Xml"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { flattenListItems, type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText } from "./odf.ts"
-import { childrenNamed } from "./xml.ts"
+import { childrenNamed, elements } from "./xml.ts"
+
+const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
+  const style = Str.toLowerCase(listEl.attributes["text:style-name"] ?? "")
+  const ordered = Str.includes("number")(style)
+  const items = Arr.filter(
+    Arr.map(childrenNamed(listEl, "text:list-item"), (li): ReadonlyArray<IrBlock> => {
+      const itemBlocks: Array<IrBlock> = []
+      for (const childEl of elements(li)) {
+        if (childEl.name === "text:list") {
+          const nested = readOdtList(childEl)
+          if (nested !== undefined) itemBlocks.push(nested)
+        } else {
+          const text = Str.trim(collectOdfText(childEl))
+          if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: [{ _tag: "Text", text }] })
+        }
+      }
+      return itemBlocks
+    }),
+    (item) => item.length > 0
+  )
+  return items.length > 0 ? { _tag: "List", ordered, items } : undefined
+}
 
 export const readOdt = (doc: Odt.Document): IrDocument => {
   const blocks: Array<IrBlock> = []
@@ -25,16 +48,8 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
       }
       case "List": {
-        const style = Str.toLowerCase(node.element.attributes["text:style-name"] ?? "")
-        const ordered = Str.includes("number")(style)
-        const items = Arr.filter(
-          Arr.map(childrenNamed(node.element, "text:list-item"), (li): ReadonlyArray<IrBlock> => {
-            const text = Str.trim(collectOdfText(li))
-            return text.length === 0 ? [] : [{ _tag: "Paragraph", children: [{ _tag: "Text", text }] }]
-          }),
-          (item) => item.length > 0
-        )
-        if (items.length > 0) blocks.push({ _tag: "List", ordered, items })
+        const listBlock = readOdtList(node.element)
+        if (listBlock !== undefined) blocks.push(listBlock)
         break
       }
       case "Table": {
@@ -48,9 +63,11 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         const rows = Arr.map(
           allRows,
           (tr) =>
-            Arr.map(childrenNamed(tr, "table:table-cell"), (tc) => {
+            Arr.flatMap(elements(tr), (tc) => {
+              if (tc.name === "table:covered-table-cell") return [[]]
+              if (tc.name !== "table:table-cell") return []
               const text = Str.trim(collectOdfText(tc))
-              return text.length === 0 ? [] : [{ _tag: "Text" as const, text }]
+              return [text.length === 0 ? [] : [{ _tag: "Text" as const, text }]]
             })
         )
         const first = rows[0]
@@ -68,7 +85,14 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
     }
   }
-  return { blocks }
+  const meta = Odt.metadata(doc)
+  const metadata = meta.title !== undefined || meta.author !== undefined
+    ? {
+      ...(meta.title === undefined ? {} : { title: meta.title }),
+      ...(meta.author === undefined ? {} : { author: meta.author })
+    }
+    : undefined
+  return { ...(metadata === undefined ? {} : { metadata }), blocks }
 }
 
 export const writeOdt = (ir: IrDocument): Odt.Document => {
@@ -129,5 +153,12 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
       })
     }
   }
-  return { blocks }
+  const meta = Odp.metadata(deck)
+  const metadata = meta.title !== undefined || meta.author !== undefined
+    ? {
+      ...(meta.title === undefined ? {} : { title: meta.title }),
+      ...(meta.author === undefined ? {} : { author: meta.author })
+    }
+    : undefined
+  return { ...(metadata === undefined ? {} : { metadata }), blocks }
 }

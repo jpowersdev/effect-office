@@ -115,12 +115,19 @@ export const writeEpub = (ir: IrDocument, options?: EpubOptions): Epub.Book => {
 
 export const readEpub = (book: Epub.Book): IrDocument => {
   const blocks: Array<IrBlock> = []
-  for (const ch of book.chapters) {
-    const parsed = readHtml(ch.html)
-    if (parsed.blocks.length === 0) continue
-    if (blocks.length > 0) blocks.push({ _tag: "Rule" })
-    for (const b of parsed.blocks) blocks.push(b)
+  const visit = (chapters: ReadonlyArray<Epub.Chapter>): void => {
+    for (const ch of chapters) {
+      const parsed = readHtml(ch.html)
+      if (parsed.blocks.length > 0) {
+        if (blocks.length > 0) blocks.push({ _tag: "Rule" })
+        for (const b of parsed.blocks) blocks.push(b)
+      }
+      if (ch.children !== undefined && ch.children.length > 0) {
+        visit(ch.children)
+      }
+    }
   }
+  visit(book.chapters)
   return {
     metadata: {
       title: book.metadata.title,

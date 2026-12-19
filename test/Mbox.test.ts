@@ -103,4 +103,17 @@ it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access
     const sought = yield* Stream.runCollect(Mbox.decode(secondSlice, { mode: "mboxcl2" }))
     assert.strictEqual(sought.length, 1)
     assert.strictEqual(Eml.subject(sought[0]!.email), "Two")
+
+    // Streaming decodeChannel with mboxcl2 across small chunks respects Content-Length
+    const tinyChunks: Array<Uint8Array> = []
+    for (let i = 0; i < cl2Bytes.length; i += 19) {
+      tinyChunks.push(cl2Bytes.subarray(i, Math.min(cl2Bytes.length, i + 19)))
+    }
+    const streamedCl2 = yield* Stream.fromIterable(tinyChunks).pipe(
+      Stream.pipeThroughChannel(Mbox.decodeChannel({ mode: "mboxcl2" })),
+      Stream.runCollect
+    )
+    assert.strictEqual(streamedCl2.length, 2)
+    assert.include(Eml.text(streamedCl2[0]!.email) ?? "", "From someone inside body")
+    assert.strictEqual(Eml.subject(streamedCl2[1]!.email), "Two")
   }))

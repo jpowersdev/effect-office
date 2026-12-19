@@ -540,6 +540,13 @@ const renderNavList = (specs: ReadonlyArray<ChapterSpec>): string =>
     "\n"
   )
 
+const maxChapterDepth = (specs: ReadonlyArray<ChapterSpec>): number =>
+  Arr.reduce(
+    specs,
+    0,
+    (max, spec) => Math.max(max, 1 + (spec.children.length > 0 ? maxChapterDepth(spec.children) : 0))
+  )
+
 const renderNcxNavPoints = (specs: ReadonlyArray<ChapterSpec>, counter: { next: number }): string =>
   Arr.join(
     Arr.map(specs, (spec) => {
@@ -643,7 +650,7 @@ ${navItems}
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
 <head>
 <meta name="dtb:uid" content="${escapeHtml(self.metadata.identifier)}"/>
-<meta name="dtb:depth" content="2"/>
+<meta name="dtb:depth" content="${Math.max(1, maxChapterDepth(chapterTree))}"/>
 <meta name="dtb:totalPageCount" content="0"/>
 <meta name="dtb:maxPageNumber" content="0"/>
 </head>

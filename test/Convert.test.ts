@@ -417,9 +417,27 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     const odtText = yield* Pdf.extractText(decodedOdtPdf)
     assert.include(Arr.join(odtText, "\n"), "ODT PDF")
 
-    const epubBook = Epub.empty.pipe(Epub.append([Epub.chapter("Ch 1", "<h1>Book PDF</h1><p>Content</p>")]))
+    const epubBook = Epub.empty.pipe(
+      Epub.append([
+        Epub.chapter("Ch 1", "<h1>Book PDF</h1><p>Content</p>", "ch-1", [
+          Epub.chapter("Sec 1.1", "<h2>Nested Section</h2><p>Child content</p>", "sec-1")
+        ])
+      ])
+    )
+    const epubMd = epubBook.pipe(Convert.epubToMarkdown, Markdown.encodeString)
+    assert.include(epubMd, "Nested Section")
     const epubPdf = yield* epubBook.pipe(Convert.epubToPdf, Pdf.encode)
     const decodedEpubPdf = yield* Pdf.decode(epubPdf)
     const epubText = yield* Pdf.extractText(decodedEpubPdf)
     assert.include(Arr.join(epubText, "\n"), "Book PDF")
+    assert.include(Arr.join(epubText, "\n"), "Nested Section")
+
+    const nestedOdt = Odt.empty.pipe(
+      Odt.setMetadata({ title: "Nested ODT" }),
+      Odt.append([Odt.bullets([{ text: "Parent", children: ["Child A", "Child B"] }])])
+    )
+    const nestedOdtHtml = Convert.odtToHtml(nestedOdt, { standalone: true })
+    assert.include(nestedOdtHtml, "<title>Nested ODT</title>")
+    assert.include(nestedOdtHtml, "<p>Parent</p>")
+    assert.include(nestedOdtHtml, "<ul>\n<li>Child A</li>")
   }))

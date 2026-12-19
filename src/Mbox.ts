@@ -304,30 +304,55 @@ export const decodeStream = <E, R>(
   options?: MboxOptions
 ): Stream.Stream<Entry, E | OfficeError, R> => {
   const mode: MboxMode = options?.mode ?? "mboxrd"
+  const useContentLength = mode === "mboxcl" || mode === "mboxcl2"
+  interface StreamState {
+    readonly envelopeFrom: string
+    readonly envelopeDate: string
+    readonly lines: Array<string>
+    inHeaders: boolean
+    contentLength: number | undefined
+    remainingBytes: number
+  }
   return chunks.pipe(
     Stream.decodeText({ encoding: "utf-8" }),
     Stream.splitLines,
     Stream.concat(Stream.make(eofSentinel)),
     Stream.mapAccum(
-      () => undefined as { envelopeFrom: string; envelopeDate: string; lines: Array<string> } | undefined,
-      (current, rawLine): readonly [
-        { envelopeFrom: string; envelopeDate: string; lines: Array<string> } | undefined,
-        ReadonlyArray<RawRecord>
-      ] => {
+      () => undefined as StreamState | undefined,
+      (current, rawLine): readonly [StreamState | undefined, ReadonlyArray<RawRecord>] => {
         if (rawLine === eofSentinel) {
           return [undefined, current === undefined ? [] : [current]]
         }
         const line = Str.endsWith("\r")(rawLine) ? Str.slice(0, -1)(rawLine) : rawLine
-        if (isFromSeparator(line)) {
+        const canSplit = current === undefined || !useContentLength || current.remainingBytes <= 0
+        if (canSplit && isFromSeparator(line)) {
           const parsed = parseFromLine(line)
-          const next = {
+          const next: StreamState = {
             envelopeFrom: parsed.envelopeFrom,
             envelopeDate: parsed.envelopeDate,
-            lines: [] as Array<string>
+            lines: [],
+            inHeaders: true,
+            contentLength: undefined,
+            remainingBytes: 0
           }
           return [next, current === undefined ? [] : [current]]
         }
-        if (current !== undefined) current.lines.push(line)
+        if (current !== undefined) {
+          current.lines.push(line)
+          if (useContentLength) {
+            if (current.inHeaders) {
+              if (line.length === 0) {
+                current.inHeaders = false
+                current.remainingBytes = current.contentLength ?? 0
+              } else {
+                const cl = parseContentLengthHeader(line)
+                if (cl !== undefined) current.contentLength = cl
+              }
+            } else if (current.remainingBytes > 0) {
+              current.remainingBytes -= utf8Encode(line).length + 1
+            }
+          }
+        }
         return [current, []]
       }
     ),
