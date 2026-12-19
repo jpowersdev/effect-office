@@ -520,4 +520,54 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     )
     assert.strictEqual(maxWithDur.length, 2)
     assert.isUndefined(maxWithDur[1]?.end)
+
+    // RFC 5545 §3.3.6 / §3.8.5.3: nominal day/week DURATION preserves local wall clock across DST
+    const dstDurCal = yield* Ical.decodeString([
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//test//EN",
+      "BEGIN:VEVENT",
+      "UID:spring-p1d@example.com",
+      "SUMMARY:Spring 1D",
+      "DTSTART;TZID=America/New_York:20260307T120000",
+      "DURATION:P1D",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:fall-p1d@example.com",
+      "SUMMARY:Fall 1D",
+      "DTSTART;TZID=America/New_York:20261031T120000",
+      "DURATION:P1D",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].join("\r\n"))
+    const springOccs = Ical.expand(
+      dstDurCal,
+      DateTime.makeUnsafe("2026-03-07T00:00:00Z"),
+      DateTime.makeUnsafe("2026-03-09T00:00:00Z")
+    )
+    assert.strictEqual(springOccs.length, 1)
+    assert.strictEqual(DateTime.formatIso(springOccs[0]!.end!), "2026-03-08T16:00:00.000Z")
+    assert.strictEqual(
+      Ical.expand(
+        dstDurCal,
+        DateTime.makeUnsafe("2026-03-08T16:30:00Z"),
+        DateTime.makeUnsafe("2026-03-08T17:00:00Z")
+      ).length,
+      0
+    )
+    const fallOccs = Ical.expand(
+      dstDurCal,
+      DateTime.makeUnsafe("2026-10-31T00:00:00Z"),
+      DateTime.makeUnsafe("2026-11-02T00:00:00Z")
+    )
+    assert.strictEqual(fallOccs.length, 1)
+    assert.strictEqual(DateTime.formatIso(fallOccs[0]!.end!), "2026-11-01T17:00:00.000Z")
+    assert.strictEqual(
+      Ical.expand(
+        dstDurCal,
+        DateTime.makeUnsafe("2026-11-01T16:30:00Z"),
+        DateTime.makeUnsafe("2026-11-01T17:00:00Z")
+      ).length,
+      1
+    )
   }))

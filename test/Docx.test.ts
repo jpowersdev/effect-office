@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Docx from "../src/Docx.ts"
-import { childrenNamed, descendants, elements } from "../src/internal/xml.ts"
+import { childrenNamed, descendants, el, elements } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import { changedParts, fixture } from "./utils.ts"
 
@@ -427,6 +427,60 @@ it.layer(NodeServices.layer)("Docx", (it) => {
       const accepted = Docx.acceptTrackedChanges(reopened)
       assert.deepStrictEqual(Docx.trackedChanges(accepted), [])
       assert.strictEqual(Docx.nodes(accepted)[0]?.text, "Main claim and reviewed clause with new terms.")
+
+      // Structural deletions: w:trPr/w:del drops deleted table rows (and empty tables),
+      // and w:pPr/w:rPr/w:del merges paragraphs into the surviving following paragraph.
+      const baseStruct = Docx.empty
+      const structXml = Opc.getXml(baseStruct.package, baseStruct.main)!
+      const structBody = elements(structXml).find((c) => c.name === "w:body")!
+      const mkCell = (txt: string) => el("w:tc", {}, [el("w:p", {}, [el("w:r", {}, [el("w:t", {}, [txt])])])])
+      const twoRowTbl = el("w:tbl", {}, [
+        el("w:tr", {}, [mkCell("keep")]),
+        el("w:tr", {}, [
+          el("w:trPr", {}, [el("w:del", { "w:id": "10", "w:author": "Alice" })]),
+          mkCell("deleted-secret")
+        ])
+      ])
+      const allDelTbl = el("w:tbl", {}, [
+        el("w:tr", {}, [
+          el("w:trPr", {}, [el("w:del", { "w:id": "11", "w:author": "Alice" })]),
+          mkCell("gone")
+        ])
+      ])
+      const mergedP1 = el("w:p", {}, [
+        el("w:pPr", {}, [el("w:rPr", {}, [el("w:del", { "w:id": "12", "w:author": "Alice" })])]),
+        el("w:r", {}, [el("w:t", {}, ["First "])])
+      ])
+      const mergedP2 = el("w:p", {}, [
+        el("w:pPr", {}, [el("w:pStyle", { "w:val": "Heading1" })]),
+        el("w:r", {}, [el("w:t", {}, ["Second"])])
+      ])
+      const structDoc: Docx.Document = {
+        ...baseStruct,
+        package: Opc.setXml(baseStruct.package, baseStruct.main, {
+          ...structXml,
+          children: [
+            {
+              ...structBody,
+              children: [twoRowTbl, allDelTbl, mergedP1, mergedP2, ...structBody.children]
+            }
+          ]
+        })
+      }
+      const acceptedStruct = Docx.acceptTrackedChanges(structDoc)
+      const acceptedStructXml = Opc.getXml(acceptedStruct.package, acceptedStruct.main)!
+      assert.strictEqual(descendants(acceptedStructXml, "w:tbl").length, 1)
+      assert.strictEqual(descendants(acceptedStructXml, "w:tr").length, 1)
+      const acceptedNodes = Docx.nodes(acceptedStruct)
+      const firstNode = acceptedNodes[0]!
+      assert.strictEqual(firstNode.kind, "Table")
+      assert.deepStrictEqual(Docx.tableRows(firstNode), [["keep"]])
+      assert.strictEqual(acceptedNodes[1]?.kind, "Paragraph")
+      assert.strictEqual(descendants(acceptedNodes[1]!.element, "w:pStyle")[0]?.attributes["w:val"], "Heading1")
+      assert.strictEqual(acceptedNodes[1]?.text, "First Second")
+      const fullText = Arr.join(Arr.map(acceptedNodes, (n) => n.text), "\n")
+      assert.isFalse(fullText.includes("deleted-secret"))
+      assert.isFalse(fullText.includes("gone"))
     }))
 
   it.effect("supports floating anchored images and core document metadata", () =>

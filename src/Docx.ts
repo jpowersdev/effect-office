@@ -1447,29 +1447,97 @@ export const trackedChanges = (doc: Document): ReadonlyArray<{
     return [...ins, ...del]
   })
 
+const hasDeletedTableRowMark = (tr: Xml.Element): boolean => {
+  const trPr = child(tr, "w:trPr")
+  return trPr !== undefined && child(trPr, "w:del") !== undefined
+}
+
+const hasDeletedParagraphMark = (p: Xml.Element): boolean => {
+  const pPr = child(p, "w:pPr")
+  const rPr = pPr === undefined ? undefined : child(pPr, "w:rPr")
+  return rPr !== undefined && child(rPr, "w:del") !== undefined
+}
+
 const acceptChangesInXml = (node: Xml.Element): Xml.Element => {
   const nextChildren: Array<Xml.Element | string> = []
-  for (const childNode of node.children) {
+  let i = 0
+  while (i < node.children.length) {
+    const childNode = node.children[i]!
     if (typeof childNode === "string") {
       nextChildren.push(childNode)
-    } else if (childNode.name === "w:del") {
+      i++
+      continue
+    }
+    if (childNode.name === "w:del") {
       // Accepted deletion: drop entirely
-    } else if (childNode.name === "w:ins") {
+      i++
+      continue
+    }
+    if (childNode.name === "w:ins") {
       // Accepted insertion: unwrap children into parent
       for (const inner of acceptChangesInXml(childNode).children) {
         nextChildren.push(inner)
       }
-    } else {
-      nextChildren.push(acceptChangesInXml(childNode))
+      i++
+      continue
     }
+    if (childNode.name === "w:tbl") {
+      const hadRows = child(childNode, "w:tr") !== undefined
+      const acceptedTbl = acceptChangesInXml(childNode)
+      if (!hadRows || child(acceptedTbl, "w:tr") !== undefined) {
+        nextChildren.push(acceptedTbl)
+      }
+      i++
+      continue
+    }
+    if (childNode.name === "w:tr" && hasDeletedTableRowMark(childNode)) {
+      // Accepted row deletion (w:trPr/w:del): drop the entire table row
+      i++
+      continue
+    }
+    if (childNode.name === "w:p" && hasDeletedParagraphMark(childNode)) {
+      // Accepted deleted paragraph mark (w:pPr/w:rPr/w:del): merge content into the surviving following paragraph
+      const acceptedFirst = acceptChangesInXml(childNode)
+      let survivingPPr = child(acceptedFirst, "w:pPr")
+      const mergedContent: Array<Xml.Element | string> = Arr.filter(
+        acceptedFirst.children,
+        (c) => typeof c === "string" || c.name !== "w:pPr"
+      )
+      let consumedUntil = i + 1
+      let probe = i + 1
+      while (probe < node.children.length) {
+        const following = node.children[probe]!
+        if (typeof following === "string") {
+          probe++
+          continue
+        }
+        if (following.name !== "w:p") break
+        const followingDeleted = hasDeletedParagraphMark(following)
+        const acceptedFollowing = acceptChangesInXml(following)
+        survivingPPr = child(acceptedFollowing, "w:pPr")
+        for (const c of acceptedFollowing.children) {
+          if (typeof c === "string" || c.name !== "w:pPr") mergedContent.push(c)
+        }
+        probe++
+        consumedUntil = probe
+        if (!followingDeleted) break
+      }
+      const mergedChildren = survivingPPr === undefined ? mergedContent : [survivingPPr, ...mergedContent]
+      nextChildren.push(withChildren(acceptedFirst, mergedChildren))
+      i = consumedUntil
+      continue
+    }
+    nextChildren.push(acceptChangesInXml(childNode))
+    i++
   }
   return withChildren(node, nextChildren)
 }
 
 /**
- * Accepts tracked insertions and deletions (`w:ins` unwrapped, `w:del` removed)
- * across body, tables, headers, and footers. Formatting revisions and move
- * markers are left untouched.
+ * Accepts tracked insertions and deletions (`w:ins` unwrapped, `w:del` removed,
+ * deleted table rows `w:trPr/w:del` dropped, and deleted paragraph marks
+ * `w:pPr/w:rPr/w:del` merged into the following paragraph) across body, tables,
+ * headers, and footers. Formatting revisions and move markers are left untouched.
  *
  * @stability experimental
  * @category editing

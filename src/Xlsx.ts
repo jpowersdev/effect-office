@@ -1196,41 +1196,72 @@ export const setMetadata: {
   (self: Workbook, patch: Metadata): Workbook => make(writeCoreMetadata(self.package, patch), self.main)
 )
 
-const formatSheetPrefix = (name: string): string =>
+const isBareSheetPrefix = (name: string): boolean =>
   /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !/^[A-Z]{1,3}\d+$/i.test(name)
-    ? name
-    : `'${Str.replaceAll("'", "''")(name)}'`
 
-const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: string): string => {
-  const replacement = formatSheetPrefix(newName)
-  return mapFormulaNonStrings(
+const formatSheetPrefix = (name: string): string =>
+  isBareSheetPrefix(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
+
+const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: string): string =>
+  mapFormulaNonStrings(
     formulaText,
     (seg, prevChar) => {
       const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
       const offset = prevChar.length
-      const re = /(?<![\p{L}\p{N}_.#\]])(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!/gu
+      const re =
+        /(?<![\p{L}\p{N}_.#\]:])(?:'((?:[^']|'')+)'|((?:\[[^\]]+\])?[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?))!/gu
       let out = ""
       let last = offset
       re.lastIndex = offset
       for (let m = re.exec(input); m !== null; m = re.exec(input)) {
         out += Str.slice(last, m.index)(input)
         const [whole, quoted, bare] = m
-        const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
-        out += isNamed(oldName)(candidate) ? `${replacement}!` : whole
+        const rawCandidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+        // External workbook references contain '[' or ']' — leave untouched
+        if (Str.includes("[")(rawCandidate) || Str.includes("]")(rawCandidate)) {
+          out += whole
+        } else if (Str.includes(":")(rawCandidate)) {
+          // 3-D sheet range (Excel forbids ':' inside individual sheet names)
+          const colonParts = Str.split(":")(rawCandidate)
+          if (colonParts.length === 2) {
+            const [s1, s2] = colonParts
+            const m1 = isNamed(oldName)(s1!)
+            const m2 = isNamed(oldName)(s2!)
+            if (m1 || m2) {
+              const n1 = m1 ? newName : s1!
+              const n2 = m2 ? newName : s2!
+              out += isBareSheetPrefix(n1) && isBareSheetPrefix(n2)
+                ? `${n1}:${n2}!`
+                : `'${Str.replaceAll("'", "''")(n1)}:${Str.replaceAll("'", "''")(n2)}'!`
+            } else {
+              out += whole
+            }
+          } else {
+            out += whole
+          }
+        } else {
+          out += isNamed(oldName)(rawCandidate) ? `${formatSheetPrefix(newName)}!` : whole
+        }
         last = m.index + whole.length
       }
       return out + Str.slice(last)(input)
     },
     true
   )
-}
+
+const extRuleElements = new Set(["x14:dataValidation", "x14:conditionalFormatting", "x14:sparkline"])
+const extContainerElements = new Set([
+  "x14:dataValidations",
+  "x14:conditionalFormattings",
+  "x14:sparklines",
+  "x14:sparklineGroups"
+])
 
 const rewriteExtLstElement = (
   elem: Xml.Element,
   rewriteFormula: (text: string) => string,
   rewriteSqref?: (sqref: string) => string | undefined
-): readonly [Xml.Element, boolean] => {
-  let changed = false
+): readonly [Xml.Element | undefined, boolean] => {
   if (elem.name === "xm:f") {
     const orig = ownText(elem)
     const updated = rewriteFormula(orig)
@@ -1238,16 +1269,44 @@ const rewriteExtLstElement = (
   }
   if (elem.name === "xm:sqref" && rewriteSqref !== undefined) {
     const orig = ownText(elem)
-    const updated = rewriteSqref(orig) ?? ""
-    return updated === orig ? [elem, false] : [withChildren(elem, updated.length === 0 ? [] : [updated]), true]
+    const updated = rewriteSqref(orig)
+    if (updated === undefined) return [undefined, true]
+    return updated === orig ? [elem, false] : [withChildren(elem, [updated]), true]
   }
-  const nextChildren = Arr.map(elem.children, (ch) => {
-    if (typeof ch === "string") return ch
+  let changed = false
+  let dropRule = false
+  const nextChildren: Array<Xml.Element | string> = []
+  for (const ch of elem.children) {
+    if (typeof ch === "string") {
+      nextChildren.push(ch)
+      continue
+    }
     const [nextCh, chChanged] = rewriteExtLstElement(ch, rewriteFormula, rewriteSqref)
     if (chChanged) changed = true
-    return nextCh
-  })
-  return changed ? [withChildren(elem, nextChildren), true] : [elem, false]
+    if (nextCh === undefined) {
+      if (
+        (ch.name === "xm:sqref" && extRuleElements.has(elem.name)) ||
+        (ch.name === "x14:sparklines" && elem.name === "x14:sparklineGroup")
+      ) {
+        dropRule = true
+      }
+      continue
+    }
+    nextChildren.push(nextCh)
+  }
+  if (dropRule) return [undefined, true]
+  if (!changed) return [elem, false]
+  const elemChildren = Arr.filter(nextChildren, (c): c is Xml.Element => typeof c !== "string")
+  if (
+    elemChildren.length === 0 &&
+    (extContainerElements.has(elem.name) || elem.name === "ext" || elem.name === "extLst")
+  ) {
+    return [undefined, true]
+  }
+  if (extContainerElements.has(elem.name) && elem.attributes.count !== undefined) {
+    return [withChildren(withAttributes(elem, { count: String(elemChildren.length) }), nextChildren), true]
+  }
+  return [withChildren(elem, nextChildren), true]
 }
 
 /**
@@ -1340,7 +1399,9 @@ export const renameSheet: {
       const [nextExt, extChanged] = rewriteExtLstElement(extLst, (t) => rewriteFormulaSheetName(t, oldName, newName))
       if (extChanged) {
         sheetChanged = true
-        sheetXml = updateChild(sheetXml, "extLst", [], () => nextExt)
+        sheetXml = nextExt === undefined
+          ? withChildren(sheetXml, Arr.filter(elements(sheetXml), (n) => n.name !== "extLst"))
+          : updateChild(sheetXml, "extLst", [], () => nextExt)
       }
     }
     if (sheetChanged) {
@@ -2369,7 +2430,11 @@ const shiftSheetGrid = (
       (t) => shiftFormulaRefs(t, sheet, true, rowFrom, rowDelta, colFrom, colDelta),
       (sq) => shiftSqref(sq, rowFrom, rowDelta, colFrom, colDelta)
     )
-    if (extChanged) next = updateChild(next, "extLst", [], () => nextExt)
+    if (extChanged) {
+      next = nextExt === undefined
+        ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "extLst"))
+        : updateChild(next, "extLst", [], () => nextExt)
+    }
   }
 
   let pkg = Opc.setXml(self.package, path, next)
@@ -2595,7 +2660,9 @@ const shiftSheetGrid = (
       )
       if (extChanged) {
         otherChanged = true
-        otherXml = updateChild(otherXml, "extLst", [], () => nextExt)
+        otherXml = nextExt === undefined
+          ? withChildren(otherXml, Arr.filter(elements(otherXml), (n) => n.name !== "extLst"))
+          : updateChild(otherXml, "extLst", [], () => nextExt)
       }
     }
     if (otherChanged) {
@@ -2610,9 +2677,10 @@ const shiftSheetGrid = (
  * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
  * formula references (including `$`-anchored, whole-row/column, and cross-sheet
  * refs), `<f ref>`, merge ranges, auto-filters, hyperlinks, comments,
- * validations and conditional formatting (ranges and formulas), workbook
- * defined names, and attached worksheet tables down. Note that `<cols>` widths,
- * drawing anchors, and shared-formula expansion are not rewritten.
+ * validations and conditional formatting (including `<extLst>` `x14:` rules),
+ * workbook defined names, and attached worksheet tables down. Rows or cells
+ * pushed past row 1,048,576 are dropped. Note that `<cols>` widths, drawing
+ * anchors, 3-D sheet range refs, and shared-formula expansion are not rewritten.
  *
  * @stability experimental
  * @category editing

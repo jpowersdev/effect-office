@@ -5,7 +5,7 @@ import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { descendants, el } from "../src/internal/xml.ts"
+import { descendants, el, ownText } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Xlsx from "../src/Xlsx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -586,5 +586,83 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.strictEqual(descendants(clampedXml, "tableColumn").length, 1)
     assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD1"), Option.getOrThrow).value, "C1")
     assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD2"), Option.getOrThrow).value, 1)
+
+    // 3-D sheet-range renames quote full ranges and preserve external workbook 3-D references
+    const threeDWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1]]),
+      Xlsx.addSheet("Other", [[2]]),
+      Xlsx.addSheet("Last", [[3]]),
+      Xlsx.addSheet("Calc", [[]]),
+      Xlsx.setCells("Calc", {
+        A1: Xlsx.formula("SUM(Data:Last!A1)"),
+        A2: Xlsx.formula("SUM(Other:Data!A1)"),
+        A3: Xlsx.formula("SUM('Data:Other'!A1)"),
+        A4: Xlsx.formula("SUM([1]First:Data!A1)+'[1]First:Data'!A1")
+      })
+    )
+    const renamedSimple = Xlsx.renameSheet(threeDWb, "Data", "Input")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula, "SUM(Input:Last!A1)")
+    assert.strictEqual(
+      renamedSimple.pipe(Xlsx.cell("Calc", "A4"), Option.getOrThrow).formula,
+      "SUM([1]First:Data!A1)+'[1]First:Data'!A1"
+    )
+    const renamedSpaced = Xlsx.renameSheet(threeDWb, "Data", "New Name")
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula,
+      "SUM('Other:New Name'!A1)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A3"), Option.getOrThrow).formula,
+      "SUM('New Name:Other'!A1)"
+    )
+
+    // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
+    const extWb = Xlsx.empty.pipe(Xlsx.addSheet("Check", [["h"], ["v1"], ["v2"]]))
+    const extSheetPath = Opc.related(extWb.package, extWb.main, "worksheet")[0]!
+    const extSheetXml = Opc.getXml(extWb.package, extSheetPath)!
+    const withOneExtVal: Xlsx.Workbook = {
+      ...extWb,
+      package: Opc.setXml(extWb.package, extSheetPath, {
+        ...extSheetXml,
+        children: [
+          ...extSheetXml.children,
+          el("extLst", {}, [
+            el("ext", { uri: "{CCE6A55A-97BC-4b89-ADB6-D9C93CAAB3DF}" }, [
+              el("x14:dataValidations", { count: "1" }, [
+                el("x14:dataValidation", { type: "list" }, [
+                  el("x14:formula1", {}, [el("xm:f", {}, ["Check!$A$2:$A$3"])]),
+                  el("xm:sqref", {}, ["B2"])
+                ])
+              ])
+            ])
+          ])
+        ]
+      })
+    }
+    const prunedExt = Xlsx.deleteRows(withOneExtVal, "Check", 2, 1)
+    assert.strictEqual(descendants(Opc.getXml(prunedExt.package, extSheetPath)!, "extLst").length, 0)
+
+    const withTwoExtVals: Xlsx.Workbook = {
+      ...extWb,
+      package: Opc.setXml(extWb.package, extSheetPath, {
+        ...extSheetXml,
+        children: [
+          ...extSheetXml.children,
+          el("extLst", {}, [
+            el("ext", { uri: "{CCE6A55A-97BC-4b89-ADB6-D9C93CAAB3DF}" }, [
+              el("x14:dataValidations", { count: "2" }, [
+                el("x14:dataValidation", { type: "list" }, [el("xm:sqref", {}, ["B2"])]),
+                el("x14:dataValidation", { type: "list" }, [el("xm:sqref", {}, ["B3"])])
+              ])
+            ])
+          ])
+        ]
+      })
+    }
+    const partialExt = Xlsx.deleteRows(withTwoExtVals, "Check", 2, 1)
+    const partialSheetXml = Opc.getXml(partialExt.package, extSheetPath)!
+    const dvalsContainer = descendants(partialSheetXml, "x14:dataValidations")[0]!
+    assert.strictEqual(dvalsContainer.attributes.count, "1")
+    assert.deepStrictEqual(descendants(partialSheetXml, "xm:sqref").map(ownText), ["B2"])
   })
 })
