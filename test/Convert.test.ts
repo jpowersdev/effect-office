@@ -371,10 +371,18 @@ it.effect("flows YAML frontmatter metadata into Pdf, Epub, and standalone HTML, 
     assert.include(csvHtml, "text-align:right;")
   }))
 
-it("annotates every top-level dual() export in Convert with /*#__PURE__*/ for tree-shaking", () => {
-  const source = fs.readFileSync(`${import.meta.dirname}/../src/Convert.ts`, "utf8")
-  const unannotated = source.match(/\}\s*=\s*dual\(/g) ?? []
-  assert.deepStrictEqual(unannotated, [])
+it("annotates built Convert exports with /*#__PURE__*/ via babel-plugin-annotate-pure-calls", () => {
+  const pkg = JSON.parse(fs.readFileSync(`${import.meta.dirname}/../package.json`, "utf8")) as {
+    readonly scripts?: { readonly build?: string }
+  }
+  assert.include(pkg.scripts?.build ?? "", "annotate-pure-calls")
+  const distPath = `${import.meta.dirname}/../dist/Convert.js`
+  if (fs.existsSync(distPath)) {
+    const built = fs.readFileSync(distPath, "utf8")
+    const unannotated = built.match(/=\s*dual\(/g) ?? []
+    assert.deepStrictEqual(unannotated, [])
+    assert.include(built, "/*#__PURE__*/dual(")
+  }
 })
 
 it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and epubToPdf", () =>

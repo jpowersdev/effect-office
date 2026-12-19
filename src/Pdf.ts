@@ -474,7 +474,7 @@ const make = (
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Document = /*#__PURE__*/ make([])
+export const empty: Document = make([])
 
 /**
  * Creates a PDF page from blocks.
@@ -947,7 +947,7 @@ const extractBlockPageText = (pageSpec: Page): string => {
  * @category accessors
  * @since 0.1.0
  */
-export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = /*#__PURE__*/ Effect
+export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = Effect
   .fn(
     "Pdf.extractText"
   )(function*(self: Document) {
@@ -983,7 +983,7 @@ export const text = (self: Document): Effect.Effect<string, OfficeError> =>
 export const setMetadata: {
   (metadata: Metadata): (self: Document) => Document
   (self: Document, metadata: Metadata): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Document, metadata: Metadata): Document =>
     make(
@@ -1008,7 +1008,7 @@ export const setMetadata: {
 export const registerFont: {
   (name: string, bytes: Uint8Array): (self: Document) => Document
   (self: Document, name: string, bytes: Uint8Array): Document
-} = /*#__PURE__*/ dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
+} = dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
   const nextFonts = new Map(self.fonts)
   nextFonts.set(name, bytes)
   return make(self.items, self.metadata, nextFonts, self.outlines, self.sourceObjects, self.sourceRootId)
@@ -1033,7 +1033,7 @@ export const outline = (self: Document): ReadonlyArray<OutlineItem> => self.outl
 export const setOutline: {
   (items: ReadonlyArray<OutlineItem>): (self: Document) => Document
   (self: Document, items: ReadonlyArray<OutlineItem>): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Document, items: ReadonlyArray<OutlineItem>): Document =>
     make(self.items, self.metadata, self.fonts, items, self.sourceObjects, self.sourceRootId)
@@ -1049,7 +1049,7 @@ export const setOutline: {
 export const rotate: {
   (degrees: 0 | 90 | 180 | 270): (node: PageNode) => PageNode
   (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode
-} = /*#__PURE__*/ dual(2, (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode => ({
+} = dual(2, (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode => ({
   ...node,
   rotation: degrees,
   item: { ...node.item, rotation: degrees }
@@ -1065,7 +1065,7 @@ export const rotate: {
 export const setCropBox: {
   (box: readonly [number, number, number, number]): (node: PageNode) => PageNode
   (node: PageNode, box: readonly [number, number, number, number]): PageNode
-} = /*#__PURE__*/ dual(2, (node: PageNode, box: readonly [number, number, number, number]): PageNode => ({
+} = dual(2, (node: PageNode, box: readonly [number, number, number, number]): PageNode => ({
   ...node,
   item: { ...node.item, cropBox: box }
 }))
@@ -1081,7 +1081,7 @@ export const setCropBox: {
 export const stamp: {
   (options: StampOptions): (self: Document) => Document
   (self: Document, options: StampOptions): Document
-} = /*#__PURE__*/ dual(2, (self: Document, options: StampOptions): Document => {
+} = dual(2, (self: Document, options: StampOptions): Document => {
   const targetPages = options.pages === undefined ? undefined : new Set(options.pages)
   const items = Arr.map(self.items, (item, index): PageItem => {
     if (targetPages !== undefined && !targetPages.has(index)) return item
@@ -1180,7 +1180,7 @@ export const fillForm: {
     values: { readonly [field: string]: string | boolean },
     options?: { readonly flatten?: boolean | undefined }
   ): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => "_tag" in args[0] && args[0]._tag === "Document",
   (
     self: Document,
@@ -1320,43 +1320,44 @@ export const fillForm: {
  * @category accessors
  * @since 0.2.0
  */
-export const extractImages: (self: Document) => Effect.Effect<ReadonlyArray<ExtractedImage>, OfficeError> =
-  /*#__PURE__*/ Effect.fn("Pdf.extractImages")(function*(self: Document) {
-    const out: Array<ExtractedImage> = []
-    for (let pageIndex = 0; pageIndex < self.items.length; pageIndex++) {
-      const item = self.items[pageIndex]!
-      if (item._tag !== "Existing") continue
-      const pageObj = item.objects.get(item.pageId)
-      if (!isDict(pageObj)) continue
-      const resources = resolveObj(item.objects, pageObj.entries.get("Resources"))
-      const xObjects = isDict(resources) ? resolveObj(item.objects, resources.entries.get("XObject")) : undefined
-      if (!isDict(xObjects)) continue
-      for (const [name, refVal] of xObjects.entries) {
-        const obj = resolveObj(item.objects, refVal)
-        if (!isStream(obj)) continue
-        const subtype = obj.dict.entries.get("Subtype")
-        if (!isName(subtype) || subtype.value !== "Image") continue
-        const width = obj.dict.entries.get("Width")
-        const height = obj.dict.entries.get("Height")
-        if (typeof width !== "number" || typeof height !== "number") continue
-        const filter = obj.dict.entries.get("Filter")
-        const filterName = isName(filter)
-          ? filter.value
-          : isArray(filter) && isName(filter.items[0])
-          ? filter.items[0].value
-          : undefined
-        if (filterName === "DCTDecode") {
-          out.push({ page: pageIndex, name, width, height, format: "jpeg", bytes: obj.data })
-        } else {
-          const decoded = yield* decodeStreamData(obj)
-          const cs = obj.dict.entries.get("ColorSpace")
-          const format: ExtractedImage["format"] = isName(cs) && cs.value === "DeviceGray" ? "raw-gray" : "raw-rgb"
-          out.push({ page: pageIndex, name, width, height, format, bytes: decoded })
-        }
+export const extractImages: (self: Document) => Effect.Effect<ReadonlyArray<ExtractedImage>, OfficeError> = Effect.fn(
+  "Pdf.extractImages"
+)(function*(self: Document) {
+  const out: Array<ExtractedImage> = []
+  for (let pageIndex = 0; pageIndex < self.items.length; pageIndex++) {
+    const item = self.items[pageIndex]!
+    if (item._tag !== "Existing") continue
+    const pageObj = item.objects.get(item.pageId)
+    if (!isDict(pageObj)) continue
+    const resources = resolveObj(item.objects, pageObj.entries.get("Resources"))
+    const xObjects = isDict(resources) ? resolveObj(item.objects, resources.entries.get("XObject")) : undefined
+    if (!isDict(xObjects)) continue
+    for (const [name, refVal] of xObjects.entries) {
+      const obj = resolveObj(item.objects, refVal)
+      if (!isStream(obj)) continue
+      const subtype = obj.dict.entries.get("Subtype")
+      if (!isName(subtype) || subtype.value !== "Image") continue
+      const width = obj.dict.entries.get("Width")
+      const height = obj.dict.entries.get("Height")
+      if (typeof width !== "number" || typeof height !== "number") continue
+      const filter = obj.dict.entries.get("Filter")
+      const filterName = isName(filter)
+        ? filter.value
+        : isArray(filter) && isName(filter.items[0])
+        ? filter.items[0].value
+        : undefined
+      if (filterName === "DCTDecode") {
+        out.push({ page: pageIndex, name, width, height, format: "jpeg", bytes: obj.data })
+      } else {
+        const decoded = yield* decodeStreamData(obj)
+        const cs = obj.dict.entries.get("ColorSpace")
+        const format: ExtractedImage["format"] = isName(cs) && cs.value === "DeviceGray" ? "raw-gray" : "raw-rgb"
+        out.push({ page: pageIndex, name, width, height, format, bytes: decoded })
       }
     }
-    return out
-  })
+  }
+  return out
+})
 
 /**
  * Appends pages to the end of a PDF document.
@@ -1368,7 +1369,7 @@ export const extractImages: (self: Document) => Effect.Effect<ReadonlyArray<Extr
 export const append: {
   (items: ReadonlyArray<Page | PageNode>): (self: Document) => Document
   (self: Document, items: ReadonlyArray<Page | PageNode>): Document
-} = /*#__PURE__*/ dual(2, (self: Document, items: ReadonlyArray<Page | PageNode>): Document =>
+} = dual(2, (self: Document, items: ReadonlyArray<Page | PageNode>): Document =>
   make(
     [
       ...self.items,
@@ -1392,7 +1393,7 @@ export const append: {
 export const appendFlow: {
   (blocks: ReadonlyArray<Block>, options?: FlowOptions): (self: Document) => Effect.Effect<Document, OfficeError>
   (self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions): Effect.Effect<Document, OfficeError>
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => !Arr.isArray(args[0]),
   Effect.fnUntraced(function*(self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions) {
     const parsedFonts = new Map<string, ParsedFont>()
@@ -1419,7 +1420,7 @@ export const appendFlow: {
 export const flatMap: {
   (f: (page: PageNode) => ReadonlyArray<Page | PageNode>): (self: Document) => Document
   (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document
-} = /*#__PURE__*/ dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document =>
+} = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document =>
   make(
     Arr.flatMap(pages(self), (node) => Arr.map(f(node), (item) => item._tag === "PageNode" ? item.item : item)),
     self.metadata,
@@ -1517,7 +1518,7 @@ const readOutlines = (
 export const decode: (
   bytes: Uint8Array,
   options?: { readonly password?: string | undefined }
-) => Effect.Effect<Document, OfficeError> = /*#__PURE__*/ Effect.fn("Pdf.decode")(
+) => Effect.Effect<Document, OfficeError> = Effect.fn("Pdf.decode")(
   function*(bytes: Uint8Array, options?: { readonly password?: string | undefined }) {
     const parsed = yield* parsePdf(bytes, options)
     const root = parsed.objects.get(parsed.rootId)
@@ -2559,7 +2560,7 @@ const buildOutlines = (
  * @category encoding
  * @since 0.1.0
  */
-export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> = /*#__PURE__*/ Effect.fn("Pdf.encode")(
+export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> = Effect.fn("Pdf.encode")(
   function*(self: Document) {
     const state: EncoderState = {
       nextId: 3, // 1 = Catalog, 2 = Pages

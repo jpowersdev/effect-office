@@ -307,7 +307,7 @@ export const journal = (options: Omit<Journal, "_tag">): Journal => ({ _tag: "Jo
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Calendar = /*#__PURE__*/ make({
+export const empty: Calendar = make({
   name: "VCALENDAR",
   lines: [
     line("VERSION", "2.0"),
@@ -327,7 +327,7 @@ export const empty: Calendar = /*#__PURE__*/ make({
 export const setName: {
   (name: string): (self: Calendar) => Calendar
   (self: Calendar, name: string): Calendar
-} = /*#__PURE__*/ dual(2, (self: Calendar, name: string): Calendar => {
+} = dual(2, (self: Calendar, name: string): Calendar => {
   const without = Arr.filter(self.component.lines, (item) => item.name !== "X-WR-CALNAME")
   return make({
     ...self.component,
@@ -945,7 +945,7 @@ const readDateList = (component: Component, name: string): ReadonlyArray<number>
 export const expand: {
   (start: DateTime.Utc, end: DateTime.Utc): (self: Calendar) => ReadonlyArray<Occurrence>
   (self: Calendar, start: DateTime.Utc, end: DateTime.Utc): ReadonlyArray<Occurrence>
-} = /*#__PURE__*/ dual(3, (self: Calendar, start: DateTime.Utc, end: DateTime.Utc): ReadonlyArray<Occurrence> => {
+} = dual(3, (self: Calendar, start: DateTime.Utc, end: DateTime.Utc): ReadonlyArray<Occurrence> => {
   const rangeStartMs = DateTime.toEpochMillis(start)
   const rangeEndMs = DateTime.toEpochMillis(end)
   const allEvents = events(self)
@@ -1049,7 +1049,7 @@ export const expand: {
 export const append: {
   (items: ReadonlyArray<Event | EventNode>): (self: Calendar) => Calendar
   (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar
-} = /*#__PURE__*/ dual(2, (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar =>
+} = dual(2, (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar =>
   make({
     ...self.component,
     children: [
@@ -1068,7 +1068,7 @@ export const append: {
 export const appendTodos: {
   (items: ReadonlyArray<Todo | TodoNode>): (self: Calendar) => Calendar
   (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar
-} = /*#__PURE__*/ dual(2, (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar =>
+} = dual(2, (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar =>
   make({
     ...self.component,
     children: [
@@ -1087,7 +1087,7 @@ export const appendTodos: {
 export const appendJournals: {
   (items: ReadonlyArray<Journal | JournalNode>): (self: Calendar) => Calendar
   (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar
-} = /*#__PURE__*/ dual(2, (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar =>
+} = dual(2, (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar =>
   make({
     ...self.component,
     children: [
@@ -1107,7 +1107,7 @@ export const appendJournals: {
 export const flatMap: {
   (f: (node: EventNode) => ReadonlyArray<Event | EventNode>): (self: Calendar) => Calendar
   (self: Calendar, f: (node: EventNode) => ReadonlyArray<Event | EventNode>): Calendar
-} = /*#__PURE__*/ dual(2, (self: Calendar, f: (node: EventNode) => ReadonlyArray<Event | EventNode>): Calendar =>
+} = dual(2, (self: Calendar, f: (node: EventNode) => ReadonlyArray<Event | EventNode>): Calendar =>
   make({
     ...self.component,
     children: Arr.flatMap(self.component.children, (child) =>
@@ -1123,7 +1123,7 @@ export const flatMap: {
  * @category decoding
  * @since 0.1.0
  */
-export const decodeString: (text: string) => Effect.Effect<Calendar, OfficeError> = /*#__PURE__*/ Effect.fn(
+export const decodeString: (text: string) => Effect.Effect<Calendar, OfficeError> = Effect.fn(
   "Ical.decodeString"
 )(
   function*(text: string) {

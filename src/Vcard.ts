@@ -207,7 +207,7 @@ export const contact = (options: Omit<Contact, "_tag">): Contact => ({ _tag: "Co
  * @category constructors
  * @since 0.1.0
  */
-export const empty: AddressBook = /*#__PURE__*/ make([])
+export const empty: AddressBook = make([])
 
 const splitUnescaped = (raw: string, delimiter: string): ReadonlyArray<string> => {
   const parts: Array<string> = []
@@ -521,7 +521,7 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
 export const normalizeVersion: {
   (version: "3.0" | "4.0"): (self: AddressBook) => AddressBook
   (self: AddressBook, version: "3.0" | "4.0"): AddressBook
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: AddressBook, version: "3.0" | "4.0"): AddressBook =>
     make(Arr.map(self.cards, (card) => normalizeCardVersion(card, version)))
@@ -546,7 +546,7 @@ export const contacts = (self: AddressBook): ReadonlyArray<ContactNode> => Arr.m
 export const append: {
   (items: ReadonlyArray<Contact | ContactNode>): (self: AddressBook) => AddressBook
   (self: AddressBook, items: ReadonlyArray<Contact | ContactNode>): AddressBook
-} = /*#__PURE__*/ dual(2, (self: AddressBook, items: ReadonlyArray<Contact | ContactNode>): AddressBook =>
+} = dual(2, (self: AddressBook, items: ReadonlyArray<Contact | ContactNode>): AddressBook =>
   make([
     ...self.cards,
     ...Arr.map(items, (item) => item._tag === "ContactNode" ? item.component : renderContact(item))
@@ -562,7 +562,7 @@ export const append: {
 export const flatMap: {
   (f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): (self: AddressBook) => AddressBook
   (self: AddressBook, f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): AddressBook
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: AddressBook, f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): AddressBook =>
     make(
@@ -581,7 +581,7 @@ export const flatMap: {
  * @category decoding
  * @since 0.1.0
  */
-export const decodeString: (text: string) => Effect.Effect<AddressBook, OfficeError> = /*#__PURE__*/ Effect.fn(
+export const decodeString: (text: string) => Effect.Effect<AddressBook, OfficeError> = Effect.fn(
   "Vcard.decodeString"
 )(
   function*(text: string) {

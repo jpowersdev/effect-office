@@ -247,7 +247,7 @@ const make = (pkg: OdfPackage): Document => ({
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Document = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:text"))
+export const empty: Document = make(makeOdfPackage(mimeType, "office:text"))
 
 /**
  * Creates a heading block.
@@ -559,7 +559,7 @@ export const metadata = (doc: Document): Metadata => readOdfMetadata(doc.pkg)
 export const setMetadata: {
   (meta: Metadata): (self: Document) => Document
   (self: Document, meta: Metadata): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Document, meta: Metadata): Document => make(writeOdfMetadata(self.pkg, meta))
 )
@@ -634,7 +634,7 @@ export const footer = (doc: Document): string | undefined => readMasterPart(doc,
 export const setHeader: {
   (text: string): (self: Document) => Document
   (self: Document, text: string): Document
-} = /*#__PURE__*/ dual(2, (self: Document, text: string): Document => setMasterPart(self, "style:header", text))
+} = dual(2, (self: Document, text: string): Document => setMasterPart(self, "style:header", text))
 
 /**
  * Sets the page footer text in `styles.xml`.
@@ -646,7 +646,7 @@ export const setHeader: {
 export const setFooter: {
   (text: string): (self: Document) => Document
   (self: Document, text: string): Document
-} = /*#__PURE__*/ dual(2, (self: Document, text: string): Document => setMasterPart(self, "style:footer", text))
+} = dual(2, (self: Document, text: string): Document => setMasterPart(self, "style:footer", text))
 
 /**
  * Appends blocks to the end of an `.odt` document.
@@ -658,7 +658,7 @@ export const setFooter: {
 export const append: {
   (blocks: ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block | Node>): Document
-} = /*#__PURE__*/ dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document => {
+} = dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document => {
   let pkg = self.pkg
   const rendered: Array<Xml.Element> = []
   for (const block of blocks) {
@@ -684,7 +684,7 @@ export const append: {
 export const flatMap: {
   (f: (node: Node) => ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document
-} = /*#__PURE__*/ dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
+} = dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
   let pkg = self.pkg
   const next: Array<Xml.Element> = []
   for (const node of nodes(self)) {
@@ -715,7 +715,7 @@ export const flatMap: {
 export const replaceText: {
   (search: string, replacement: string): (self: Document) => Document
   (self: Document, search: string, replacement: string): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   (self: Document, search: string, replacement: string): Document =>
     make(mapBody(self.pkg, "office:text", (body) => replaceOdfText(body, search, replacement)))

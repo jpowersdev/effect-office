@@ -168,7 +168,7 @@ const make = (pkg: OdfPackage): Workbook => ({
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Workbook = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:spreadsheet"))
+export const empty: Workbook = make(makeOdfPackage(mimeType, "office:spreadsheet"))
 
 /**
  * Creates a formula cell (`of:=...`), optionally with a cached value.
@@ -214,7 +214,7 @@ export const metadata = (wb: Workbook): Metadata => readOdfMetadata(wb.pkg)
 export const setMetadata: {
   (meta: Metadata): (self: Workbook) => Workbook
   (self: Workbook, meta: Metadata): Workbook
-} = /*#__PURE__*/ dual(2, (self: Workbook, meta: Metadata): Workbook => make(writeOdfMetadata(self.pkg, meta)))
+} = dual(2, (self: Workbook, meta: Metadata): Workbook => make(writeOdfMetadata(self.pkg, meta)))
 
 const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
   childrenNamed(getBody(wb.pkg, "office:spreadsheet"), "table:table")
@@ -253,7 +253,7 @@ const readCell = (cell: Xml.Element): CellValue => {
 export const rows: {
   (sheet: string): (self: Workbook) => ReadonlyArray<ReadonlyArray<CellValue>>
   (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<CellValue>>
-} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<CellValue>> => {
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<CellValue>> => {
   const lower = Str.toLowerCase(sheet)
   const found = self.pipe(
     tableElements,
@@ -348,7 +348,7 @@ const makeCellElement = (
 export const formulas: {
   (sheet: string): (self: Workbook) => ReadonlyArray<FormulaEntry>
   (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry>
-} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry> => {
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry> => {
   const lower = Str.toLowerCase(sheet)
   const found = self.pipe(
     tableElements,
@@ -386,7 +386,7 @@ export const formulas: {
 export const addSheet: {
   (name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): (self: Workbook) => Workbook
   (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook => {
+} = dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook => {
   const lower = Str.toLowerCase(name)
   if (self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${name}"` }) })
@@ -481,7 +481,7 @@ export const addSheet: {
 export const renameSheet: {
   (oldName: string, newName: string): (self: Workbook) => Workbook
   (self: Workbook, oldName: string, newName: string): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
+} = dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
   const oldLower = Str.toLowerCase(oldName)
   const newLower = Str.toLowerCase(newName)
   const existing = sheetNames(self)
@@ -515,7 +515,7 @@ export const renameSheet: {
 export const setColumnWidths: {
   (sheet: string, widthsCm: ReadonlyArray<number>): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook => {
   const lower = Str.toLowerCase(sheet)
   if (!self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
@@ -578,7 +578,7 @@ export const namedRanges = (wb: Workbook): ReadonlyArray<NamedRange> => {
 export const defineName: {
   (name: string, range: string, baseCell?: string): (self: Workbook) => Workbook
   (self: Workbook, name: string, range: string, baseCell?: string): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, name: string, range: string, baseCell?: string): Workbook => {
     const nrEl = el("table:named-range", {
@@ -618,7 +618,7 @@ export const defineName: {
 export const removeSheet: {
   (name: string): (self: Workbook) => Workbook
   (self: Workbook, name: string): Workbook
-} = /*#__PURE__*/ dual(2, (self: Workbook, name: string): Workbook => {
+} = dual(2, (self: Workbook, name: string): Workbook => {
   const lower = Str.toLowerCase(name)
   return make(
     mapBody(self.pkg, "office:spreadsheet", (body) => ({
@@ -661,7 +661,7 @@ export const records: {
     sheet: string,
     schema: S
   ): Effect.Effect<ReadonlyArray<S["Type"]>, OfficeError | Schema.SchemaError, S["DecodingServices"]>
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   Effect.fnUntraced(function*<S extends RecordSchema>(self: Workbook, sheet: string, schema: S) {
     const grid = yield* Effect.try({
@@ -714,7 +714,7 @@ export const appendRecords: {
     schema: S,
     items: ReadonlyArray<S["Type"]>
   ): Effect.Effect<Workbook, OfficeError | Schema.SchemaError, S["EncodingServices"]>
-} = /*#__PURE__*/ dual(
+} = dual(
   4,
   Effect.fnUntraced(function*<S extends RecordSchema>(
     self: Workbook,
@@ -790,7 +790,7 @@ export const toCsv: {
     readonly newline?: "\n" | "\r\n" | undefined
     readonly bom?: boolean | undefined
   }): Effect.Effect<string, OfficeError>
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,
@@ -835,7 +835,7 @@ export const addSheetFromCsv: {
     readonly ignoreEmptyLines?: boolean | undefined
     readonly parseNumbers?: boolean | undefined
   }): Effect.Effect<Workbook, OfficeError | Csv.CsvError>
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,

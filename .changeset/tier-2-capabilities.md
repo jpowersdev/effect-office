@@ -2,7 +2,7 @@
 "@jpowersdev/effect-office": minor
 ---
 
-Add Tier 2 capabilities across all document, spreadsheet, presentation, PDF, OpenDocument, calendar, contact, email, Markdown, EPUB, conversion, and detection modules, plus `/*#__PURE__*/` tree-shaking annotations across all public exports:
+Add Tier 2 capabilities across all document, spreadsheet, presentation, PDF, OpenDocument, calendar, contact, email, Markdown, EPUB, conversion, and detection modules, plus automatic `/*#__PURE__*/` tree-shaking annotations via `babel-plugin-annotate-pure-calls` during build:
 
 - **Docx**: page setup, section breaks, different-first-page headers/footers, merged & styled table cells (`colSpan`/`rowSpan`), `tableRows`/`setTableCell`, nested multi-level lists, headings 1–6, fields (`date`/`title`/`author`/`toc`), tab stops, first-line/hanging indents, footnotes, comments, tracked changes (`inserted`/`deleted`/`acceptTrackedChanges`), floating images, and `docProps/core.xml` metadata.
 - **Xlsx**: extended cell styling (`underline`/`strike`/`font`/`vAlign`/`wrapText`), sheet rename/remove, row/column sizing & hiding, merged cells, freeze panes, auto-filters, hyperlinks, comments, data validations, conditional formatting (`cellIs`/`expression`/`colorScale`/`dataBar`), print setup, formula-aware `insertRows`/`deleteRows`/`insertColumns`, embedded images, and core metadata.

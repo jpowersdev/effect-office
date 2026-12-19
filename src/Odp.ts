@@ -157,7 +157,7 @@ const make = (pkg: OdfPackage): Presentation => ({
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Presentation = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:presentation"))
+export const empty: Presentation = make(makeOdfPackage(mimeType, "office:presentation"))
 
 /**
  * Creates a new slide.
@@ -363,7 +363,7 @@ export const metadata = (self: Presentation): Metadata => readOdfMetadata(self.p
 export const setMetadata: {
   (meta: Metadata): (self: Presentation) => Presentation
   (self: Presentation, meta: Metadata): Presentation
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Presentation, meta: Metadata): Presentation => make(writeOdfMetadata(self.pkg, meta))
 )
@@ -413,7 +413,7 @@ export const nodes = (self: Presentation): ReadonlyArray<SlideNode> => {
 export const notes: {
   (slide: SlideNode): (self: Presentation) => string | undefined
   (self: Presentation, slide: SlideNode): string | undefined
-} = /*#__PURE__*/ dual(2, (_self: Presentation, slide: SlideNode): string | undefined => {
+} = dual(2, (_self: Presentation, slide: SlideNode): string | undefined => {
   const notesEl = child(slide.element, "presentation:notes")
   if (notesEl === undefined) return undefined
   return Arr.join(Arr.map(descendants(notesEl, "text:p"), collectOdfText), "\n")
@@ -429,7 +429,7 @@ export const notes: {
 export const setNotes: {
   (slide: SlideNode, text: string): (self: Presentation) => Presentation
   (self: Presentation, slide: SlideNode, text: string): Presentation
-} = /*#__PURE__*/ dual(3, (self: Presentation, slide: SlideNode, text: string): Presentation =>
+} = dual(3, (self: Presentation, slide: SlideNode, text: string): Presentation =>
   make(
     mapBody(self.pkg, "office:presentation", (body) =>
       withChildren(
@@ -456,7 +456,7 @@ export const setNotes: {
 export const append: {
   (slides: ReadonlyArray<Slide | SlideNode>): (self: Presentation) => Presentation
   (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation
-} = /*#__PURE__*/ dual(2, (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation => {
+} = dual(2, (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation => {
   const start = nodes(self).length
   let pkg = self.pkg
   const rendered: Array<Xml.Element> = []
@@ -483,7 +483,7 @@ export const append: {
 export const flatMap: {
   (f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): (self: Presentation) => Presentation
   (self: Presentation, f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): Presentation
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Presentation, f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): Presentation => {
     const next = Arr.flatMap(nodes(self), f)
@@ -513,7 +513,7 @@ export const flatMap: {
 export const replaceText: {
   (search: string, replacement: string): (self: Presentation) => Presentation
   (self: Presentation, search: string, replacement: string): Presentation
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   (self: Presentation, search: string, replacement: string): Presentation =>
     make(mapBody(self.pkg, "office:presentation", (body) => replaceOdfText(body, search, replacement)))

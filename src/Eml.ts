@@ -257,7 +257,7 @@ export const make = (options: EmailOptions): Email => {
 export const header: {
   (name: string): (self: Email) => string | undefined
   (self: Email, name: string): string | undefined
-} = /*#__PURE__*/ dual(2, (self: Email, name: string): string | undefined => {
+} = dual(2, (self: Email, name: string): string | undefined => {
   const raw = Mime.getHeader(self.entity.headers, name)
   return raw === undefined ? undefined : Mime.decodeHeaderWord(raw)
 })
@@ -387,7 +387,7 @@ export const reply: {
       readonly subject?: string | undefined
     }
   ): Email
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (
     original: Email,
@@ -519,7 +519,7 @@ export const attachments = (self: Email): ReadonlyArray<Attachment> =>
 export const setHeader: {
   (name: string, value: string): (self: Email) => Email
   (self: Email, name: string, value: string): Email
-} = /*#__PURE__*/ dual(3, (self: Email, name: string, value: string): Email =>
+} = dual(3, (self: Email, name: string, value: string): Email =>
   wrap({
     ...self.entity,
     headers: Mime.setHeader(self.entity.headers, name, Mime.encodeHeaderWord(value))
@@ -536,7 +536,7 @@ export const setHeader: {
 export const attach: {
   (attachment: Attachment): (self: Email) => Email
   (self: Email, attachment: Attachment): Email
-} = /*#__PURE__*/ dual(2, (self: Email, attachment: Attachment): Email => {
+} = dual(2, (self: Email, attachment: Attachment): Email => {
   const part = attachmentPart(attachment)
   const ct = Mime.parseParams(Mime.getHeader(self.entity.headers, "Content-Type") ?? "")
   if (self.entity._tag === "Multipart" && ct.value === "multipart/mixed") {
@@ -591,7 +591,7 @@ const replaceInEntity = (entity: Mime.Entity, search: string, replacement: strin
 export const replaceText: {
   (search: string, replacement: string): (self: Email) => Email
   (self: Email, search: string, replacement: string): Email
-} = /*#__PURE__*/ dual(3, (self: Email, search: string, replacement: string): Email => {
+} = dual(3, (self: Email, search: string, replacement: string): Email => {
   const currentSubject = subject(self)
   const updatedSubject = currentSubject === undefined
     ? self.entity.headers

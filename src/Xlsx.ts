@@ -386,7 +386,7 @@ const make = (pkg: Opc.Package, main: string): Workbook => makeFile("Workbook", 
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Workbook = /*#__PURE__*/ make(
+export const empty: Workbook = make(
   Opc.addPart(Opc.empty, "", {
     path: "xl/workbook.xml",
     type: "officeDocument",
@@ -455,7 +455,7 @@ const getSheet = (workbook: Workbook, name: string): Sheet => Result.getOrThrow(
 export const addSheet: {
   (name: string, rows: ReadonlyArray<ReadonlyArray<Input>>): (self: Workbook) => Workbook
   (self: Workbook, name: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, name: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook => {
+} = dual(3, (self: Workbook, name: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook => {
   const taken = self.pipe(sheetNames, Arr.some(isNamed(name)))
   if (taken || !/^(?!')[^[\]:*?/\\]{1,31}(?<!')$/.test(name)) {
     const message = taken ? `There already is a sheet "${name}"` : `Excel does not allow the sheet name "${name}"`
@@ -589,7 +589,7 @@ const readValue = (reader: Reader, cell: Xml.Element): Value | null => {
 export const cells: {
   (sheet: string): (self: Workbook) => ReadonlyArray<Cell>
   (self: Workbook, sheet: string): ReadonlyArray<Cell>
-} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<Cell> => {
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<Cell> => {
   const { xml } = getSheet(self, sheet)
   const reader = makeReader(self)
   return Arr.flatMap(rowsOf(xml), (row) =>
@@ -618,7 +618,7 @@ export const cells: {
 export const cell: {
   (sheet: string, address: string): (self: Workbook) => Option.Option<Cell>
   (self: Workbook, sheet: string, address: string): Option.Option<Cell>
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, address: string): Option.Option<Cell> => {
+} = dual(3, (self: Workbook, sheet: string, address: string): Option.Option<Cell> => {
   const { column, row } = parseAddress(address)
   const name = formatAddress(column, row)
   return self.pipe(cells(sheet), Arr.findFirst((cell) => cell.address === name))
@@ -658,7 +658,7 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
 export const rows: {
   (sheet: string): (self: Workbook) => ReadonlyArray<ReadonlyArray<Value | null>>
   (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>>
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<Value | null>> =>
     readRows(self, getSheet(self, sheet).xml)
@@ -1050,7 +1050,7 @@ const recalculate = (workbook: Workbook, replacedFormula: boolean): Workbook => 
 export const setCells: {
   (sheet: string, cells: { readonly [address: string]: Input }): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, cells: { readonly [address: string]: Input }): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   (self: Workbook, sheet: string, cells: { readonly [address: string]: Input }): Workbook =>
     writeCells(
@@ -1075,7 +1075,7 @@ export const setCells: {
 export const setColumns: {
   (sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   (self: Workbook, sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): Workbook => {
     const entries = Arr.map(Record.toEntries(columns), ([name, spec]) => {
@@ -1185,7 +1185,7 @@ export const metadata = (workbook: Workbook): Metadata => readCoreMetadata(workb
 export const setMetadata: {
   (patch: Metadata): (self: Workbook) => Workbook
   (self: Workbook, patch: Metadata): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Workbook, patch: Metadata): Workbook => make(writeCoreMetadata(self.package, patch), self.main)
 )
@@ -1200,7 +1200,7 @@ export const setMetadata: {
 export const renameSheet: {
   (oldName: string, newName: string): (self: Workbook) => Workbook
   (self: Workbook, oldName: string, newName: string): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
+} = dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
   getSheet(self, oldName)
   const taken = self.pipe(sheetNames, Arr.some((n) => isNamed(newName)(n) && !isNamed(oldName)(n)))
   if (taken || !/^(?!')[^[\]:*?/\\]{1,31}(?<!')$/.test(newName)) {
@@ -1231,7 +1231,7 @@ export const renameSheet: {
 export const removeSheet: {
   (name: string): (self: Workbook) => Workbook
   (self: Workbook, name: string): Workbook
-} = /*#__PURE__*/ dual(2, (self: Workbook, name: string): Workbook => {
+} = dual(2, (self: Workbook, name: string): Workbook => {
   const { path } = getSheet(self, name)
   const pkg = Opc.unlink(self.package, self.main, [path])
   const main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
@@ -1254,7 +1254,7 @@ export const removeSheet: {
 export const setRows: {
   (sheet: string, rows: { readonly [row: number]: RowOptions }): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, rows: { readonly [row: number]: RowOptions }): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, specs: { readonly [row: number]: RowOptions }): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, specs: { readonly [row: number]: RowOptions }): Workbook => {
   const entries = Arr.map(Record.toEntries(specs), ([k, opts]) => {
     const rowNum = Number(k)
     if (!Number.isInteger(rowNum) || rowNum < 1) {
@@ -1298,7 +1298,7 @@ export const setRows: {
 export const mergedCells: {
   (sheet: string): (self: Workbook) => ReadonlyArray<string>
   (self: Workbook, sheet: string): ReadonlyArray<string>
-} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<string> => {
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<string> => {
   const { xml } = getSheet(self, sheet)
   const mc = child(xml, "mergeCells")
   return mc === undefined ? [] : Arr.map(childrenNamed(mc, "mergeCell"), (m) => m.attributes.ref ?? "")
@@ -1314,7 +1314,7 @@ export const mergedCells: {
 export const mergeCells: {
   (sheet: string, range: string): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, range: string): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
   const parts = Str.split(":")(range)
   if (parts.length !== 2) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `Invalid merge range "${range}"` }) })
@@ -1350,7 +1350,7 @@ export const freezePanes: {
     sheet: string,
     options: { readonly rows?: number | undefined; readonly columns?: number | undefined }
   ): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   (
     self: Workbook,
@@ -1392,7 +1392,7 @@ export const freezePanes: {
 export const setAutoFilter: {
   (sheet: string, range: string): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, range: string): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
   const { path, xml } = getSheet(self, sheet)
   const next = insertSheetChild(xml, el("autoFilter", { ref: range }))
   return make(Opc.setXml(self.package, path, next), self.main)
@@ -1408,7 +1408,7 @@ export const setAutoFilter: {
 export const hyperlinks: {
   (sheet: string): (self: Workbook) => ReadonlyArray<{ readonly address: string; readonly url: string }>
   (self: Workbook, sheet: string): ReadonlyArray<{ readonly address: string; readonly url: string }>
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Workbook, sheet: string): ReadonlyArray<{ readonly address: string; readonly url: string }> => {
     const { path, xml } = getSheet(self, sheet)
@@ -1433,7 +1433,7 @@ export const hyperlinks: {
 export const setHyperlink: {
   (sheet: string, address: string, url: string, display?: string): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, address: string, url: string, display?: string): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, address: string, url: string, display?: string): Workbook => {
     const { column, row } = parseAddress(address)
@@ -1467,7 +1467,7 @@ export const comments: {
     self: Workbook,
     sheet: string
   ): ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }>
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (
     self: Workbook,
@@ -1498,7 +1498,7 @@ export const comments: {
 export const setComment: {
   (sheet: string, address: string, text: string, author?: string): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, address: string, text: string, author?: string): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, address: string, text: string, author = "Author"): Workbook => {
     const { column, row } = parseAddress(address)
@@ -1542,7 +1542,7 @@ export const setComment: {
 export const addDataValidation: {
   (sheet: string, rule: DataValidation): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, rule: DataValidation): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, rule: DataValidation): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, rule: DataValidation): Workbook => {
   const { path, xml } = getSheet(self, sheet)
   const existing = childrenNamed(child(xml, "dataValidations") ?? el("dataValidations"), "dataValidation")
   const baseAttrs: Record<string, string> = {
@@ -1627,7 +1627,7 @@ const ensureDxf = (
 export const addConditionalFormat: {
   (sheet: string, rule: ConditionalFormat): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook => {
   const { path, xml } = getSheet(self, sheet)
   const existingCount = childrenNamed(xml, "conditionalFormatting").length
   const priority = String(existingCount + 1)
@@ -1683,7 +1683,7 @@ const paperSizeCodes = { letter: "1", legal: "5", a4: "9" } as const
 export const setPrintSetup: {
   (sheet: string, setup: PrintSetup): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, setup: PrintSetup): Workbook
-} = /*#__PURE__*/ dual(3, (self: Workbook, sheet: string, setup: PrintSetup): Workbook => {
+} = dual(3, (self: Workbook, sheet: string, setup: PrintSetup): Workbook => {
   const { path, xml } = getSheet(self, sheet)
   let next = xml
   if (setup.fitToWidth !== undefined || setup.fitToHeight !== undefined) {
@@ -1868,7 +1868,7 @@ const shiftSheetGrid = (
 export const insertRows: {
   (sheet: string, atRow: number, count?: number): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, atRow: number, count = 1): Workbook =>
     count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, count, 1, 0)
@@ -1885,7 +1885,7 @@ export const insertRows: {
 export const deleteRows: {
   (sheet: string, atRow: number, count?: number): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, atRow: number, count = 1): Workbook =>
     count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, -count, 1, 0)
@@ -1902,7 +1902,7 @@ export const deleteRows: {
 export const insertColumns: {
   (sheet: string, atColumn: number | string, count?: number): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, atColumn: number | string, count?: number): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
     const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
@@ -1923,7 +1923,7 @@ const aNs = "http://schemas.openxmlformats.org/drawingml/2006/main"
 export const addImage: {
   (sheet: string, bytes: Uint8Array, options: ImageOptions): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook
-} = /*#__PURE__*/ dual(4, (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook => {
+} = dual(4, (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook => {
   const info = inspectImage(bytes)
   const { column, row } = parseAddress(options.address)
   const width = options.width ??
@@ -2030,7 +2030,7 @@ const appendCells = (
 export const appendRows: {
   (sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   (self: Workbook, sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook =>
     appendCells(
@@ -2116,7 +2116,7 @@ export const records: {
     sheet: string,
     schema: S
   ): Effect.Effect<ReadonlyArray<S["Type"]>, OfficeError | Schema.SchemaError, S["DecodingServices"]>
-} = /*#__PURE__*/ dual(
+} = dual(
   3,
   Effect.fnUntraced(function*<S extends RecordSchema>(self: Workbook, sheet: string, schema: S) {
     const reader = makeReader(self)
@@ -2169,7 +2169,7 @@ export const appendRecords: {
     schema: S,
     records: ReadonlyArray<S["Type"]>
   ): Effect.Effect<Workbook, OfficeError | Schema.SchemaError, S["EncodingServices"]>
-} = /*#__PURE__*/ dual(
+} = dual(
   4,
   Effect.fnUntraced(function*<S extends RecordSchema>(
     self: Workbook,
@@ -2253,7 +2253,7 @@ export const toCsv: {
     readonly newline?: "\n" | "\r\n" | undefined
     readonly bom?: boolean | undefined
   }): Effect.Effect<string, OfficeError>
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,
@@ -2292,7 +2292,7 @@ export const addSheetFromCsv: {
     readonly ignoreEmptyLines?: boolean | undefined
     readonly parseNumbers?: boolean | undefined
   }): Effect.Effect<Workbook, OfficeError | Csv.CsvError>
-} = /*#__PURE__*/ dual(
+} = dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,
@@ -2319,7 +2319,7 @@ export const addSheetFromCsv: {
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError> = /*#__PURE__*/ Effect.fn(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError> = Effect.fn(
   "Xlsx.decode"
 )(
   function*(bytes: Uint8Array) {

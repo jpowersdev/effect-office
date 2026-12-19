@@ -340,7 +340,7 @@ const make = (
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Document = /*#__PURE__*/ make([])
+export const empty: Document = make([])
 
 /**
  * Creates a heading block.
@@ -1060,7 +1060,7 @@ export const decodeFrontmatter: {
     self: Document,
     schema: S
   ): Effect.Effect<S["Type"], Schema.SchemaError, S["DecodingServices"]>
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   <S extends Schema.Top>(
     self: Document,
@@ -1081,7 +1081,7 @@ export const decodeFrontmatter: {
 export const setFrontmatter: {
   (frontmatter: Readonly<Record<string, unknown>> | undefined): (self: Document) => Document
   (self: Document, frontmatter: Readonly<Record<string, unknown>> | undefined): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Document, frontmatter: Readonly<Record<string, unknown>> | undefined): Document =>
     make(self.blocks, frontmatter)
@@ -1097,7 +1097,7 @@ export const setFrontmatter: {
 export const append: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block>): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Document, blocks: ReadonlyArray<Block>): Document => make([...self.blocks, ...blocks], self.frontmatter)
 )
@@ -1112,7 +1112,7 @@ export const append: {
 export const flatMap: {
   (f: (block: Block) => ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, f: (block: Block) => ReadonlyArray<Block>): Document
-} = /*#__PURE__*/ dual(
+} = dual(
   2,
   (self: Document, f: (block: Block) => ReadonlyArray<Block>): Document =>
     make(Arr.flatMap(self.blocks, f), self.frontmatter)

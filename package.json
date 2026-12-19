@@ -53,7 +53,7 @@
     "src"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsrs -p tsconfig.build.json",
+    "build": "rm -rf dist && tsrs -p tsconfig.build.json && babel dist --plugins annotate-pure-calls --out-dir dist --source-maps --quiet",
     "check": "tsrs --noEmit",
     "lint": "effect-tsgo oxlint && dprint check && elk sync --check",
     "lint-fix": "effect-tsgo oxlint --fix && dprint fmt",
@@ -69,6 +69,8 @@
     "effect": "^4.2.0"
   },
   "devDependencies": {
+    "@babel/cli": "^7.29.20",
+    "@babel/core": "^7.29.20",
     "@changesets/changelog-github": "1.0.1",
     "@changesets/cli": "3.0.3",
     "@effect/doctest": "4.2.1",
@@ -78,6 +80,7 @@
     "@jpowersdev/effect-library-kit": "0.1.2",
     "@types/node": "^24.10.0",
     "@vitest/coverage-v8": "5.1.2",
+    "babel-plugin-annotate-pure-calls": "^0.5.0",
     "dprint": "0.59.0",
     "effect": "4.2.1",
     "oxlint": "1.97.0",
