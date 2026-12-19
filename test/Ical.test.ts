@@ -77,3 +77,149 @@ it.effect("rejects non-calendar input", () =>
     const error = yield* Effect.flip(Ical.decodeString("BEGIN:VCARD\r\nFN:Ada\r\nEND:VCARD\r\n"))
     assert.strictEqual(error.reason._tag, "Unsupported")
   }))
+
+it.effect("expands RRULEs with BYDAY, ordinal weekdays, EXDATE, RDATE, RECURRENCE-ID overrides, and leap/month-end edge cases", () =>
+  Effect.gen(function*() {
+    // 1. Weekly MWF with EXDATE + RDATE + RECURRENCE-ID override
+    const cal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "standup@example.com",
+          summary: "Standup",
+          start: DateTime.makeUnsafe("2026-01-05T09:00:00Z"), // Monday
+          end: DateTime.makeUnsafe("2026-01-05T09:30:00Z"),
+          rrule: { freq: "WEEKLY", byDay: ["MO", "WE", "FR"], count: 6 },
+          exdates: [DateTime.makeUnsafe("2026-01-07T09:00:00Z")], // skip Wed Jan 7
+          rdates: [DateTime.makeUnsafe("2026-01-08T14:00:00Z")] // extra Thu Jan 8
+        }),
+        Ical.event({
+          uid: "standup@example.com",
+          recurrenceId: DateTime.makeUnsafe("2026-01-09T09:00:00Z"), // override Fri Jan 9
+          summary: "Standup (Late)",
+          start: DateTime.makeUnsafe("2026-01-09T11:00:00Z"),
+          end: DateTime.makeUnsafe("2026-01-09T11:30:00Z")
+        })
+      ])
+    )
+    const reopened = yield* cal.pipe(Ical.encodeString, Ical.decodeString)
+    const occs = Ical.expand(
+      reopened,
+      DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2026-01-31T23:59:59Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(occs, (o) => [DateTime.formatIso(o.start), o.summary]),
+      [
+        ["2026-01-05T09:00:00.000Z", "Standup"],
+        ["2026-01-08T14:00:00.000Z", "Standup"],
+        ["2026-01-09T11:00:00.000Z", "Standup (Late)"],
+        ["2026-01-12T09:00:00.000Z", "Standup"],
+        ["2026-01-14T09:00:00.000Z", "Standup"],
+        ["2026-01-16T09:00:00.000Z", "Standup"]
+      ]
+    )
+
+    // 2. Monthly ordinal (-1FR = last Friday) + 31st day skipping short months + leap day Feb 29
+    const edgeCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "last-fri@example.com",
+          summary: "Last Friday",
+          start: DateTime.makeUnsafe("2026-01-30T16:00:00Z"),
+          rrule: { freq: "MONTHLY", byDay: ["-1FR"], count: 3 }
+        }),
+        Ical.event({
+          uid: "month-31@example.com",
+          summary: "31st",
+          start: DateTime.makeUnsafe("2026-01-31T10:00:00Z"),
+          rrule: { freq: "MONTHLY", count: 3 }
+        }),
+        Ical.event({
+          uid: "leap@example.com",
+          summary: "Leap Day",
+          start: DateTime.makeUnsafe("2024-02-29T12:00:00Z"),
+          rrule: { freq: "YEARLY", count: 2 }
+        })
+      ])
+    )
+    const lastFris = Ical.expand(
+      edgeCal,
+      DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2026-04-01T00:00:00Z")
+    ).filter((o) => o.uid === "last-fri@example.com")
+    assert.deepStrictEqual(
+      Arr.map(lastFris, (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2026-01-30", "2026-02-27", "2026-03-27"]
+    )
+    const thirtyFirsts = Ical.expand(
+      edgeCal,
+      DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2026-06-01T00:00:00Z")
+    ).filter((o) => o.uid === "month-31@example.com")
+    assert.deepStrictEqual(
+      Arr.map(thirtyFirsts, (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2026-01-31", "2026-03-31", "2026-05-31"]
+    )
+    const leaps = Ical.expand(
+      edgeCal,
+      DateTime.makeUnsafe("2024-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2030-01-01T00:00:00Z")
+    ).filter((o) => o.uid === "leap@example.com")
+    assert.deepStrictEqual(
+      Arr.map(leaps, (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2024-02-29", "2028-02-29"]
+    )
+
+    // parseRRule / formatRRule round-trip
+    const parsed = Ical.parseRRule("FREQ=MONTHLY;INTERVAL=2;BYDAY=2MO;COUNT=4")
+    assert.isDefined(parsed)
+    assert.strictEqual(Ical.formatRRule(parsed!), "FREQ=MONTHLY;INTERVAL=2;COUNT=4;BYDAY=2MO")
+  }))
+
+it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and tzid", () =>
+  Effect.gen(function*() {
+    const cal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "ev1@example.com",
+          summary: "Planning",
+          start: DateTime.makeUnsafe("2026-03-10T10:00:00Z"),
+          tzid: "America/New_York",
+          organizer: { email: "lead@example.com", name: "Lead" },
+          attendees: [
+            { email: "dev@example.com", name: "Dev", role: "REQ-PARTICIPANT", status: "TENTATIVE", rsvp: true }
+          ],
+          alarms: [Ical.alarm({ action: "DISPLAY", trigger: "-PT15M", description: "Starts soon" })]
+        })
+      ]),
+      Ical.appendTodos([
+        Ical.todo({
+          uid: "todo1@example.com",
+          summary: "Ship Tier 2",
+          due: DateTime.makeUnsafe("2026-03-15T17:00:00Z"),
+          priority: 1,
+          percentComplete: 75,
+          status: "IN-PROCESS"
+        })
+      ]),
+      Ical.appendJournals([
+        Ical.journal({
+          uid: "j1@example.com",
+          summary: "Sprint Retro",
+          description: "Went smoothly",
+          status: "FINAL"
+        })
+      ])
+    )
+    const reopened = yield* cal.pipe(Ical.encodeString, Ical.decodeString)
+    const ev = Ical.events(reopened)[0]!
+    assert.strictEqual(ev.tzid, "America/New_York")
+    assert.deepStrictEqual(Ical.organizer(ev), { email: "lead@example.com", name: "Lead" })
+    assert.deepStrictEqual(Ical.attendeeDetails(ev), [
+      { email: "dev@example.com", name: "Dev", role: "REQ-PARTICIPANT", status: "TENTATIVE", rsvp: true }
+    ])
+    assert.strictEqual(Ical.alarms(ev)[0]?.trigger, "-PT15M")
+    assert.strictEqual(Ical.todos(reopened)[0]?.percentComplete, 75)
+    assert.strictEqual(Ical.todos(reopened)[0]?.priority, 1)
+    assert.strictEqual(Ical.journals(reopened)[0]?.summary, "Sprint Retro")
+  }))

@@ -54,3 +54,77 @@ it.effect("rejects non-vcard input", () =>
     const error = yield* Effect.flip(Vcard.decodeString("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"))
     assert.strictEqual(error.reason._tag, "Unsupported")
   }))
+
+it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GEO, SOCIALPROFILE, and normalizes versions", () =>
+  Effect.gen(function*() {
+    const photoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02])
+    const book = Vcard.empty.pipe(
+      Vcard.append([
+        Vcard.contact({
+          fullName: "Dr. Ada Lovelace Jr.",
+          name: { family: "Lovelace", given: "Ada", additional: "Augusta", prefix: "Dr.", suffix: "Jr." },
+          organization: ["Analytical Engine", "Research"],
+          addresses: [
+            {
+              street: "10 Downing St",
+              city: "London",
+              postalCode: "SW1A 2AA",
+              country: "UK",
+              type: "work"
+            }
+          ],
+          photo: { bytes: photoBytes, mediaType: "image/png" },
+          birthday: "18151210",
+          categories: ["Engineering", "Math"],
+          geo: { latitude: 51.5034, longitude: -0.1276 },
+          socialProfiles: [{ url: "https://github.com/ada", type: "github" }],
+          uid: "urn:uuid:ada-1",
+          rev: "20260101T000000Z"
+        })
+      ])
+    )
+    const reopened = yield* book.pipe(Vcard.encodeString, Vcard.decodeString)
+    const c = Vcard.contacts(reopened)[0]!
+    assert.deepStrictEqual(c.name, {
+      family: "Lovelace",
+      given: "Ada",
+      additional: "Augusta",
+      prefix: "Dr.",
+      suffix: "Jr."
+    })
+    assert.deepStrictEqual(c.orgUnits, ["Analytical Engine", "Research"])
+    assert.deepStrictEqual(c.addresses, [
+      { street: "10 Downing St", city: "London", postalCode: "SW1A 2AA", country: "UK", type: "work" }
+    ])
+    assert.isDefined(c.photo)
+    assert.isTrue("bytes" in c.photo! && c.photo.mediaType === "image/png")
+    if ("bytes" in c.photo!) assert.deepStrictEqual(c.photo.bytes, photoBytes)
+    assert.strictEqual(c.birthday, "18151210")
+    assert.deepStrictEqual(c.categories, ["Engineering", "Math"])
+    assert.deepStrictEqual(c.geo, { latitude: 51.5034, longitude: -0.1276 })
+    assert.deepStrictEqual(c.socialProfiles, [{ url: "https://github.com/ada", type: "github" }])
+    assert.strictEqual(c.uid, "urn:uuid:ada-1")
+    assert.strictEqual(c.rev, "20260101T000000Z")
+
+    // Normalize legacy vCard 3.0 -> 4.0 and 4.0 -> 3.0
+    const v3 = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:Legacy User",
+      "TEL;WORK;VOICE:+1-555-0100",
+      "GEO:37.7749;-122.4194",
+      "PHOTO;ENCODING=b;TYPE=PNG:iVBORwEC",
+      "END:VCARD"
+    ].join("\r\n")
+    const legacy = yield* Vcard.decodeString(v3)
+    const asV4 = Vcard.normalizeVersion(legacy, "4.0")
+    const v4Str = Vcard.encodeString(asV4)
+    assert.include(v4Str, "VERSION:4.0")
+    assert.include(v4Str, "GEO:geo:37.7749,-122.4194")
+    assert.include(v4Str, "PHOTO:data:image/png;base64,iVBORwEC")
+    const asV3 = Vcard.normalizeVersion(asV4, "3.0")
+    const v3Out = Vcard.encodeString(asV3)
+    assert.include(v3Out, "VERSION:3.0")
+    assert.include(v3Out, "GEO:37.7749;-122.4194")
+    assert.include(v3Out, "PHOTO;ENCODING=b;TYPE=PNG:iVBORwEC")
+  }))

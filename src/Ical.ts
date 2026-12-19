@@ -12,6 +12,7 @@ import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
@@ -43,6 +44,53 @@ export interface Calendar extends Pipeable.Pipeable {
 }
 
 /**
+ * A weekday code in an RFC 5545 recurrence rule.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Weekday = "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU"
+
+/**
+ * Structured RFC 5545 recurrence rule (`RRULE`).
+ *
+ * **Details**
+ *
+ * `byDay` entries may be plain weekdays (`"MO"`, `"FR"`) or ordinal weekdays
+ * (`"2MO"` for second Monday, `"-1FR"` for last Friday).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface RRule {
+  readonly freq: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY"
+  readonly interval?: number | undefined
+  readonly count?: number | undefined
+  readonly until?: DateTime.Utc | undefined
+  readonly byDay?: ReadonlyArray<string> | undefined
+  readonly byMonthDay?: ReadonlyArray<number> | undefined
+  readonly byMonth?: ReadonlyArray<number> | undefined
+  readonly wkst?: Weekday | undefined
+}
+
+/**
+ * An alarm reminder (`VALARM`) attached to an event or to-do.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Alarm {
+  readonly _tag: "Alarm"
+  readonly action: "DISPLAY" | "EMAIL" | "AUDIO"
+  readonly trigger: string
+  readonly description?: string | undefined
+  readonly summary?: string | undefined
+}
+
+/**
  * A person invited to an event.
  *
  * @stability experimental
@@ -54,6 +102,7 @@ export interface Attendee {
   readonly name?: string | undefined
   readonly role?: "REQ-PARTICIPANT" | "OPT-PARTICIPANT" | "NON-PARTICIPANT" | undefined
   readonly status?: "NEEDS-ACTION" | "ACCEPTED" | "DECLINED" | "TENTATIVE" | undefined
+  readonly rsvp?: boolean | undefined
 }
 
 /**
@@ -76,13 +125,93 @@ export interface Event {
   readonly end?: DateTime.Utc | undefined
   readonly stamp?: DateTime.Utc | undefined
   readonly allDay?: boolean | undefined
+  readonly tzid?: string | undefined
   readonly location?: string | undefined
   readonly description?: string | undefined
   readonly url?: string | undefined
   readonly organizer?: { readonly email: string; readonly name?: string | undefined } | undefined
   readonly attendees?: ReadonlyArray<Attendee> | undefined
   readonly status?: "TENTATIVE" | "CONFIRMED" | "CANCELLED" | undefined
-  readonly rrule?: string | undefined
+  readonly rrule?: string | RRule | undefined
+  readonly exdates?: ReadonlyArray<DateTime.Utc> | undefined
+  readonly rdates?: ReadonlyArray<DateTime.Utc> | undefined
+  readonly recurrenceId?: DateTime.Utc | undefined
+  readonly alarms?: ReadonlyArray<Alarm> | undefined
+}
+
+/**
+ * A new to-do item (`VTODO`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Todo {
+  readonly _tag: "Todo"
+  readonly uid: string
+  readonly summary: string
+  readonly due?: DateTime.Utc | undefined
+  readonly start?: DateTime.Utc | undefined
+  readonly stamp?: DateTime.Utc | undefined
+  readonly status?: "NEEDS-ACTION" | "IN-PROCESS" | "COMPLETED" | "CANCELLED" | undefined
+  readonly priority?: number | undefined
+  readonly percentComplete?: number | undefined
+  readonly description?: string | undefined
+  readonly alarms?: ReadonlyArray<Alarm> | undefined
+}
+
+/**
+ * A to-do item already in a calendar (`VTODO`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TodoNode {
+  readonly _tag: "TodoNode"
+  readonly uid: string | undefined
+  readonly summary: string | undefined
+  readonly due: DateTime.Utc | undefined
+  readonly start: DateTime.Utc | undefined
+  readonly status: string | undefined
+  readonly priority: number | undefined
+  readonly percentComplete: number | undefined
+  readonly description: string | undefined
+  readonly component: Component
+}
+
+/**
+ * A new journal entry (`VJOURNAL`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Journal {
+  readonly _tag: "Journal"
+  readonly uid: string
+  readonly summary: string
+  readonly start?: DateTime.Utc | undefined
+  readonly stamp?: DateTime.Utc | undefined
+  readonly description?: string | undefined
+  readonly status?: "DRAFT" | "FINAL" | "CANCELLED" | undefined
+}
+
+/**
+ * A journal entry already in a calendar (`VJOURNAL`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface JournalNode {
+  readonly _tag: "JournalNode"
+  readonly uid: string | undefined
+  readonly summary: string | undefined
+  readonly start: DateTime.Utc | undefined
+  readonly description: string | undefined
+  readonly status: string | undefined
+  readonly component: Component
 }
 
 /**
@@ -102,7 +231,29 @@ export interface EventNode {
   readonly location: string | undefined
   readonly description: string | undefined
   readonly status: string | undefined
+  readonly rrule?: string | undefined
+  readonly recurrenceId?: DateTime.Utc | undefined
+  readonly tzid?: string | undefined
   readonly component: Component
+}
+
+/**
+ * A concrete occurrence produced by `Ical.expand`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Occurrence {
+  readonly uid: string | undefined
+  readonly summary: string | undefined
+  readonly start: DateTime.Utc
+  readonly end: DateTime.Utc | undefined
+  readonly location: string | undefined
+  readonly description: string | undefined
+  readonly status: string | undefined
+  readonly recurring: boolean
+  readonly event: EventNode
 }
 
 const make = (component: Component): Calendar => ({
@@ -121,6 +272,33 @@ const make = (component: Component): Calendar => ({
  * @since 0.1.0
  */
 export const event = (options: Omit<Event, "_tag">): Event => ({ _tag: "Event", ...options })
+
+/**
+ * Creates a `VALARM` reminder component.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const alarm = (options: Omit<Alarm, "_tag">): Alarm => ({ _tag: "Alarm", ...options })
+
+/**
+ * Creates a `VTODO` task component.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const todo = (options: Omit<Todo, "_tag">): Todo => ({ _tag: "Todo", ...options })
+
+/**
+ * Creates a `VJOURNAL` entry component.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const journal = (options: Omit<Journal, "_tag">): Journal => ({ _tag: "Journal", ...options })
 
 /**
  * An empty iCalendar 2.0 calendar.
@@ -165,6 +343,8 @@ const formatUtcDateTime = (date: DateTime.Utc): string =>
     Str.replaceAll(":", "")
   )
 
+const formatLocalDateTime = (date: DateTime.Utc): string => date.pipe(formatUtcDateTime, Str.replace(/Z$/, ""))
+
 const formatDateOnly = (date: DateTime.Utc): string => date.pipe(DateTime.formatIsoDateUtc, Str.replaceAll("-", ""))
 
 const parseIcalDate = (raw: string | undefined): DateTime.Utc | undefined => {
@@ -182,18 +362,135 @@ const parseIcalDate = (raw: string | undefined): DateTime.Utc | undefined => {
   return undefined
 }
 
+const isWeekday = (v: string): v is Weekday =>
+  v === "MO" || v === "TU" || v === "WE" || v === "TH" || v === "FR" || v === "SA" || v === "SU"
+
+/**
+ * Parses an RFC 5545 `RRULE` string into a structured `RRule`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.2.0
+ */
+export const parseRRule = (raw: string): RRule | undefined => {
+  const parts = new Map<string, string>()
+  for (const segment of Str.split(";")(Str.trim(raw))) {
+    const eq = Option.getOrUndefined(Str.indexOf("=")(segment))
+    if (eq === undefined) continue
+    const k = Str.toUpperCase(Str.trim(Str.slice(0, eq)(segment)))
+    const v = Str.trim(Str.slice(eq + 1)(segment))
+    if (k.length > 0 && v.length > 0) parts.set(k, v)
+  }
+  const freqRaw = parts.get("FREQ")
+  if (freqRaw !== "DAILY" && freqRaw !== "WEEKLY" && freqRaw !== "MONTHLY" && freqRaw !== "YEARLY") {
+    return undefined
+  }
+  const parseInts = (s: string | undefined): ReadonlyArray<number> | undefined => {
+    if (s === undefined) return undefined
+    const nums = Arr.flatMap(Str.split(",")(s), (tok) => {
+      const n = Num.parse(Str.trim(tok))
+      return Option.isSome(n) ? [Math.trunc(n.value)] : []
+    })
+    return nums.length > 0 ? nums : undefined
+  }
+  const intervalRaw = parts.get("INTERVAL")
+  const interval = intervalRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(intervalRaw))
+  const countRaw = parts.get("COUNT")
+  const count = countRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(countRaw))
+  const until = parseIcalDate(parts.get("UNTIL"))
+  const byDayRaw = parts.get("BYDAY")
+  const byDay = byDayRaw === undefined
+    ? undefined
+    : Arr.filter(Arr.map(Str.split(",")(byDayRaw), (d) => Str.toUpperCase(Str.trim(d))), Str.isNonEmpty)
+  const byMonthDay = parseInts(parts.get("BYMONTHDAY"))
+  const byMonth = parseInts(parts.get("BYMONTH"))
+  const wkstRaw = parts.get("WKST")
+  const wkst = wkstRaw !== undefined && isWeekday(Str.toUpperCase(wkstRaw))
+    ? (Str.toUpperCase(wkstRaw) as Weekday)
+    : undefined
+  return {
+    freq: freqRaw,
+    ...(interval !== undefined && interval >= 1 ? { interval: Math.trunc(interval) } : {}),
+    ...(count !== undefined && count >= 1 ? { count: Math.trunc(count) } : {}),
+    ...(until !== undefined ? { until } : {}),
+    ...(byDay !== undefined && byDay.length > 0 ? { byDay } : {}),
+    ...(byMonthDay !== undefined ? { byMonthDay } : {}),
+    ...(byMonth !== undefined ? { byMonth } : {}),
+    ...(wkst !== undefined ? { wkst } : {})
+  }
+}
+
+/**
+ * Formats a structured `RRule` into an RFC 5545 `RRULE` value string.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.2.0
+ */
+export const formatRRule = (rule: RRule): string => {
+  const parts: Array<string> = [`FREQ=${rule.freq}`]
+  if (rule.interval !== undefined && rule.interval > 1) parts.push(`INTERVAL=${Math.trunc(rule.interval)}`)
+  if (rule.count !== undefined) parts.push(`COUNT=${Math.trunc(rule.count)}`)
+  if (rule.until !== undefined) parts.push(`UNTIL=${formatUtcDateTime(rule.until)}`)
+  if (rule.byMonth !== undefined && rule.byMonth.length > 0) {
+    parts.push(`BYMONTH=${Arr.join(Arr.map(rule.byMonth, String), ",")}`)
+  }
+  if (rule.byMonthDay !== undefined && rule.byMonthDay.length > 0) {
+    parts.push(`BYMONTHDAY=${Arr.join(Arr.map(rule.byMonthDay, String), ",")}`)
+  }
+  if (rule.byDay !== undefined && rule.byDay.length > 0) parts.push(`BYDAY=${Arr.join(rule.byDay, ",")}`)
+  if (rule.wkst !== undefined) parts.push(`WKST=${rule.wkst}`)
+  return Arr.join(parts, ";")
+}
+
 const readText = (component: Component, name: string): string | undefined => {
   const found = getLine(component, name)
   return found === undefined ? undefined : unescapeText(found.value)
 }
 
-const toEventNode = (component: Component): EventNode => ({
-  _tag: "EventNode",
+const toEventNode = (component: Component): EventNode => {
+  const dtStartLine = getLine(component, "DTSTART")
+  const rrule = getLine(component, "RRULE")?.value
+  const recurrenceId = parseIcalDate(getLine(component, "RECURRENCE-ID")?.value)
+  const tzid = dtStartLine === undefined ? undefined : getParam(dtStartLine, "TZID")[0]
+  return {
+    _tag: "EventNode",
+    uid: getLine(component, "UID")?.value,
+    summary: readText(component, "SUMMARY"),
+    start: parseIcalDate(dtStartLine?.value),
+    end: parseIcalDate(getLine(component, "DTEND")?.value),
+    location: readText(component, "LOCATION"),
+    description: readText(component, "DESCRIPTION"),
+    status: getLine(component, "STATUS")?.value,
+    ...(rrule !== undefined ? { rrule } : {}),
+    ...(recurrenceId !== undefined ? { recurrenceId } : {}),
+    ...(tzid !== undefined ? { tzid } : {}),
+    component
+  }
+}
+
+const toTodoNode = (component: Component): TodoNode => {
+  const prioRaw = getLine(component, "PRIORITY")?.value
+  const pctRaw = getLine(component, "PERCENT-COMPLETE")?.value
+  return {
+    _tag: "TodoNode",
+    uid: getLine(component, "UID")?.value,
+    summary: readText(component, "SUMMARY"),
+    due: parseIcalDate(getLine(component, "DUE")?.value),
+    start: parseIcalDate(getLine(component, "DTSTART")?.value),
+    status: getLine(component, "STATUS")?.value,
+    priority: prioRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(prioRaw)),
+    percentComplete: pctRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(pctRaw)),
+    description: readText(component, "DESCRIPTION"),
+    component
+  }
+}
+
+const toJournalNode = (component: Component): JournalNode => ({
+  _tag: "JournalNode",
   uid: getLine(component, "UID")?.value,
   summary: readText(component, "SUMMARY"),
   start: parseIcalDate(getLine(component, "DTSTART")?.value),
-  end: parseIcalDate(getLine(component, "DTEND")?.value),
-  location: readText(component, "LOCATION"),
   description: readText(component, "DESCRIPTION"),
   status: getLine(component, "STATUS")?.value,
   component
@@ -201,27 +498,50 @@ const toEventNode = (component: Component): EventNode => ({
 
 const mailto = (email: string) => Str.startsWith("mailto:")(Str.toLowerCase(email)) ? email : `mailto:${email}`
 
+const renderAlarm = (a: Alarm): Component => {
+  const lines: Array<ContentLine> = [
+    line("ACTION", a.action),
+    line("TRIGGER", a.trigger)
+  ]
+  if (a.description !== undefined) lines.push(line("DESCRIPTION", escapeText(a.description)))
+  if (a.summary !== undefined) lines.push(line("SUMMARY", escapeText(a.summary)))
+  return { name: "VALARM", lines, children: [] }
+}
+
+const renderDateLine = (name: string, date: DateTime.Utc, allDay?: boolean, tzid?: string): ContentLine => {
+  if (allDay === true) return line(name, formatDateOnly(date), [["VALUE", ["DATE"]]])
+  if (tzid !== undefined) return line(name, formatLocalDateTime(date), [["TZID", [tzid]]])
+  return line(name, formatUtcDateTime(date))
+}
+
 const renderEvent = (input: Event): Component => {
   const lines: Array<ContentLine> = [
     line("UID", input.uid),
     line("DTSTAMP", formatUtcDateTime(input.stamp ?? input.start)),
-    input.allDay === true
-      ? line("DTSTART", formatDateOnly(input.start), [["VALUE", ["DATE"]]])
-      : line("DTSTART", formatUtcDateTime(input.start))
+    renderDateLine("DTSTART", input.start, input.allDay, input.tzid)
   ]
   if (input.end !== undefined) {
-    lines.push(
-      input.allDay === true
-        ? line("DTEND", formatDateOnly(input.end), [["VALUE", ["DATE"]]])
-        : line("DTEND", formatUtcDateTime(input.end))
-    )
+    lines.push(renderDateLine("DTEND", input.end, input.allDay, input.tzid))
+  }
+  if (input.recurrenceId !== undefined) {
+    lines.push(renderDateLine("RECURRENCE-ID", input.recurrenceId, input.allDay, input.tzid))
   }
   lines.push(line("SUMMARY", escapeText(input.summary)))
   if (input.location !== undefined) lines.push(line("LOCATION", escapeText(input.location)))
   if (input.description !== undefined) lines.push(line("DESCRIPTION", escapeText(input.description)))
   if (input.url !== undefined) lines.push(line("URL", input.url))
   if (input.status !== undefined) lines.push(line("STATUS", input.status))
-  if (input.rrule !== undefined) lines.push(line("RRULE", input.rrule))
+  if (input.rrule !== undefined) {
+    lines.push(line("RRULE", typeof input.rrule === "string" ? input.rrule : formatRRule(input.rrule)))
+  }
+  if (input.exdates !== undefined && input.exdates.length > 0) {
+    const vals = Arr.map(input.exdates, (d) => input.allDay === true ? formatDateOnly(d) : formatUtcDateTime(d))
+    lines.push(line("EXDATE", Arr.join(vals, ","), input.allDay === true ? [["VALUE", ["DATE"]]] : []))
+  }
+  if (input.rdates !== undefined && input.rdates.length > 0) {
+    const vals = Arr.map(input.rdates, (d) => input.allDay === true ? formatDateOnly(d) : formatUtcDateTime(d))
+    lines.push(line("RDATE", Arr.join(vals, ","), input.allDay === true ? [["VALUE", ["DATE"]]] : []))
+  }
   if (input.organizer !== undefined) {
     const params: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = input.organizer.name === undefined
       ? []
@@ -233,9 +553,43 @@ const renderEvent = (input: Event): Component => {
     if (attendee.name !== undefined) params.push(["CN", [attendee.name]])
     if (attendee.role !== undefined) params.push(["ROLE", [attendee.role]])
     if (attendee.status !== undefined) params.push(["PARTSTAT", [attendee.status]])
+    if (attendee.rsvp !== undefined) params.push(["RSVP", [attendee.rsvp ? "TRUE" : "FALSE"]])
     lines.push(line("ATTENDEE", mailto(attendee.email), params))
   }
-  return { name: "VEVENT", lines, children: [] }
+  return { name: "VEVENT", lines, children: Arr.map(input.alarms ?? [], renderAlarm) }
+}
+
+const renderTodo = (input: Todo): Component => {
+  const stamp = input.stamp ?? input.start ?? input.due ?? DateTime.makeUnsafe("1970-01-01T00:00:00Z")
+  const lines: Array<ContentLine> = [
+    line("UID", input.uid),
+    line("DTSTAMP", formatUtcDateTime(stamp)),
+    line("SUMMARY", escapeText(input.summary))
+  ]
+  if (input.start !== undefined) lines.push(line("DTSTART", formatUtcDateTime(input.start)))
+  if (input.due !== undefined) lines.push(line("DUE", formatUtcDateTime(input.due)))
+  if (input.status !== undefined) lines.push(line("STATUS", input.status))
+  if (input.priority !== undefined) lines.push(line("PRIORITY", String(Math.trunc(input.priority))))
+  if (input.percentComplete !== undefined) {
+    lines.push(
+      line("PERCENT-COMPLETE", String(Num.clamp(Math.trunc(input.percentComplete), { minimum: 0, maximum: 100 })))
+    )
+  }
+  if (input.description !== undefined) lines.push(line("DESCRIPTION", escapeText(input.description)))
+  return { name: "VTODO", lines, children: Arr.map(input.alarms ?? [], renderAlarm) }
+}
+
+const renderJournal = (input: Journal): Component => {
+  const stamp = input.stamp ?? input.start ?? DateTime.makeUnsafe("1970-01-01T00:00:00Z")
+  const lines: Array<ContentLine> = [
+    line("UID", input.uid),
+    line("DTSTAMP", formatUtcDateTime(stamp)),
+    line("SUMMARY", escapeText(input.summary))
+  ]
+  if (input.start !== undefined) lines.push(line("DTSTART", formatUtcDateTime(input.start)))
+  if (input.description !== undefined) lines.push(line("DESCRIPTION", escapeText(input.description)))
+  if (input.status !== undefined) lines.push(line("STATUS", input.status))
+  return { name: "VJOURNAL", lines, children: [] }
 }
 
 /**
@@ -247,6 +601,49 @@ const renderEvent = (input: Event): Component => {
  */
 export const events = (self: Calendar): ReadonlyArray<EventNode> =>
   Arr.map(Arr.filter(self.component.children, (child) => child.name === "VEVENT"), toEventNode)
+
+/**
+ * Lists the to-do items (`VTODO`) in a calendar, in order.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const todos = (self: Calendar): ReadonlyArray<TodoNode> =>
+  Arr.map(Arr.filter(self.component.children, (child) => child.name === "VTODO"), toTodoNode)
+
+/**
+ * Lists the journal entries (`VJOURNAL`) in a calendar, in order.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const journals = (self: Calendar): ReadonlyArray<JournalNode> =>
+  Arr.map(Arr.filter(self.component.children, (child) => child.name === "VJOURNAL"), toJournalNode)
+
+/**
+ * Lists the `VALARM` reminders attached to an event or to-do node.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const alarms = (node: EventNode | TodoNode): ReadonlyArray<Alarm> =>
+  Arr.map(
+    Arr.filter(node.component.children, (c) => c.name === "VALARM"),
+    (c): Alarm => {
+      const actionRaw = getLine(c, "ACTION")?.value
+      const action: Alarm["action"] = actionRaw === "EMAIL" || actionRaw === "AUDIO" ? actionRaw : "DISPLAY"
+      return {
+        _tag: "Alarm",
+        action,
+        trigger: getLine(c, "TRIGGER")?.value ?? "",
+        ...(readText(c, "DESCRIPTION") !== undefined ? { description: readText(c, "DESCRIPTION") } : {}),
+        ...(readText(c, "SUMMARY") !== undefined ? { summary: readText(c, "SUMMARY") } : {})
+      }
+    }
+  )
 
 /**
  * Lists the attendees of an existing event node.
@@ -264,6 +661,385 @@ export const attendees = (
   }))
 
 /**
+ * Lists the attendees of an existing event node including `role`, `status`
+ * (`PARTSTAT`), and `rsvp`.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const attendeeDetails = (node: EventNode): ReadonlyArray<Attendee> =>
+  Arr.map(getLines(node.component, "ATTENDEE"), (item): Attendee => {
+    const name = getParam(item, "CN")[0]
+    const roleRaw = getParam(item, "ROLE")[0]
+    const statusRaw = getParam(item, "PARTSTAT")[0]
+    const rsvpRaw = getParam(item, "RSVP")[0]
+    const role = roleRaw === "REQ-PARTICIPANT" || roleRaw === "OPT-PARTICIPANT" || roleRaw === "NON-PARTICIPANT"
+      ? roleRaw
+      : undefined
+    const status = statusRaw === "NEEDS-ACTION" || statusRaw === "ACCEPTED" || statusRaw === "DECLINED" ||
+        statusRaw === "TENTATIVE"
+      ? statusRaw
+      : undefined
+    const rsvp = rsvpRaw === undefined ? undefined : Str.toUpperCase(rsvpRaw) === "TRUE"
+    return {
+      email: Str.replace(/^mailto:/i, "")(item.value),
+      ...(name !== undefined ? { name } : {}),
+      ...(role !== undefined ? { role } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(rsvp !== undefined ? { rsvp } : {})
+    }
+  })
+
+/**
+ * Reads the organizer (`ORGANIZER`) of an existing event node, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const organizer = (
+  node: EventNode
+): { readonly email: string; readonly name?: string | undefined } | undefined => {
+  const item = getLine(node.component, "ORGANIZER")
+  if (item === undefined) return undefined
+  const name = getParam(item, "CN")[0]
+  return {
+    email: Str.replace(/^mailto:/i, "")(item.value),
+    ...(name !== undefined ? { name } : {})
+  }
+}
+
+// -- recurrence expansion (RFC 5545) ----------------------------------------
+
+const weekdayIndex: Readonly<Record<Weekday, number>> = {
+  SU: 0,
+  MO: 1,
+  TU: 2,
+  WE: 3,
+  TH: 4,
+  FR: 5,
+  SA: 6
+}
+
+const isLeapYear = (year: number): boolean => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+
+const daysInMonth = (year: number, month1: number): number => {
+  switch (month1) {
+    case 2:
+      return isLeapYear(year) ? 29 : 28
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30
+    default:
+      return 31
+  }
+}
+
+const parseByDaySpec = (spec: string): { readonly ord: number | undefined; readonly day: number } | undefined => {
+  const m = /^([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)$/.exec(Str.toUpperCase(spec))
+  if (m === null) return undefined
+  const ord = m[1] === undefined ? undefined : Number(m[1])
+  return { ord, day: weekdayIndex[m[2] as Weekday] }
+}
+
+const makeUtcMs = (y: number, m1: number, d: number, hh: number, mm: number, ss: number): number =>
+  Date.UTC(y, m1 - 1, d, hh, mm, ss)
+
+const utcParts = (ms: number) => DateTime.toPartsUtc(DateTime.makeUnsafe(ms))
+
+const monthDaysMatchingByDay = (year: number, month1: number, specs: ReadonlyArray<string>): ReadonlyArray<number> => {
+  const total = daysInMonth(year, month1)
+  const days = new Set<number>()
+  for (const spec of specs) {
+    const parsed = parseByDaySpec(spec)
+    if (parsed === undefined) continue
+    const matching: Array<number> = []
+    for (let d = 1; d <= total; d++) {
+      if (utcParts(makeUtcMs(year, month1, d, 0, 0, 0)).weekDay === parsed.day) matching.push(d)
+    }
+    if (parsed.ord === undefined) {
+      for (const d of matching) days.add(d)
+    } else if (parsed.ord > 0 && parsed.ord <= matching.length) {
+      days.add(matching[parsed.ord - 1]!)
+    } else if (parsed.ord < 0 && -parsed.ord <= matching.length) {
+      days.add(matching[matching.length + parsed.ord]!)
+    }
+  }
+  return Arr.sort(Arr.fromIterable(days), Num.Order)
+}
+
+const monthDaysMatchingByMonthDay = (
+  year: number,
+  month1: number,
+  mdays: ReadonlyArray<number>
+): ReadonlyArray<number> => {
+  const total = daysInMonth(year, month1)
+  const inRange = Num.between({ minimum: 1, maximum: total })
+  const out = new Set<number>()
+  for (const md of mdays) {
+    const resolved = md > 0 ? md : total + 1 + md
+    if (inRange(resolved)) out.add(resolved)
+  }
+  return Arr.sort(Arr.fromIterable(out), Num.Order)
+}
+
+const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number): ReadonlyArray<number> => {
+  const interval = Math.max(1, rule.interval ?? 1)
+  const untilMs = rule.until === undefined ? Number.POSITIVE_INFINITY : DateTime.toEpochMillis(rule.until)
+  const hardEnd = Math.min(rangeEndMs, untilMs)
+  const maxCount = rule.count ?? 10_000
+  const sp = utcParts(startMs)
+  const startY = sp.year
+  const startM = sp.month
+  const startD = sp.day
+  const hh = sp.hour
+  const mm = sp.minute
+  const ss = sp.second
+  const results: Array<number> = []
+
+  const pushCandidate = (ms: number): boolean => {
+    if (ms < startMs) return true
+    if (ms > hardEnd) return false
+    results.push(ms)
+    return results.length < maxCount
+  }
+
+  const byDayNums = rule.byDay === undefined
+    ? undefined
+    : Arr.flatMap(rule.byDay, (s) => {
+      const p = parseByDaySpec(s)
+      return p === undefined ? [] : [p.day]
+    })
+
+  const maxSteps = 50_000
+  if (rule.freq === "DAILY") {
+    let cursor = startMs
+    for (let step = 0; step < maxSteps && cursor <= hardEnd && results.length < maxCount; step++) {
+      const d = utcParts(cursor)
+      const okMonth = rule.byMonth === undefined || Arr.contains(rule.byMonth, d.month)
+      const okMday = rule.byMonthDay === undefined ||
+        Arr.contains(monthDaysMatchingByMonthDay(d.year, d.month, rule.byMonthDay), d.day)
+      const okDay = byDayNums === undefined || Arr.contains(byDayNums, d.weekDay)
+      if (okMonth && okMday && okDay) {
+        if (!pushCandidate(cursor)) break
+      }
+      cursor += interval * 86_400_000
+    }
+  } else if (rule.freq === "WEEKLY") {
+    const wkstNum = weekdayIndex[rule.wkst ?? "MO"]
+    const startDow = sp.weekDay
+    const offsetToWeekStart = (startDow - wkstNum + 7) % 7
+    const week0StartMs = startMs - offsetToWeekStart * 86_400_000
+    const targetDays = byDayNums !== undefined && byDayNums.length > 0 ? byDayNums : [startDow]
+    const orderedOffsets = Arr.filter(
+      Arr.makeBy(7, (i) => i),
+      (offset) => Arr.contains(targetDays, (wkstNum + offset) % 7)
+    )
+    for (let w = 0; w < maxSteps && results.length < maxCount; w++) {
+      const weekBase = week0StartMs + w * interval * 7 * 86_400_000
+      if (weekBase > hardEnd + 7 * 86_400_000) break
+      let stop = false
+      for (const offset of orderedOffsets) {
+        const ms = weekBase + offset * 86_400_000
+        if (ms < startMs) continue
+        if (ms > hardEnd) {
+          stop = true
+          break
+        }
+        const d = utcParts(ms)
+        if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, d.month)) continue
+        if (!pushCandidate(ms)) {
+          stop = true
+          break
+        }
+      }
+      if (stop) break
+    }
+  } else if (rule.freq === "MONTHLY") {
+    for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
+      const totalMonths = (startY * 12 + (startM - 1)) + step * interval
+      const y = Math.floor(totalMonths / 12)
+      const m1 = (totalMonths % 12) + 1
+      if (makeUtcMs(y, m1, 1, 0, 0, 0) > hardEnd) break
+      if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, m1)) continue
+      let candidateDays: ReadonlyArray<number>
+      if (rule.byDay !== undefined && rule.byDay.length > 0) {
+        candidateDays = monthDaysMatchingByDay(y, m1, rule.byDay)
+        if (rule.byMonthDay !== undefined) {
+          const allowed = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
+          candidateDays = Arr.filter(candidateDays, (d) => Arr.contains(allowed, d))
+        }
+      } else if (rule.byMonthDay !== undefined && rule.byMonthDay.length > 0) {
+        candidateDays = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
+      } else {
+        candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
+      }
+      let stop = false
+      for (const d of candidateDays) {
+        const ms = makeUtcMs(y, m1, d, hh, mm, ss)
+        if (ms < startMs) continue
+        if (!pushCandidate(ms)) {
+          stop = true
+          break
+        }
+      }
+      if (stop) break
+    }
+  } else {
+    // YEARLY
+    for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
+      const y = startY + step * interval
+      if (makeUtcMs(y, 1, 1, 0, 0, 0) > hardEnd) break
+      const months = rule.byMonth !== undefined && rule.byMonth.length > 0
+        ? Arr.sort(Arr.fromIterable(new Set(rule.byMonth)), Num.Order)
+        : [startM]
+      let stop = false
+      for (const m1 of months) {
+        let candidateDays: ReadonlyArray<number>
+        if (rule.byDay !== undefined && rule.byDay.length > 0) {
+          candidateDays = monthDaysMatchingByDay(y, m1, rule.byDay)
+          if (rule.byMonthDay !== undefined) {
+            const allowed = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
+            candidateDays = Arr.filter(candidateDays, (d) => Arr.contains(allowed, d))
+          }
+        } else if (rule.byMonthDay !== undefined && rule.byMonthDay.length > 0) {
+          candidateDays = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
+        } else {
+          candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
+        }
+        for (const d of candidateDays) {
+          const ms = makeUtcMs(y, m1, d, hh, mm, ss)
+          if (ms < startMs) continue
+          if (!pushCandidate(ms)) {
+            stop = true
+            break
+          }
+        }
+        if (stop) break
+      }
+      if (stop) break
+    }
+  }
+  return results
+}
+
+const readDateList = (component: Component, name: string): ReadonlyArray<number> =>
+  Arr.flatMap(getLines(component, name), (item) =>
+    Arr.flatMap(Str.split(",")(item.value), (tok) => {
+      const parsed = parseIcalDate(Str.trim(tok))
+      return parsed === undefined ? [] : [DateTime.toEpochMillis(parsed)]
+    }))
+
+/**
+ * Expands all `VEVENT`s (including `RRULE`, `RDATE`, `EXDATE`, and
+ * `RECURRENCE-ID` overrides) within the inclusive `[start, end]` window, sorted
+ * chronologically.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const expand: {
+  (start: DateTime.Utc, end: DateTime.Utc): (self: Calendar) => ReadonlyArray<Occurrence>
+  (self: Calendar, start: DateTime.Utc, end: DateTime.Utc): ReadonlyArray<Occurrence>
+} = /*#__PURE__*/ dual(3, (self: Calendar, start: DateTime.Utc, end: DateTime.Utc): ReadonlyArray<Occurrence> => {
+  const rangeStartMs = DateTime.toEpochMillis(start)
+  const rangeEndMs = DateTime.toEpochMillis(end)
+  const allEvents = events(self)
+  const overrides = new Map<string, Map<number, EventNode>>()
+  for (const ev of allEvents) {
+    if (ev.uid !== undefined && ev.recurrenceId !== undefined) {
+      let byRec = overrides.get(ev.uid)
+      if (byRec === undefined) {
+        byRec = new Map<number, EventNode>()
+        overrides.set(ev.uid, byRec)
+      }
+      byRec.set(DateTime.toEpochMillis(ev.recurrenceId), ev)
+    }
+  }
+  const occurrences: Array<Occurrence> = []
+  const emittedOverrides = new Set<EventNode>()
+  for (const ev of allEvents) {
+    if (ev.recurrenceId !== undefined) continue
+    if (ev.start === undefined) continue
+    const startMs = DateTime.toEpochMillis(ev.start)
+    const durationMs = ev.end === undefined ? undefined : DateTime.toEpochMillis(ev.end) - startMs
+    const exdates = new Set(readDateList(ev.component, "EXDATE"))
+    const rdates = readDateList(ev.component, "RDATE")
+    const rule = ev.rrule === undefined ? undefined : parseRRule(ev.rrule)
+    const timestamps = new Set<number>(
+      rule !== undefined ? expandRRuleTimestamps(startMs, rule, rangeEndMs) : [startMs]
+    )
+    for (const r of rdates) timestamps.add(r)
+    const isRecurring = rule !== undefined || rdates.length > 0
+    const uidOverrides = ev.uid === undefined ? undefined : overrides.get(ev.uid)
+    for (const ts of Arr.sort(Arr.fromIterable(timestamps), Num.Order)) {
+      if (exdates.has(ts)) continue
+      const override = uidOverrides?.get(ts)
+      if (override !== undefined) {
+        emittedOverrides.add(override)
+        if (override.start === undefined) continue
+        const ovStartMs = DateTime.toEpochMillis(override.start)
+        const ovEndMs = override.end === undefined
+          ? (durationMs === undefined ? ovStartMs : ovStartMs + durationMs)
+          : DateTime.toEpochMillis(override.end)
+        if (ovEndMs >= rangeStartMs && ovStartMs <= rangeEndMs) {
+          occurrences.push({
+            uid: override.uid,
+            summary: override.summary,
+            start: override.start,
+            end: override.end ?? (durationMs === undefined ? undefined : DateTime.makeUnsafe(ovStartMs + durationMs)),
+            location: override.location,
+            description: override.description,
+            status: override.status,
+            recurring: true,
+            event: override
+          })
+        }
+        continue
+      }
+      const occEndMs = durationMs === undefined ? ts : ts + durationMs
+      if (occEndMs >= rangeStartMs && ts <= rangeEndMs) {
+        occurrences.push({
+          uid: ev.uid,
+          summary: ev.summary,
+          start: DateTime.makeUnsafe(ts),
+          end: durationMs === undefined ? undefined : DateTime.makeUnsafe(ts + durationMs),
+          location: ev.location,
+          description: ev.description,
+          status: ev.status,
+          recurring: isRecurring,
+          event: ev
+        })
+      }
+    }
+  }
+  // Include any standalone RECURRENCE-ID overrides whose master wasn't matched in range
+  for (const ev of allEvents) {
+    if (ev.recurrenceId === undefined || emittedOverrides.has(ev) || ev.start === undefined) continue
+    const ovStartMs = DateTime.toEpochMillis(ev.start)
+    const ovEndMs = ev.end === undefined ? ovStartMs : DateTime.toEpochMillis(ev.end)
+    if (ovEndMs >= rangeStartMs && ovStartMs <= rangeEndMs) {
+      occurrences.push({
+        uid: ev.uid,
+        summary: ev.summary,
+        start: ev.start,
+        end: ev.end,
+        location: ev.location,
+        description: ev.description,
+        status: ev.status,
+        recurring: true,
+        event: ev
+      })
+    }
+  }
+  return occurrences.sort((a, b) => DateTime.toEpochMillis(a.start) - DateTime.toEpochMillis(b.start))
+})
+
+/**
  * Adds events at the end of a calendar.
  *
  * @stability experimental
@@ -279,6 +1055,44 @@ export const append: {
     children: [
       ...self.component.children,
       ...Arr.map(items, (item) => item._tag === "EventNode" ? item.component : renderEvent(item))
+    ]
+  }))
+
+/**
+ * Adds to-do items (`VTODO`) at the end of a calendar.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const appendTodos: {
+  (items: ReadonlyArray<Todo | TodoNode>): (self: Calendar) => Calendar
+  (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar
+} = /*#__PURE__*/ dual(2, (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar =>
+  make({
+    ...self.component,
+    children: [
+      ...self.component.children,
+      ...Arr.map(items, (item) => item._tag === "TodoNode" ? item.component : renderTodo(item))
+    ]
+  }))
+
+/**
+ * Adds journal entries (`VJOURNAL`) at the end of a calendar.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const appendJournals: {
+  (items: ReadonlyArray<Journal | JournalNode>): (self: Calendar) => Calendar
+  (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar
+} = /*#__PURE__*/ dual(2, (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar =>
+  make({
+    ...self.component,
+    children: [
+      ...self.component.children,
+      ...Arr.map(items, (item) => item._tag === "JournalNode" ? item.component : renderJournal(item))
     ]
   }))
 
