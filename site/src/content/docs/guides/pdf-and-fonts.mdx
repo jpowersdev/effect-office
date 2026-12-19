@@ -74,4 +74,4 @@ const inspectAndMerge = (aBytes: Uint8Array, bBytes: Uint8Array) =>
   })
 ```
 
-`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Encrypted PDFs fail with `OfficeError` (`Unsupported`).
+`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Password-protected PDFs using Standard Security Handler RC4 (40/128-bit) or AES-128 can be opened with `Pdf.decode(bytes, { password })`; wrong passwords or unsupported encryption revisions (such as AES-256) fail with `OfficeError` (`Unsupported`).

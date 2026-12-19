@@ -310,7 +310,7 @@ Option.map(detected, (d) => d.format) // => Option.some("pdf")
 
 ## Limitations
 
-- **Word:** no nested lists, page setup, or cell-level table edits.
-- **Excel:** no images, row insertion, shared-formula overwrites, or formula evaluation; sheets are held in memory.
+- **Word:** no charts, SmartArt, or arbitrary drawing-canvas layout editing.
+- **Excel:** no formula evaluation, pivot tables, charts, or shared-formula rewrites; sheets are held in memory.
 - **OOXML:** only transitional namespaces with standard Office prefixes; XML comments are dropped from edited parts.
-- **PDF:** no complex script shaping (RTL/Indic ligatures), encryption, or AcroForms.
+- **PDF:** no complex script shaping (RTL/Indic ligatures), AES-256 (PDF 2.0 / R5–R6) decryption, or XFA forms.

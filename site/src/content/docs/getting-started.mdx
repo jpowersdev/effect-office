@@ -78,7 +78,7 @@ const program = Effect.gen(function*() {
 - **Immutable values.** `append`, `flatMap`, `replaceText`, and `setCells` return new values.
 - **Verbatim round-trips.** Editing a decoded file leaves untouched XML parts, PDF streams, `VTIMEZONE` blocks, and headers byte-for-byte intact.
 - **`flatMap` editing.** Decoded blocks, slides, pages, events, contacts, and chapters can be kept, dropped, duplicated, or replaced.
-- **Typed errors.** Corrupt archives, bad XML, and encrypted PDFs fail with [`OfficeError`](/effect-office/api/officeerror/); row and frontmatter validation fails with `Schema.SchemaError`.
+- **Typed errors.** Corrupt archives, bad XML, and wrong PDF passwords or unsupported encryption fail with [`OfficeError`](/effect-office/api/officeerror/); row and frontmatter validation fails with `Schema.SchemaError`.
 
 ## Guides
 
