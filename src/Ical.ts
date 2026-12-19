@@ -1110,9 +1110,21 @@ const expandRRuleTimestamps = (
       if (!isValidEpochMs(yearStartMs) || yearStartMs > hardEnd + 86_400_000) break
       const periodCandidates: Array<number> = []
       if (
-        rule.byMonth === undefined && rule.byDay !== undefined && rule.byDay.length > 0 && rule.byMonthDay === undefined
+        (rule.byMonth === undefined || rule.byMonth.length === 0) &&
+        rule.byDay !== undefined &&
+        rule.byDay.length > 0
       ) {
+        const byMonthDay = rule.byMonthDay
+        const allowedByMonth = new Map<number, ReadonlyArray<number>>()
         for (const [m1, d] of yearDatesMatchingByDay(y, rule.byDay)) {
+          if (byMonthDay !== undefined && byMonthDay.length > 0) {
+            let allowed = allowedByMonth.get(m1)
+            if (allowed === undefined) {
+              allowed = monthDaysMatchingByMonthDay(y, m1, byMonthDay)
+              allowedByMonth.set(m1, allowed)
+            }
+            if (!Arr.contains(allowed, d)) continue
+          }
           const ms = toMs(y, m1, d)
           if (ms !== undefined) periodCandidates.push(ms)
         }

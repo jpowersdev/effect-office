@@ -810,6 +810,40 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
   })
 }
 
+const tableRowElements = (tbl: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const rows: Array<Xml.Element> = []
+  const walk = (elNode: Xml.Element): void => {
+    for (const ch of elNode.children) {
+      if (typeof ch === "string") continue
+      if (ch.name === "w:tr") {
+        rows.push(ch)
+        continue
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tc" || ch.name === "w:del") continue
+      walk(ch)
+    }
+  }
+  walk(tbl)
+  return rows
+}
+
+const rowCellElements = (tr: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const cells: Array<Xml.Element> = []
+  const walk = (elNode: Xml.Element): void => {
+    for (const ch of elNode.children) {
+      if (typeof ch === "string") continue
+      if (ch.name === "w:tc") {
+        cells.push(ch)
+        continue
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tr" || ch.name === "w:del") continue
+      walk(ch)
+    }
+  }
+  walk(tr)
+  return cells
+}
+
 const textOf = (element: Xml.Element): string => {
   switch (element.name) {
     case "w:t":
@@ -828,9 +862,9 @@ const textOf = (element: Xml.Element): string => {
     case "w:tcPr":
       return ""
     case "w:tbl":
-      return Arr.join(Arr.map(childrenNamed(element, "w:tr"), textOf), "\n")
+      return Arr.join(Arr.map(tableRowElements(element), textOf), "\n")
     case "w:tr":
-      return Arr.join(Arr.map(childrenNamed(element, "w:tc"), textOf), "\t")
+      return Arr.join(Arr.map(rowCellElements(element), textOf), "\t")
     case "w:tc":
       return Arr.join(Arr.filter(Arr.map(elements(element), textOf), Str.isNonEmpty), "\n")
     default:
@@ -850,8 +884,8 @@ export const tableRows = (node: Node): ReadonlyArray<ReadonlyArray<string>> =>
   node.kind !== "Table"
     ? []
     : Arr.map(
-      childrenNamed(node.element, "w:tr"),
-      (tr) => Arr.map(childrenNamed(tr, "w:tc"), textOf)
+      tableRowElements(node.element),
+      (tr) => Arr.map(rowCellElements(tr), textOf)
     )
 
 /**
@@ -1482,9 +1516,9 @@ const acceptChangesInXml = (node: Xml.Element): Xml.Element => {
       continue
     }
     if (childNode.name === "w:tbl") {
-      const hadRows = child(childNode, "w:tr") !== undefined
+      const hadRows = tableRowElements(childNode).length > 0
       const acceptedTbl = acceptChangesInXml(childNode)
-      if (!hadRows || child(acceptedTbl, "w:tr") !== undefined) {
+      if (!hadRows || tableRowElements(acceptedTbl).length > 0) {
         nextChildren.push(acceptedTbl)
       }
       i++

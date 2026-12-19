@@ -570,4 +570,25 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
       ).length,
       1
     )
+
+    // RFC 5545 YEARLY with ordinal BYDAY + BYMONTHDAY (no BYMONTH): yearly ordinal intersected with month days
+    const yearlyOrdCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "first-mon-year@example.com",
+          summary: "First Monday of Year",
+          start: DateTime.makeUnsafe("2026-01-05T09:00:00Z"),
+          rrule: "FREQ=YEARLY;BYDAY=1MO;BYMONTHDAY=1,2,3,4,5,6,7;COUNT=3"
+        })
+      ])
+    )
+    const yearlyOrdOccs = Ical.expand(
+      yearlyOrdCal,
+      DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2030-01-01T00:00:00Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(yearlyOrdOccs, (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2026-01-05", "2027-01-04", "2028-01-03"]
+    )
   }))

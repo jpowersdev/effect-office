@@ -447,6 +447,17 @@ it.layer(NodeServices.layer)("Docx", (it) => {
           mkCell("gone")
         ])
       ])
+      const sdtSurvivingTbl = el("w:tbl", {}, [
+        el("w:tr", {}, [
+          el("w:trPr", {}, [el("w:del", { "w:id": "13", "w:author": "Alice" })]),
+          mkCell("deleted-direct-row")
+        ]),
+        el("w:sdt", {}, [
+          el("w:sdtContent", {}, [
+            el("w:tr", {}, [mkCell("surviving-sdt-row")])
+          ])
+        ])
+      ])
       const mergedP1 = el("w:p", {}, [
         el("w:pPr", {}, [el("w:rPr", {}, [el("w:del", { "w:id": "12", "w:author": "Alice" })])]),
         el("w:r", {}, [el("w:t", {}, ["First "])])
@@ -462,24 +473,27 @@ it.layer(NodeServices.layer)("Docx", (it) => {
           children: [
             {
               ...structBody,
-              children: [twoRowTbl, allDelTbl, mergedP1, mergedP2, ...structBody.children]
+              children: [twoRowTbl, allDelTbl, sdtSurvivingTbl, mergedP1, mergedP2, ...structBody.children]
             }
           ]
         })
       }
       const acceptedStruct = Docx.acceptTrackedChanges(structDoc)
       const acceptedStructXml = Opc.getXml(acceptedStruct.package, acceptedStruct.main)!
-      assert.strictEqual(descendants(acceptedStructXml, "w:tbl").length, 1)
-      assert.strictEqual(descendants(acceptedStructXml, "w:tr").length, 1)
+      assert.strictEqual(descendants(acceptedStructXml, "w:tbl").length, 2)
+      assert.strictEqual(descendants(acceptedStructXml, "w:tr").length, 2)
       const acceptedNodes = Docx.nodes(acceptedStruct)
       const firstNode = acceptedNodes[0]!
       assert.strictEqual(firstNode.kind, "Table")
       assert.deepStrictEqual(Docx.tableRows(firstNode), [["keep"]])
-      assert.strictEqual(acceptedNodes[1]?.kind, "Paragraph")
-      assert.strictEqual(descendants(acceptedNodes[1]!.element, "w:pStyle")[0]?.attributes["w:val"], "Heading1")
-      assert.strictEqual(acceptedNodes[1]?.text, "First Second")
+      assert.strictEqual(acceptedNodes[1]?.kind, "Table")
+      assert.isTrue(acceptedNodes[1]!.text.includes("surviving-sdt-row"))
+      assert.strictEqual(acceptedNodes[2]?.kind, "Paragraph")
+      assert.strictEqual(descendants(acceptedNodes[2]!.element, "w:pStyle")[0]?.attributes["w:val"], "Heading1")
+      assert.strictEqual(acceptedNodes[2]?.text, "First Second")
       const fullText = Arr.join(Arr.map(acceptedNodes, (n) => n.text), "\n")
       assert.isFalse(fullText.includes("deleted-secret"))
+      assert.isFalse(fullText.includes("deleted-direct-row"))
       assert.isFalse(fullText.includes("gone"))
     }))
 

@@ -1202,34 +1202,62 @@ const isBareSheetPrefix = (name: string): boolean =>
 const formatSheetPrefix = (name: string): string =>
   isBareSheetPrefix(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
 
-const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: string): string =>
+const rewriteFormulaSheetName = (
+  formulaText: string,
+  oldName: string,
+  newName: string,
+  existingSheets: ReadonlySet<string>
+): string =>
   mapFormulaNonStrings(
     formulaText,
     (seg, prevChar) => {
       const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
       const offset = prevChar.length
       const re =
-        /(?<![\p{L}\p{N}_.#\]:])(?:'((?:[^']|'')+)'|((?:\[[^\]]+\])?[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?))!/gu
+        /(?<=\])[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!|(?<![\p{L}\p{N}_.#\]])'((?:[^']|'')+)'!|(?<![\p{L}\p{N}_.#\]!$:])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!|(?<![\p{L}\p{N}_.#\]!$])([\p{L}_][\p{L}\p{N}_.]*)!/gu
       let out = ""
       let last = offset
       re.lastIndex = offset
       for (let m = re.exec(input); m !== null; m = re.exec(input)) {
         out += Str.slice(last, m.index)(input)
-        const [whole, quoted, bare] = m
-        const rawCandidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
-        // External workbook references contain '[' or ']' — leave untouched
-        if (Str.includes("[")(rawCandidate) || Str.includes("]")(rawCandidate)) {
-          out += whole
-        } else if (Str.includes(":")(rawCandidate)) {
-          // 3-D sheet range (Excel forbids ':' inside individual sheet names)
-          const colonParts = Str.split(":")(rawCandidate)
-          if (colonParts.length === 2) {
-            const [s1, s2] = colonParts
-            const m1 = isNamed(oldName)(s1!)
-            const m2 = isNamed(oldName)(s2!)
+        const [whole, quoted, s1, s2, single] = m
+        if (quoted !== undefined) {
+          const rawCandidate = Str.replaceAll("''", "'")(quoted)
+          // External workbook references contain '[' or ']' — leave untouched
+          if (Str.includes("[")(rawCandidate) || Str.includes("]")(rawCandidate)) {
+            out += whole
+          } else if (Str.includes(":")(rawCandidate)) {
+            const colonParts = Str.split(":")(rawCandidate)
+            if (colonParts.length === 2) {
+              const [q1, q2] = colonParts
+              const m1 = isNamed(oldName)(q1!)
+              const m2 = isNamed(oldName)(q2!)
+              if (m1 || m2) {
+                const n1 = m1 ? newName : q1!
+                const n2 = m2 ? newName : q2!
+                out += isBareSheetPrefix(n1) && isBareSheetPrefix(n2)
+                  ? `${n1}:${n2}!`
+                  : `'${Str.replaceAll("'", "''")(n1)}:${Str.replaceAll("'", "''")(n2)}'!`
+              } else {
+                out += whole
+              }
+            } else {
+              out += whole
+            }
+          } else {
+            out += isNamed(oldName)(rawCandidate) ? `${formatSheetPrefix(newName)}!` : whole
+          }
+        } else if (s1 !== undefined && s2 !== undefined) {
+          const isThreeD = isBareSheetPrefix(s1) &&
+            isBareSheetPrefix(s2) &&
+            existingSheets.has(Str.toLowerCase(s1)) &&
+            existingSheets.has(Str.toLowerCase(s2))
+          if (isThreeD) {
+            const m1 = isNamed(oldName)(s1)
+            const m2 = isNamed(oldName)(s2)
             if (m1 || m2) {
-              const n1 = m1 ? newName : s1!
-              const n2 = m2 ? newName : s2!
+              const n1 = m1 ? newName : s1
+              const n2 = m2 ? newName : s2
               out += isBareSheetPrefix(n1) && isBareSheetPrefix(n2)
                 ? `${n1}:${n2}!`
                 : `'${Str.replaceAll("'", "''")(n1)}:${Str.replaceAll("'", "''")(n2)}'!`
@@ -1237,10 +1265,14 @@ const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: 
               out += whole
             }
           } else {
-            out += whole
+            // Range operator ':' followed by a single-sheet prefix (e.g. A1:Data!B2 or MyRange:Data!B2)
+            out += isNamed(oldName)(s2) ? `${s1}:${formatSheetPrefix(newName)}!` : whole
           }
+        } else if (single !== undefined) {
+          out += isNamed(oldName)(single) ? `${formatSheetPrefix(newName)}!` : whole
         } else {
-          out += isNamed(oldName)(rawCandidate) ? `${formatSheetPrefix(newName)}!` : whole
+          // Unquoted external workbook prefix immediately after ']' — leave untouched
+          out += whole
         }
         last = m.index + whole.length
       }
@@ -1326,6 +1358,7 @@ export const renameSheet: {
     const message = taken ? `There already is a sheet "${newName}"` : `Excel does not allow the sheet name "${newName}"`
     throw OfficeError.make({ reason: Unsupported.make({ message }) })
   }
+  const existingSheets = new Set(self.pipe(sheetNames, Arr.map(Str.toLowerCase)))
   let pkg = self.package
   let touchedFormula = false
   for (const sName of sheetNames(self)) {
@@ -1339,7 +1372,7 @@ export const renameSheet: {
         const f = child(c.element, "f")
         if (f === undefined) return c.element
         const orig = ownText(f)
-        const updated = rewriteFormulaSheetName(orig, oldName, newName)
+        const updated = rewriteFormulaSheetName(orig, oldName, newName, existingSheets)
         if (updated === orig) return c.element
         rowChanged = true
         rowsChanged = true
@@ -1359,7 +1392,7 @@ export const renameSheet: {
         const mappedChildren = Arr.map(elements(dv), (ch) => {
           if (ch.name !== "formula1" && ch.name !== "formula2") return ch
           const orig = ownText(ch)
-          const updated = rewriteFormulaSheetName(orig, oldName, newName)
+          const updated = rewriteFormulaSheetName(orig, oldName, newName, existingSheets)
           if (updated === orig) return ch
           dvChanged = true
           return withChildren(ch, [updated])
@@ -1380,7 +1413,7 @@ export const renameSheet: {
           const ruleChildren = Arr.map(elements(rule), (rc) => {
             if (rc.name !== "formula") return rc
             const orig = ownText(rc)
-            const updated = rewriteFormulaSheetName(orig, oldName, newName)
+            const updated = rewriteFormulaSheetName(orig, oldName, newName, existingSheets)
             if (updated === orig) return rc
             cfChanged = true
             return withChildren(rc, [updated])
@@ -1396,7 +1429,10 @@ export const renameSheet: {
     }
     const extLst = child(sheetXml, "extLst")
     if (extLst !== undefined) {
-      const [nextExt, extChanged] = rewriteExtLstElement(extLst, (t) => rewriteFormulaSheetName(t, oldName, newName))
+      const [nextExt, extChanged] = rewriteExtLstElement(
+        extLst,
+        (t) => rewriteFormulaSheetName(t, oldName, newName, existingSheets)
+      )
       if (extChanged) {
         sheetChanged = true
         sheetXml = nextExt === undefined
@@ -1423,7 +1459,7 @@ export const renameSheet: {
   if (dn !== undefined) {
     const updatedNames = Arr.map(elements(dn), (entry) =>
       entry.name === "definedName"
-        ? withChildren(entry, [rewriteFormulaSheetName(ownText(entry), oldName, newName)])
+        ? withChildren(entry, [rewriteFormulaSheetName(ownText(entry), oldName, newName, existingSheets)])
         : entry)
     main = updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
   }

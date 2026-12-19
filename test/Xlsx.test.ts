@@ -587,7 +587,8 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD1"), Option.getOrThrow).value, "C1")
     assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD2"), Option.getOrThrow).value, 1)
 
-    // 3-D sheet-range renames quote full ranges and preserve external workbook 3-D references
+    // 3-D sheet-range renames quote full ranges, distinguish range ':' from 3-D ':',
+    // and preserve external workbook 3-D references
     const threeDWb = Xlsx.empty.pipe(
       Xlsx.addSheet("Data", [[1]]),
       Xlsx.addSheet("Other", [[2]]),
@@ -597,7 +598,14 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         A1: Xlsx.formula("SUM(Data:Last!A1)"),
         A2: Xlsx.formula("SUM(Other:Data!A1)"),
         A3: Xlsx.formula("SUM('Data:Other'!A1)"),
-        A4: Xlsx.formula("SUM([1]First:Data!A1)+'[1]First:Data'!A1")
+        A4: Xlsx.formula("SUM([1]First:Data!A1)+'[1]First:Data'!A1"),
+        A5: Xlsx.formula("SUM(Data!A1:Data!B2)"),
+        A6: Xlsx.formula("SUM(Data!$A$1:Data!$B$2)"),
+        A7: Xlsx.formula("SUM(INDEX(Data!A:A,2):Data!A10)"),
+        A8: Xlsx.formula("Other!A1:Data!B2"),
+        A9: Xlsx.formula("Data!A:Data!B"),
+        A10: Xlsx.formula("Data!1:Data!2"),
+        A11: Xlsx.formula("SUM(A1:Data!B2)")
       })
     )
     const renamedSimple = Xlsx.renameSheet(threeDWb, "Data", "Input")
@@ -606,6 +614,19 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       renamedSimple.pipe(Xlsx.cell("Calc", "A4"), Option.getOrThrow).formula,
       "SUM([1]First:Data!A1)+'[1]First:Data'!A1"
     )
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A5"), Option.getOrThrow).formula, "SUM(Input!A1:Input!B2)")
+    assert.strictEqual(
+      renamedSimple.pipe(Xlsx.cell("Calc", "A6"), Option.getOrThrow).formula,
+      "SUM(Input!$A$1:Input!$B$2)"
+    )
+    assert.strictEqual(
+      renamedSimple.pipe(Xlsx.cell("Calc", "A7"), Option.getOrThrow).formula,
+      "SUM(INDEX(Input!A:A,2):Input!A10)"
+    )
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A8"), Option.getOrThrow).formula, "Other!A1:Input!B2")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A9"), Option.getOrThrow).formula, "Input!A:Input!B")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A10"), Option.getOrThrow).formula, "Input!1:Input!2")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A11"), Option.getOrThrow).formula, "SUM(A1:Input!B2)")
     const renamedSpaced = Xlsx.renameSheet(threeDWb, "Data", "New Name")
     assert.strictEqual(
       renamedSpaced.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula,
@@ -615,6 +636,28 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       renamedSpaced.pipe(Xlsx.cell("Calc", "A3"), Option.getOrThrow).formula,
       "SUM('New Name:Other'!A1)"
     )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A5"), Option.getOrThrow).formula,
+      "SUM('New Name'!A1:'New Name'!B2)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A6"), Option.getOrThrow).formula,
+      "SUM('New Name'!$A$1:'New Name'!$B$2)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A7"), Option.getOrThrow).formula,
+      "SUM(INDEX('New Name'!A:A,2):'New Name'!A10)"
+    )
+    assert.strictEqual(renamedSpaced.pipe(Xlsx.cell("Calc", "A8"), Option.getOrThrow).formula, "Other!A1:'New Name'!B2")
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A9"), Option.getOrThrow).formula,
+      "'New Name'!A:'New Name'!B"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A10"), Option.getOrThrow).formula,
+      "'New Name'!1:'New Name'!2"
+    )
+    assert.strictEqual(renamedSpaced.pipe(Xlsx.cell("Calc", "A11"), Option.getOrThrow).formula, "SUM(A1:'New Name'!B2)")
 
     // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
     const extWb = Xlsx.empty.pipe(Xlsx.addSheet("Check", [["h"], ["v1"], ["v2"]]))
