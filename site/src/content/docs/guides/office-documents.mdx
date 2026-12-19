@@ -1,0 +1,90 @@
+---
+title: "Office & OpenDocument"
+description: "Create, edit, and template Word, Excel, PowerPoint, and OpenDocument (.odt, .ods, .odp) files."
+sidebar:
+  order: 1
+---
+
+`Docx`, `Xlsx`, `Pptx`, and the OpenDocument modules (`Odt`, `Ods`, `Odp`) all keep the original ZIP package intact so styles, themes, macros (`.docm`/`.xlsm`/`.pptm`), and untouched parts survive edits verbatim.
+
+## Word (`Docx`)
+
+Build documents from blocks, replace placeholders across split runs, tables, and headers/footers, or edit existing paragraphs with `flatMap`:
+
+```ts
+import { Docx } from "@jpowersdev/effect-office"
+
+const doc = Docx.empty.pipe(
+  Docx.setHeader([Docx.paragraph("Acme Corp — Confidential")]),
+  Docx.setFooter([Docx.paragraph(["Page ", Docx.field("page"), " of ", Docx.field("pages")])]),
+  Docx.append([
+    Docx.title("Proposal"),
+    Docx.heading(1, "Summary"),
+    Docx.paragraph(["Prepared for ", Docx.text("{{client}}", { bold: true }), "."]),
+    Docx.bullets(["Zero dependencies beyond Effect", "Preserves template styles and macros"]),
+    Docx.table(
+      [["Item", "Cost"], ["Implementation", "$12,000"]],
+      { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
+    )
+  ]),
+  Docx.replaceText("{{client}}", "Northwind Traders")
+)
+```
+
+When opening a `.dotx` template, call `Docx.asDocument` to flip its main content type to a standard `.docx` document before encoding.
+
+## Excel (`Xlsx`) & OpenDocument Spreadsheets (`Ods`)
+
+Both `Xlsx` and `Ods` support cell arrays, typed `Schema` record decoding/appending, and CSV/TSV interop via `effect/encoding/Csv`:
+
+```ts
+import { Xlsx } from "@jpowersdev/effect-office"
+import { Effect, Schema } from "effect"
+
+const Row = Schema.Struct({
+  Service: Schema.String,
+  LatencyMs: Schema.Finite
+})
+
+const program = Effect.gen(function*() {
+  const wb = yield* Xlsx.empty.pipe(
+    Xlsx.addSheet("Metrics", []),
+    Xlsx.appendRecords("Metrics", Row, [
+      { Service: "api", LatencyMs: 12.4 },
+      { Service: "worker", LatencyMs: 4.1 }
+    ])
+  )
+  // Export UTF-8 CSV with Excel-friendly BOM
+  const csv = yield* Xlsx.toCsv(wb, "Metrics", { bom: true })
+  // Read typed rows back (errors identify exact cells, e.g. Metrics!B3)
+  const records = yield* Xlsx.records(wb, "Metrics", Row)
+  return { csv, records }
+})
+```
+
+For `.ods` spreadsheets, [`Ods`](/effect-office/api/ods/) offers the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API.
+
+## PowerPoint (`Pptx`) & OpenDocument (`Odt` / `Odp`)
+
+Fill existing slide layouts, embed deduplicated PNG/JPEG images, add styled tables, and keep/reorder/drop slides with `Pptx.flatMap`:
+
+```ts
+import { Pptx } from "@jpowersdev/effect-office"
+
+const deck = Pptx.empty.pipe(
+  Pptx.append([
+    Pptx.slide("Title Slide", { title: "Q4 Review", body: ["Engineering & Product"] }),
+    Pptx.slide("Title and Content", {
+      title: "Metrics",
+      shapes: [
+        Pptx.table(
+          { x: 0.75, y: 2.2, width: 11.5, height: 2.4, header: true },
+          [["Metric", "Q3", "Q4"], ["Uptime", "99.95%", "99.99%"]]
+        )
+      ]
+    })
+  ])
+)
+```
+
+For LibreOffice / OpenDocument text and presentations, see [`Odt`](/effect-office/api/odt/) and [`Odp`](/effect-office/api/odp/).

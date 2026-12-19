@@ -1,0 +1,77 @@
+---
+title: "PDF & custom fonts"
+description: "Paginate PDFs with Pdf.flow, merge and reorder PDF 1.4/1.5+ files, extract text, and embed subsetted TTF/OTF fonts."
+sidebar:
+  order: 2
+---
+
+[`Pdf`](/effect-office/api/pdf/) handles both generating new multi-page PDFs and inspecting, merging, reordering, or extracting text from existing PDF 1.4 and PDF 1.5+ (`/XRef` stream + `/ObjStm` compressed object stream) documents.
+
+## Auto-paginated documents with `Pdf.flow`
+
+Use `Pdf.flow` to lay out long paragraphs, numbered lists (preserving item numbering across page breaks), tables (repeating header rows automatically), images, and rules across as many pages as needed:
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const doc = Pdf.empty.pipe(
+  Pdf.setMetadata({ title: "Release Report", author: "Effect Team" }),
+  Pdf.append(
+    Pdf.flow(
+      [
+        Pdf.title("Release Report"),
+        Pdf.paragraph("Auto-paginated text with WinAnsi typography — “quotes”, en–dashes, and €100."),
+        Pdf.table(
+          [["Region", "Revenue"], ["North", "$120,000"], ["South", "$98,000"]],
+          { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
+        )
+      ],
+      { footer: (page, total) => `Page ${page} of ${total}` }
+    )
+  )
+)
+
+const bytes = Effect.runPromise(Pdf.encode(doc))
+```
+
+## Custom TTF / OTF font embedding & subsetting
+
+Register any TrueType (`.ttf`) or OpenType CFF (`.otf`) font with `Pdf.registerFont`. TrueType fonts are automatically subsetted to only the glyphs used in the document (including composite glyph dependencies) and paired with a `/ToUnicode` CMap so text extraction and copy-paste work in every PDF viewer:
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+import { Effect, FileSystem } from "effect"
+
+const program = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const fontBytes = yield* fs.readFile("/System/Library/Fonts/Supplemental/Arial.ttf")
+  const doc = yield* Pdf.empty.pipe(
+    Pdf.registerFont("Body", fontBytes),
+    Pdf.appendFlow([
+      Pdf.paragraph("Unicode text with custom subsetted TTF: Café — naïve — 日本語", { font: "Body", size: 12 })
+    ])
+  )
+  return yield* Pdf.encode(doc)
+})
+```
+
+## Merging, reordering, and text extraction
+
+Existing pages decode into opaque `PageNode` values whose objects and streams stay untouched when kept, duplicated, reordered, or merged:
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const inspectAndMerge = (aBytes: Uint8Array, bBytes: Uint8Array) =>
+  Effect.gen(function*() {
+    const a = yield* Pdf.decode(aBytes)
+    const b = yield* Pdf.decode(bBytes)
+    const textPerPage = yield* Pdf.extractText(a)
+    const combined = Pdf.merge([a, b])
+    return { textPerPage, bytes: yield* Pdf.encode(combined) }
+  })
+```
+
+`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi/octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Encrypted PDFs fail cleanly with a typed `OfficeError` (`Unsupported`).

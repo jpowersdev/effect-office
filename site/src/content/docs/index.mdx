@@ -1,0 +1,87 @@
+---
+title: "effect-office"
+description: "Create, read, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, EPUB, OpenDocument, iCalendar, vCard, and email files with Effect."
+template: splash
+editUrl: false
+hero:
+  title: Office, PDF, and document files with Effect
+  tagline: Create, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files with zero dependencies beyond Effect.
+  actions:
+    - text: Get started
+      link: /effect-office/getting-started/
+      icon: right-arrow
+    - text: API reference
+      link: /effect-office/api/
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/jpowersdev/effect-office
+      icon: external
+      variant: minimal
+---
+
+<section class="home-block home-code">
+  <div class="home-block-header">
+    <h2>Pure edits, effectful bytes</h2>
+    <p>
+      Every format follows the same pattern: decode bytes with <code>Effect</code>, edit immutable
+      values with pipeable functions, and encode back without disturbing untouched parts of the file.
+    </p>
+  </div>
+
+```ts
+import { Convert, Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const program = Effect.gen(function*() {
+  const md = Markdown.decodeString("# Q4 Report\n\nPrepared for **{{customer}}**.\n")
+  const docx = Convert.markdownToDocx(md).pipe(
+    Docx.setFooter([Docx.paragraph(["Page ", Docx.field("page"), " of ", Docx.field("pages")])]),
+    Docx.replaceText("{{customer}}", "Acme & Sons")
+  )
+  const pdf = Convert.docxToPdf(docx)
+  return {
+    docx: yield* Docx.encode(docx),
+    pdf: yield* Pdf.encode(pdf)
+  }
+})
+```
+
+  <div class="home-code-footer">
+    Zero native binaries or runtime dependencies beyond <code>effect</code> — see <a href="/effect-office/getting-started/">Getting started</a> for install and examples.
+  </div>
+</section>
+
+<section class="home-block">
+  <div class="home-block-header">
+    <h2>19 modules, one consistent model</h2>
+    <p>
+      Built directly on Effect 4's built-in <code>Zip</code>, <code>Xml</code>, <code>Csv</code>,
+      <code>Yaml</code>, <code>Toml</code>, <code>Base64</code>, <code>Hex</code>, <code>Schema</code>,
+      and <code>Stream</code> modules.
+    </p>
+  </div>
+
+| Category | Modules | Formats |
+| --- | --- | --- |
+| **Office (OOXML)** | [`Docx`](/effect-office/api/docx/), [`Xlsx`](/effect-office/api/xlsx/), [`Pptx`](/effect-office/api/pptx/), [`Opc`](/effect-office/api/opc/) | `.docx`, `.dotx`, `.docm`, `.xlsx`, `.xltx`, `.xlsm`, `.pptx`, `.potx`, `.pptm` |
+| **PDF** | [`Pdf`](/effect-office/api/pdf/) | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`, TTF/OTF font subsetting, text extraction) |
+| **Publishing & OpenDocument** | [`Markdown`](/effect-office/api/markdown/), [`Epub`](/effect-office/api/epub/), [`Odt`](/effect-office/api/odt/), [`Ods`](/effect-office/api/ods/), [`Odp`](/effect-office/api/odp/) | `.md`, `.epub` (EPUB 3), `.odt`, `.ods`, `.odp` |
+| **Mail, Calendar & Contacts** | [`Eml`](/effect-office/api/eml/), [`Mime`](/effect-office/api/mime/), [`Mbox`](/effect-office/api/mbox/), [`Ical`](/effect-office/api/ical/), [`Vcard`](/effect-office/api/vcard/) | `.eml`, MIME trees, streaming `.mbox`, `.ics`, `.vcf` |
+| **Conversion & Detection** | [`Convert`](/effect-office/api/convert/), [`Detect`](/effect-office/api/detect/) | Cross-format semantic conversions & format sniffing from raw bytes |
+
+</section>
+
+<section class="home-block home-pillars">
+  <a class="home-pillar" href="/effect-office/guides/office-documents/">
+    <span class="home-pillar-title">Verbatim preservation</span>
+    <span class="home-pillar-body">Unmodified OOXML parts, PDF streams, <code>VTIMEZONE</code> blocks, and MIME headers round-trip byte-for-byte.</span>
+  </a>
+  <a class="home-pillar" href="/effect-office/guides/conversions/">
+    <span class="home-pillar-title">Pandoc-style conversions</span>
+    <span class="home-pillar-body">Convert Markdown, HTML, Word, EPUB, OpenDocument, PowerPoint, Excel, and CSV through one semantic IR.</span>
+  </a>
+  <a class="home-pillar" href="/effect-office/guides/mail-and-calendar/">
+    <span class="home-pillar-title">Streaming &amp; Schema native</span>
+    <span class="home-pillar-body">Validate spreadsheet rows and frontmatter with Effect <code>Schema</code> and stream <code>.mbox</code> archives through <code>Channel</code>.</span>
+  </a>
+</section>

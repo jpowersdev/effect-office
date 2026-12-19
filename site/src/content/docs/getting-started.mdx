@@ -1,0 +1,89 @@
+---
+title: "Getting started"
+description: "Install @jpowersdev/effect-office, build and edit your first document, and learn the core design model."
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components"
+
+`@jpowersdev/effect-office` is a pure-TypeScript library for creating, reading, editing, and converting office, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files on Effect 4 (`>= 4.2.0`). It has zero runtime dependencies beyond `effect` and requires no native binaries.
+
+## Install
+
+<Tabs syncKey="pkg">
+  <TabItem label="pnpm">
+
+```sh
+pnpm add @jpowersdev/effect-office effect
+```
+
+  </TabItem>
+  <TabItem label="npm">
+
+```sh
+npm install @jpowersdev/effect-office effect
+```
+
+  </TabItem>
+  <TabItem label="bun">
+
+```sh
+bun add @jpowersdev/effect-office effect
+```
+
+  </TabItem>
+</Tabs>
+
+## First document
+
+Every module exposes immutable values and pipeable transforms. Only decoding bytes and encoding bytes return an `Effect`:
+
+```ts
+import { Docx, Xlsx } from "@jpowersdev/effect-office"
+import { Effect, FileSystem, Schema } from "effect"
+
+const Sale = Schema.Struct({
+  Region: Schema.String,
+  Q4: Schema.Finite
+})
+
+const program = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+
+  const doc = Docx.empty.pipe(
+    Docx.append([
+      Docx.title("Quarterly Report"),
+      Docx.paragraph(["Prepared for ", Docx.text("{{customer}}", { bold: true })]),
+      Docx.table(
+        [["Region", "Q4"], ["North", "134"], ["South", "98"]],
+        { header: true, headerFill: "0F172A", headerColor: "FFFFFF" }
+      )
+    ]),
+    Docx.replaceText("{{customer}}", "Acme & Sons")
+  )
+  yield* fs.writeFile("report.docx", yield* Docx.encode(doc))
+
+  const workbook = yield* Xlsx.empty.pipe(
+    Xlsx.addSheet("Sales", []),
+    Xlsx.appendRecords("Sales", Sale, [
+      { Region: "North", Q4: 134 },
+      { Region: "South", Q4: 98 }
+    ])
+  )
+  yield* fs.writeFile("sales.xlsx", yield* Xlsx.encode(workbook))
+})
+```
+
+## Core design patterns
+
+- **Immutable values.** Edits (`append`, `flatMap`, `replaceText`, `setCells`) are pure functions returning a new value.
+- **Untouched parts stay verbatim.** Decoding a `.docx`, `.xlsx`, `.pptx`, `.pdf`, `.ics`, `.vcf`, or `.eml` and editing one piece leaves every unrelated XML part, PDF stream, `VTIMEZONE`, or custom header intact.
+- **Uniform `flatMap` editing.** Existing blocks, slides, pages, events, contacts, or chapters decode into `Node` values that `flatMap` can keep, drop, duplicate, or replace.
+- **Typed errors for files.** Corrupt archives, malformed XML, encrypted PDFs, or bad syntax fail with typed [`OfficeError`](/effect-office/api/officeerror/) (or `Schema.SchemaError` when validating rows/frontmatter).
+
+## Where to go next
+
+- [Office & OpenDocument](/effect-office/guides/office-documents/) — Word, Excel, PowerPoint, `.odt`/`.ods`/`.odp`, templates, and `Schema` spreadsheets
+- [PDF & custom fonts](/effect-office/guides/pdf-and-fonts/) — pagination with `Pdf.flow`, merging existing PDFs, text extraction, and TTF/OTF subsetting
+- [Cross-format conversions](/effect-office/guides/conversions/) — `Convert` across Markdown, HTML, Word, EPUB, OpenDocument, CSV, and PDF
+- [Mail, calendar & contacts](/effect-office/guides/mail-and-calendar/) — `Eml`, `Mime`, streaming `Mbox`, `Ical`, `Vcard`, and `Detect`
+- [API reference](/effect-office/api/) — full generated reference for all 19 modules

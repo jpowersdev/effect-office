@@ -1,0 +1,69 @@
+---
+import Default from "@astrojs/starlight/components/Footer.astro"
+
+const isSplash = Astro.locals.starlightRoute.entry.data.template === "splash"
+---
+
+{!isSplash && <Default {...Astro.props}><slot /></Default>}
+
+<footer class:list={["site-footer", { "site-footer-splash": isSplash }]}>
+  <span class="site-footer-meta">
+    <code>@jpowersdev/effect-office</code> · MIT License
+  </span>
+  <nav class="site-footer-links" aria-label="Footer">
+    <a href="/effect-office/getting-started/">Guides</a>
+    <a href="/effect-office/api/">API</a>
+    <a href="https://github.com/jpowersdev/effect-office">GitHub</a>
+    <a href="https://www.npmjs.com/package/@jpowersdev/effect-office">npm</a>
+  </nav>
+</footer>
+
+<style>
+  .site-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+    margin-top: 2.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--sl-color-hairline-light);
+    font-size: 0.8125rem;
+    color: var(--sl-color-gray-3);
+  }
+  :global(:root:has(.hero) main),
+  :global(:root:has(.hero) .content-panel:last-of-type) {
+    padding-bottom: 0;
+  }
+  .site-footer-splash {
+    max-width: 54rem;
+    margin-inline: auto;
+    margin-top: 3rem;
+    padding-block: 2.5rem;
+    padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
+    border-top: none;
+    background: var(--sl-color-bg-nav);
+    box-shadow:
+      0 0 0 100vmax var(--sl-color-bg-nav),
+      0 -1px 0 100vmax var(--sl-color-hairline-shade);
+    clip-path: inset(-1px -100vmax -100vmax -100vmax);
+  }
+  .site-footer-meta code {
+    background: transparent;
+    padding: 0;
+    font-size: inherit;
+    color: var(--sl-color-gray-2);
+  }
+  .site-footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+  }
+  .site-footer-links a {
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+  }
+  .site-footer-links a:hover {
+    color: var(--sl-color-white);
+  }
+</style>

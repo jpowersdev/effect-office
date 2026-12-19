@@ -3,5 +3,5 @@ import { defineConfig } from "oxlint"
 
 export default defineConfig({
   extends: [preset, vitestTestOverride],
-  ignorePatterns: ["dist"]
+  ignorePatterns: ["dist", "site"]
 })

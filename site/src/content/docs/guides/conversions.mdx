@@ -1,0 +1,71 @@
+---
+title: "Cross-format conversions"
+description: "Convert semantically across Markdown, HTML, Word, EPUB, OpenDocument, PowerPoint, Excel, CSV, and PDF."
+sidebar:
+  order: 3
+---
+
+[`Convert`](/effect-office/api/convert/) routes cross-format document conversions through an internal semantic document IR (headings, paragraphs, bold, italic, strikethrough, inline code, links, images, code blocks, blockquotes, lists, tables, horizontal rules, and document metadata).
+
+:::note[Lossy by design]
+Unlike native edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format conversions carry semantic structure rather than format-specific page layout, custom Word styles, or arbitrary CSS.
+:::
+
+## Markdown frontmatter & single-source publishing
+
+[`Markdown`](/effect-office/api/markdown/) parses CommonMark + GFM (tables, strikethrough, task lists) along with YAML (`---`) and TOML (`+++`) frontmatter via `effect/encoding/Yaml` and `effect/encoding/Toml`. `title` and `author` metadata automatically flow into PDF `/Info`, EPUB OPF `<metadata>`, and standalone HTML `<title>`:
+
+```ts
+import { Convert, Docx, Epub, Markdown, Odt, Pdf } from "@jpowersdev/effect-office"
+import { Effect, Schema } from "effect"
+
+const Frontmatter = Schema.Struct({
+  title: Schema.String,
+  author: Schema.String
+})
+
+const source = `---
+title: Architecture Notes
+author: Ada Lovelace
+---
+
+# Architecture Notes
+
+Ship once from **Markdown** to Word, PDF, EPUB, ODT, and email HTML.
+`
+
+const program = Effect.gen(function*() {
+  const md = Markdown.decodeString(source)
+  const meta = yield* Markdown.decodeFrontmatter(md, Frontmatter)
+
+  const docxBytes = yield* md.pipe(Convert.markdownToDocx, Docx.encode)
+  const pdfBytes = yield* md.pipe(Convert.markdownToPdf, Pdf.encode)
+  const epubBytes = yield* md.pipe(Convert.markdownToEpub, Epub.encode)
+  const odtBytes = yield* md.pipe(Convert.markdownToOdt, Odt.encode)
+  const emailHtml = Convert.markdownToHtml(md, { styled: true })
+  const pageHtml = Convert.markdownToHtml(md, { standalone: true, styled: true })
+
+  return { meta, docxBytes, pdfBytes, epubBytes, odtBytes, emailHtml, pageHtml }
+})
+```
+
+## Appending onto an existing Word template
+
+To keep a corporate `.docx` / `.dotx` template's own margins, headers/footers, and `Normal`/`Heading` styles intact, use `Convert.appendMarkdownToDocx` or `Convert.appendHtmlToDocx`:
+
+```ts
+import { Convert, Docx, Markdown } from "@jpowersdev/effect-office"
+
+const fillTemplate = (template: Docx.Document, body: string): Docx.Document =>
+  template.pipe(
+    Docx.asDocument,
+    Convert.appendMarkdownToDocx(Markdown.decodeString(body))
+  )
+```
+
+## Extracting slides, spreadsheets, EPUBs, and CSV
+
+- `Convert.pptxToMarkdown` / `Convert.pptxToHtml` — slides, titles, bullets, tables, and speaker notes
+- `Convert.xlsxSheetToMarkdown` / `Convert.xlsxSheetToHtml` and `Convert.odsSheetToMarkdown` / `Convert.odsSheetToHtml` — sheet grids with numeric right-alignment
+- `Convert.csvToMarkdown` / `Convert.csvToHtml` — CSV/TSV via `effect/encoding/Csv`
+- `Convert.epubToMarkdown` / `Convert.epubToHtml` and `Convert.odtToMarkdown` / `Convert.odtToHtml` — book chapters and OpenDocument text
