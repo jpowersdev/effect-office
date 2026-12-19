@@ -4,6 +4,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import * as Docx from "../Docx.ts"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Opc from "../Opc.ts"
 import {
   type IrAlign,
@@ -317,18 +318,56 @@ const readCellAlign = (cell: Xml.Element): IrAlign => {
   return jc === "left" || jc === "center" || jc === "right" ? jc : undefined
 }
 
+const parseDocxGridSpan = (raw: string | undefined, fallback: number): number => {
+  if (raw === undefined) return fallback
+  const parsed = Option.getOrElse(Num.parse(raw), () => fallback)
+  if (!Number.isFinite(parsed) || parsed > 1024) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `DOCX table grid span exceeds maximum supported width (1024): ${raw}` })
+    })
+  }
+  return Math.max(fallback, Math.trunc(parsed))
+}
+
 const extractTable = (
   tbl: Xml.Element,
   doc: Docx.Document,
   styles: ReadonlyMap<string, StyleInfo>,
   externalRels: ReadonlyMap<string, string>,
-  internalRels: ReadonlyMap<string, string>
+  internalRels: ReadonlyMap<string, string>,
+  rectBudget: { remaining: number }
 ): ReadonlyArray<IrBlock> => {
   const trs = childrenNamed(tbl, "w:tr")
   if (trs.length === 0) return []
-  const rows = Arr.map(trs, (tr) => {
-    const tcs = childrenNamed(tr, "w:tc")
-    return Arr.map(tcs, (tc) => {
+  const rowAligns: Array<Array<IrAlign>> = []
+  const rows: Array<Array<ReadonlyArray<IrInline>>> = []
+  let maxCols = 0
+  let expandedCells = 0
+  for (const tr of trs) {
+    const trPr = child(tr, "w:trPr")
+    const gridBefore = parseDocxGridSpan(child(trPr, "w:gridBefore")?.attributes["w:val"], 0)
+    const rowCells: Array<ReadonlyArray<IrInline>> = []
+    const aligns: Array<IrAlign> = []
+    if (gridBefore > 0) {
+      if (gridBefore > rectBudget.remaining - expandedCells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
+        })
+      }
+      expandedCells += gridBefore
+      for (let g = 0; g < gridBefore; g++) {
+        rowCells.push([])
+        aligns.push(undefined)
+      }
+    }
+    for (const tc of childrenNamed(tr, "w:tc")) {
+      const span = parseDocxGridSpan(child(child(tc, "w:tcPr"), "w:gridSpan")?.attributes["w:val"], 1)
+      if (span > rectBudget.remaining - expandedCells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
+        })
+      }
+      expandedCells += span
       const ps = childrenNamed(tc, "w:p")
       const cellParts: Array<IrInline> = []
       for (const p of ps) {
@@ -337,15 +376,32 @@ const extractTable = (
         if (cellParts.length > 0) cellParts.push({ _tag: "HardBreak" })
         for (const item of inlines) cellParts.push(item)
       }
-      return normalizeInlines(cellParts)
+      const cellAlign = readCellAlign(tc)
+      rowCells.push(normalizeInlines(cellParts))
+      aligns.push(cellAlign)
+      for (let s = 1; s < span; s++) {
+        rowCells.push([])
+        aligns.push(cellAlign)
+      }
+    }
+    if (rowCells.length > maxCols) maxCols = rowCells.length
+    rows.push(rowCells)
+    rowAligns.push(aligns)
+  }
+  if (maxCols === 0) return []
+  if (maxCols > Math.floor(rectBudget.remaining / rows.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
     })
-  })
-  const firstRow = rows[0]
-  if (firstRow === undefined || firstRow.length === 0) return []
+  }
+  rectBudget.remaining -= rows.length * maxCols
+  const firstRow = rows[0]!
+  const firstAligns = rowAligns[0]!
   const unwrapHeader = (cell: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
     cell.length === 1 && cell[0]!._tag === "Strong" ? cell[0]!.children : cell
-  const align = Arr.map(childrenNamed(trs[0]!, "w:tc"), readCellAlign)
-  return [{ _tag: "Table", headers: Arr.map(firstRow, unwrapHeader), align, rows: Arr.drop(rows, 1) }]
+  const headers = Arr.makeBy(maxCols, (c) => unwrapHeader(firstRow[c] ?? []))
+  const align = Arr.makeBy(maxCols, (c) => firstAligns[c])
+  return [{ _tag: "Table", headers, align, rows: Arr.drop(rows, 1) }]
 }
 
 export const readDocx = (doc: Docx.Document): IrDocument => {
@@ -357,6 +413,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
   const numbering = readNumberingMap(doc)
   const externalRels = readExternalRels(doc)
   const internalRels = readInternalRels(doc)
+  const rectBudget = { remaining: 500_000 }
 
   const blocks: Array<IrBlock> = []
   let listBuf: Array<RawListItem> = []
@@ -387,7 +444,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
   for (const node of elements(body)) {
     if (node.name === "w:tbl") {
       flushAll()
-      for (const table of extractTable(node, doc, styles, externalRels, internalRels)) blocks.push(table)
+      for (const table of extractTable(node, doc, styles, externalRels, internalRels, rectBudget)) blocks.push(table)
       continue
     }
     if (node.name !== "w:p") continue
@@ -540,20 +597,60 @@ const renderDocxBlocks = (
         return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
       }
       case "List": {
-        const toDocxListItems = (entries: ReadonlyArray<ReadonlyArray<IrBlock>>): ReadonlyArray<Docx.ListItem> =>
-          Arr.flatMap(entries, (itemBlocks): ReadonlyArray<Docx.ListItem> => {
-            const first = itemBlocks[0]
-            const content = first?._tag === "Paragraph"
-              ? toDocxInlines(first.children)
-              : [plainBlocksText(Arr.filter(itemBlocks, (b) => b._tag !== "List"))]
-            const nested = Arr.flatMap(
-              itemBlocks,
-              (b) => b._tag === "List" ? toDocxListItems(b.items) : []
-            )
-            return nested.length > 0 ? [{ content, items: nested }] : [content]
-          })
-        const items = toDocxListItems(block.items)
-        return items.length === 0 ? [] : [block.ordered ? Docx.numbered(items) : Docx.bullets(items)]
+        const inlineContentOf = (b: IrBlock): Docx.Content =>
+          b._tag === "Paragraph" ? toDocxInlines(b.children) : [plainBlocksText([b])]
+        const isSimpleEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
+          if (itemBlocks.length === 0 || itemBlocks[0]!._tag === "List") return false
+          for (let i = 1; i < itemBlocks.length; i++) {
+            const sub = itemBlocks[i]!
+            if (sub._tag !== "List" || !Arr.every(sub.items, isSimpleEntry)) return false
+          }
+          return true
+        }
+        const toSimpleListItem = (itemBlocks: ReadonlyArray<IrBlock>): Docx.ListItem => {
+          const content = inlineContentOf(itemBlocks[0]!)
+          const nested = Arr.flatMap(
+            Arr.drop(itemBlocks, 1),
+            (b) => b._tag === "List" ? Arr.map(b.items, toSimpleListItem) : []
+          )
+          return nested.length > 0 ? { content, items: nested } : content
+        }
+        const out: Array<Docx.Block> = []
+        let pending: Array<Docx.ListItem> = []
+        const flushPending = (): void => {
+          if (pending.length === 0) return
+          out.push(block.ordered ? Docx.numbered(pending) : Docx.bullets(pending))
+          pending = []
+        }
+        for (const itemBlocks of block.items) {
+          if (itemBlocks.length === 0) continue
+          if (isSimpleEntry(itemBlocks)) {
+            pending.push(toSimpleListItem(itemBlocks))
+            continue
+          }
+          let idx = 0
+          if (itemBlocks[0]!._tag !== "List") {
+            const content = inlineContentOf(itemBlocks[0]!)
+            idx = 1
+            const nested: Array<Docx.ListItem> = []
+            while (idx < itemBlocks.length) {
+              const cur = itemBlocks[idx]!
+              if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
+                for (const subItem of cur.items) nested.push(toSimpleListItem(subItem))
+                idx++
+              } else {
+                break
+              }
+            }
+            pending.push(nested.length > 0 ? { content, items: nested } : content)
+          }
+          flushPending()
+          for (; idx < itemBlocks.length; idx++) {
+            for (const extra of renderDocxBlocks([itemBlocks[idx]!], state)) out.push(extra)
+          }
+        }
+        flushPending()
+        return out
       }
       case "Table": {
         const cols = Math.max(1, block.headers.length)

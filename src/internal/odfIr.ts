@@ -74,23 +74,29 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   return { ...(metadata === undefined ? {} : { metadata }), blocks }
 }
 
-const toOdtListItems = (entries: ReadonlyArray<ReadonlyArray<IrBlock>>): ReadonlyArray<Odt.ListItem> =>
-  Arr.map(entries, (itemBlocks): Odt.ListItem => {
-    const first = itemBlocks[0]
-    const text = first?._tag === "Paragraph"
-      ? plainText(first.children)
-      : plainBlocksText(Arr.filter(itemBlocks, (b) => b._tag !== "List"))
-    const nestedLists = Arr.filter(
-      itemBlocks,
-      (b): b is Extract<IrBlock, { readonly _tag: "List" }> => b._tag === "List"
-    )
-    if (nestedLists.length === 0) return text
-    const items = Arr.flatMap(nestedLists, (l) => toOdtListItems(l.items))
-    return { text, items, ordered: nestedLists[0]!.ordered }
-  })
+const isSimpleOdtListEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
+  if (itemBlocks.length === 0 || itemBlocks[0]!._tag === "List") return false
+  for (let i = 1; i < itemBlocks.length; i++) {
+    const sub = itemBlocks[i]!
+    if (sub._tag !== "List" || !Arr.every(sub.items, isSimpleOdtListEntry)) return false
+  }
+  return true
+}
 
-export const writeOdt = (ir: IrDocument): Odt.Document => {
-  const odtBlocks = Arr.flatMap(ir.blocks, (block): ReadonlyArray<Odt.Block> => {
+const toSimpleOdtListItem = (itemBlocks: ReadonlyArray<IrBlock>): Odt.ListItem => {
+  const first = itemBlocks[0]!
+  const text = first._tag === "Paragraph" ? plainText(first.children) : plainBlocksText([first])
+  const nestedLists = Arr.filter(
+    Arr.drop(itemBlocks, 1),
+    (b): b is Extract<IrBlock, { readonly _tag: "List" }> => b._tag === "List"
+  )
+  if (nestedLists.length === 0) return text
+  const items = Arr.flatMap(nestedLists, (l) => Arr.map(l.items, toSimpleOdtListItem))
+  return { text, items, ordered: nestedLists[0]!.ordered }
+}
+
+const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Block> =>
+  Arr.flatMap(blocks, (block): ReadonlyArray<Odt.Block> => {
     switch (block._tag) {
       case "Heading":
         return [Odt.heading(block.level, plainText(block.children))]
@@ -103,8 +109,51 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
         return text.length === 0 ? [] : [Odt.paragraph(text)]
       }
       case "List": {
-        const items = toOdtListItems(block.items)
-        return items.length === 0 ? [] : [block.ordered ? Odt.numbered(items) : Odt.bullets(items)]
+        const out: Array<Odt.Block> = []
+        let pending: Array<Odt.ListItem> = []
+        const flushPending = (): void => {
+          if (pending.length === 0) return
+          out.push(block.ordered ? Odt.numbered(pending) : Odt.bullets(pending))
+          pending = []
+        }
+        for (const itemBlocks of block.items) {
+          if (itemBlocks.length === 0) continue
+          if (isSimpleOdtListEntry(itemBlocks)) {
+            pending.push(toSimpleOdtListItem(itemBlocks))
+            continue
+          }
+          let idx = 0
+          if (itemBlocks[0]!._tag !== "List") {
+            const first = itemBlocks[0]!
+            const text = first._tag === "Paragraph" ? plainText(first.children) : plainBlocksText([first])
+            idx = 1
+            const nestedLists: Array<Extract<IrBlock, { readonly _tag: "List" }>> = []
+            while (idx < itemBlocks.length) {
+              const cur = itemBlocks[idx]!
+              if (cur._tag === "List" && Arr.every(cur.items, isSimpleOdtListEntry)) {
+                nestedLists.push(cur)
+                idx++
+              } else {
+                break
+              }
+            }
+            pending.push(
+              nestedLists.length > 0
+                ? {
+                  text,
+                  items: Arr.flatMap(nestedLists, (l) => Arr.map(l.items, toSimpleOdtListItem)),
+                  ordered: nestedLists[0]!.ordered
+                }
+                : text
+            )
+          }
+          flushPending()
+          for (; idx < itemBlocks.length; idx++) {
+            for (const extra of renderOdtBlocks([itemBlocks[idx]!])) out.push(extra)
+          }
+        }
+        flushPending()
+        return out
       }
       case "Table":
         return [
@@ -120,6 +169,9 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
         return []
     }
   })
+
+export const writeOdt = (ir: IrDocument): Odt.Document => {
+  const odtBlocks = renderOdtBlocks(ir.blocks)
   const base = ir.metadata === undefined
     ? Odt.empty
     : Odt.setMetadata(Odt.empty, {

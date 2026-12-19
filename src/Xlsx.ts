@@ -503,7 +503,27 @@ const positions = (
   })
 }
 
-const rowsOf = (sheet: Xml.Element) => positions(child(sheet, "sheetData"), "row", Number)
+const parseRowIndex = (raw: string): number => {
+  const n = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+  if (!Number.isInteger(n) || n < 1 || n > 1_048_576) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got "${raw}"` })
+    })
+  }
+  return n
+}
+
+const rowsOf = (sheet: Xml.Element): ReadonlyArray<Position> => {
+  const list = positions(child(sheet, "sheetData"), "row", parseRowIndex)
+  for (const row of list) {
+    if (row.index > 1_048_576) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got ${row.index}` })
+      })
+    }
+  }
+  return list
+}
 
 const cellsOf = (row: Xml.Element) => positions(row, "c", (reference) => parseAddress(reference).column)
 
@@ -630,17 +650,12 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
   const reader = makeReader(self)
   const rawRows = rowsOf(xml)
   if (rawRows.length === 0) return []
-  const maxSparseRows = 100_000
-  const maxSparseCells = 500_000
+  const maxSparseCellsBase = 500_000
   let maxPopulatedRow = 0
+  let populatedCells = 0
   let sparseCells = 0
   const rowEntries = new Map<number, Array<Value | null>>()
   for (const row of rawRows) {
-    if (!Number.isInteger(row.index) || row.index < 1 || row.index > 1_048_576) {
-      throw OfficeError.make({
-        reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got ${row.index}` })
-      })
-    }
     const existing = rowEntries.get(row.index)
     const out: Array<Value | null> = existing ?? []
     for (const { element, index } of cellsOf(row.element)) {
@@ -656,12 +671,13 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
         if (index <= out.length) out[index - 1] = null
         continue
       }
+      populatedCells++
       if (index > out.length) {
         const gap = index - 1 - out.length
-        if (gap > maxSparseCells - sparseCells) {
+        if (sparseCells + gap > maxSparseCellsBase + populatedCells * 8) {
           throw OfficeError.make({
             reason: Unsupported.make({
-              message: `Worksheet exceeds the maximum sparse cell limit (${maxSparseCells})`
+              message: `Worksheet exceeds the maximum sparse cell limit (${maxSparseCellsBase})`
             })
           })
         }
@@ -677,14 +693,6 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
     }
   }
   if (maxPopulatedRow === 0) return []
-  const missingRows = maxPopulatedRow - rowEntries.size
-  if (missingRows > maxSparseRows) {
-    throw OfficeError.make({
-      reason: Unsupported.make({
-        message: `Worksheet exceeds the maximum sparse row limit (${maxSparseRows})`
-      })
-    })
-  }
   const emptyRow: ReadonlyArray<Value | null> = []
   return Arr.makeBy(maxPopulatedRow, (idx) => rowEntries.get(idx + 1) ?? emptyRow)
 }

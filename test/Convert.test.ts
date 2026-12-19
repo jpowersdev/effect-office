@@ -702,4 +702,29 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     const sparseWideMdInput = `${"|h".repeat(1000)}|\n${"|---".repeat(1000)}|\n${"|x|\n".repeat(1000)}`
     const sparseWideMdOut = Markdown.encodeString(Markdown.decodeString(sparseWideMdInput))
     assert.isBelow(sparseWideMdOut.length, 50_000)
+
+    // HTML-to-DOCX and HTML-to-ODT preserve multi-paragraph list items and blocks following nested lists in source order
+    const richListHtml = "<ul><li><p>alpha</p><p>beta</p><ul><li>gamma</li></ul><p>delta</p></li></ul>"
+    const richListDocx = Convert.htmlToDocx(richListHtml)
+    assert.deepStrictEqual(
+      richListDocx.pipe(Docx.nodes, Arr.map((n) => n.text)),
+      ["alpha", "beta", "gamma", "delta"]
+    )
+    const richListOdt = Convert.htmlToMarkdown(richListHtml).pipe(Convert.markdownToOdt)
+    const richListOdtText = richListOdt.pipe(Odt.nodes, Arr.map((n) => n.text), Arr.join("\n"))
+    assert.include(richListOdtText, "alpha")
+    assert.include(richListOdtText, "beta")
+    assert.include(richListOdtText, "gamma")
+    assert.include(richListOdtText, "delta")
+
+    // Merged DOCX table headers (w:gridSpan) expand logical columns so body cells are not dropped in Markdown conversion
+    const mergedHdrDocx = Docx.empty.pipe(
+      Docx.append([
+        Docx.table([[Docx.cell("Combined", { colSpan: 2 })], ["alpha", "beta"]])
+      ])
+    )
+    const mergedHdrMd = mergedHdrDocx.pipe(Convert.docxToMarkdown, Markdown.encodeString)
+    assert.include(mergedHdrMd, "Combined")
+    assert.include(mergedHdrMd, "alpha")
+    assert.include(mergedHdrMd, "beta")
   }))

@@ -6,7 +6,7 @@ import { OfficeError, Unsupported } from "../OfficeError.ts"
 
 export const isNumericText = (value: string): boolean => /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)
 
-const maxCsvCells = 5_000_000
+const maxCsvImplicitPadding = 5_000_000
 
 export const encodeCsvGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
@@ -19,14 +19,16 @@ export const encodeCsvGrid = (
   Effect.gen(function*() {
     if (grid.length === 0) return options?.bom === true ? "\uFEFF" : ""
     let maxCol = 0
+    let authoredCells = 0
     for (const row of grid) {
+      authoredCells += row.length
       if (row.length > maxCol) maxCol = row.length
     }
-    if (maxCol > Math.floor(maxCsvCells / grid.length)) {
+    if (maxCol > Math.floor((authoredCells + maxCsvImplicitPadding) / grid.length)) {
       return yield* OfficeError.make({
         reason: Unsupported.make({
           message:
-            `CSV export (${grid.length} rows x ${maxCol} columns) exceeds the maximum size (${maxCsvCells} cells)`
+            `CSV export (${grid.length} rows x ${maxCol} columns) exceeds the maximum implicit padding limit (${maxCsvImplicitPadding} cells)`
         })
       })
     }

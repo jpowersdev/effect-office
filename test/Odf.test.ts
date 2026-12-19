@@ -969,6 +969,50 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
         ])
       )
     )
+
+    // Ods.appendRecords trims trailing absent fields and compresses interior header gaps with number-columns-repeated
+    const sparseHdrXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"SH\">",
+      "<table:table-row>",
+      "<table:table-cell office:value-type=\"string\"><text:p>id</text:p></table:table-cell>",
+      "<table:table-cell table:number-columns-repeated=\"1000\"/>",
+      "<table:table-cell office:value-type=\"string\"><text:p>other</text:p></table:table-cell>",
+      "</table:table-row>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const sparseHdrWb = yield* Ods.empty.pipe(
+      Ods.addSheet("SH", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(sparseHdrXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const SparseRecSchema = Schema.Struct({ id: Schema.Finite, other: Schema.optional(Schema.String) })
+    const sparseAppended = yield* Ods.appendRecords(sparseHdrWb, "SH", SparseRecSchema, [
+      { id: 1 },
+      { id: 2, other: "x" }
+    ])
+    const sparseHdrRows = descendants(sparseAppended.pkg.parts.get("content.xml")!.xml!, "table:table-row")
+    assert.strictEqual(descendants(sparseHdrRows[1]!, "table:table-cell").length, 1)
+    assert.strictEqual(descendants(sparseHdrRows[2]!, "table:table-cell").length, 3)
+    assert.strictEqual(
+      descendants(sparseHdrRows[2]!, "table:table-cell")[1]?.attributes["table:number-columns-repeated"],
+      "1000"
+    )
+    const sparseReadBack = yield* Ods.records(sparseAppended, "SH", SparseRecSchema)
+    assert.deepStrictEqual(sparseReadBack, [{ id: 1 }, { id: 2, other: "x" }])
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

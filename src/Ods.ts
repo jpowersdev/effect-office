@@ -1311,22 +1311,35 @@ export const appendRecords: {
       const message = `${sheet} has no column named ${Arr.join(missing, " or ")}`
       return yield* OfficeError.make({ reason: NotFound.make({ message }) })
     }
-    let lastNamedCol = -1
-    for (let i = headerSlots.length - 1; i >= 0; i--) {
-      if (headerSlots[i] !== undefined) {
-        lastNamedCol = i
-        break
-      }
+    const namedSlots: Array<readonly [number, string]> = []
+    for (let i = 0; i < headerSlots.length; i++) {
+      const name = headerSlots[i]
+      if (name !== undefined) namedSlots.push([i, name] as const)
     }
-    const activeSlots = headerSlots.slice(0, lastNamedCol + 1)
-    const toAppend: Array<ReadonlyArray<CellValue>> = [
-      ...(Option.isSome(headerRow) ? [] : [columns]),
-      ...Arr.map(
-        encodedRows,
-        (rec) => Arr.map(activeSlots, (col) => col !== undefined && Record.has(rec, col) ? (rec[col] ?? null) : null)
-      )
+    const buildSparseRowEl = (rec: { readonly [k: string]: CellValue | undefined }): Xml.Element => {
+      const cells: Array<Xml.Element> = []
+      let cursor = 0
+      for (const [colIdx, colName] of namedSlots) {
+        if (!Record.has(rec, colName)) continue
+        const val = rec[colName]
+        if (val === undefined || val === null) continue
+        const gap = colIdx - cursor
+        if (gap > 0) {
+          cells.push(
+            el("table:table-cell", gap === 1 ? {} : { "table:number-columns-repeated": String(gap) })
+          )
+        }
+        cells.push(makeCellElement(val))
+        cursor = colIdx + 1
+      }
+      return el("table:table-row", {}, cells)
+    }
+    const newRowEls: Array<Xml.Element> = [
+      ...(Option.isSome(headerRow)
+        ? []
+        : [el("table:table-row", {}, Arr.map(columns, (col) => makeCellElement(col)))]),
+      ...Arr.map(encodedRows, buildSparseRowEl)
     ]
-    const newRowEls = Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
     const lower = Str.toLowerCase(sheet)
     const budget = makeOdfBudget()
     const rowEmptyCache = new WeakMap<Xml.Element, boolean>()

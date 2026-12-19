@@ -1161,5 +1161,33 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       )
       assert.isTrue(Result.isFailure(maxRowAppendRes))
       if (Result.isFailure(maxRowAppendRes)) assert.isTrue(Schema.is(OfficeError)(maxRowAppendRes.failure))
+
+      // Malformed <row r="invalid"> fails in Xlsx.records with typed OfficeError instead of silently dropping rows
+      const invalidRowAttrWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])]),
+        el("row", { r: "invalid" }, [el("c", { r: "A2", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Bob"])])])])
+      ])
+      const invalidRowRes = yield* invalidRowAttrWb.pipe(Xlsx.records("OOO", NameSchema), Effect.result)
+      assert.isTrue(Result.isFailure(invalidRowRes))
+      if (Result.isFailure(invalidRowRes)) assert.isTrue(Schema.is(OfficeError)(invalidRowRes.failure))
+
+      // Ordinary tables with blank interior columns and wide vertical row gaps still read cleanly via Xlsx.rows
+      const blankColsWb = Xlsx.empty.pipe(
+        Xlsx.addSheet(
+          "BlankCols",
+          Arr.makeBy(30_000, (i) => [i, ...Arr.makeBy(20, () => null), "x"])
+        )
+      )
+      const blankColsRows = Xlsx.rows(blankColsWb, "BlankCols")
+      assert.strictEqual(blankColsRows.length, 30_000)
+      assert.strictEqual(blankColsRows[29_999]?.[21], "x")
+
+      const gapRowWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Header"])])])]),
+        el("row", { r: "100005" }, [el("c", { r: "A100005" }, [el("v", {}, ["42"])])])
+      ])
+      const gapRowRead = Xlsx.rows(gapRowWb, "OOO")
+      assert.strictEqual(gapRowRead.length, 100_005)
+      assert.deepStrictEqual(gapRowRead[100_004], [42])
     }))
 })
