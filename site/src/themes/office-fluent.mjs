@@ -469,19 +469,19 @@ export const officeFluentLight = {
   "name": "effect-office-light",
   "type": "light",
   "colors": {
-    "editor.background": "#ffffff",
-    "editor.foreground": "#0f172a",
-    "terminal.background": "#ffffff",
-    "terminal.foreground": "#0f172a",
-    "editorGroupHeader.tabsBackground": "#f6f8fb",
-    "tab.activeBackground": "#ffffff",
-    "tab.activeForeground": "#0f172a",
+    "editor.background": "#dce3ee",
+    "editor.foreground": "#141d2e",
+    "terminal.background": "#dce3ee",
+    "terminal.foreground": "#141d2e",
+    "editorGroupHeader.tabsBackground": "#d1daea",
+    "tab.activeBackground": "#dce3ee",
+    "tab.activeForeground": "#141d2e",
     "tab.activeBorderTop": "#185abd",
-    "titleBar.activeBackground": "#f6f8fb",
-    "titleBar.activeForeground": "#64748b",
-    "panel.border": "#e2e8f0",
-    "editor.lineHighlightBackground": "#f1f5f9",
-    "editor.selectionBackground": "#185abd26"
+    "titleBar.activeBackground": "#d1daea",
+    "titleBar.activeForeground": "#4d5c73",
+    "panel.border": "#c5d0e1",
+    "editor.lineHighlightBackground": "#d0d9e8",
+    "editor.selectionBackground": "#185abd4d"
   },
   "tokenColors": [
     {
@@ -491,7 +491,7 @@ export const officeFluentLight = {
         "string.comment"
       ],
       "settings": {
-        "foreground": "#64748b"
+        "foreground": "#52627a"
       }
     },
     {
@@ -500,7 +500,7 @@ export const officeFluentLight = {
         "constant.character"
       ],
       "settings": {
-        "foreground": "#c43e1c"
+        "foreground": "#b83716"
       }
     },
     {
@@ -513,7 +513,7 @@ export const officeFluentLight = {
         "entity"
       ],
       "settings": {
-        "foreground": "#185abd"
+        "foreground": "#1551ab"
       }
     },
     {
@@ -523,7 +523,7 @@ export const officeFluentLight = {
         "meta.definition.variable"
       ],
       "settings": {
-        "foreground": "#b45309"
+        "foreground": "#9a4607"
       }
     },
     {
@@ -537,13 +537,13 @@ export const officeFluentLight = {
         "meta.embedded.expression"
       ],
       "settings": {
-        "foreground": "#0f172a"
+        "foreground": "#141d2e"
       }
     },
     {
       "scope": "entity.name.function",
       "settings": {
-        "foreground": "#6d28d9"
+        "foreground": "#6023c4"
       }
     },
     {
@@ -552,13 +552,13 @@ export const officeFluentLight = {
         "support.class.component"
       ],
       "settings": {
-        "foreground": "#107c41"
+        "foreground": "#0d6d38"
       }
     },
     {
       "scope": "keyword",
       "settings": {
-        "foreground": "#c43e1c"
+        "foreground": "#b83716"
       }
     },
     {
@@ -567,7 +567,7 @@ export const officeFluentLight = {
         "storage.type"
       ],
       "settings": {
-        "foreground": "#c43e1c"
+        "foreground": "#b83716"
       }
     },
     {
