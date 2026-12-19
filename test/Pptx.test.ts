@@ -159,4 +159,111 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       const edited = reopened.pipe(Pptx.replaceText("Ready", "Shipped"))
       assert.include(Pptx.nodes(edited)[0]!.text, "Shipped")
     }))
+
+  it.effect("reads, writes, updates, and replaces text inside speaker notes", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Agenda {{quarter}}",
+            notes: "Remind team about {{quarter}} targets.\nKeep under 5 minutes."
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const node = Pptx.nodes(reopened)[0]!
+      assert.strictEqual(Pptx.notes(reopened, node), "Remind team about {{quarter}} targets.\nKeep under 5 minutes.")
+
+      const replaced = Pptx.replaceText(reopened, "{{quarter}}", "Q4")
+      assert.strictEqual(Pptx.nodes(replaced)[0]!.title, "Agenda Q4")
+      assert.strictEqual(
+        Pptx.notes(replaced, Pptx.nodes(replaced)[0]!),
+        "Remind team about Q4 targets.\nKeep under 5 minutes."
+      )
+
+      const updated = Pptx.setNotes(replaced, Pptx.nodes(replaced)[0]!, "Updated speaker notes")
+      const updatedBytes = yield* Pptx.encode(updated)
+      const reopened2 = yield* Pptx.decode(updatedBytes)
+      assert.strictEqual(Pptx.notes(reopened2, Pptx.nodes(reopened2)[0]!), "Updated speaker notes")
+    }))
+
+  it.effect("supports preset shape geometry, rotation, opacity, click hyperlinks, and transitions", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Blank", {
+            transition: { kind: "fade", speed: "fast" },
+            shapes: [
+              Pptx.textBox(
+                {
+                  x: 1,
+                  y: 1,
+                  width: 3,
+                  height: 1.5,
+                  geometry: "rightArrow",
+                  fill: "2563EB",
+                  opacity: 0.75,
+                  rotation: 15,
+                  link: "https://effect.website"
+                },
+                [[Pptx.text("Next ", { bold: true }), Pptx.text("old", { strike: true })]]
+              )
+            ]
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const slidePath = Pptx.nodes(reopened)[0]!.path
+      const xml = Opc.getXml(reopened.package, slidePath)!
+      assert.strictEqual(descendants(xml, "a:prstGeom")[0]?.attributes.prst, "rightArrow")
+      assert.strictEqual(descendants(xml, "a:xfrm")[0]?.attributes.rot, "900000")
+      assert.strictEqual(descendants(xml, "a:alpha")[0]?.attributes.val, "75000")
+      assert.strictEqual(descendants(xml, "a:hlinkClick").length, 1)
+      const tr = descendants(xml, "p:transition")[0]!
+      assert.strictEqual(tr.attributes.spd, "fast")
+      assert.strictEqual(descendants(tr, "p:fade").length, 1)
+      assert.isTrue(descendants(xml, "a:rPr").some((r) => r.attributes.strike === "sngStrike"))
+    }))
+
+  it.effect("writes spanning table cells (colSpan and rowSpan), layoutInfo, and core metadata", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.setMetadata({ title: "Q4 Review", author: "Team", keywords: "finance, q4" }),
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Summary",
+            shapes: [
+              Pptx.table(
+                { x: 0.5, y: 1.5, width: 12, height: 3, header: true },
+                [
+                  [Pptx.cell("Region", { rowSpan: 2 }), Pptx.cell("H2", { colSpan: 2, align: "center" })],
+                  ["Q3", "Q4"],
+                  ["North", Pptx.cell("120", { fill: "DBEAFE", bold: true }), "140"]
+                ]
+              )
+            ]
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const meta = Pptx.metadata(reopened)
+      assert.strictEqual(meta.title, "Q4 Review")
+      assert.strictEqual(meta.author, "Team")
+      assert.strictEqual(meta.keywords, "finance, q4")
+
+      const info = Pptx.layoutInfo(reopened)
+      const titleContent = info.find((l) => l.name === "Title and Content")
+      assert.isDefined(titleContent)
+      assert.include(titleContent!.placeholders, "title")
+
+      const slideXml = Opc.getXml(reopened.package, Pptx.nodes(reopened)[0]!.path)!
+      const tcs = descendants(slideXml, "a:tc")
+      assert.isTrue(tcs.some((c) => c.attributes.rowSpan === "2"))
+      assert.isTrue(tcs.some((c) => c.attributes.gridSpan === "2"))
+      assert.isTrue(tcs.some((c) => c.attributes.hMerge === "1"))
+      assert.isTrue(tcs.some((c) => c.attributes.vMerge === "1"))
+    }))
 })
