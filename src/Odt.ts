@@ -119,7 +119,7 @@ export type ListItem =
   | string
   | {
     readonly text: string
-    readonly children?: ReadonlyArray<ListItem> | undefined
+    readonly items?: ReadonlyArray<ListItem> | undefined
     readonly ordered?: boolean | undefined
   }
 
@@ -360,8 +360,8 @@ const renderList = (ordered: boolean, items: ReadonlyArray<ListItem>): Xml.Eleme
       }
       return el("text:list-item", {}, [
         el("text:p", {}, [item.text]),
-        ...(item.children !== undefined && item.children.length > 0
-          ? [renderList(item.ordered ?? ordered, item.children)]
+        ...(item.items !== undefined && item.items.length > 0
+          ? [renderList(item.ordered ?? ordered, item.items)]
           : [])
       ])
     })

@@ -282,9 +282,15 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(total.formula, "SUM(C4:C5)+$B$2+Other!B2+\"B2\"")
       assert.deepStrictEqual(Xlsx.mergedCells(wb, "Calc"), ["B1:C1"])
 
-      const deleted = yield* wb.pipe(Xlsx.deleteRows("Calc", 2, 2), Xlsx.encode, Effect.flatMap(Xlsx.decode))
-      const totalAfter = deleted.pipe(Xlsx.cell("Calc", "C4"), Option.getOrThrow)
-      assert.strictEqual(totalAfter.formula, "SUM(C2:C3)+$B$2+Other!B2+\"B2\"")
+      const deleted = yield* wb.pipe(
+        Xlsx.deleteRows("Calc", 2, 2),
+        Xlsx.deleteColumns("Calc", "A", 1),
+        Xlsx.encode,
+        Effect.flatMap(Xlsx.decode)
+      )
+      const totalAfter = deleted.pipe(Xlsx.cell("Calc", "B4"), Option.getOrThrow)
+      assert.strictEqual(totalAfter.formula, "SUM(B2:B3)+$B$2+Other!B2+\"B2\"")
+      assert.deepStrictEqual(Xlsx.mergedCells(deleted, "Calc"), ["A1:B1"])
 
       // Deleting a row referenced by a formula produces #REF! and drops merges confined to that row
       const delRefWb = Xlsx.empty.pipe(

@@ -975,6 +975,15 @@ export const text = (self: Document): Effect.Effect<string, OfficeError> =>
   self.pipe(extractText, Effect.map((perPage) => Arr.join(perPage, "\n\n")))
 
 /**
+ * Reads the document's metadata (`/Info` dictionary).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (self: Document): Metadata => self.metadata
+
+/**
  * Sets document metadata (`/Info` dictionary).
  *
  * @stability experimental

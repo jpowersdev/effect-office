@@ -136,6 +136,15 @@ export const chapter = (
 })
 
 /**
+ * Reads metadata from an EPUB book.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (self: Book): Metadata => self.metadata
+
+/**
  * Updates metadata on an EPUB book.
  *
  * @stability experimental

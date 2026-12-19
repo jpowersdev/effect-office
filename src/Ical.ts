@@ -1043,59 +1043,47 @@ export const expand: {
 })
 
 /**
- * Adds events at the end of a calendar.
+ * Any calendar component accepted by `Ical.append`: an event, to-do, or journal
+ * entry (new or decoded node).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type CalendarItem = Event | EventNode | Todo | TodoNode | Journal | JournalNode
+
+const renderCalendarItem = (item: CalendarItem): Component => {
+  switch (item._tag) {
+    case "EventNode":
+    case "TodoNode":
+    case "JournalNode":
+      return item.component
+    case "Event":
+      return renderEvent(item)
+    case "Todo":
+      return renderTodo(item)
+    case "Journal":
+      return renderJournal(item)
+  }
+}
+
+/**
+ * Adds events, to-dos (`VTODO`), or journal entries (`VJOURNAL`) at the end of
+ * a calendar.
  *
  * @stability experimental
  * @category editing
  * @since 0.1.0
  */
 export const append: {
-  (items: ReadonlyArray<Event | EventNode>): (self: Calendar) => Calendar
-  (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar
-} = dual(2, (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar =>
+  (items: ReadonlyArray<CalendarItem>): (self: Calendar) => Calendar
+  (self: Calendar, items: ReadonlyArray<CalendarItem>): Calendar
+} = dual(2, (self: Calendar, items: ReadonlyArray<CalendarItem>): Calendar =>
   make({
     ...self.component,
     children: [
       ...self.component.children,
-      ...Arr.map(items, (item) => item._tag === "EventNode" ? item.component : renderEvent(item))
-    ]
-  }))
-
-/**
- * Adds to-do items (`VTODO`) at the end of a calendar.
- *
- * @stability experimental
- * @category editing
- * @since 0.2.0
- */
-export const appendTodos: {
-  (items: ReadonlyArray<Todo | TodoNode>): (self: Calendar) => Calendar
-  (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar
-} = dual(2, (self: Calendar, items: ReadonlyArray<Todo | TodoNode>): Calendar =>
-  make({
-    ...self.component,
-    children: [
-      ...self.component.children,
-      ...Arr.map(items, (item) => item._tag === "TodoNode" ? item.component : renderTodo(item))
-    ]
-  }))
-
-/**
- * Adds journal entries (`VJOURNAL`) at the end of a calendar.
- *
- * @stability experimental
- * @category editing
- * @since 0.2.0
- */
-export const appendJournals: {
-  (items: ReadonlyArray<Journal | JournalNode>): (self: Calendar) => Calendar
-  (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar
-} = dual(2, (self: Calendar, items: ReadonlyArray<Journal | JournalNode>): Calendar =>
-  make({
-    ...self.component,
-    children: [
-      ...self.component.children,
-      ...Arr.map(items, (item) => item._tag === "JournalNode" ? item.component : renderJournal(item))
+      ...Arr.map(items, renderCalendarItem)
     ]
   }))
 

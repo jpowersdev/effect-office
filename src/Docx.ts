@@ -993,10 +993,42 @@ export const header = (doc: Document): string | undefined => readHeaderOrFooter(
  * @category accessors
  * @since 0.1.0
  */
-export const footer = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer")
+export const footer = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer", "default")
 
-const readHeaderOrFooter = (doc: Document, kind: "header" | "footer"): string | undefined => {
-  const path = Opc.related(doc.package, doc.main, kind)[0]
+/**
+ * Reads the plain text of the document's first-page header (`w:type="first"`), if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const firstHeader = (doc: Document): string | undefined => readHeaderOrFooter(doc, "header", "first")
+
+/**
+ * Reads the plain text of the document's first-page footer (`w:type="first"`), if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const firstFooter = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer", "first")
+
+const readHeaderOrFooter = (
+  doc: Document,
+  kind: "header" | "footer",
+  variant: "default" | "first" = "default"
+): string | undefined => {
+  const refTag = kind === "header" ? "w:headerReference" : "w:footerReference"
+  const { end } = bodyOf(doc)
+  const sectPr = end[0]
+  const refs = sectPr === undefined ? [] : childrenNamed(sectPr, refTag)
+  const ref = Arr.filter(refs, (node) => (node.attributes["w:type"] ?? "default") === variant)[0]
+  const relId = ref?.attributes["r:id"]
+  const byRef = relId === undefined
+    ? undefined
+    : Arr.filter(Opc.relationships(doc.package, doc.main), (rel) => rel.id === relId)[0]?.path
+  const path = byRef ??
+    (variant === "default" && refs.length === 0 ? Opc.related(doc.package, doc.main, kind)[0] : undefined)
   const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
   if (xml === undefined) return undefined
   return Arr.join(Arr.filter(Arr.map(elements(xml), textOf), Str.isNonEmpty), "\n")

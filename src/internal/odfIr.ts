@@ -4,7 +4,7 @@ import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
-import { flattenListItems, type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
+import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText } from "./odf.ts"
 import { childrenNamed, elements } from "./xml.ts"
 
@@ -95,6 +95,21 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   return { ...(metadata === undefined ? {} : { metadata }), blocks }
 }
 
+const toOdtListItems = (entries: ReadonlyArray<ReadonlyArray<IrBlock>>): ReadonlyArray<Odt.ListItem> =>
+  Arr.map(entries, (itemBlocks): Odt.ListItem => {
+    const first = itemBlocks[0]
+    const text = first?._tag === "Paragraph"
+      ? plainText(first.children)
+      : plainBlocksText(Arr.filter(itemBlocks, (b) => b._tag !== "List"))
+    const nestedLists = Arr.filter(
+      itemBlocks,
+      (b): b is Extract<IrBlock, { readonly _tag: "List" }> => b._tag === "List"
+    )
+    if (nestedLists.length === 0) return text
+    const items = Arr.flatMap(nestedLists, (l) => toOdtListItems(l.items))
+    return { text, items, ordered: nestedLists[0]!.ordered }
+  })
+
 export const writeOdt = (ir: IrDocument): Odt.Document => {
   const odtBlocks = Arr.flatMap(ir.blocks, (block): ReadonlyArray<Odt.Block> => {
     switch (block._tag) {
@@ -109,21 +124,30 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
         return text.length === 0 ? [] : [Odt.paragraph(text)]
       }
       case "List": {
-        const items = Arr.map(flattenListItems(block.items), plainText)
+        const items = toOdtListItems(block.items)
         return items.length === 0 ? [] : [block.ordered ? Odt.numbered(items) : Odt.bullets(items)]
       }
       case "Table":
         return [
-          Odt.table([
-            Arr.map(block.headers, plainText),
-            ...Arr.map(block.rows, (r) => Arr.map(r, plainText))
-          ])
+          Odt.table(
+            [
+              Arr.map(block.headers, plainText),
+              ...Arr.map(block.rows, (r) => Arr.map(r, plainText))
+            ],
+            { header: true }
+          )
         ]
       case "Rule":
         return []
     }
   })
-  return Odt.append(Odt.empty, odtBlocks)
+  const base = ir.metadata === undefined
+    ? Odt.empty
+    : Odt.setMetadata(Odt.empty, {
+      ...(ir.metadata.title === undefined ? {} : { title: ir.metadata.title }),
+      ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author })
+    })
+  return Odt.append(base, odtBlocks)
 }
 
 export const readOdp = (deck: Odp.Presentation): IrDocument => {

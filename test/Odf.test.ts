@@ -161,7 +161,7 @@ it.effect("Odt supports headers/footers, links, footnotes, images, nested lists,
         ]),
         Odt.paragraph(["Follow-up", Odt.footnote("2", "Second note.")]),
         Odt.bullets([
-          { text: "Parent", children: ["Child A", "Child B"] },
+          { text: "Parent", items: ["Child A", "Child B"] },
           "Sibling"
         ]),
         Odt.table(

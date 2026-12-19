@@ -442,7 +442,7 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
 
     const nestedOdt = Odt.empty.pipe(
       Odt.setMetadata({ title: "Nested ODT" }),
-      Odt.append([Odt.bullets([{ text: "Parent", children: ["Child A", "Child B"] }])])
+      Odt.append([Odt.bullets([{ text: "Parent", items: ["Child A", "Child B"] }])])
     )
     const nestedOdtHtml = Convert.odtToHtml(nestedOdt, { standalone: true })
     assert.include(nestedOdtHtml, "<title>Nested ODT</title>")

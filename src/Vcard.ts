@@ -97,8 +97,8 @@ export interface Address {
  * @since 0.2.0
  */
 export type Photo =
-  | { readonly _tag?: "Bytes" | undefined; readonly bytes: Uint8Array; readonly mediaType: string }
-  | { readonly _tag?: "Uri" | undefined; readonly uri: string; readonly mediaType?: string | undefined }
+  | { readonly bytes: Uint8Array; readonly mediaType: string }
+  | { readonly uri: string; readonly mediaType?: string | undefined }
 
 /**
  * Geographic coordinates (`GEO`).

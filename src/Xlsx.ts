@@ -1935,6 +1935,25 @@ export const insertColumns: {
   }
 )
 
+/**
+ * Deletes `count` columns starting at `atColumn` (1-based index or column letter like `"B"`),
+ * shifting columns to the right and relative formula references left.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const deleteColumns: {
+  (sheet: string, atColumn: number | string, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atColumn: number | string, count?: number): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
+    const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, 1, 0, col, -count)
+  }
+)
+
 const xdrNs = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
 const aNs = "http://schemas.openxmlformats.org/drawingml/2006/main"
 

@@ -190,9 +190,7 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
             { email: "dev@example.com", name: "Dev", role: "REQ-PARTICIPANT", status: "TENTATIVE", rsvp: true }
           ],
           alarms: [Ical.alarm({ action: "DISPLAY", trigger: "-PT15M", description: "Starts soon" })]
-        })
-      ]),
-      Ical.appendTodos([
+        }),
         Ical.todo({
           uid: "todo1@example.com",
           summary: "Ship Tier 2",
@@ -200,9 +198,7 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
           priority: 1,
           percentComplete: 75,
           status: "IN-PROCESS"
-        })
-      ]),
-      Ical.appendJournals([
+        }),
         Ical.journal({
           uid: "j1@example.com",
           summary: "Sprint Retro",
