@@ -1945,6 +1945,37 @@ export const hyperlinks: {
   }
 )
 
+const sheetRelsPath = (owner: string): string => {
+  const segments = Str.split("/")(owner)
+  return Arr.join([...Arr.initNonEmpty(segments), "_rels", `${Arr.lastNonEmpty(segments)}.rels`], "/")
+}
+
+const pruneOrphanExternalRels = (
+  pkg: Opc.Package,
+  sheetPath: string,
+  sheetXml: Xml.Element,
+  candidateIds: ReadonlyArray<string>
+): Opc.Package => {
+  if (candidateIds.length === 0) return pkg
+  const stillUsed = new Set<string>()
+  const collectUsed = (node: Xml.Element): void => {
+    const rid = relationshipId(node)
+    if (rid !== undefined) stillUsed.add(rid)
+    for (const ch of elements(node)) collectUsed(ch)
+  }
+  collectUsed(sheetXml)
+  const orphanIds = Arr.filter(candidateIds, (id) => !stillUsed.has(id))
+  if (orphanIds.length === 0) return pkg
+  const rPath = sheetRelsPath(sheetPath)
+  const rels = Opc.getXml(pkg, rPath)
+  if (rels === undefined) return pkg
+  const kept = Arr.filter(
+    childrenNamed(rels, "Relationship"),
+    (r) => !(r.attributes.TargetMode === "External" && Arr.contains(orphanIds, r.attributes.Id ?? ""))
+  )
+  return Opc.setXml(pkg, rPath, withChildren(rels, kept))
+}
+
 /**
  * Attaches an external URL hyperlink to a cell (optionally setting its display text).
  *
@@ -1964,13 +1995,18 @@ export const setHyperlink: {
       ? setCells(self, sheet, { [ref]: styled(display, { color: "0563C1", underline: true }) })
       : self
     const { path, xml } = getSheet(wb, sheet)
-    const [pkg, relId] = Opc.relateExternal(wb.package, path, "hyperlink", url)
-    wb = make(pkg, wb.main)
     const existing = childrenNamed(child(xml, "hyperlinks") ?? el("hyperlinks"), "hyperlink")
+    const replaced = Arr.filter(existing, (n) => n.attributes.ref === ref)
     const filtered = Arr.filter(existing, (n) => n.attributes.ref !== ref)
+    const [pkgWithNew, relId] = Opc.relateExternal(wb.package, path, "hyperlink", url)
     const added = el("hyperlink", { ref, "r:id": relId, "xmlns:r": relationships })
     const next = insertSheetChild(xml, el("hyperlinks", {}, [...filtered, added]))
-    return make(Opc.setXml(wb.package, path, next), wb.main)
+    const candidateIds = Arr.flatMap(replaced, (n) => {
+      const oldId = relationshipId(n)
+      return oldId !== undefined && oldId !== relId ? [oldId] : []
+    })
+    const nextPkg = pruneOrphanExternalRels(Opc.setXml(pkgWithNew, path, next), path, next, candidateIds)
+    return make(nextPkg, wb.main)
   }
 )
 
@@ -2775,10 +2811,15 @@ const shiftSheetGrid = (
       : insertSheetChild(next, shiftedSort)
   }
   const hl = child(next, "hyperlinks")
+  const droppedHyperlinkRelIds: Array<string> = []
   if (hl !== undefined) {
     const shiftedLinks = Arr.flatMap(childrenNamed(hl, "hyperlink"), (h) => {
       const s = shiftRange(h.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
-      if (s === undefined) return []
+      if (s === undefined) {
+        const rid = relationshipId(h)
+        if (rid !== undefined) droppedHyperlinkRelIds.push(rid)
+        return []
+      }
       const nextLocation = h.attributes["r:id"] === undefined && h.attributes.location !== undefined
         ? shiftFormulaRefs(h.attributes.location, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
         : undefined
@@ -2840,7 +2881,7 @@ const shiftSheetGrid = (
     }
   }
 
-  let pkg = Opc.setXml(self.package, path, next)
+  let pkg = pruneOrphanExternalRels(Opc.setXml(self.package, path, next), path, next, droppedHyperlinkRelIds)
 
   // Shift cell refs in attached worksheet comments part if present
   const commentsPath = Opc.related(pkg, path, "comments")[0]

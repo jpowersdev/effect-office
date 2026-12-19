@@ -1005,6 +1005,18 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(colA.attributes.customWidth, "1")
       assert.isUndefined(colA.attributes.hidden)
 
+      // Replacing or deleting an external hyperlink prunes superseded external relationships
+      const replacedLinkWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Links", [["A", "B"]]),
+        Xlsx.setHyperlink("Links", "A1", "https://old.example.com"),
+        Xlsx.setHyperlink("Links", "A1", "https://new.example.com")
+      )
+      const linksPath = Opc.related(replacedLinkWb.package, replacedLinkWb.main, "worksheet")[0]!
+      const extUrlsAfterReplace = Arr.map(Opc.externalRelationships(replacedLinkWb.package, linksPath), (r) => r.path)
+      assert.deepStrictEqual(extUrlsAfterReplace, ["https://new.example.com"])
+      const deletedLinkWb = Xlsx.deleteRows(replacedLinkWb, "Links", 1, 1)
+      assert.deepStrictEqual(Opc.externalRelationships(deletedLinkWb.package, linksPath), [])
+
       // Non-finite structural edit counts throw cleanly instead of hanging
       assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))
       assert.throws(() => Xlsx.insertRows(totWb, "Tot", 1, Number.NaN))

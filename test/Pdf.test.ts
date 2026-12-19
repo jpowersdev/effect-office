@@ -439,6 +439,12 @@ it.effect("rotates, crops, and stamps watermarks onto existing decoded PDF pages
       Pdf.stamp({ text: "CONFIDENTIAL", rotate: 35, opacity: 0.25, color: "B91C1C" })
     )
     const saved = yield* Pdf.encode(edited)
+    assert.include(new TextDecoder("latin1").decode(saved), "/CropBox [18 18 594 774]")
+    const croppedGenBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Cropped")], { cropBox: [10, 20, 100, 120] })]),
+      Pdf.encode
+    )
+    assert.include(new TextDecoder("latin1").decode(croppedGenBytes), "/CropBox [10 20 110 140]")
     const finalDoc = yield* Pdf.decode(saved)
     assert.strictEqual(Pdf.pages(finalDoc)[0]?.rotation, 90)
     const txt = yield* Pdf.text(finalDoc)
@@ -1169,6 +1175,55 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const noteField = unicodeReopened.pipe(Pdf.formFields, Arr.findFirst((f) => f.name === "Note"))
     assert.isTrue(Option.isSome(noteField))
     if (Option.isSome(noteField)) assert.strictEqual(noteField.value.value, "東京 €")
+
+    // 4i. Deep bookmarks survive flatMap, merge, and encode iteratively, and Pdf.merge preserves AcroForm fields
+    let deepOutline: Pdf.OutlineItem = { title: "Leaf", page: 0 }
+    for (let i = 1999; i >= 1; i--) {
+      deepOutline = { title: `Node ${i}`, page: 0, children: [deepOutline] }
+    }
+    const deepOutlineDoc = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Deep outline body")])]),
+      Pdf.setOutline([deepOutline]),
+      Pdf.flatMap((p) => [p])
+    )
+    const deepOutlineMerged = Pdf.merge([deepOutlineDoc])
+    const deepOutlineRoundTrip = yield* deepOutlineMerged.pipe(Pdf.encode, Effect.flatMap(Pdf.decode))
+    assert.strictEqual(Pdf.outline(deepOutlineRoundTrip)[0]?.title, "Node 1")
+
+    const mergedSingleForm = yield* Pdf.merge([unicodeReopened]).pipe(Pdf.encode, Effect.flatMap(Pdf.decode))
+    assert.strictEqual(Pdf.formFields(mergedSingleForm).length, 3)
+
+    const secondFormObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 400, 200])],
+          ["Annots", pdfArray([pdfRef(11)])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11)])]])],
+      [
+        11,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Extra")],
+          ["V", pdfString("Hello")],
+          ["Rect", pdfArray([10, 20, 200, 40])]
+        ])
+      ]
+    ])
+    const secondFormDoc = yield* Pdf.decode(writePdf(secondFormObjs, 1))
+    const mergedTwoForms = yield* Pdf.merge([unicodeReopened, secondFormDoc]).pipe(
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual(Pdf.formFields(mergedTwoForms).length, 4)
 
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
