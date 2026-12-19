@@ -1368,6 +1368,250 @@ const rewriteExtLstElement = (
   return [withChildren(elem, nextChildren), true]
 }
 
+const format3dSheetPrefix = (s1: string, s2: string): string =>
+  isBareSheetPrefix(s1) && isBareSheetPrefix(s2)
+    ? `${s1}:${s2}`
+    : `'${Str.replaceAll("'", "''")(s1)}:${Str.replaceAll("'", "''")(s2)}'`
+
+const rewriteWorksheetFormulas = (
+  pkg: Opc.Package,
+  sheetPath: string,
+  initialXml: Xml.Element,
+  transform: (formulaText: string) => string,
+  clearCachedValue = false
+): { readonly pkg: Opc.Package; readonly touchedFormula: boolean } => {
+  let nextPkg = pkg
+  let sheetXml = initialXml
+  let sheetChanged = false
+  let touchedFormula = false
+  let rowsChanged = false
+  const nextRows = Arr.map(rowsOf(sheetXml), (r) => {
+    let rowChanged = false
+    const nextCells = Arr.map(cellsOf(r.element), (c) => {
+      const f = child(c.element, "f")
+      if (f === undefined) return c.element
+      const orig = ownText(f)
+      const updated = transform(orig)
+      if (updated === orig) return c.element
+      rowChanged = true
+      rowsChanged = true
+      sheetChanged = true
+      touchedFormula = true
+      const withFormula = updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
+      if (!clearCachedValue) return withFormula
+      const nextAttrs = Record.filter(withFormula.attributes, (_v, k) => k !== "t")
+      const nextChildren = Arr.filter(elements(withFormula), (ch) => ch.name !== "v")
+      return el(withFormula.name, nextAttrs, nextChildren)
+    })
+    return rowChanged ? withChildren(r.element, nextCells) : r.element
+  })
+  if (rowsChanged) {
+    sheetXml = updateChild(sheetXml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+  }
+  const dvs = child(sheetXml, "dataValidations")
+  if (dvs !== undefined) {
+    let dvChanged = false
+    const mappedDvs = Arr.map(childrenNamed(dvs, "dataValidation"), (dv) => {
+      const mappedChildren = Arr.map(elements(dv), (ch) => {
+        if (ch.name !== "formula1" && ch.name !== "formula2") return ch
+        const orig = ownText(ch)
+        const updated = transform(orig)
+        if (updated === orig) return ch
+        dvChanged = true
+        return withChildren(ch, [updated])
+      })
+      return withChildren(dv, mappedChildren)
+    })
+    if (dvChanged) {
+      sheetChanged = true
+      sheetXml = insertSheetChild(sheetXml, withChildren(dvs, mappedDvs))
+    }
+  }
+  if (childrenNamed(sheetXml, "conditionalFormatting").length > 0) {
+    let cfChanged = false
+    const mappedEls = Arr.map(elements(sheetXml), (n) => {
+      if (n.name !== "conditionalFormatting") return n
+      const rules = Arr.map(elements(n), (rule) => {
+        if (rule.name !== "cfRule") return rule
+        const ruleChildren = Arr.map(elements(rule), (rc) => {
+          if (rc.name !== "formula") return rc
+          const orig = ownText(rc)
+          const updated = transform(orig)
+          if (updated === orig) return rc
+          cfChanged = true
+          return withChildren(rc, [updated])
+        })
+        return withChildren(rule, ruleChildren)
+      })
+      return withChildren(n, rules)
+    })
+    if (cfChanged) {
+      sheetChanged = true
+      sheetXml = withChildren(sheetXml, mappedEls)
+    }
+  }
+  const extLst = child(sheetXml, "extLst")
+  if (extLst !== undefined) {
+    const [nextExt, extChanged] = rewriteExtLstElement(extLst, transform)
+    if (extChanged) {
+      sheetChanged = true
+      sheetXml = nextExt === undefined
+        ? withChildren(sheetXml, Arr.filter(elements(sheetXml), (n) => n.name !== "extLst"))
+        : updateChild(sheetXml, "extLst", [], () => nextExt)
+    }
+  }
+  const hl = child(sheetXml, "hyperlinks")
+  if (hl !== undefined) {
+    let hlChanged = false
+    const mappedLinks = Arr.map(elements(hl), (h) => {
+      if (h.name !== "hyperlink" || h.attributes["r:id"] !== undefined || h.attributes.location === undefined) {
+        return h
+      }
+      const updated = transform(h.attributes.location)
+      if (updated === h.attributes.location) return h
+      hlChanged = true
+      return withAttributes(h, { location: updated })
+    })
+    if (hlChanged) {
+      sheetChanged = true
+      sheetXml = insertSheetChild(sheetXml, withChildren(hl, mappedLinks))
+    }
+  }
+  if (sheetChanged) {
+    nextPkg = Opc.setXml(nextPkg, sheetPath, sheetXml)
+  }
+  for (const rel of Opc.relationships(nextPkg, sheetPath)) {
+    if (rel.type !== "table") continue
+    const tableXml = Opc.getXml(nextPkg, rel.path)
+    const tcEl = tableXml === undefined ? undefined : child(tableXml, "tableColumns")
+    if (tableXml === undefined || tcEl === undefined) continue
+    const [nextTc, tcChanged] = rewriteTableColumnsFormulas(tcEl, transform)
+    if (tcChanged) {
+      nextPkg = Opc.setXml(nextPkg, rel.path, updateChild(tableXml, "tableColumns", [], () => nextTc))
+    }
+  }
+  return { pkg: nextPkg, touchedFormula }
+}
+
+const shrink3dSpanOnRemove = (
+  s1: string,
+  s2: string,
+  removedSheet: string,
+  sheetOrder: ReadonlyArray<string>,
+  refTail: string
+): string | undefined => {
+  const m1 = isNamed(removedSheet)(s1)
+  const m2 = isNamed(removedSheet)(s2)
+  if (!m1 && !m2) return undefined
+  if (m1 && m2) return "#REF!"
+  const i1 = Option.getOrElse(Arr.findFirstIndex(sheetOrder, isNamed(s1)), () => -1)
+  const i2 = Option.getOrElse(Arr.findFirstIndex(sheetOrder, isNamed(s2)), () => -1)
+  if (i1 < 0 || i2 < 0) return "#REF!"
+  if (m1) {
+    const nextIdx = i1 < i2 ? i1 + 1 : i1 - 1
+    const next1 = sheetOrder[nextIdx]
+    if (next1 === undefined) return "#REF!"
+    return nextIdx === i2
+      ? `${formatSheetPrefix(s2)}!${refTail}`
+      : `${format3dSheetPrefix(next1, s2)}!${refTail}`
+  }
+  const nextIdx = i2 < i1 ? i2 + 1 : i2 - 1
+  const next2 = sheetOrder[nextIdx]
+  if (next2 === undefined) return "#REF!"
+  return nextIdx === i1
+    ? `${formatSheetPrefix(s1)}!${refTail}`
+    : `${format3dSheetPrefix(s1, next2)}!${refTail}`
+}
+
+const invalidateRemovedSheetRefs = (
+  formulaText: string,
+  removedSheet: string,
+  sheetOrder: ReadonlyArray<string>
+): string => {
+  const existingSheets = new Set(Arr.map(sheetOrder, Str.toLowerCase))
+  return mapFormulaNonStrings(
+    formulaText,
+    (seg, prevChar) => {
+      const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
+      const offset = prevChar.length
+      const re =
+        /(?:\[[^\]]+\]|(?<=\]))[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*|\\?[\p{L}_][\p{L}\p{N}_.]*)?|(?<![\p{L}\p{N}_.#\]!$:\\])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!(\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*|\\?[\p{L}_][\p{L}\p{N}_.]*)(?![\p{L}\p{N}_.!]|\s*\()|(?<![\p{L}\p{N}_.#\]!$\\])('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!(?:(\$?[A-Za-z]{1,3}\$?[1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3}\$?[1-9]\d*))?|(\$?[A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3})|(\$?[1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[1-9]\d*)|(\\?[\p{L}_][\p{L}\p{N}_.]*))(?![\p{L}\p{N}_.!]|\s*\()|(?<![\p{L}\p{N}_.#\]])'(?:[^']|'')+'!/gu
+      let out = ""
+      let last = offset
+      re.lastIndex = offset
+      for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+        out += Str.slice(last, m.index)(input)
+        const [
+          whole,
+          bare3dS1,
+          bare3dS2,
+          bare3dTail,
+          sheet1,
+          cell1,
+          cellS2,
+          cell2,
+          col1,
+          colS2,
+          col2,
+          row1,
+          rowS2,
+          row2,
+          name1
+        ] = m
+        if (bare3dS1 !== undefined && bare3dS2 !== undefined && bare3dTail !== undefined) {
+          const isThreeD = isBareSheetPrefix(bare3dS1) &&
+            isBareSheetPrefix(bare3dS2) &&
+            existingSheets.has(Str.toLowerCase(bare3dS1)) &&
+            existingSheets.has(Str.toLowerCase(bare3dS2))
+          if (isThreeD) {
+            out += shrink3dSpanOnRemove(bare3dS1, bare3dS2, removedSheet, sheetOrder, bare3dTail) ?? whole
+          } else {
+            out += isNamed(removedSheet)(bare3dS2) ? `${bare3dS1}:#REF!` : whole
+          }
+        } else if (sheet1 !== undefined) {
+          const isQuoted = Str.startsWith("'")(sheet1) && Str.endsWith("'")(sheet1)
+          const rawSheet1 = isQuoted ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheet1)) : sheet1
+          const ref1 = cell1 ?? col1 ?? row1 ?? name1!
+          const sheet2 = cellS2 ?? colS2 ?? rowS2
+          const ref2 = cell2 ?? col2 ?? row2
+          const fullTail = ref2 === undefined
+            ? ref1
+            : sheet2 === undefined
+            ? `${ref1}:${ref2}`
+            : `${ref1}:${sheet2}!${ref2}`
+          if (isQuoted && (Str.includes("[")(rawSheet1) || Str.includes("]")(rawSheet1))) {
+            out += whole
+          } else if (isQuoted && !isNamed(removedSheet)(rawSheet1) && Str.includes(":")(rawSheet1)) {
+            const colonParts = Str.split(":")(rawSheet1)
+            const shrunk = colonParts.length === 2 &&
+                existingSheets.has(Str.toLowerCase(colonParts[0]!)) &&
+                existingSheets.has(Str.toLowerCase(colonParts[1]!))
+              ? shrink3dSpanOnRemove(colonParts[0]!, colonParts[1]!, removedSheet, sheetOrder, fullTail)
+              : undefined
+            out += shrunk ?? whole
+          } else {
+            const m1 = matchesSheetPrefix(sheet1, removedSheet, false)
+            if (ref2 === undefined || sheet2 === undefined) {
+              out += m1 ? "#REF!" : whole
+            } else {
+              const m2 = matchesSheetPrefix(sheet2, removedSheet, false)
+              if (m1 && m2) out += "#REF!"
+              else if (m1) out += `#REF!:${sheet2}!${ref2}`
+              else if (m2) out += `${sheet1}!${ref1}:#REF!`
+              else out += whole
+            }
+          }
+        } else {
+          out += whole
+        }
+        last = m.index + whole.length
+      }
+      return out + Str.slice(last)(input)
+    },
+    true
+  )
+}
+
 /**
  * Renames an existing sheet and updates sheet-qualified formulas and defined names.
  *
@@ -1388,118 +1632,12 @@ export const renameSheet: {
   const existingSheets = new Set(self.pipe(sheetNames, Arr.map(Str.toLowerCase)))
   let pkg = self.package
   let touchedFormula = false
+  const transform = (t: string) => rewriteFormulaSheetName(t, oldName, newName, existingSheets)
   for (const sName of sheetNames(self)) {
     const { path, xml } = getSheet(self, sName)
-    let sheetXml = xml
-    let sheetChanged = false
-    let rowsChanged = false
-    const nextRows = Arr.map(rowsOf(sheetXml), (r) => {
-      let rowChanged = false
-      const nextCells = Arr.map(cellsOf(r.element), (c) => {
-        const f = child(c.element, "f")
-        if (f === undefined) return c.element
-        const orig = ownText(f)
-        const updated = rewriteFormulaSheetName(orig, oldName, newName, existingSheets)
-        if (updated === orig) return c.element
-        rowChanged = true
-        rowsChanged = true
-        sheetChanged = true
-        touchedFormula = true
-        return updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
-      })
-      return rowChanged ? withChildren(r.element, nextCells) : r.element
-    })
-    if (rowsChanged) {
-      sheetXml = updateChild(sheetXml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
-    }
-    const dvs = child(sheetXml, "dataValidations")
-    if (dvs !== undefined) {
-      let dvChanged = false
-      const mappedDvs = Arr.map(childrenNamed(dvs, "dataValidation"), (dv) => {
-        const mappedChildren = Arr.map(elements(dv), (ch) => {
-          if (ch.name !== "formula1" && ch.name !== "formula2") return ch
-          const orig = ownText(ch)
-          const updated = rewriteFormulaSheetName(orig, oldName, newName, existingSheets)
-          if (updated === orig) return ch
-          dvChanged = true
-          return withChildren(ch, [updated])
-        })
-        return withChildren(dv, mappedChildren)
-      })
-      if (dvChanged) {
-        sheetChanged = true
-        sheetXml = insertSheetChild(sheetXml, withChildren(dvs, mappedDvs))
-      }
-    }
-    if (childrenNamed(sheetXml, "conditionalFormatting").length > 0) {
-      let cfChanged = false
-      const mappedEls = Arr.map(elements(sheetXml), (n) => {
-        if (n.name !== "conditionalFormatting") return n
-        const rules = Arr.map(elements(n), (rule) => {
-          if (rule.name !== "cfRule") return rule
-          const ruleChildren = Arr.map(elements(rule), (rc) => {
-            if (rc.name !== "formula") return rc
-            const orig = ownText(rc)
-            const updated = rewriteFormulaSheetName(orig, oldName, newName, existingSheets)
-            if (updated === orig) return rc
-            cfChanged = true
-            return withChildren(rc, [updated])
-          })
-          return withChildren(rule, ruleChildren)
-        })
-        return withChildren(n, rules)
-      })
-      if (cfChanged) {
-        sheetChanged = true
-        sheetXml = withChildren(sheetXml, mappedEls)
-      }
-    }
-    const extLst = child(sheetXml, "extLst")
-    if (extLst !== undefined) {
-      const [nextExt, extChanged] = rewriteExtLstElement(
-        extLst,
-        (t) => rewriteFormulaSheetName(t, oldName, newName, existingSheets)
-      )
-      if (extChanged) {
-        sheetChanged = true
-        sheetXml = nextExt === undefined
-          ? withChildren(sheetXml, Arr.filter(elements(sheetXml), (n) => n.name !== "extLst"))
-          : updateChild(sheetXml, "extLst", [], () => nextExt)
-      }
-    }
-    const hl = child(sheetXml, "hyperlinks")
-    if (hl !== undefined) {
-      let hlChanged = false
-      const mappedLinks = Arr.map(elements(hl), (h) => {
-        if (h.name !== "hyperlink" || h.attributes["r:id"] !== undefined || h.attributes.location === undefined) {
-          return h
-        }
-        const updated = rewriteFormulaSheetName(h.attributes.location, oldName, newName, existingSheets)
-        if (updated === h.attributes.location) return h
-        hlChanged = true
-        return withAttributes(h, { location: updated })
-      })
-      if (hlChanged) {
-        sheetChanged = true
-        sheetXml = insertSheetChild(sheetXml, withChildren(hl, mappedLinks))
-      }
-    }
-    if (sheetChanged) {
-      pkg = Opc.setXml(pkg, path, sheetXml)
-    }
-    for (const rel of Opc.relationships(pkg, path)) {
-      if (rel.type !== "table") continue
-      const tableXml = Opc.getXml(pkg, rel.path)
-      const tcEl = tableXml === undefined ? undefined : child(tableXml, "tableColumns")
-      if (tableXml === undefined || tcEl === undefined) continue
-      const [nextTc, tcChanged] = rewriteTableColumnsFormulas(
-        tcEl,
-        (t) => rewriteFormulaSheetName(t, oldName, newName, existingSheets)
-      )
-      if (tcChanged) {
-        pkg = Opc.setXml(pkg, rel.path, updateChild(tableXml, "tableColumns", [], () => nextTc))
-      }
-    }
+    const result = rewriteWorksheetFormulas(pkg, path, xml, transform)
+    pkg = result.pkg
+    if (result.touchedFormula) touchedFormula = true
   }
   let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
     const parent = sheets ?? el("sheets")
@@ -1516,7 +1654,7 @@ export const renameSheet: {
   if (dn !== undefined) {
     const updatedNames = Arr.map(elements(dn), (entry) =>
       entry.name === "definedName"
-        ? withChildren(entry, [rewriteFormulaSheetName(ownText(entry), oldName, newName, existingSheets)])
+        ? withChildren(entry, [transform(ownText(entry))])
         : entry)
     main = updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
   }
@@ -1524,8 +1662,10 @@ export const renameSheet: {
 })
 
 /**
- * Removes a sheet and unlinks its worksheet part. Throws if it is the only
- * remaining sheet in the workbook.
+ * Removes a sheet and unlinks its worksheet part. Rewrites references to the
+ * removed sheet across surviving formulas, validations, conditional formatting,
+ * hyperlinks, table formulas, and defined names to `#REF!`, and invalidates the
+ * calculation chain. Throws if it is the only remaining sheet in the workbook.
  *
  * @stability experimental
  * @category editing
@@ -1544,7 +1684,13 @@ export const removeSheet: {
   }
   const removedIdx = Option.getOrElse(Arr.findFirstIndex(names, isNamed(name)), () => -1)
   const remainingCount = names.length - 1
-  const pkg = Opc.unlink(self.package, self.main, [path])
+  let pkg = Opc.unlink(self.package, self.main, [path])
+  const transform = (t: string) => invalidateRemovedSheetRefs(t, name, names)
+  for (const sName of names) {
+    if (isNamed(name)(sName)) continue
+    const surviving = getSheet(self, sName)
+    pkg = rewriteWorksheetFormulas(pkg, surviving.path, surviving.xml, transform, true).pkg
+  }
   let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
     const parent = sheets ?? el("sheets")
     return withChildren(
@@ -1552,18 +1698,23 @@ export const removeSheet: {
       Arr.filter(elements(parent), (s) => !(s.name === "sheet" && isNamed(name)(s.attributes.name ?? "")))
     )
   })
-  // Clean up localSheetId scoped definedNames after removing a sheet
+  // Clean up localSheetId scoped definedNames and invalidate references to the removed sheet
   const dn = child(main, "definedNames")
   if (dn !== undefined && removedIdx >= 0) {
     const updatedNames = Arr.flatMap(elements(dn), (entry) => {
       if (entry.name !== "definedName") return [entry]
       const rawLocal = entry.attributes.localSheetId
-      if (rawLocal === undefined) return [entry]
-      const localIdx = Number(rawLocal)
-      if (!Number.isInteger(localIdx)) return [entry]
-      if (localIdx === removedIdx) return []
-      if (localIdx > removedIdx) return [withAttributes(entry, { localSheetId: String(localIdx - 1) })]
-      return [entry]
+      let nextEntry = entry
+      if (rawLocal !== undefined) {
+        const localIdx = Number(rawLocal)
+        if (Number.isInteger(localIdx)) {
+          if (localIdx === removedIdx) return []
+          if (localIdx > removedIdx) nextEntry = withAttributes(entry, { localSheetId: String(localIdx - 1) })
+        }
+      }
+      const orig = ownText(nextEntry)
+      const updated = transform(orig)
+      return [updated === orig ? nextEntry : withChildren(nextEntry, [updated])]
     })
     main = updatedNames.length === 0
       ? withChildren(main, Arr.filter(elements(main), (n) => n.name !== "definedNames"))
@@ -1581,7 +1732,7 @@ export const removeSheet: {
     })
     main = updateChild(main, "bookViews", [], () => withChildren(bv, updatedViews))
   }
-  return make(Opc.setXml(pkg, self.main, main), self.main)
+  return recalculate(make(Opc.setXml(pkg, self.main, main), self.main), true)
 })
 
 /**

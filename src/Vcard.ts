@@ -603,19 +603,31 @@ const renderContact = (input: Contact): Component => {
   return { name: "VCARD", lines, children: [] }
 }
 
+const dedupeTypesCaseInsensitive = (types: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const seen = new Set<string>()
+  const out: Array<string> = []
+  for (const t of types) {
+    const lower = Str.toLowerCase(t)
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    out.push(t)
+  }
+  return out
+}
+
 const normalizeLineParams = (
   params: ReadonlyArray<readonly [string, ReadonlyArray<string>]>,
   target: "3.0" | "4.0",
   options?: {
     readonly dropKeys?: ReadonlySet<string>
-    readonly dropImageTypes?: boolean
+    readonly dropFirstType?: string | undefined
     readonly extraParams?: ReadonlyArray<readonly [string, ReadonlyArray<string>]>
-    readonly extraTypes?: ReadonlyArray<string>
+    readonly prependTypes?: ReadonlyArray<string>
   }
 ): ReadonlyArray<readonly [string, ReadonlyArray<string>]> => {
   const dropKeys = options?.dropKeys
-  const dropImageTypes = options?.dropImageTypes === true
-  const bareTypes: Array<string> = []
+  let dropTarget = options?.dropFirstType === undefined ? undefined : Str.toLowerCase(options.dropFirstType)
+  const bareTypes: Array<string> = [...(options?.prependTypes ?? [])]
   const keptParams: Array<readonly [string, ReadonlyArray<string>]> = [...(options?.extraParams ?? [])]
   let hasPrefFlag = false
   let explicitPrefValue: ReadonlyArray<string> | undefined = undefined
@@ -627,14 +639,20 @@ const normalizeLineParams = (
         hasPrefFlag = true
       } else if (key !== "BASE64" && key !== "QUOTED-PRINTABLE") {
         const lower = Str.toLowerCase(key)
-        if (!dropImageTypes || !isImageTypeValue(lower)) bareTypes.push(lower)
+        if (dropTarget !== undefined && lower === dropTarget) {
+          dropTarget = undefined
+        } else {
+          bareTypes.push(lower)
+        }
       }
     } else if (key === "TYPE") {
       for (const v of vals) {
         const lower = Str.toLowerCase(v)
         if (lower === "pref") {
           hasPrefFlag = true
-        } else if (!dropImageTypes || !isImageTypeValue(lower)) {
+        } else if (dropTarget !== undefined && lower === dropTarget) {
+          dropTarget = undefined
+        } else {
           bareTypes.push(lower)
         }
       }
@@ -644,17 +662,16 @@ const normalizeLineParams = (
       keptParams.push([k, vals])
     }
   }
-  for (const t of options?.extraTypes ?? []) bareTypes.push(t)
   if (target === "3.0") {
     if (hasPrefFlag || explicitPrefValue !== undefined) {
       bareTypes.push("pref")
     }
     if (bareTypes.length > 0) {
-      keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+      keptParams.push(["TYPE", dedupeTypesCaseInsensitive(bareTypes)])
     }
   } else {
     if (bareTypes.length > 0) {
-      keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+      keptParams.push(["TYPE", dedupeTypesCaseInsensitive(bareTypes)])
     }
     if (explicitPrefValue !== undefined) {
       keptParams.push(["PREF", explicitPrefValue])
@@ -681,14 +698,15 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
       const hasExplicitMediaType = getParam(item, "MEDIATYPE").length > 0
       const parsed = parsePhoto(item)
       if (parsed !== undefined && "bytes" in parsed) {
-        const dropImageTypes = !hasExplicitMediaType && !/^data:/i.test(Str.trim(decodedRawValue(item)))
+        const isDataUri = /^data:/i.test(Str.trim(decodedRawValue(item)))
+        const dropFirstType = !hasExplicitMediaType && !isDataUri ? firstImageType(item) : undefined
         if (target === "4.0") {
           normalizedLines.push({
             ...item,
             value: `data:${parsed.mediaType};base64,${Base64.encode(parsed.bytes)}`,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes
+              dropFirstType
             })
           })
         } else {
@@ -698,9 +716,9 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
             value: Base64.encode(parsed.bytes),
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes,
+              dropFirstType,
               extraParams: [["ENCODING", ["b"]]],
-              extraTypes: [subtype]
+              prependTypes: [subtype]
             })
           })
         }
@@ -708,14 +726,14 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
       }
       if (parsed !== undefined && "uri" in parsed) {
         const safeUri = sanitizeLineValue(parsed.uri)
-        const dropImageTypes = !hasExplicitMediaType
+        const dropFirstType = !hasExplicitMediaType ? firstImageType(item) : undefined
         if (target === "4.0") {
           normalizedLines.push({
             ...item,
             value: safeUri,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes,
+              dropFirstType,
               extraParams: parsed.mediaType === undefined ? [] : [["MEDIATYPE", [parsed.mediaType]]]
             })
           })
@@ -725,9 +743,9 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
             value: safeUri,
             params: normalizeLineParams(item.params, target, {
               dropKeys: photoDroppedParamKeys,
-              dropImageTypes,
+              dropFirstType,
               extraParams: [["VALUE", ["URI"]]],
-              extraTypes: parsed.mediaType === undefined ? [] : [imageSubtypeOf(parsed.mediaType)]
+              prependTypes: parsed.mediaType === undefined ? [] : [imageSubtypeOf(parsed.mediaType)]
             })
           })
         }

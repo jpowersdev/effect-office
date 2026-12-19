@@ -915,6 +915,56 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const shiftedLinks = descendants(Opc.getXml(navAfterIns.package, navPath)!, "hyperlink")
       assert.strictEqual(shiftedLinks.find((h) => h.attributes.ref === "A1")?.attributes.location, "'T'!A3")
 
+      // Removing a sheet invalidates xl/calcChain.xml and rewrites references to the removed sheet to #REF!
+      const removedForeign = foreignWb.pipe(Xlsx.addSheet("Keep", [["ok"]]), Xlsx.removeSheet("Sales"))
+      assert.isFalse(removedForeign.package.parts.has("xl/calcChain.xml"))
+      const refBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("Data", [[10, 20], [30, 40]]),
+        Xlsx.addSheet("Mid", [[5]]),
+        Xlsx.addSheet("Last", [[6]]),
+        Xlsx.addSheet("Summary", [[]]),
+        Xlsx.setCells("Summary", {
+          A1: Xlsx.formula("Data!A1+SUM(Data!A1:Data!B2)"),
+          A2: Xlsx.formula("SUM(Other!A1:Data!B2)+SUM(A1:Data!B2)"),
+          A3: Xlsx.formula("SUM(Data:Last!A1)+SUM('Data:Last'!A1)"),
+          A4: Xlsx.formula("SUM([1]Data!A1)+\"Data!A1\"")
+        })
+      )
+      const refMain = Opc.getXml(refBase.package, refBase.main)!
+      const refWithDn: Xlsx.Workbook = {
+        ...refBase,
+        package: Opc.setXml(refBase.package, refBase.main, {
+          ...refMain,
+          children: [
+            ...refMain.children,
+            el("definedNames", {}, [
+              el("definedName", { name: "GlobalData" }, ["Data!$A$1:$B$2"]),
+              el("definedName", { name: "GlobalOther" }, ["Mid!$A$1"])
+            ])
+          ]
+        })
+      }
+      const afterRemoveData = Xlsx.removeSheet(refWithDn, "Data")
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A1"), Option.getOrThrow).formula,
+        "#REF!+SUM(#REF!)"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A2"), Option.getOrThrow).formula,
+        "SUM(Other!A1:#REF!)+SUM(A1:#REF!)"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A3"), Option.getOrThrow).formula,
+        "SUM(Mid:Last!A1)+SUM(Mid:Last!A1)"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A4"), Option.getOrThrow).formula,
+        "SUM([1]Data!A1)+\"Data!A1\""
+      )
+      const remainingDns = descendants(Opc.getXml(afterRemoveData.package, afterRemoveData.main)!, "definedName")
+      assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalData")!), "#REF!")
+      assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalOther")!), "Mid!$A$1")
+
       // Non-finite structural edit counts throw cleanly instead of hanging
       assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))
       assert.throws(() => Xlsx.insertRows(totWb, "Tot", 1, Number.NaN))

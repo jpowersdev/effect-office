@@ -71,11 +71,21 @@ it("decodes non-UTF-8 charsets in RFC 2047 words and RFC 2231 extended & continu
   )
   assert.strictEqual(Mime.getParam(disp, "filename"), "résumé — 東京.pdf")
 
-  // RFC 2231 multi-part continuation
+  // RFC 2231 multi-part continuation (including mixed starred/unstarred and split multi-byte UTF-8)
   const cont = Mime.parseParams(
     "attachment; filename*0*=UTF-8''%E6%97%A5%E6%9C%AC; filename*1*=%E8%AA%9E.txt"
   )
   assert.strictEqual(Mime.getParam(cont, "filename"), "日本語.txt")
+
+  const mixedCont = Mime.parseParams(
+    "attachment; filename*0*=utf-8''caf%C3%A9; filename*1=\"%20.txt\""
+  )
+  assert.strictEqual(Mime.getParam(mixedCont, "filename"), "café%20.txt")
+
+  const splitUtf8Cont = Mime.parseParams(
+    "attachment; filename*0*=utf-8''caf%C3; filename*1*=%A9.txt"
+  )
+  assert.strictEqual(Mime.getParam(splitUtf8Cont, "filename"), "café.txt")
 })
 
 it.effect("preserves raw UTF-8 headers while round-tripping 8-bit non-UTF-8 leaf bodies losslessly", () =>

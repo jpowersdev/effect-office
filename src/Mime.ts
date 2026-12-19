@@ -247,9 +247,52 @@ export const parseParams = (raw: string): ParameterizedValue => {
   }
   for (const [base, chunks] of continuations) {
     const sorted = Arr.sortWith(chunks, (c) => c.idx, Num.Order)
-    const combined = Arr.join(Arr.map(sorted, (c) => c.val), "")
     const isEncoded = Arr.some(sorted, (c) => c.encoded)
-    params.push([`${base}*`, isEncoded ? decodeRfc2231(combined) : combined])
+    if (!isEncoded) {
+      params.push([`${base}*`, Arr.join(Arr.map(sorted, (c) => c.val), "")])
+      continue
+    }
+    // RFC 2231 §4.1: decode percent-escapes only on starred chunks, applying charset once per contiguous starred run
+    let charset = "utf-8"
+    let decoded = ""
+    let starredParts: Array<Uint8Array> = []
+    let starredLen = 0
+    const flushStarred = () => {
+      if (starredParts.length === 0) return
+      const merged = new Uint8Array(starredLen)
+      let offset = 0
+      for (const part of starredParts) {
+        merged.set(part, offset)
+        offset += part.length
+      }
+      decoded += decodeText(merged, charset)
+      starredParts = []
+      starredLen = 0
+    }
+    for (let i = 0; i < sorted.length; i++) {
+      const chunk = sorted[i]!
+      if (!chunk.encoded) {
+        flushStarred()
+        decoded += chunk.val
+        continue
+      }
+      let payload = chunk.val
+      if (i === 0) {
+        const firstQuote = Option.getOrElse(Str.indexOf("'")(payload), () => -1)
+        if (firstQuote >= 0) {
+          const secondQuote = Option.getOrElse(Str.indexOf("'")(Str.slice(firstQuote + 1)(payload)), () => -1)
+          if (secondQuote >= 0) {
+            charset = Str.slice(0, firstQuote)(payload) || "utf-8"
+            payload = Str.slice(firstQuote + 1 + secondQuote + 1)(payload)
+          }
+        }
+      }
+      const chunkBytes = decodePercentBytes(payload)
+      starredParts.push(chunkBytes)
+      starredLen += chunkBytes.length
+    }
+    flushStarred()
+    params.push([`${base}*`, decoded])
   }
   return { value, params }
 }

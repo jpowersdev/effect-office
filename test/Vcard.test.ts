@@ -320,4 +320,35 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     )
     const quotedTypeDecoded = yield* quotedTypeBook.pipe(Vcard.encodeString, Vcard.decodeString)
     assert.strictEqual(Vcard.contacts(quotedTypeDecoded)[0]?.emails[0]?.type, "5\" x")
+
+    // Custom non-x- TYPE tokens on 4.0 PHOTO stay after the real image subtype on 4.0 -> 3.0 and round-trip cleanly
+    const customTokenBook = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Profile Photo",
+      "PHOTO;TYPE=profile:data:image/png;base64,AQID",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Logo Photo",
+      "PHOTO;TYPE=logo;MEDIATYPE=image/png:https://example.org/p",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Case Dedupe",
+      "PHOTO;TYPE=JPEG;MEDIATYPE=image/jpeg:https://example.org/j",
+      "END:VCARD"
+    ].join("\r\n"))
+    const customTokenV3Str = customTokenBook.pipe(Vcard.normalizeVersion("3.0"), Vcard.encodeString)
+    assert.include(customTokenV3Str, "PHOTO;ENCODING=b;TYPE=PNG,profile:AQID")
+    assert.include(customTokenV3Str, "PHOTO;VALUE=URI;TYPE=PNG,logo:https://example.org/p")
+    assert.include(customTokenV3Str, "PHOTO;VALUE=URI;TYPE=JPEG:https://example.org/j")
+    assert.notInclude(customTokenV3Str, "TYPE=JPEG,jpeg")
+    const customTokenV3 = yield* Vcard.decodeString(customTokenV3Str)
+    const v3Contacts = Vcard.contacts(customTokenV3)
+    assert.strictEqual(v3Contacts[0]?.photo?.mediaType, "image/png")
+    assert.strictEqual(v3Contacts[1]?.photo?.mediaType, "image/png")
+    const customTokenBackV4 = customTokenV3.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(customTokenBackV4, "PHOTO;TYPE=profile:data:image/png;base64,AQID")
+    assert.include(customTokenBackV4, "PHOTO;MEDIATYPE=image/png;TYPE=logo:https://example.org/p")
   }))
