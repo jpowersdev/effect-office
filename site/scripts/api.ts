@@ -1,11 +1,14 @@
 // Writes the API reference pages from the JSDoc model that `pnpm jsdocs`
 // writes to ../.data/jsdocs.json: one page per module, exports grouped by
 // @category, as effect.website's API reference does.
+import * as cp from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
 const root = path.resolve(import.meta.dirname, "..", "..")
 const out = path.resolve(import.meta.dirname, "..", "src", "content", "docs", "api")
+const dprintBin = path.join(root, "node_modules", ".bin", "dprint")
+const dprintConfig = path.resolve(import.meta.dirname, "dprint.api.json")
 const base = "/effect-office/api"
 const repo = "https://github.com/jpowersdev/effect-office/blob/main"
 const pkg = "@jpowersdev/effect-office"
@@ -128,6 +131,49 @@ const firstSentence = (text: string): string => {
   return end === -1 ? flat : `${flat.slice(0, end)}.`
 }
 
+const formatBatch = (snippets: ReadonlyArray<string>, virtualFile: string): ReadonlyArray<string> => {
+  if (snippets.length === 0 || !fs.existsSync(dprintBin)) return snippets
+  const marker = (i: number) => `// __EO_FMT_${i}__`
+  const joined = snippets.map((code, i) => `${marker(i)}\n${code}`).join("\n\n")
+  try {
+    const formatted = cp.execFileSync(
+      dprintBin,
+      ["fmt", "--stdin", virtualFile, "--config", dprintConfig],
+      { input: joined, encoding: "utf8", cwd: root }
+    )
+    const parts = formatted.split(/^\/\/ __EO_FMT_(\d+)__\n/m)
+    if ((parts.length - 1) / 2 === snippets.length) {
+      return snippets.map((_, i) => parts[i * 2 + 2].trim())
+    }
+  } catch {
+    // Fall back to formatting individually if any snippet isn't valid standalone TS
+  }
+  return snippets.map((code) => {
+    try {
+      return cp.execFileSync(
+        dprintBin,
+        ["fmt", "--stdin", virtualFile, "--config", dprintConfig],
+        { input: code, encoding: "utf8", cwd: root }
+      ).trim()
+    } catch {
+      return code
+    }
+  })
+}
+
+const formattedSignatures = new Map<Api, string>()
+const formattedExamples = new Map<Api["examples"][number], string>()
+{
+  const rootApis = model.apis.filter((api) => api.kind === "root-declaration")
+  const withSig = rootApis.filter((api) => api.signature !== null)
+  const sigOut = formatBatch(withSig.map((api) => api.signature!), "api.d.ts")
+  withSig.forEach((api, i) => formattedSignatures.set(api, sigOut[i]))
+
+  const allExamples = rootApis.flatMap((api) => api.examples)
+  const exOut = formatBatch(allExamples.map((ex) => ex.code), "examples.ts")
+  allExamples.forEach((ex, i) => formattedExamples.set(ex, exOut[i]))
+}
+
 const renderApi = (api: Api): string => {
   const parts: Array<string> = []
   const name = api.tags.deprecated === null ? api.apiName : `~~${api.apiName}~~`
@@ -135,7 +181,8 @@ const renderApi = (api: Api): string => {
   if (api.tags.deprecated !== null) {
     parts.push(`:::caution[Deprecated]\n${link(api.tags.deprecated, api.moduleName)}\n:::`)
   }
-  if (api.signature !== null) parts.push("```ts wrap\n" + api.signature + "\n```")
+  const signature = formattedSignatures.get(api) ?? api.signature
+  if (signature !== null) parts.push("```ts wrap\n" + signature + "\n```")
   parts.push(link(api.description.short, api.moduleName))
   const sections: ReadonlyArray<[string, string | null]> = [
     ["When to use", api.description.whenToUse],
@@ -148,7 +195,7 @@ const renderApi = (api: Api): string => {
   for (const example of api.examples) {
     parts.push(`**Example** (${example.title})`)
     if (example.body !== null) parts.push(link(example.body, api.moduleName))
-    parts.push("```ts\n" + example.code + "\n```")
+    parts.push("```ts\n" + (formattedExamples.get(example) ?? example.code) + "\n```")
   }
   const members = model.apis.filter(
     (member) => member.kind === "member" && member.moduleName === api.moduleName && member.parentApiName === api.apiName

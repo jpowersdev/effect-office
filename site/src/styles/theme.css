@@ -98,6 +98,42 @@ header.header {
   backdrop-filter: blur(12px);
 }
 
+header.header .social-icons a {
+  color: var(--sl-color-gray-2);
+}
+
+header.header .social-icons a:hover {
+  color: var(--sl-color-white);
+  opacity: 1;
+}
+
+site-search button[data-open-modal] {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: var(--eo-border);
+  border-radius: 0.55rem;
+}
+
+site-search button[data-open-modal]:hover {
+  border-color: var(--eo-border-hover);
+}
+
+:root[data-theme="light"] site-search button[data-open-modal] {
+  background: rgba(255, 255, 255, 0.52);
+  border-color: var(--eo-border);
+  color: var(--sl-color-gray-2);
+}
+
+:root[data-theme="light"] site-search button[data-open-modal]:hover {
+  background: rgba(255, 255, 255, 0.8);
+  border-color: var(--eo-border-hover);
+  color: var(--sl-color-white);
+}
+
+:root[data-theme="light"] site-search button[data-open-modal] kbd {
+  background: var(--eo-inline-code-bg);
+  color: var(--sl-color-gray-2);
+}
+
 /* Splash landing page background: soft Office Fluent glow + masked hero graph-paper grid */
 :root:has(.eo-hero) .page {
   position: relative;

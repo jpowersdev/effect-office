@@ -5,8 +5,8 @@
   "description": "The effect-office docs site: guides and the API reference, built with Astro Starlight",
   "scripts": {
     "api": "node scripts/api.ts",
-    "dev": "node scripts/api.ts && astro dev",
-    "build": "node scripts/api.ts && astro build",
+    "dev": "rm -rf .astro && node scripts/api.ts && astro dev",
+    "build": "rm -rf .astro && node scripts/api.ts && astro build",
     "preview": "astro preview"
   },
   "dependencies": {

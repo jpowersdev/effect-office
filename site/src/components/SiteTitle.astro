@@ -1,0 +1,50 @@
+---
+import { logos } from "virtual:starlight/user-images"
+import config from "virtual:starlight/user-config"
+
+const { siteTitleHref } = Astro.locals.starlightRoute
+---
+
+<a href={siteTitleHref} class="eo-site-title sl-flex">
+  {config.logo && logos.dark && (
+    <img
+      alt={config.logo.alt}
+      src={logos.dark.src}
+      width={logos.dark.width}
+      height={logos.dark.height}
+    />
+  )}
+  <span class="eo-site-wordmark" translate="no">
+    effect<span class="eo-site-wordmark-muted">-office</span>
+  </span>
+</a>
+
+<style>
+  .eo-site-title {
+    align-items: center;
+    gap: 0.55rem;
+    text-decoration: none;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .eo-site-title img {
+    height: 1.75rem;
+    width: auto;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+  .eo-site-wordmark {
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1;
+    color: var(--sl-color-white);
+  }
+  .eo-site-wordmark-muted {
+    font-weight: 400;
+    color: var(--sl-color-gray-3);
+  }
+  .eo-site-title:hover .eo-site-wordmark-muted {
+    color: var(--sl-color-gray-2);
+  }
+</style>

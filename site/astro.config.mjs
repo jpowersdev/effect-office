@@ -49,7 +49,11 @@ export default defineConfig({
           borderRadius: "0.625rem"
         }
       },
-      components: { Footer: "./src/components/Footer.astro" },
+      components: {
+        SiteTitle: "./src/components/SiteTitle.astro",
+        Header: "./src/components/Header.astro",
+        Footer: "./src/components/Footer.astro"
+      },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/jpowersdev/effect-office" }],
       editLink: { baseUrl: "https://github.com/jpowersdev/effect-office/edit/main/site/" },
       sidebar: [
