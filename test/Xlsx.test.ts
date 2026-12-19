@@ -702,6 +702,19 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       "SUM('My Sheet'!A1:'My Sheet'!B1)"
     )
 
+    // Quoted sheet prefixes with cell-like text before defined names are protected during structural edits
+    const quotedDefWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1]]),
+      Xlsx.setCells("Data", {
+        B1: Xlsx.formula("SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+A1")
+      }),
+      Xlsx.insertRows("Data", 1, 1)
+    )
+    assert.strictEqual(
+      quotedDefWb.pipe(Xlsx.cell("Data", "B2"), Option.getOrThrow).formula,
+      "SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+A2"
+    )
+
     // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
     const extWb = Xlsx.empty.pipe(Xlsx.addSheet("Check", [["h"], ["v1"], ["v2"]]))
     const extSheetPath = Opc.related(extWb.package, extWb.main, "worksheet")[0]!

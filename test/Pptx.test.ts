@@ -334,5 +334,25 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       const spTree = descendants(updatedNotesXml, "p:spTree")[0]!
       const spTreeElChildren = spTree.children.filter((c) => typeof c !== "string")
       assert.strictEqual(spTreeElChildren[spTreeElChildren.length - 1]?.name, "p:extLst")
+
+      // Vertical merge widening a subsequent row preserves all trailing cells in Pptx.table
+      const wideTblDeck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Merged",
+            shapes: [
+              Pptx.table(
+                { x: 0.5, y: 1.5, width: 9, height: 2 },
+                [[Pptx.cell("A", { rowSpan: 2 })], ["B", "C"]]
+              )
+            ]
+          })
+        ])
+      )
+      const wideSlideXml = Opc.getXml(wideTblDeck.package, Pptx.nodes(wideTblDeck)[0]!.path)!
+      const wideCellTexts = descendants(wideSlideXml, "a:t").map(ownText)
+      assert.include(wideCellTexts, "A")
+      assert.include(wideCellTexts, "B")
+      assert.include(wideCellTexts, "C")
     }))
 })

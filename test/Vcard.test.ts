@@ -167,21 +167,48 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     assert.include(groupedNormV4, "item2.GEO;PREF=3:geo:1,2")
     assert.notInclude(groupedNormV4, "MEDIATYPE=work")
 
-    // vCard 2.1 quoted-printable values decode on read and normalize cleanly to 3.0/4.0
+    // vCard 2.1 quoted-printable values decode on read (including PHOTO/GEO/URL/mixed UTF-8) and normalize cleanly
     const qpV21 = yield* Vcard.decodeString([
       "BEGIN:VCARD",
       "VERSION:2.1",
-      "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen",
+      "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen =E4=B8=AD 中",
       "NOTE;QUOTED-PRINTABLE:a=20b",
+      "URL;ENCODING=QUOTED-PRINTABLE:http://x.com/a,b;c=3D1",
+      "PHOTO;VALUE=URL;ENCODING=QUOTED-PRINTABLE;TYPE=PNG:https://a.com/?x=3D1",
+      "GEO;ENCODING=QUOTED-PRINTABLE:1=3B2",
+      "BDAY;ENCODING=QUOTED-PRINTABLE:1990=2D01=2D01",
+      "UID;ENCODING=QUOTED-PRINTABLE:id=3D1",
       "END:VCARD"
     ].join("\r\n"))
     const qpContact = Vcard.contacts(qpV21)[0]!
-    assert.strictEqual(qpContact.fullName, "Jürgen")
+    assert.strictEqual(qpContact.fullName, "Jürgen 中 中")
     assert.strictEqual(qpContact.note, "a b")
+    assert.strictEqual(qpContact.url, "http://x.com/a,b;c=1")
+    assert.deepStrictEqual(qpContact.photo, { uri: "https://a.com/?x=1", mediaType: "image/png" })
+    assert.deepStrictEqual(qpContact.geo, { latitude: 1, longitude: 2 })
+    assert.strictEqual(qpContact.birthday, "1990-01-01")
+    assert.strictEqual(qpContact.uid, "id=1")
     const qpAsV4 = qpV21.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
-    assert.include(qpAsV4, "FN:Jürgen")
+    assert.include(qpAsV4, "FN:Jürgen 中 中")
     assert.include(qpAsV4, "NOTE:a b")
+    assert.include(qpAsV4, "URL:http://x.com/a,b;c=1")
+    assert.include(qpAsV4, "PHOTO;MEDIATYPE=image/png:https://a.com/?x=1")
+    assert.include(qpAsV4, "GEO:geo:1,2")
     assert.notInclude(qpAsV4, "QUOTED-PRINTABLE")
     assert.notInclude(qpAsV4, "quoted-printable")
     assert.notInclude(qpAsV4, "CHARSET=")
+    const qpAsV3 = qpV21.pipe(Vcard.normalizeVersion("3.0"), Vcard.encodeString)
+    assert.include(qpAsV3, "PHOTO;VALUE=URI;TYPE=PNG:https://a.com/?x=1")
+    assert.include(qpAsV3, "GEO:1;2")
+
+    // Repeated TYPE= params on binary PHOTO resolve image subtype to canonical MIME type
+    const multiTypePhoto = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:Multi Type",
+      "PHOTO;ENCODING=b;TYPE=work;TYPE=PNG:iVBORwEC",
+      "END:VCARD"
+    ].join("\r\n"))
+    const multiPhoto = Vcard.contacts(multiTypePhoto)[0]?.photo
+    assert.isTrue(multiPhoto !== undefined && "bytes" in multiPhoto && multiPhoto.mediaType === "image/png")
   }))

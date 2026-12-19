@@ -123,6 +123,18 @@ const ensureManifestEntry = (pkg: OdfPackage, fullPath: string, mediaType: strin
   return { mimeType: pkg.mimeType, parts: next }
 }
 
+export const automaticStyleNames = (pkg: OdfPackage): ReadonlySet<string> => {
+  const auto = child(getContentXml(pkg), "office:automatic-styles")
+  const names = new Set<string>()
+  if (auto !== undefined) {
+    for (const e of elements(auto)) {
+      const styleName = e.attributes["style:name"]
+      if (styleName !== undefined) names.add(styleName)
+    }
+  }
+  return names
+}
+
 export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPackage => {
   const content = getContentXml(pkg)
   const name = style.attributes["style:name"]

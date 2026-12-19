@@ -384,9 +384,26 @@ const renderInlines = (
 
 const renderTable = (tbl: Table): Xml.Element => {
   const isCell = (c: string | TableCell): c is TableCell => typeof c !== "string"
-  const rowCols = (r: ReadonlyArray<string | TableCell>): number =>
-    Arr.reduce(r, 0, (sum, c) => sum + (isCell(c) ? Math.max(1, c.colSpan ?? 1) : 1))
-  const cols = Math.max(1, ...Arr.map(tbl.rows, rowCols))
+  const occupied = new Set<string>()
+  let cols = 1
+  for (let r = 0; r < tbl.rows.length; r++) {
+    const row = tbl.rows[r]!
+    let c = 0
+    for (const entry of row) {
+      while (occupied.has(`${r},${c}`)) c++
+      const cs = isCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      const rs = isCell(entry)
+        ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: tbl.rows.length - r })
+        : 1
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          occupied.add(`${r + dr},${c + dc}`)
+        }
+      }
+      c += cs
+      if (c > cols) cols = c
+    }
+  }
   const covered = new Set<string>()
   const rowEls = Arr.map(tbl.rows, (row, rIdx) => {
     const cells: Array<Xml.Element> = []
@@ -399,8 +416,11 @@ const renderTable = (tbl: Table): Xml.Element => {
       }
       const entry = row[src++] ?? ""
       const text = isCell(entry) ? entry.text : entry
-      const colSpan = Num.clamp(isCell(entry) ? (entry.colSpan ?? 1) : 1, { minimum: 1, maximum: cols - c })
-      const rowSpan = Num.clamp(isCell(entry) ? (entry.rowSpan ?? 1) : 1, {
+      const colSpan = Num.clamp(Math.trunc(isCell(entry) ? (entry.colSpan ?? 1) : 1), {
+        minimum: 1,
+        maximum: cols - c
+      })
+      const rowSpan = Num.clamp(Math.trunc(isCell(entry) ? (entry.rowSpan ?? 1) : 1), {
         minimum: 1,
         maximum: tbl.rows.length - rIdx
       })

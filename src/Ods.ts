@@ -19,6 +19,7 @@ import * as Str from "effect/String"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
   addAutomaticStyle,
+  automaticStyleNames,
   collectOdfText,
   decodeOdf,
   encodeOdf,
@@ -388,6 +389,33 @@ export const formulas: {
   return out
 })
 
+const computeOdsGridCols = (
+  data: ReadonlyArray<ReadonlyArray<CellInput>>,
+  isStyled: (v: CellInput) => v is StyledCell
+): number => {
+  const occupied = new Set<string>()
+  let maxCols = 1
+  for (let r = 0; r < data.length; r++) {
+    const row = data[r]!
+    let c = 0
+    for (const entry of row) {
+      while (occupied.has(`${r},${c}`)) c++
+      const cs = isStyled(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      const rs = isStyled(entry)
+        ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: data.length - r })
+        : 1
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          occupied.add(`${r + dr},${c + dc}`)
+        }
+      }
+      c += cs
+      if (c > maxCols) maxCols = c
+    }
+  }
+  return maxCols
+}
+
 /**
  * Adds a sheet populated with rows (values, formulas, or styled/spanning cells)
  * to an `.ods` workbook.
@@ -406,10 +434,9 @@ export const addSheet: {
   }
   const isStyled = (v: CellInput): v is StyledCell => Predicate.isTagged(v, "StyledCell")
   const isFormula = (v: CellInput): v is Formula => Predicate.isTagged(v, "Formula")
-  const rowCols = (r: ReadonlyArray<CellInput>): number =>
-    Arr.reduce(r, 0, (sum, c) => sum + (isStyled(c) ? Math.max(1, c.colSpan ?? 1) : 1))
-  const cols = Math.max(1, ...Arr.map(data, rowCols))
+  const cols = computeOdsGridCols(data, isStyled)
   let pkg = self.pkg
+  const existingStyles = new Set(automaticStyleNames(pkg))
   const styleNames = new Map<string, string>()
   let nextStyleId = 1
   const covered = new Set<string>()
@@ -444,8 +471,8 @@ export const addSheet: {
         value = entry.value
         formulaStr = entry.formula
         style = entry.style
-        colSpan = Num.clamp(entry.colSpan ?? 1, { minimum: 1, maximum: cols - c })
-        rowSpan = Num.clamp(entry.rowSpan ?? 1, { minimum: 1, maximum: data.length - rIdx })
+        colSpan = Num.clamp(Math.trunc(entry.colSpan ?? 1), { minimum: 1, maximum: cols - c })
+        rowSpan = Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: data.length - rIdx })
       } else if (isFormula(entry)) {
         value = entry.value ?? null
         formulaStr = entry.formula
@@ -463,7 +490,9 @@ export const addSheet: {
         const sk = styleKey(style)
         styleName = styleNames.get(sk)
         if (styleName === undefined) {
-          styleName = `ce_${Str.replace(/[^a-zA-Z0-9]/g, "_")(name)}_${nextStyleId++}`
+          while (existingStyles.has(`ce_${nextStyleId}`)) nextStyleId++
+          styleName = `ce_${nextStyleId++}`
+          existingStyles.add(styleName)
           styleNames.set(sk, styleName)
           pkg = addAutomaticStyle(pkg, makeCellStyleElement(styleName, style))
         }

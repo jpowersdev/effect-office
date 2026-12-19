@@ -928,9 +928,26 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
     } else if (item._tag === "Table") {
       const tbl = item
       const isTableCell = (c: RichText.Content | TableCell): c is TableCell => Predicate.isTagged(c, "TableCell")
-      const rowCols = (r: ReadonlyArray<RichText.Content | TableCell>): number =>
-        Arr.reduce(r, 0, (sum, c) => sum + (isTableCell(c) ? Math.max(1, c.colSpan ?? 1) : 1))
-      const cols = Math.max(1, tbl.columnWidths?.length ?? 0, ...Arr.map(tbl.rows, rowCols))
+      const occupied = new Set<string>()
+      let cols = Math.max(1, tbl.columnWidths?.length ?? 0)
+      for (let r = 0; r < tbl.rows.length; r++) {
+        const row = tbl.rows[r]!
+        let c = 0
+        for (const entry of row) {
+          while (occupied.has(`${r},${c}`)) c++
+          const cs = isTableCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+          const rs = isTableCell(entry)
+            ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: tbl.rows.length - r })
+            : 1
+          for (let dr = 0; dr < rs; dr++) {
+            for (let dc = 0; dc < cs; dc++) {
+              occupied.add(`${r + dr},${c + dc}`)
+            }
+          }
+          c += cs
+          if (c > cols) cols = c
+        }
+      }
       const colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
       const rowHeight = tbl.rows.length > 0 ? tbl.height / tbl.rows.length : tbl.height
       const borderColor = tbl.borderColor ?? "CBD5E1"

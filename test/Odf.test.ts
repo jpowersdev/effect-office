@@ -227,15 +227,60 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     const rows = Ods.rows(reopened, "Budget")
     assert.strictEqual(rows[2]?.[1], 220)
 
-    // Verify covered cells from rowSpan/colSpan preserve column alignment in rows() and formulas()
+    // Verify covered cells from rowSpan/colSpan preserve column alignment and full width in rows() and formulas()
     const mergedWb = Ods.empty.pipe(
       Ods.addSheet("Span", [
         [Ods.cell("Group", { rowSpan: 2 }), "Q1", "Q2"],
         [10, Ods.formula("SUM([.B2:.B2])", 10)]
+      ]),
+      Ods.addSheet("WideSpan", [
+        [Ods.cell("A", { rowSpan: 2 })],
+        ["B", "C"]
       ])
     )
     assert.deepStrictEqual(Ods.rows(mergedWb, "Span"), [["Group", "Q1", "Q2"], [null, 10, 10]])
     assert.deepStrictEqual(Ods.formulas(mergedWb, "Span"), [{ row: 2, col: 3, formula: "SUM([.B2:.B2])" }])
+    assert.deepStrictEqual(Ods.rows(mergedWb, "WideSpan"), [["A"], [null, "B", "C"]])
+
+    // ODT table width accounts for vertical merges so cells after covered positions are preserved
+    const wideOdt = Odt.empty.pipe(
+      Odt.append([
+        Odt.table([
+          [Odt.cell("A", { rowSpan: 2 })],
+          ["B", "C"]
+        ])
+      ])
+    )
+    const wideOdtTexts = descendants(wideOdt.pkg.parts.get("content.xml")!.xml!, "text:p").map((p) =>
+      p.children.filter((c): c is string => typeof c === "string").join("")
+    )
+    assert.include(wideOdtTexts, "A")
+    assert.include(wideOdtTexts, "B")
+    assert.include(wideOdtTexts, "C")
+
+    // Automatic cell style names stay unique across sheets with colliding sanitized names ("A B" vs "A-B")
+    const collidingSheets = Ods.empty.pipe(
+      Ods.addSheet("A B", [[Ods.cell("Bold", { style: { bold: true } })]]),
+      Ods.addSheet("A-B", [[Ods.cell("Italic", { style: { italic: true } })]])
+    )
+    const collidingXml = collidingSheets.pkg.parts.get("content.xml")!.xml!
+    const collidingCells = descendants(collidingXml, "table:table-cell")
+    const styleNameA = collidingCells[0]?.attributes["table:style-name"]
+    const styleNameB = collidingCells[1]?.attributes["table:style-name"]
+    assert.isDefined(styleNameA)
+    assert.isDefined(styleNameB)
+    assert.notStrictEqual(styleNameA, styleNameB)
+    const styleByName = new Map(
+      descendants(collidingXml, "style:style").map((s) => [s.attributes["style:name"], s])
+    )
+    assert.strictEqual(
+      descendants(styleByName.get(styleNameA)!, "style:text-properties")[0]?.attributes["fo:font-weight"],
+      "bold"
+    )
+    assert.strictEqual(
+      descendants(styleByName.get(styleNameB)!, "style:text-properties")[0]?.attributes["fo:font-style"],
+      "italic"
+    )
 
     // Repeated setColumnWidths overwrites style width and renameSheet updates named ranges
     const resized = Ods.empty.pipe(
