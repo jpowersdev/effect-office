@@ -1905,8 +1905,10 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
   const occupied = new Set<string>()
   let maxCols = Math.max(1, table.widths?.length ?? 0)
   let coveredCount = 0
+  let authoredCells = 0
   for (let r = 0; r < table.rows.length; r++) {
     const row = table.rows[r]!
+    authoredCells += row.length
     let col = 0
     for (const raw of row) {
       while (occupied.has(`${r},${col}`)) col++
@@ -1934,6 +1936,14 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
       col += cs
       if (col > maxCols) maxCols = col
     }
+  }
+  if (table.rows.length > 0 && maxCols > Math.floor((authoredCells + maxTableCoveredCells) / table.rows.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Table grid (${table.rows.length} rows x ${maxCols} columns) exceeds the maximum implicit padding limit (${maxTableCoveredCells} cells)`
+      })
+    })
   }
   const widths = Arr.makeBy(maxCols, (column) => table.widths?.[column] ?? Math.floor(468 / maxCols))
 

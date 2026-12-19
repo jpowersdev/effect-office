@@ -1076,5 +1076,28 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       }
       const afterMalformedMerge = Xlsx.mergeCells(withMalformedMerge, "MergeCheck", "E1:F2")
       assert.include(Xlsx.mergedCells(afterMalformedMerge, "MergeCheck"), "E1:F2")
+
+      // readRows handles out-of-order <row r> attributes and rejects out-of-bounds row indices with OfficeError
+      const oooBase = Xlsx.empty.pipe(Xlsx.addSheet("OOO", [[1]]))
+      const oooPath = Opc.related(oooBase.package, oooBase.main, "worksheet")[0]!
+      const oooXml = Opc.getXml(oooBase.package, oooPath)!
+      const patchSheetData = (rowsXml: ReadonlyArray<ReturnType<typeof el>>): Xlsx.Workbook => ({
+        ...oooBase,
+        package: Opc.setXml(oooBase.package, oooPath, {
+          ...oooXml,
+          children: oooXml.children.map((c) =>
+            typeof c !== "string" && c.name === "sheetData" ? el("sheetData", {}, rowsXml) : c
+          )
+        })
+      })
+      const oooWb = patchSheetData([
+        el("row", { r: "5" }, [el("c", { r: "A5" }, [el("v", {}, ["50"])])]),
+        el("row", { r: "2" }, [el("c", { r: "A2" }, [el("v", {}, ["20"])])])
+      ])
+      assert.deepStrictEqual(Xlsx.rows(oooWb, "OOO"), [[], [20], [], [], [50]])
+      const badRowWb = patchSheetData([
+        el("row", { r: "5000000000" }, [el("c", { r: "A1" }, [el("v", {}, ["1"])])])
+      ])
+      assert.throws(() => Xlsx.rows(badRowWb, "OOO"))
     }))
 })

@@ -538,6 +538,11 @@ it.layer(NodeServices.layer)("Docx", (it) => {
         Docx.empty.pipe(Docx.append([Docx.table([[Docx.cell("Bad", { colSpan: Number.POSITIVE_INFINITY })]])]))
       )
       assert.throws(() => Docx.empty.pipe(Docx.append([Docx.table([[Docx.cell("Huge", { colSpan: 1_000_000_000 })]])])))
+      assert.throws(() =>
+        Docx.empty.pipe(
+          Docx.append([Docx.table([[Docx.cell("Wide", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])])])
+        )
+      )
     }))
 
   it.effect("supports floating anchored images and core document metadata", () =>

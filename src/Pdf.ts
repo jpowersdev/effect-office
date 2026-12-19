@@ -21,6 +21,7 @@ import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
 import {
@@ -585,12 +586,31 @@ const cellColSpan = (c: string | TableCell | undefined): number => {
   return Math.max(1, Math.trunc(c.colSpan))
 }
 
-const tableColumnCount = (block: Table): number =>
-  Math.max(
-    1,
-    block.widths?.length ?? 0,
-    ...Arr.map(block.rows, (r) => Arr.reduce(r, 0, (sum, c) => sum + cellColSpan(c)))
-  )
+const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): number => {
+  let cols = Math.max(1, block.widths?.length ?? 0)
+  let authoredCells = 0
+  for (const r of block.rows) {
+    authoredCells += r.length
+    let rowCols = 0
+    for (const c of r) rowCols += cellColSpan(c)
+    if (rowCols > cols) cols = rowCols
+  }
+  if (block.rows.length > 0) {
+    const limit = paddingBudget === undefined ? 500_000 : paddingBudget.remaining
+    if (cols > Math.floor((authoredCells + limit) / block.rows.length)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `PDF table (${block.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit`
+        })
+      })
+    }
+    if (paddingBudget !== undefined) {
+      const implicitPadding = Math.max(0, block.rows.length * cols - authoredCells)
+      paddingBudget.remaining -= implicitPadding
+    }
+  }
+  return cols
+}
 
 const flowWithFonts = (
   blocks: ReadonlyArray<Block>,
@@ -607,6 +627,7 @@ const flowWithFonts = (
   const pagesOut: Array<Array<Block>> = []
   let current: Array<Block> = []
   let y = height - margin
+  const tablePaddingBudget = { remaining: 500_000 }
 
   const flushPage = () => {
     pagesOut.push(current)
@@ -717,7 +738,7 @@ const flowWithFonts = (
         break
       }
       case "Table": {
-        const cols = tableColumnCount(block)
+        const cols = tableColumnCount(block, tablePaddingBudget)
         const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
         const size = 9.2
         const lineHeight = size * 1.3
@@ -1770,7 +1791,14 @@ export const appendFlow: {
       const parsed = yield* parseFont(fontBytes)
       parsedFonts.set(name, parsed)
     }
-    return append(self, flowWithFonts(blocks, options, parsedFonts))
+    const flowed = yield* Effect.try({
+      try: () => flowWithFonts(blocks, options, parsedFonts),
+      catch: (cause) =>
+        Schema.is(OfficeError)(cause)
+          ? cause
+          : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    })
+    return append(self, flowed)
   })
 )
 
@@ -2270,6 +2298,7 @@ interface EncoderState {
   readonly imageCache: Array<{ readonly bytes: Uint8Array; readonly id: number }>
   readonly extGStates: Map<string, { readonly name: string; readonly id: number }>
   readonly pendingInternalLinks: Array<{ readonly annotId: number; readonly targetPage: number }>
+  readonly tablePaddingBudget: { remaining: number }
 }
 
 const ensureOpacity = (
@@ -2845,7 +2874,7 @@ const renderNewPage = (
           break
         }
         case "Table": {
-          const cols = tableColumnCount(block)
+          const cols = tableColumnCount(block, state.tablePaddingBudget)
           const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
           const totalWidth = Num.sumAll(widths)
           const borderColor = block.borderColor ?? "CBD5E1"
@@ -3488,7 +3517,8 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       customFonts: new Map(),
       imageCache: [],
       extGStates: new Map(),
-      pendingInternalLinks: []
+      pendingInternalLinks: [],
+      tablePaddingBudget: { remaining: 500_000 }
     }
     let customFontIndex = 1
     for (const [name, fontBytes] of self.fonts) {
@@ -3810,5 +3840,6 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfTextString(self.metadata.subject)])
     const infoId = alloc(state, pdfDict(infoEntries))
     return writePdf(state.objects, 1, infoId)
-  }
+  },
+  Effect.catchDefect((cause) => Schema.is(OfficeError)(cause) ? Effect.fail(cause) : Effect.die(cause))
 )

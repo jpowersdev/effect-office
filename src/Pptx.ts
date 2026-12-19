@@ -943,8 +943,10 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const occupied = new Set<string>()
       let cols = Math.max(1, tbl.columnWidths?.length ?? 0)
       let coveredCount = 0
+      let authoredCells = 0
       for (let r = 0; r < tbl.rows.length; r++) {
         const row = tbl.rows[r]!
+        authoredCells += row.length
         let c = 0
         for (const entry of row) {
           while (occupied.has(`${r},${c}`)) c++
@@ -972,6 +974,14 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           c += cs
           if (c > cols) cols = c
         }
+      }
+      if (tbl.rows.length > 0 && cols > Math.floor((authoredCells + maxPptxCoveredCells) / tbl.rows.length)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message:
+              `Table grid (${tbl.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxPptxCoveredCells} cells)`
+          })
+        })
       }
       const colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
       const rowHeight = tbl.rows.length > 0 ? tbl.height / tbl.rows.length : tbl.height

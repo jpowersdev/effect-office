@@ -25,8 +25,10 @@ import {
   encodeOdf,
   ensureAutomaticStyle,
   getBody,
+  makeOdfBudget,
   makeOdfPackage,
   mapBody,
+  type OdfExpansionBudget,
   type OdfMetadata,
   type OdfPackage,
   readOdfMetadata,
@@ -34,7 +36,7 @@ import {
   tableRowElements,
   writeOdfMetadata
 } from "./internal/odf.ts"
-import { child, childrenNamed, el, elements, withChildren } from "./internal/xml.ts"
+import { child, childrenNamed, descendants, el, elements, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
@@ -241,19 +243,22 @@ const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
 export const sheetNames = (wb: Workbook): ReadonlyArray<string> =>
   wb.pipe(tableElements, Arr.map((t) => t.attributes["table:name"] ?? ""))
 
-const readCell = (cell: Xml.Element): CellValue => {
+const readCell = (cell: Xml.Element, budget?: OdfExpansionBudget): CellValue => {
   const type = cell.attributes["office:value-type"]
   if (type === "float" || type === "percentage" || type === "currency") {
     const raw = cell.attributes["office:value"]
     const parsed = raw === undefined ? Option.none() : Num.parse(raw)
-    return Option.isSome(parsed) ? parsed.value : collectOdfText(cell)
+    return Option.isSome(parsed) ? parsed.value : collectOdfText(cell, budget)
   }
   if (type === "boolean") {
     return cell.attributes["office:boolean-value"] === "true"
   }
-  const text = collectOdfText(cell)
+  const text = collectOdfText(cell, budget)
   return text.length === 0 && type === undefined ? null : text
 }
+
+const cellTextLen = (value: CellValue): number =>
+  value === null ? 1 : typeof value === "string" ? value.length + 1 : String(value).length + 1
 
 const colContainerTags = new Set(["table:table-header-columns", "table:table-columns", "table:table-column-group"])
 const preColumnTags = new Set([
@@ -287,36 +292,53 @@ export const rows: {
   if (found === undefined) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
-  const maxExpandedRows = 100_000
-  const maxExpandedCells = 500_000
+  const budget = makeOdfBudget()
+  const maxExpandedRows = budget.rows
+  const maxExpandedCells = budget.cells
   const emptyRow: ReadonlyArray<CellValue> = []
   const result: Array<ReadonlyArray<CellValue>> = []
   let pendingEmptyRows = 0
-  let expandedRows = 0
-  let expandedCells = 0
   for (const tr of tableRowElements(found)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const cells: Array<CellValue> = []
     let pendingEmptyCols = 0
+    let rowChars = 0
     for (const tc of elements(tr)) {
       if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
       const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
       const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
-      const val = tc.name === "table:covered-table-cell" ? null : readCell(tc)
+      const val = tc.name === "table:covered-table-cell" ? null : readCell(tc, budget)
       if (val === null) {
         pendingEmptyCols = Math.min(pendingEmptyCols + colRepeat, maxExpandedCells + 1)
         continue
       }
       const extraColCells = pendingEmptyCols + (colRepeat - 1)
-      if (extraColCells > maxExpandedCells - expandedCells) {
+      if (extraColCells > budget.cells) {
         throw OfficeError.make({
           reason: Unsupported.make({
             message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
           })
         })
       }
-      expandedCells += extraColCells
+      const stride = cellTextLen(val)
+      if (colRepeat > 1 && colRepeat - 1 > Math.floor((budget.chars - pendingEmptyCols) / stride)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded text limit`
+          })
+        })
+      }
+      if (pendingEmptyCols > budget.chars) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded text limit`
+          })
+        })
+      }
+      budget.cells -= extraColCells
+      budget.chars -= pendingEmptyCols + (colRepeat - 1) * stride
+      rowChars += pendingEmptyCols + colRepeat * stride
       for (let i = 0; i < pendingEmptyCols; i++) cells.push(null)
       pendingEmptyCols = 0
       for (let i = 0; i < colRepeat; i++) cells.push(val)
@@ -326,7 +348,7 @@ export const rows: {
       continue
     }
     const extraRows = pendingEmptyRows + (rowRepeat - 1)
-    if (extraRows > maxExpandedRows - expandedRows) {
+    if (extraRows > budget.rows) {
       throw OfficeError.make({
         reason: Unsupported.make({
           message: `Sheet "${sheet}" exceeds the maximum expanded row limit (${maxExpandedRows})`
@@ -335,16 +357,25 @@ export const rows: {
     }
     if (rowRepeat > 1) {
       const extraRowRepeats = rowRepeat - 1
-      if (extraRowRepeats > Math.floor((maxExpandedCells - expandedCells) / cells.length)) {
+      if (extraRowRepeats > Math.floor(budget.cells / cells.length)) {
         throw OfficeError.make({
           reason: Unsupported.make({
             message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
           })
         })
       }
-      expandedCells += extraRowRepeats * cells.length
+      const rowStride = Math.max(1, rowChars)
+      if (extraRowRepeats > Math.floor(budget.chars / rowStride)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded text limit`
+          })
+        })
+      }
+      budget.cells -= extraRowRepeats * cells.length
+      budget.chars -= extraRowRepeats * rowStride
     }
-    expandedRows += extraRows
+    budget.rows -= extraRows
     for (let r = 0; r < pendingEmptyRows; r++) result.push(emptyRow)
     pendingEmptyRows = 0
     for (let r = 0; r < rowRepeat; r++) result.push(cells)
@@ -511,8 +542,10 @@ const computeOdsGridCols = (
   const occupied = new Set<string>()
   let maxCols = 1
   let coveredCount = 0
+  let authoredCells = 0
   for (let r = 0; r < data.length; r++) {
     const row = data[r]!
+    authoredCells += row.length
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
@@ -540,6 +573,14 @@ const computeOdsGridCols = (
       c += cs
       if (c > maxCols) maxCols = c
     }
+  }
+  if (data.length > 0 && maxCols > Math.floor((authoredCells + maxOdsCoveredCells) / data.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Sheet grid (${data.length} rows x ${maxCols} columns) exceeds the maximum implicit padding limit (${maxOdsCoveredCells} cells)`
+      })
+    })
   }
   return maxCols
 }
@@ -1057,8 +1098,8 @@ export const records: {
     const headerRow = grid[headerIndex]!
     const names = new Map<number, string>()
     for (let c = 0; c < headerRow.length; c++) {
-      const h = headerRow[c]
-      if (typeof h === "string" && Str.trim(h).length > 0) names.set(c, h)
+      const name = headerSlotName(headerRow[c]!)
+      if (name !== undefined) names.set(c, name)
     }
     const decodeRow = Schema.decodeUnknownEffect(schema, { errors: "all" })
     const out: Array<S["Type"]> = []
@@ -1082,12 +1123,16 @@ const parseOdfRepeat = (raw: string | undefined): number => {
   return Number.isFinite(parsed) ? Math.max(1, Math.trunc(parsed)) : 1
 }
 
+const headerSlotName = (value: CellValue): string | undefined =>
+  typeof value === "string" && Str.trim(value).length > 0 ? value : undefined
+
 const isEmptyOdfRow = (tr: Xml.Element): boolean => {
   for (const tc of elements(tr)) {
     if (tc.name === "table:covered-table-cell") return false
     if (tc.name !== "table:table-cell") continue
     const formula = tc.attributes["table:formula"]
     if (formula !== undefined && formula.length > 0) return false
+    if (descendants(tc, "office:annotation").length > 0) return false
     if (readCell(tc) !== null) return false
   }
   return true
@@ -1223,11 +1268,7 @@ export const appendRecords: {
     })
     const headerRow = Arr.findFirst(existing, (r) => Arr.some(r, (v) => v !== null))
     const headerSlots: ReadonlyArray<string | undefined> = Option.isSome(headerRow)
-      ? Arr.map(headerRow.value, (v) => {
-        if (typeof v !== "string") return undefined
-        const trimmed = Str.trim(v)
-        return trimmed.length > 0 ? trimmed : undefined
-      })
+      ? Arr.map(headerRow.value, headerSlotName)
       : fields
     const columns = Arr.filter(headerSlots, (name): name is string => name !== undefined)
     const missing = Arr.filter(fields, (f) => !Arr.contains(columns, f))
@@ -1245,7 +1286,10 @@ export const appendRecords: {
     const activeSlots = headerSlots.slice(0, lastNamedCol + 1)
     const toAppend: Array<ReadonlyArray<CellValue>> = [
       ...(Option.isSome(headerRow) ? [] : [columns]),
-      ...Arr.map(encodedRows, (rec) => Arr.map(activeSlots, (col) => col === undefined ? null : (rec[col] ?? null)))
+      ...Arr.map(
+        encodedRows,
+        (rec) => Arr.map(activeSlots, (col) => col !== undefined && Record.has(rec, col) ? (rec[col] ?? null) : null)
+      )
     ]
     const newRowEls = Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
     const lower = Str.toLowerCase(sheet)

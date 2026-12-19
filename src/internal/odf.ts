@@ -305,21 +305,23 @@ export const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element>
   return out
 }
 
+export interface OdfExpansionBudget {
+  rows: number
+  cells: number
+  chars: number
+}
+
+export const makeOdfBudget = (): OdfExpansionBudget => ({
+  rows: 100_000,
+  cells: 500_000,
+  chars: 10_000_000
+})
+
 export const readOdfTableGrid = (
   table: Xml.Element,
-  options?: {
-    readonly maxExpandedRows?: number
-    readonly maxExpandedCells?: number
-    readonly maxExpandedChars?: number
-  }
+  budget: OdfExpansionBudget = makeOdfBudget()
 ): ReadonlyArray<ReadonlyArray<string>> => {
-  const maxExpandedRows = options?.maxExpandedRows ?? 100_000
-  const maxExpandedCells = options?.maxExpandedCells ?? 500_000
-  const maxExpandedChars = options?.maxExpandedChars ?? 10_000_000
   const rows: Array<ReadonlyArray<string>> = []
-  let expandedRows = 0
-  let expandedCells = 0
-  let expandedChars = 0
   for (const tr of tableRowElements(table)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
@@ -330,56 +332,56 @@ export const readOdfTableGrid = (
       const rawColRepeat = Option.getOrElse(Num.parse(c.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
       const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
       const extraCols = colRepeat - 1
-      if (extraCols > maxExpandedCells - expandedCells) {
+      if (extraCols > budget.cells) {
         throw OfficeError.make({
           reason: Unsupported.make({
-            message: `ODF table exceeds the maximum expanded cell limit (${maxExpandedCells})`
+            message: "ODF table exceeds the maximum expanded cell limit"
           })
         })
       }
-      const text = c.name === "table:covered-table-cell" ? "" : collectOdfText(c)
+      const text = c.name === "table:covered-table-cell" ? "" : collectOdfText(c, budget)
       const cellStride = text.length + 1
       if (extraCols > 0) {
-        if (extraCols > Math.floor((maxExpandedChars - expandedChars) / cellStride)) {
+        if (extraCols > Math.floor(budget.chars / cellStride)) {
           throw OfficeError.make({
             reason: Unsupported.make({
-              message: `ODF table exceeds the maximum expanded text limit (${maxExpandedChars} chars)`
+              message: "ODF table exceeds the maximum expanded text limit"
             })
           })
         }
-        expandedCells += extraCols
-        expandedChars += extraCols * cellStride
+        budget.cells -= extraCols
+        budget.chars -= extraCols * cellStride
       }
       rowChars += colRepeat * cellStride
       for (let k = 0; k < colRepeat; k++) rowCells.push(text)
     }
     const extraRows = rowRepeat - 1
-    if (extraRows > maxExpandedRows - expandedRows) {
+    if (extraRows > budget.rows) {
       throw OfficeError.make({
         reason: Unsupported.make({
-          message: `ODF table exceeds the maximum expanded row limit (${maxExpandedRows})`
+          message: "ODF table exceeds the maximum expanded row limit"
         })
       })
     }
     const rowWidth = Math.max(1, rowCells.length)
-    if (extraRows > Math.floor((maxExpandedCells - expandedCells) / rowWidth)) {
+    if (extraRows > Math.floor(budget.cells / rowWidth)) {
       throw OfficeError.make({
         reason: Unsupported.make({
-          message: `ODF table exceeds the maximum expanded cell limit (${maxExpandedCells})`
+          message: "ODF table exceeds the maximum expanded cell limit"
         })
       })
     }
     const rowStride = Math.max(1, rowChars)
-    if (extraRows > Math.floor((maxExpandedChars - expandedChars) / rowStride)) {
+    if (extraRows > Math.floor(budget.chars / rowStride)) {
       throw OfficeError.make({
         reason: Unsupported.make({
-          message: `ODF table exceeds the maximum expanded text limit (${maxExpandedChars} chars)`
+          message: "ODF table exceeds the maximum expanded text limit"
         })
       })
     }
-    expandedRows += extraRows
-    expandedCells += extraRows * rowWidth
-    expandedChars += extraRows * rowStride
+    budget.rows -= extraRows
+    budget.cells -= extraRows * rowWidth
+    budget.chars -= extraRows * rowStride
     for (let r = 0; r < rowRepeat; r++) rows.push(rowCells)
   }
   return rows
@@ -530,14 +532,24 @@ export const mapBody = (
   )
 }
 
-export const collectOdfText = (element: Xml.Element): string => {
+export const collectOdfText = (
+  element: Xml.Element,
+  budget: OdfExpansionBudget = makeOdfBudget()
+): string => {
   const parts: Array<string> = []
   for (const node of element.children) {
     if (typeof node === "string") {
       parts.push(node)
     } else if (node.name === "text:s") {
-      const count = Number(node.attributes["text:c"] ?? "1")
-      parts.push(Str.repeat(Number.isFinite(count) && count > 0 ? count : 1)(" "))
+      const raw = Number(node.attributes["text:c"] ?? "1")
+      const count = Number.isFinite(raw) ? (raw <= 0 ? 0 : Math.trunc(raw)) : 1
+      if (count > budget.chars) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: "ODF document exceeds the maximum expanded text limit" })
+        })
+      }
+      budget.chars -= count
+      if (count > 0) parts.push(Str.repeat(count)(" "))
     } else if (node.name === "text:tab") {
       parts.push("\t")
     } else if (node.name === "text:line-break") {
@@ -545,7 +557,7 @@ export const collectOdfText = (element: Xml.Element): string => {
     } else if (node.name === "office:annotation") {
       // Skip annotations/comments when extracting cell or paragraph text
     } else {
-      parts.push(collectOdfText(node))
+      parts.push(collectOdfText(node, budget))
     }
   }
   return Arr.join(parts, "")

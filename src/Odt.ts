@@ -25,8 +25,10 @@ import {
   ensureOdfNamespaces,
   getBody,
   getStylesXml,
+  makeOdfBudget,
   makeOdfPackage,
   mapBody,
+  type OdfExpansionBudget,
   type OdfMetadata,
   type OdfPackage,
   readOdfMetadata,
@@ -403,8 +405,10 @@ const renderTable = (tbl: Table): Xml.Element => {
   const occupied = new Set<string>()
   let cols = 1
   let coveredCount = 0
+  let authoredCells = 0
   for (let r = 0; r < tbl.rows.length; r++) {
     const row = tbl.rows[r]!
+    authoredCells += row.length
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
@@ -432,6 +436,14 @@ const renderTable = (tbl: Table): Xml.Element => {
       c += cs
       if (c > cols) cols = c
     }
+  }
+  if (tbl.rows.length > 0 && cols > Math.floor((authoredCells + maxOdtCoveredCells) / tbl.rows.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Table grid (${tbl.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxOdtCoveredCells} cells)`
+      })
+    })
   }
   const covered = new Set<string>()
   const rowEls = Arr.map(tbl.rows, (row, rIdx) => {
@@ -525,17 +537,17 @@ const renderBlockWithPkg = (
   }
 }
 
-const nodeText = (elem: Xml.Element): string => {
+const nodeText = (elem: Xml.Element, budget: OdfExpansionBudget): string => {
   if (elem.name === "table:table") {
-    return Arr.join(Arr.map(readOdfTableGrid(elem), (row) => Arr.join(row, "\t")), "\n")
+    return Arr.join(Arr.map(readOdfTableGrid(elem, budget), (row) => Arr.join(row, "\t")), "\n")
   }
   if (elem.name === "text:list") {
     return Arr.join(
-      Arr.map(descendants(elem, "text:p"), collectOdfText),
+      Arr.map(descendants(elem, "text:p"), (p) => collectOdfText(p, budget)),
       "\n"
     )
   }
-  return collectOdfText(elem)
+  return collectOdfText(elem, budget)
 }
 
 /**
@@ -547,6 +559,7 @@ const nodeText = (elem: Xml.Element): string => {
  */
 export const nodes = (doc: Document): ReadonlyArray<Node> => {
   const body = getBody(doc.pkg, "office:text")
+  const budget = makeOdfBudget()
   return Arr.flatMap(elements(body), (element): ReadonlyArray<Node> => {
     if (element.name === "text:sequence-decls") return []
     const kind: Node["kind"] = element.name === "text:h"
@@ -564,7 +577,7 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
       _tag: "Node",
       kind,
       ...(level === undefined ? {} : { level }),
-      text: nodeText(element),
+      text: nodeText(element, budget),
       element
     }]
   })

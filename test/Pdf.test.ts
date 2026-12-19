@@ -3,6 +3,8 @@ import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as fs from "node:fs"
 import { computeEncryptionKey, computeObjectKey, computeUserEntry, rc4 } from "../src/internal/pdfCrypto.ts"
@@ -22,6 +24,7 @@ import {
   writePdf
 } from "../src/internal/pdfObjects.ts"
 import { parseFont, subsetTrueType } from "../src/internal/ttf.ts"
+import { OfficeError } from "../src/OfficeError.ts"
 import * as Pdf from "../src/Pdf.ts"
 
 it.effect("generates, decodes, duplicates, removes, and merges PDF pages", () =>
@@ -1681,4 +1684,21 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
       assert.strictEqual(getFirstLinkDestId(mergedDoc.items[0]!), mergedP2.pageId)
       assert.strictEqual(getFirstLinkDestId(mergedDoc.items[2]!), mergedP4.pageId)
     }
+
+    // Excessive table colSpan and implicit rectangular padding fail in the typed OfficeError channel (not defects)
+    const hugeSpanTable = Pdf.table([[Pdf.cell("X", { colSpan: 1_000_000_000 })]])
+    const encodeSpanRes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([hugeSpanTable])]), Pdf.encode, Effect.result)
+    assert.isTrue(Result.isFailure(encodeSpanRes))
+    if (Result.isFailure(encodeSpanRes)) assert.isTrue(Schema.is(OfficeError)(encodeSpanRes.failure))
+    const flowSpanRes = yield* Pdf.empty.pipe(Pdf.appendFlow([hugeSpanTable]), Effect.result)
+    assert.isTrue(Result.isFailure(flowSpanRes))
+    if (Result.isFailure(flowSpanRes)) assert.isTrue(Schema.is(OfficeError)(flowSpanRes.failure))
+
+    const padBombTable = Pdf.table([[Pdf.cell("X", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])])
+    const encodePadRes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([padBombTable])]), Pdf.encode, Effect.result)
+    assert.isTrue(Result.isFailure(encodePadRes))
+    if (Result.isFailure(encodePadRes)) assert.isTrue(Schema.is(OfficeError)(encodePadRes.failure))
+    const flowPadRes = yield* Pdf.empty.pipe(Pdf.appendFlow([padBombTable]), Effect.result)
+    assert.isTrue(Result.isFailure(flowPadRes))
+    if (Result.isFailure(flowPadRes)) assert.isTrue(Schema.is(OfficeError)(flowPadRes.failure))
   }))

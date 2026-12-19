@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Zip from "effect/encoding/Zip"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Convert from "../src/Convert.ts"
@@ -10,6 +11,7 @@ import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
 import * as Odt from "../src/Odt.ts"
+import { OfficeError } from "../src/OfficeError.ts"
 
 const samplePng = new Uint8Array([
   0x89,
@@ -724,9 +726,142 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     const gapRecords = yield* Ods.records(afterGapAppend, "Gap", GapSchema)
     assert.deepStrictEqual(gapRecords, [{ a: "A", b: "B" }])
 
-    // Excessive finite table spans fail fast with Unsupported
+    // Excessive finite table spans and implicit rectangular padding fail fast with Unsupported
     assert.throws(() => Ods.empty.pipe(Ods.addSheet("HugeSpan", [[Ods.cell("X", { colSpan: 1_000_000_000 })]])))
     assert.throws(() => Odt.empty.pipe(Odt.append([Odt.table([[Odt.cell("X", { colSpan: 1_000_000_000 })]])])))
+    assert.throws(() =>
+      Ods.empty.pipe(
+        Ods.addSheet("PadBomb", [[Ods.cell("X", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])])
+      )
+    )
+    assert.throws(() =>
+      Odt.empty.pipe(
+        Odt.append([Odt.table([[Odt.cell("X", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])])])
+      )
+    )
+
+    // appendRecords preserves trailing annotation-only rows, shares whitespace-header rules, and ignores inherited Object.prototype props
+    const annotXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"Ann\">",
+      "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>id</text:p></table:table-cell></table:table-row>",
+      "<table:table-row><table:table-cell><office:annotation><text:p>private</text:p></office:annotation></table:table-cell></table:table-row>",
+      "</table:table>",
+      "<table:table table:name=\"RepeatText\">",
+      `<table:table-row table:number-rows-repeated="11000"><table:table-cell office:value-type="string"><text:p>${
+        "a".repeat(1000)
+      }</text:p></table:table-cell></table:table-row>`,
+      "</table:table>",
+      "<table:table table:name=\"SpaceBomb\">",
+      "<table:table-row><table:table-cell office:value-type=\"string\"><text:p><text:s text:c=\"1000000000000\"/></text:p></table:table-cell></table:table-row>",
+      "</table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const annotWb = yield* Ods.empty.pipe(
+      Ods.addSheet("Ann", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(annotXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const afterAnnotAppend = yield* Ods.appendRecords(annotWb, "Ann", RowSchema, [{ id: 1 }])
+    assert.strictEqual(
+      descendants(afterAnnotAppend.pkg.parts.get("content.xml")!.xml!, "office:annotation").length,
+      1
+    )
+    const assertThrowsOfficeError = (fn: () => unknown): void => {
+      let thrown: unknown
+      try {
+        fn()
+      } catch (e) {
+        thrown = e
+      }
+      assert.isTrue(Schema.is(OfficeError)(thrown))
+    }
+    // Repeated text and huge text:s space counts fail cleanly with OfficeError (never RangeError)
+    assertThrowsOfficeError(() => Ods.rows(annotWb, "RepeatText"))
+    const repeatCsvResult = yield* annotWb.pipe(Ods.toCsv("RepeatText"), Effect.result)
+    assert.isTrue(Result.isFailure(repeatCsvResult))
+    assertThrowsOfficeError(() => Ods.rows(annotWb, "SpaceBomb"))
+
+    // Whitespace-bearing headers must match identically between appendRecords and records
+    const wsHeaderWb = Ods.empty.pipe(Ods.addSheet("Ws", [[" id "]]))
+    const wsMismatch = yield* wsHeaderWb.pipe(Ods.appendRecords("Ws", RowSchema, [{ id: 1 }]), Effect.result)
+    assert.isTrue(Result.isFailure(wsMismatch))
+    const WsSchema = Schema.Struct({ " id ": Schema.Finite })
+    const wsAppended = yield* Ods.appendRecords(wsHeaderWb, "Ws", WsSchema, [{ " id ": 1 }])
+    const wsRead = yield* Ods.records(wsAppended, "Ws", WsSchema)
+    assert.deepStrictEqual(wsRead, [{ " id ": 1 }])
+
+    // Inherited Object.prototype property names in headers do not leak into appended rows
+    const protoWb = Ods.empty.pipe(Ods.addSheet("Proto", [["id", "constructor", "toString"]]))
+    const protoAppended = yield* Ods.appendRecords(protoWb, "Proto", RowSchema, [{ id: 1 }])
+    assert.deepStrictEqual(Ods.rows(protoAppended, "Proto"), [["id", "constructor", "toString"], [1]])
+
+    // ODT text:s space expansion and multi-table cumulative text budget fail with OfficeError (not RangeError)
+    const spaceOdtXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:text>",
+      "<text:p><text:s text:c=\"1000000000000\"/></text:p>",
+      "</office:text></office:body></office:document-content>"
+    ].join("")
+    const spaceOdt = yield* Odt.empty.pipe(
+      Odt.encode,
+      Effect.flatMap(Odt.decode),
+      Effect.flatMap((decoded) =>
+        Odt.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(spaceOdtXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Odt.decode)
+    )
+    assertThrowsOfficeError(() => Odt.nodes(spaceOdt))
+
+    const multiTableOdtXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:text>",
+      ...Arr.makeBy(
+        10,
+        () =>
+          `<table:table><table:table-row table:number-rows-repeated="50000"><table:table-cell><text:p>${
+            "x".repeat(50)
+          }</text:p></table:table-cell></table:table-row></table:table>`
+      ),
+      "</office:text></office:body></office:document-content>"
+    ].join("")
+    const multiTableOdt = yield* Odt.empty.pipe(
+      Odt.encode,
+      Effect.flatMap(Odt.decode),
+      Effect.flatMap((decoded) =>
+        Odt.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(multiTableOdtXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Odt.decode)
+    )
+    assertThrowsOfficeError(() => Odt.nodes(multiTableOdt))
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

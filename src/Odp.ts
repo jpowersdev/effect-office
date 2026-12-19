@@ -18,6 +18,7 @@ import {
   encodeOdf,
   ensureAutomaticStyle,
   getBody,
+  makeOdfBudget,
   makeOdfPackage,
   mapBody,
   type OdfMetadata,
@@ -377,6 +378,7 @@ export const setMetadata: {
  */
 export const nodes = (self: Presentation): ReadonlyArray<SlideNode> => {
   const body = getBody(self.pkg, "office:presentation")
+  const budget = makeOdfBudget()
   return Arr.map(childrenNamed(body, "draw:page"), (page, idx): SlideNode => {
     const pageFrames = childrenNamed(page, "draw:frame")
     const titleFrame = Arr.filter(
@@ -385,10 +387,13 @@ export const nodes = (self: Presentation): ReadonlyArray<SlideNode> => {
     )[0]
     const titleText = titleFrame === undefined
       ? undefined
-      : Arr.join(Arr.filter(Arr.map(descendants(titleFrame, "text:p"), collectOdfText), Str.isNonEmpty), "\n")
+      : Arr.join(
+        Arr.filter(Arr.map(descendants(titleFrame, "text:p"), (p) => collectOdfText(p, budget)), Str.isNonEmpty),
+        "\n"
+      )
     const allText = Arr.join(
       Arr.filter(
-        Arr.flatMap(pageFrames, (frame) => Arr.map(descendants(frame, "text:p"), collectOdfText)),
+        Arr.flatMap(pageFrames, (frame) => Arr.map(descendants(frame, "text:p"), (p) => collectOdfText(p, budget))),
         Str.isNonEmpty
       ),
       "\n"
@@ -416,7 +421,8 @@ export const notes: {
 } = dual(2, (_self: Presentation, slide: SlideNode): string | undefined => {
   const notesEl = child(slide.element, "presentation:notes")
   if (notesEl === undefined) return undefined
-  return Arr.join(Arr.map(descendants(notesEl, "text:p"), collectOdfText), "\n")
+  const budget = makeOdfBudget()
+  return Arr.join(Arr.map(descendants(notesEl, "text:p"), (p) => collectOdfText(p, budget)), "\n")
 })
 
 /**

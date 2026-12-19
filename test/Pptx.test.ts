@@ -397,5 +397,20 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
           ])
         )
       )
+      assert.throws(() =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "PadBomb",
+              shapes: [
+                Pptx.table(
+                  { x: 0.5, y: 1.5, width: 9, height: 2 },
+                  [[Pptx.cell("X", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])]
+                )
+              ]
+            })
+          ])
+        )
+      )
     }))
 })

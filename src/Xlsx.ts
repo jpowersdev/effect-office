@@ -630,11 +630,26 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
   const reader = makeReader(self)
   const rawRows = rowsOf(xml)
   if (rawRows.length === 0) return []
-  const maxRow = rawRows[rawRows.length - 1]!.index
+  let maxRow = 0
+  for (const row of rawRows) {
+    if (!Number.isInteger(row.index) || row.index < 1 || row.index > 1_048_576) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got ${row.index}` })
+      })
+    }
+    if (row.index > maxRow) maxRow = row.index
+  }
   const grid: Array<Array<Value | null>> = Arr.makeBy(maxRow, () => [])
   for (const row of rawRows) {
     const out = grid[row.index - 1]!
     for (const { element, index } of cellsOf(row.element)) {
+      if (!Number.isInteger(index) || index < 1 || index > 16_384) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Worksheet column index must be an integer in 1..16384, got ${index}`
+          })
+        })
+      }
       const val = readValue(reader, element)
       while (out.length < index) out.push(null)
       out[index - 1] = val

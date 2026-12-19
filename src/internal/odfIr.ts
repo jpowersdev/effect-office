@@ -6,10 +6,10 @@ import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
-import { collectOdfText, readOdfTableGrid } from "./odf.ts"
+import { collectOdfText, makeOdfBudget, type OdfExpansionBudget, readOdfTableGrid } from "./odf.ts"
 import { childrenNamed, descendants, elements } from "./xml.ts"
 
-const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
+const readOdtList = (listEl: Xml.Element, budget: OdfExpansionBudget): IrBlock | undefined => {
   const style = Str.toLowerCase(listEl.attributes["text:style-name"] ?? "")
   const ordered = Str.includes("number")(style)
   const items = Arr.filter(
@@ -17,10 +17,10 @@ const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
       const itemBlocks: Array<IrBlock> = []
       for (const childEl of elements(li)) {
         if (childEl.name === "text:list") {
-          const nested = readOdtList(childEl)
+          const nested = readOdtList(childEl, budget)
           if (nested !== undefined) itemBlocks.push(nested)
         } else {
-          const text = Str.trim(collectOdfText(childEl))
+          const text = Str.trim(collectOdfText(childEl, budget))
           if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: [{ _tag: "Text", text }] })
         }
       }
@@ -32,6 +32,7 @@ const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
 }
 
 export const readOdt = (doc: Odt.Document): IrDocument => {
+  const budget = makeOdfBudget()
   const blocks: Array<IrBlock> = []
   for (const node of Odt.nodes(doc)) {
     switch (node.kind) {
@@ -49,12 +50,12 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
       }
       case "List": {
-        const listBlock = readOdtList(node.element)
+        const listBlock = readOdtList(node.element, budget)
         if (listBlock !== undefined) blocks.push(listBlock)
         break
       }
       case "Table": {
-        const tbl = readOdfTable(node.element)
+        const tbl = readOdfTable(node.element, budget)
         if (tbl !== undefined) blocks.push(tbl)
         break
       }
@@ -127,8 +128,8 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
   return Odt.append(base, odtBlocks)
 }
 
-const readOdfTable = (tbl: Xml.Element): IrBlock | undefined => {
-  const grid = readOdfTableGrid(tbl)
+const readOdfTable = (tbl: Xml.Element, budget: OdfExpansionBudget): IrBlock | undefined => {
+  const grid = readOdfTableGrid(tbl, budget)
   const first = grid[0]
   if (first === undefined || first.length === 0) return undefined
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
@@ -165,6 +166,7 @@ const collectSlideFrames = (container: Xml.Element): ReadonlyArray<Xml.Element> 
 }
 
 export const readOdp = (deck: Odp.Presentation): IrDocument => {
+  const budget = makeOdfBudget()
   const slides = Odp.nodes(deck)
   const blocks: Array<IrBlock> = []
   for (let i = 0; i < slides.length; i++) {
@@ -180,14 +182,14 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
       const tbls = childrenNamed(frame, "table:table")
       if (tbls.length > 0) {
         for (const tbl of tbls) {
-          const parsed = readOdfTable(tbl)
+          const parsed = readOdfTable(tbl, budget)
           if (parsed !== undefined) slideTables.push(parsed)
         }
         continue
       }
       for (const box of childrenNamed(frame, "draw:text-box")) {
         for (const p of descendants(box, "text:p")) {
-          const line = collectOdfText(p)
+          const line = collectOdfText(p, budget)
           if (line.length > 0) bodyLines.push(line)
         }
       }
