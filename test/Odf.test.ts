@@ -1023,6 +1023,46 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     const optAppended = yield* Ods.appendRecords(optWb, "Opt", OptSchema, [{ id: 1 }, { other: null }, { id: 3 }])
     const optRows = descendants(optAppended.pkg.parts.get("content.xml")!.xml!, "table:table-row")
     assert.strictEqual(descendants(optRows[2]!, "table:table-cell").length, 1)
+
+    // Ods.renameSheet updates sheet-local table:named-expressions as well as workbook-level named expressions
+    const localNamedXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"S\">",
+      "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>",
+      "<table:named-expressions>",
+      "<table:named-range table:name=\"LocalRange\" table:base-cell-address=\"$S.$A$1\" table:cell-range-address=\"$S.$A$1:$S.$B$2\"/>",
+      "<table:named-expression table:name=\"LocalExpr\" table:base-cell-address=\"$S.$A$1\" table:expression=\"of:=[$S.$A$1]+1\"/>",
+      "</table:named-expressions>",
+      "</table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const localNamedWb = yield* Ods.empty.pipe(
+      Ods.addSheet("S", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(localNamedXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const localRenamed = Ods.renameSheet(localNamedWb, "S", "Data Sheet")
+    const localRenamedXml = localRenamed.pkg.parts.get("content.xml")!.xml!
+    const renamedRange = descendants(localRenamedXml, "table:named-range")[0]!
+    const renamedExpr = descendants(localRenamedXml, "table:named-expression")[0]!
+    assert.strictEqual(renamedRange.attributes["table:cell-range-address"], "$'Data Sheet'.$A$1:$'Data Sheet'.$B$2")
+    assert.strictEqual(renamedRange.attributes["table:base-cell-address"], "$'Data Sheet'.$A$1")
+    assert.strictEqual(renamedExpr.attributes["table:expression"], "of:=[$'Data Sheet'.$A$1]+1")
+    assert.strictEqual(renamedExpr.attributes["table:base-cell-address"], "$'Data Sheet'.$A$1")
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

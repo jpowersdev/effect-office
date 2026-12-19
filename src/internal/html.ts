@@ -194,8 +194,11 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): s
         }\n</blockquote>`
     case "List": {
       const tag = block.ordered ? "ol" : "ul"
-      if (block.items.length === 0) return `<${tag}${styleAttr(styled, styles.list)}></${tag}>`
-      return `<${tag}${styleAttr(styled, styles.list)}>\n${
+      const startAttr = block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start !== 1
+        ? ` start="${block.start}"`
+        : ""
+      if (block.items.length === 0) return `<${tag}${startAttr}${styleAttr(styled, styles.list)}></${tag}>`
+      return `<${tag}${startAttr}${styleAttr(styled, styles.list)}>\n${
         Arr.join(Arr.map(block.items, (item, idx) => renderListItem(item, styled, styles, block.checked?.[idx])), "\n")
       }\n</${tag}>`
     }
@@ -753,7 +756,20 @@ const extractBlocks = (
           }
         }
         if (items.length > 0) {
-          blocks.push({ _tag: "List", ordered: node.name === "ol", items, ...(hasTask ? { checked } : {}) })
+          let start: number | undefined = undefined
+          if (node.name === "ol" && node.attrs.start !== undefined) {
+            const parsed = Option.getOrUndefined(Num.parse(Str.trim(node.attrs.start)))
+            if (parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 && parsed !== 1) {
+              start = parsed
+            }
+          }
+          blocks.push({
+            _tag: "List",
+            ordered: node.name === "ol",
+            ...(start === undefined ? {} : { start }),
+            items,
+            ...(hasTask ? { checked } : {})
+          })
         }
         break
       }

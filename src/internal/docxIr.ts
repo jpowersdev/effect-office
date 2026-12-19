@@ -66,21 +66,34 @@ const readStyleMap = (doc: Docx.Document): ReadonlyMap<string, StyleInfo> => {
   return map
 }
 
-const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<number, boolean>> => {
+interface NumberingLevelInfo {
+  readonly ordered: boolean
+  readonly start?: number | undefined
+}
+
+const parseNonNegativeInt = (raw: string | undefined): number | undefined => {
+  if (raw === undefined) return undefined
+  const parsed = Option.getOrUndefined(Num.parse(raw))
+  return parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined
+}
+
+const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<number, NumberingLevelInfo>> => {
   const numPath = Opc.related(doc.package, doc.main, "numbering")[0]
   const xml = numPath === undefined ? undefined : Opc.getXml(doc.package, numPath)
-  const result = new Map<string, ReadonlyMap<number, boolean>>()
+  const result = new Map<string, ReadonlyMap<number, NumberingLevelInfo>>()
   if (xml === undefined) return result
 
-  const abstracts = new Map<string, ReadonlyMap<number, boolean>>()
+  const abstracts = new Map<string, ReadonlyMap<number, NumberingLevelInfo>>()
   for (const abs of childrenNamed(xml, "w:abstractNum")) {
     const absId = abs.attributes["w:abstractNumId"]
     if (absId === undefined) continue
-    const levels = new Map<number, boolean>()
+    const levels = new Map<number, NumberingLevelInfo>()
     for (const lvl of childrenNamed(abs, "w:lvl")) {
       const ilvl = Option.getOrElse(Num.parse(lvl.attributes["w:ilvl"] ?? "0"), () => 0)
       const fmt = child(lvl, "w:numFmt")?.attributes["w:val"] ?? "bullet"
-      levels.set(ilvl, fmt !== "bullet")
+      const ordered = fmt !== "bullet" && fmt !== "none"
+      const start = parseNonNegativeInt(child(lvl, "w:start")?.attributes["w:val"])
+      levels.set(ilvl, { ordered, ...(start === undefined ? {} : { start }) })
     }
     abstracts.set(absId, levels)
   }
@@ -89,8 +102,25 @@ const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<n
     const numId = num.attributes["w:numId"]
     const absId = child(num, "w:abstractNumId")?.attributes["w:val"]
     if (numId !== undefined && absId !== undefined) {
-      const levels = abstracts.get(absId)
-      if (levels !== undefined) result.set(numId, levels)
+      const baseLevels = abstracts.get(absId)
+      const levels = new Map<number, NumberingLevelInfo>(baseLevels ?? [])
+      for (const ov of childrenNamed(num, "w:lvlOverride")) {
+        const ilvl = Option.getOrElse(Num.parse(ov.attributes["w:ilvl"] ?? "0"), () => 0)
+        const base = levels.get(ilvl)
+        let ordered = base?.ordered ?? false
+        let start = base?.start
+        const lvlEl = child(ov, "w:lvl")
+        if (lvlEl !== undefined) {
+          const fmt = child(lvlEl, "w:numFmt")?.attributes["w:val"] ?? "bullet"
+          ordered = fmt !== "bullet" && fmt !== "none"
+          const lvlStart = parseNonNegativeInt(child(lvlEl, "w:start")?.attributes["w:val"])
+          if (lvlStart !== undefined) start = lvlStart
+        }
+        const startOv = parseNonNegativeInt(child(ov, "w:startOverride")?.attributes["w:val"])
+        if (startOv !== undefined) start = startOv
+        levels.set(ilvl, { ordered, ...(start === undefined ? {} : { start }) })
+      }
+      if (baseLevels !== undefined || levels.size > 0) result.set(numId, levels)
     }
   }
   return result
@@ -128,13 +158,19 @@ type ParagraphKind =
   | { readonly _tag: "Heading"; readonly level: 1 | 2 | 3 | 4 | 5 | 6 }
   | { readonly _tag: "CodeBlock" }
   | { readonly _tag: "Blockquote" }
-  | { readonly _tag: "List"; readonly ordered: boolean; readonly level: number }
+  | {
+    readonly _tag: "List"
+    readonly ordered: boolean
+    readonly level: number
+    readonly numId?: string | undefined
+    readonly start?: number | undefined
+  }
   | { readonly _tag: "Paragraph" }
 
 const classifyParagraph = (
   pPr: Xml.Element | undefined,
   styles: ReadonlyMap<string, StyleInfo>,
-  numbering: ReadonlyMap<string, ReadonlyMap<number, boolean>>
+  numbering: ReadonlyMap<string, ReadonlyMap<number, NumberingLevelInfo>>
 ): ParagraphKind => {
   const styleId = child(pPr, "w:pStyle")?.attributes["w:val"]
   const chain = walkStyleChain(styles, styleId)
@@ -145,8 +181,15 @@ const classifyParagraph = (
   const numId = directNumId ?? inheritedNumId
   if (numId !== undefined && numId !== "0") {
     const ilvl = Option.getOrElse(Num.parse(child(numPr, "w:ilvl")?.attributes["w:val"] ?? "0"), () => 0)
-    const ordered = numbering.get(numId)?.get(ilvl) ?? false
-    return { _tag: "List", ordered, level: ilvl }
+    const info = numbering.get(numId)?.get(ilvl)
+    const ordered = info?.ordered ?? false
+    return {
+      _tag: "List",
+      ordered,
+      level: ilvl,
+      numId,
+      ...(ordered && info?.start !== undefined ? { start: info.start } : {})
+    }
   }
 
   for (const info of chain) {
@@ -289,27 +332,46 @@ const extractParagraphInlines = (
 interface RawListItem {
   readonly ordered: boolean
   readonly level: number
+  readonly numId?: string | undefined
+  readonly start?: number | undefined
   readonly inlines: ReadonlyArray<IrInline>
 }
 
-const buildNestedList = (items: ReadonlyArray<RawListItem>): IrBlock => {
-  const ordered = items[0]!.ordered
-  const baseLevel = items[0]!.level
-  const listItems: Array<ReadonlyArray<IrBlock>> = []
+const buildNestedLists = (items: ReadonlyArray<RawListItem>): ReadonlyArray<IrBlock> => {
+  if (items.length === 0) return []
+  const lists: Array<IrBlock> = []
   let i = 0
   while (i < items.length) {
-    const item = items[i]!
-    const blocks: Array<IrBlock> = [{ _tag: "Paragraph", children: item.inlines }]
-    i++
-    const nested: Array<RawListItem> = []
-    while (i < items.length && items[i]!.level > baseLevel) {
-      nested.push(items[i]!)
+    const first = items[i]!
+    const ordered = first.ordered
+    const baseLevel = first.level
+    const numId = first.numId
+    const start = first.start
+    const listItems: Array<ReadonlyArray<IrBlock>> = []
+    while (i < items.length) {
+      const item = items[i]!
+      if (item.level < baseLevel) break
+      if (item.level === baseLevel && (item.ordered !== ordered || item.numId !== numId)) break
+      const blocks: Array<IrBlock> = [{ _tag: "Paragraph", children: item.inlines }]
       i++
+      const nested: Array<RawListItem> = []
+      while (i < items.length && items[i]!.level > baseLevel) {
+        nested.push(items[i]!)
+        i++
+      }
+      if (nested.length > 0) {
+        for (const sub of buildNestedLists(nested)) blocks.push(sub)
+      }
+      listItems.push(blocks)
     }
-    if (nested.length > 0) blocks.push(buildNestedList(nested))
-    listItems.push(blocks)
+    lists.push({
+      _tag: "List",
+      ordered,
+      ...(ordered && start !== undefined && start !== 1 ? { start } : {}),
+      items: listItems
+    })
   }
-  return { _tag: "List", ordered, items: listItems }
+  return lists
 }
 
 const readCellAlign = (cell: Xml.Element): IrAlign => {
@@ -419,10 +481,11 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
   let listBuf: Array<RawListItem> = []
   let codeBuf: Array<string> = []
   let quoteBuf: Array<IrBlock> = []
+  const numCounters = new Map<string, Map<number, number>>()
 
   const flushList = () => {
     if (listBuf.length === 0) return
-    blocks.push(buildNestedList(listBuf))
+    for (const list of buildNestedLists(listBuf)) blocks.push(list)
     listBuf = []
   }
   const flushCode = () => {
@@ -475,10 +538,38 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
       flushQuote()
       const trimmed = trimInlines(inlines)
       if (trimmed.length === 0) continue
-      if (listBuf.length > 0 && kind.level === 0 && listBuf[0]!.ordered !== kind.ordered) {
+      if (
+        listBuf.length > 0 &&
+        kind.level === 0 &&
+        (listBuf[0]!.ordered !== kind.ordered || listBuf[0]!.numId !== kind.numId)
+      ) {
         flushList()
       }
-      listBuf.push({ ordered: kind.ordered, level: kind.level, inlines: trimmed })
+      let itemStart = kind.start
+      if (kind.numId !== undefined) {
+        let perLevel = numCounters.get(kind.numId)
+        if (perLevel !== undefined) {
+          for (const deeper of perLevel.keys()) {
+            if (deeper > kind.level) perLevel.delete(deeper)
+          }
+        }
+        if (kind.ordered) {
+          if (perLevel === undefined) {
+            perLevel = new Map<number, number>()
+            numCounters.set(kind.numId, perLevel)
+          }
+          const current = perLevel.get(kind.level) ?? (kind.start ?? 1)
+          itemStart = current
+          perLevel.set(kind.level, current + 1)
+        }
+      }
+      listBuf.push({
+        ordered: kind.ordered,
+        level: kind.level,
+        ...(kind.numId === undefined ? {} : { numId: kind.numId }),
+        ...(itemStart === undefined ? {} : { start: itemStart }),
+        inlines: trimmed
+      })
       continue
     }
 
@@ -618,18 +709,29 @@ const renderDocxBlocks = (
           }
           return true
         }
+        const toNestedList = (sub: Extract<IrBlock, { readonly _tag: "List" }>): Docx.List =>
+          sub.ordered
+            ? Docx.numbered(
+              Arr.map(sub.items, toSimpleListItem),
+              sub.start === undefined || sub.start === 1 ? undefined : { start: sub.start }
+            )
+            : Docx.bullets(Arr.map(sub.items, toSimpleListItem))
         const toSimpleListItem = (itemBlocks: ReadonlyArray<IrBlock>): Docx.ListItem => {
           const content = inlineContentOf(itemBlocks[0]!)
           const nested = Arr.flatMap(
             Arr.drop(itemBlocks, 1),
-            (b) => b._tag === "List" ? Arr.map(b.items, toSimpleListItem) : []
+            (b): ReadonlyArray<Docx.List> => b._tag === "List" ? [toNestedList(b)] : []
           )
           return nested.length > 0 ? { content, items: nested } : content
         }
         const out: Array<Docx.Block> = []
         let pending: Array<Docx.ListItem> = []
-        let nextStart = 1
-        let chunkStart = 1
+        const initialStart =
+          block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start >= 0
+            ? block.start
+            : 1
+        let nextStart = initialStart
+        let chunkStart = initialStart
         const flushPending = (): void => {
           if (pending.length === 0) return
           out.push(
@@ -651,11 +753,11 @@ const renderDocxBlocks = (
           if (isInlineableFirst(itemBlocks[0]!)) {
             const content = inlineContentOf(itemBlocks[0]!)
             idx = 1
-            const nested: Array<Docx.ListItem> = []
+            const nested: Array<Docx.List> = []
             while (idx < itemBlocks.length) {
               const cur = itemBlocks[idx]!
               if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
-                for (const subItem of cur.items) nested.push(toSimpleListItem(subItem))
+                nested.push(toNestedList(cur))
                 idx++
               } else {
                 break

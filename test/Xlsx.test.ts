@@ -1222,7 +1222,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
                 el("cfRule", { type: "dataBar", priority: "1" }, [
                   el("dataBar", {}, [
                     el("cfvo", { type: "formula", val: "$A$1" }),
-                    el("cfvo", { type: "max" }),
+                    el("cfvo", { type: "num", val: "$A$2" }),
                     el("color", { rgb: "FFFF0000" })
                   ])
                 ])
@@ -1238,7 +1238,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
                 el("cfRule", { type: "dataBar", priority: "1" }, [
                   el("dataBar", {}, [
                     el("cfvo", { type: "formula", val: "S!$A$1" }),
-                    el("cfvo", { type: "max" }),
+                    el("cfvo", { type: "percent", val: "S!$A$2" }),
                     el("color", { rgb: "FF00FF00" })
                   ])
                 ])
@@ -1253,11 +1253,19 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         "$A$2"
       )
       assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoSPath)!, "cfvo")[1]?.attributes.val,
+        "$A$3"
+      )
+      assert.strictEqual(
         descendants(Opc.getXml(cfvoShifted.package, cfvoOtherPath)!, "cfvo")[0]?.attributes.val,
         "'S2'!$A$2"
       )
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoOtherPath)!, "cfvo")[1]?.attributes.val,
+        "'S2'!$A$3"
+      )
 
-      // Inline list validation escapes quotes and rejects commas or line breaks
+      // Inline list validation escapes quotes, preserves container attributes, and rejects commas/newlines/empty/>255 chars
       const dvWb = Xlsx.empty.pipe(
         Xlsx.addSheet("DV", [[1]]),
         Xlsx.addDataValidation("DV", { range: "B1", type: "list", values: ["a\"b", "ok"] })
@@ -1267,7 +1275,32 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         ownText(descendants(Opc.getXml(dvWb.package, dvPath)!, "formula1")[0]!),
         "\"a\"\"b,ok\""
       )
+      const dvSheetXml = Opc.getXml(dvWb.package, dvPath)!
+      const dvWithAttrs: Xlsx.Workbook = {
+        ...dvWb,
+        package: Opc.setXml(dvWb.package, dvPath, {
+          ...dvSheetXml,
+          children: dvSheetXml.children.map((ch) =>
+            typeof ch !== "string" && ch.name === "dataValidations"
+              ? { ...ch, attributes: { ...ch.attributes, disablePrompts: "1", xWindow: "42" } }
+              : ch
+          )
+        })
+      }
+      const dvAdded = Xlsx.addDataValidation(dvWithAttrs, "DV", { range: "B3", type: "list", values: ["yes", "no"] })
+      const dvContainer = descendants(Opc.getXml(dvAdded.package, dvPath)!, "dataValidations")[0]!
+      assert.strictEqual(dvContainer.attributes.disablePrompts, "1")
+      assert.strictEqual(dvContainer.attributes.xWindow, "42")
+      assert.strictEqual(dvContainer.attributes.count, "2")
       assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: ["c,d"] }))
       assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: ["a\nb"] }))
+      assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: [] }))
+      assert.throws(() =>
+        Xlsx.addDataValidation(dvWb, "DV", {
+          range: "B2",
+          type: "list",
+          values: Arr.makeBy(60, (i) => `item${i}`)
+        })
+      )
     }))
 })

@@ -765,10 +765,40 @@ const rewriteOdsFormulaRefs = (formula: string, oldName: string, newName: string
 }
 
 const rewriteOdsFormulasInElement = (elem: Xml.Element, oldName: string, newName: string): Xml.Element => {
+  let nextAttrs = elem.attributes
   const formulaAttr = elem.attributes["table:formula"]
-  const nextAttrs = formulaAttr !== undefined
-    ? { ...elem.attributes, "table:formula": rewriteOdsFormulaRefs(formulaAttr, oldName, newName) }
-    : elem.attributes
+  if (formulaAttr !== undefined) {
+    nextAttrs = { ...nextAttrs, "table:formula": rewriteOdsFormulaRefs(formulaAttr, oldName, newName) }
+  }
+  if (elem.name === "table:named-range") {
+    const rangeAttr = elem.attributes["table:cell-range-address"]
+    const baseAttr = elem.attributes["table:base-cell-address"]
+    if (rangeAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(rangeAttr === undefined
+          ? {}
+          : { "table:cell-range-address": rewriteOdsAddressRef(rangeAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  } else if (elem.name === "table:named-expression") {
+    const exprAttr = elem.attributes["table:expression"]
+    const baseAttr = elem.attributes["table:base-cell-address"]
+    if (exprAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(exprAttr === undefined
+          ? {}
+          : { "table:expression": rewriteOdsFormulaRefs(exprAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  }
   const nextChildren = Arr.map(
     elem.children,
     (c) => typeof c === "string" ? c : rewriteOdsFormulasInElement(c, oldName, newName)
@@ -809,39 +839,7 @@ export const renameSheet: {
             return rewriteOdsFormulasInElement(renamed, oldName, newName)
           }
           if (node.name === "table:named-expressions") {
-            return withChildren(
-              node,
-              Arr.map(node.children, (nr) => {
-                if (typeof nr === "string") return nr
-                if (nr.name === "table:named-range") {
-                  const rangeAttr = nr.attributes["table:cell-range-address"]
-                  const baseAttr = nr.attributes["table:base-cell-address"]
-                  return el("table:named-range", {
-                    ...nr.attributes,
-                    ...(rangeAttr === undefined
-                      ? {}
-                      : { "table:cell-range-address": rewriteOdsAddressRef(rangeAttr, oldName, newName) }),
-                    ...(baseAttr === undefined
-                      ? {}
-                      : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
-                  }, nr.children)
-                }
-                if (nr.name === "table:named-expression") {
-                  const exprAttr = nr.attributes["table:expression"]
-                  const baseAttr = nr.attributes["table:base-cell-address"]
-                  return el("table:named-expression", {
-                    ...nr.attributes,
-                    ...(exprAttr === undefined
-                      ? {}
-                      : { "table:expression": rewriteOdsFormulaRefs(exprAttr, oldName, newName) }),
-                    ...(baseAttr === undefined
-                      ? {}
-                      : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
-                  }, nr.children)
-                }
-                return nr
-              })
-            )
+            return rewriteOdsFormulasInElement(node, oldName, newName)
           }
           return node
         })

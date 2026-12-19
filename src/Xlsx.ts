@@ -2195,7 +2195,7 @@ const rewriteCfRule = (
     if (cfvoContainers.has(rc.name)) {
       let containerChanged = false
       const subChildren = Arr.map(elements(rc), (sub) => {
-        if (sub.name !== "cfvo" || sub.attributes.type !== "formula" || sub.attributes.val === undefined) return sub
+        if (sub.name !== "cfvo" || sub.attributes.val === undefined) return sub
         const orig = sub.attributes.val
         const updated = transform(orig)
         if (updated === orig) return sub
@@ -2211,6 +2211,13 @@ const rewriteCfRule = (
 }
 
 const formatInlineListValidation = (values: ReadonlyArray<string>): string => {
+  if (values.length === 0) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: "Inline list validation requires at least one choice"
+      })
+    })
+  }
   const escaped = Arr.map(values, (v) => {
     if (Str.includes(",")(v) || Str.includes("\r")(v) || Str.includes("\n")(v)) {
       throw OfficeError.make({
@@ -2222,11 +2229,27 @@ const formatInlineListValidation = (values: ReadonlyArray<string>): string => {
     }
     return Str.replaceAll("\"", "\"\"")(v)
   })
-  return `"${Arr.join(escaped, ",")}"`
+  const joined = Arr.join(escaped, ",")
+  if (joined.length > 255) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Inline list validation exceeds Excel's 255-character limit (${joined.length} characters); pass a cell range formula such as "=Sheet1!$A$1:$A$10" instead`
+      })
+    })
+  }
+  return `"${joined}"`
 }
 
 /**
  * Adds a data validation rule (dropdown list or numeric/date bounds) to a sheet.
+ *
+ * **Details**
+ *
+ * Inline list arrays must be non-empty, contain no commas or line breaks, and
+ * fit within Excel's 255-character limit when joined; otherwise an `OfficeError`
+ * (`Unsupported`) is thrown — pass a cell range formula (e.g. `"=Sheet1!$A$1:$A$10"`)
+ * for larger or comma-containing lists.
  *
  * @stability experimental
  * @category editing
@@ -2237,7 +2260,8 @@ export const addDataValidation: {
   (self: Workbook, sheet: string, rule: DataValidation): Workbook
 } = dual(3, (self: Workbook, sheet: string, rule: DataValidation): Workbook => {
   const { path, xml } = getSheet(self, sheet)
-  const existing = childrenNamed(child(xml, "dataValidations") ?? el("dataValidations"), "dataValidation")
+  const existingContainer = child(xml, "dataValidations")
+  const existing = existingContainer === undefined ? [] : childrenNamed(existingContainer, "dataValidation")
   const baseAttrs: Record<string, string> = {
     type: rule.type,
     sqref: rule.range,
@@ -2269,7 +2293,11 @@ export const addDataValidation: {
         ...(rule.max === undefined ? [] : [el("formula2", {}, [String(rule.max)])])
       ]
     )
-  const next = insertSheetChild(xml, list("dataValidations", ...existing, node))
+  const validations = [...existing, node]
+  const container = existingContainer === undefined
+    ? el("dataValidations", { count: String(validations.length) }, validations)
+    : withChildren(withAttributes(existingContainer, { count: String(validations.length) }), validations)
+  const next = insertSheetChild(xml, container)
   return make(Opc.setXml(self.package, path, next), self.main)
 })
 
@@ -2323,9 +2351,18 @@ export const addConditionalFormat: {
 } = dual(3, (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook => {
   const { path, xml } = getSheet(self, sheet)
   let maxPriority = 0
-  for (const cfRuleEl of descendants(xml, "cfRule")) {
-    const p = Number(cfRuleEl.attributes.priority)
-    if (Number.isInteger(p) && p > maxPriority) maxPriority = p
+  for (const cfBlock of childrenNamed(xml, "conditionalFormatting")) {
+    for (const cfRuleEl of childrenNamed(cfBlock, "cfRule")) {
+      const p = Number(cfRuleEl.attributes.priority)
+      if (Number.isInteger(p) && p > maxPriority) maxPriority = p
+    }
+  }
+  const extLst = child(xml, "extLst")
+  if (extLst !== undefined) {
+    for (const cfRuleEl of descendants(extLst, "x14:cfRule")) {
+      const p = Number(cfRuleEl.attributes.priority)
+      if (Number.isInteger(p) && p > maxPriority) maxPriority = p
+    }
   }
   const priority = String(maxPriority + 1)
   let wb = self

@@ -380,7 +380,7 @@ export type ListItem =
   | Content
   | {
     readonly content: Content
-    readonly items?: ReadonlyArray<ListItem> | undefined
+    readonly items?: ReadonlyArray<ListItem | List> | undefined
   }
 
 /**
@@ -1697,18 +1697,30 @@ const setContent = (doc: Document, content: ReadonlyArray<Xml.Element>): Documen
 const renderAll = (context: Context, blocks: ReadonlyArray<Block | Node>): ReadonlyArray<Xml.Element> =>
   Arr.flatMap(blocks, (block) => render(context, block))
 
-const flattenListItems = (
-  items: ReadonlyArray<ListItem>,
+const isNestedList = (item: ListItem | List): item is List =>
+  Predicate.isObject(item) && !Arr.isArray(item) && "_tag" in item && item._tag === "List"
+
+const renderListItems = (
+  context: Context,
+  items: ReadonlyArray<ListItem | List>,
+  list: number,
+  style: string,
   level: number
-): ReadonlyArray<{ readonly content: Content; readonly level: number }> =>
-  Arr.flatMap(items, (item) => {
+): ReadonlyArray<Xml.Element> =>
+  Arr.flatMap(items, (item): ReadonlyArray<Xml.Element> => {
+    if (isNestedList(item)) {
+      const subLevel = Math.min(8, level)
+      const subList = addList(context, item.kind, item.start, subLevel)
+      return renderListItems(context, item.items, subList, item.style, subLevel)
+    }
     const isNested = Predicate.isObject(item) && !Arr.isArray(item) && !("_tag" in item) && "content" in item
-    if (!isNested) return [{ content: item as Content, level }]
-    const nested = item as { readonly content: Content; readonly items?: ReadonlyArray<ListItem> | undefined }
-    return [
-      { content: nested.content, level },
-      ...(nested.items === undefined ? [] : flattenListItems(nested.items, Math.min(8, level + 1)))
-    ]
+    if (!isNested) {
+      return [paragraphElement(context, item as Content, { style, list, listLevel: level })]
+    }
+    const nested = item as { readonly content: Content; readonly items?: ReadonlyArray<ListItem | List> | undefined }
+    const head = paragraphElement(context, nested.content, { style, list, listLevel: level })
+    if (nested.items === undefined || nested.items.length === 0) return [head]
+    return [head, ...renderListItems(context, nested.items, list, style, Math.min(8, level + 1))]
   })
 
 const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Element> => {
@@ -1718,12 +1730,8 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
     case "Paragraph":
       return [paragraphElement(context, block.content, block)]
     case "List": {
-      const list = addList(context, block.kind, block.start)
-      const flat = flattenListItems(block.items, 0)
-      return Arr.map(
-        flat,
-        ({ content, level }) => paragraphElement(context, content, { style: block.style, list, listLevel: level })
-      )
+      const list = addList(context, block.kind, block.start, 0)
+      return renderListItems(context, block.items, list, block.style, 0)
     }
     case "Table":
       return [tableElement(context, block)]
@@ -2443,16 +2451,23 @@ const defaultStyles: { readonly [name: string]: Style } = {
 // -- lists ------------------------------------------------------------------
 
 /** Finds a plain list definition of the document, so that new lists look like its own. */
-const listDefinition = (numbering: Xml.Element, kind: List["kind"]): Xml.Element | undefined =>
+const listDefinition = (numbering: Xml.Element, kind: List["kind"], targetLevel = 0): Xml.Element | undefined =>
   Arr.filter(childrenNamed(numbering, "w:abstractNum"), (definition) => {
-    const level = child(definition, "w:lvl")
+    const lvls = childrenNamed(definition, "w:lvl")
+    const level = Arr.filter(lvls, (l) => l.attributes["w:ilvl"] === "0")[0]
     const format = child(level, "w:numFmt")?.attributes["w:val"]
     const text = child(level, "w:lvlText")?.attributes["w:val"] ?? ""
     // A level that names a style numbers that style's paragraphs, such as headings
-    if (level?.attributes["w:ilvl"] !== "0" || child(level, "w:pStyle") !== undefined) return false
-    return kind === "bullet"
+    if (level === undefined || child(level, "w:pStyle") !== undefined) return false
+    const matchesLevel0 = kind === "bullet"
       ? format === "bullet" && Str.isNonEmpty(Str.trim(text))
       : format === "decimal" && text === "%1."
+    if (!matchesLevel0) return false
+    if (targetLevel <= 0) return true
+    const sub = Arr.filter(lvls, (l) => l.attributes["w:ilvl"] === String(targetLevel))[0]
+    if (sub === undefined || child(sub, "w:pStyle") !== undefined) return false
+    const subFmt = child(sub, "w:numFmt")?.attributes["w:val"]
+    return kind === "bullet" ? subFmt === "bullet" : subFmt !== undefined && subFmt !== "bullet" && subFmt !== "none"
   })[0]
 
 const bulletGlyphs = ["•", "◦", "▪"] as const
@@ -2468,15 +2483,16 @@ const abstractListLevels = (kind: List["kind"]): ReadonlyArray<Xml.Element> =>
       el("w:pPr", {}, [el("w:ind", { "w:left": String(720 * (lvl + 1)), "w:hanging": "360" })])
     ]))
 
-/** Adds a list with an id of its own, which is what restarts numbering at 1. */
-const addList = (context: Context, kind: List["kind"], start = 1): number => {
-  const startVal = Number.isInteger(start) && start >= 1 ? start : 1
+/** Adds a list with an id of its own, which is what restarts numbering at `start` (default 1). */
+const addList = (context: Context, kind: List["kind"], start = 1, level = 0): number => {
+  const startVal = Number.isInteger(start) && start >= 0 ? start : 1
+  const ilvl = Num.clamp(level, { minimum: 0, maximum: 8 })
   let id = 1
   context.doc = updatePart(context.doc, "numbering", el("w:numbering", w), (xml) => {
     const nextId = (name: string, attribute: string) =>
       Arr.reduce(childrenNamed(xml, name), 0, (max, node) => Math.max(max, Number(node.attributes[attribute]))) + 1
     id = nextId("w:num", "w:numId")
-    const existing = listDefinition(xml, kind)
+    const existing = listDefinition(xml, kind, ilvl)
     const definition = existing ??
       el("w:abstractNum", { "w:abstractNumId": String(nextId("w:abstractNum", "w:abstractNumId")) }, [
         val("w:multiLevelType", "hybridMultilevel"),
@@ -2484,7 +2500,9 @@ const addList = (context: Context, kind: List["kind"], start = 1): number => {
       ])
     const list = el("w:num", { "w:numId": String(id) }, [
       val("w:abstractNumId", definition.attributes["w:abstractNumId"] ?? ""),
-      ...(kind === "bullet" ? [] : [el("w:lvlOverride", { "w:ilvl": "0" }, [val("w:startOverride", startVal)])])
+      ...(kind === "bullet"
+        ? []
+        : [el("w:lvlOverride", { "w:ilvl": String(ilvl) }, [val("w:startOverride", startVal)])])
     ])
     // The schema fixes the order: definitions, then lists, then a cleanup marker
     const children = elements(xml)

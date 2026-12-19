@@ -751,4 +751,26 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
       Arr.map(descendants(tblInLiNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
       ["2"]
     )
+
+    // Mixed nested lists preserve nested bullet vs ordered marker types across HTML <-> DOCX round-trip
+    const mixedNestedDocx = Convert.htmlToDocx("<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>")
+    const mixedNestedHtml = Convert.docxToHtml(mixedNestedDocx)
+    assert.include(mixedNestedHtml, "<ol>")
+    assert.include(mixedNestedHtml, "<ul>\n<li>B</li>\n</ul>")
+    assert.include(mixedNestedHtml, "<li>C</li>")
+
+    // DOCX reading preserves w:startOverride and independent numId boundaries when converting to HTML
+    const splitListsDocx = Docx.empty.pipe(
+      Docx.append([
+        Docx.numbered(["A"], { start: 7 }),
+        Docx.numbered(["B"])
+      ])
+    )
+    const splitListsHtml = Convert.docxToHtml(splitListsDocx)
+    assert.strictEqual(splitListsHtml, "<ol start=\"7\">\n<li>A</li>\n</ol>\n<ol>\n<li>B</li>\n</ol>")
+    // Round-tripping HTML <ol start="7"> back through DOCX preserves startOverride="7"
+    const startRoundTrip = Convert.htmlToDocx(splitListsHtml)
+    assert.strictEqual(Convert.docxToHtml(startRoundTrip), splitListsHtml)
+    // Rich ordered list continuation also preserves resumed start="2" on HTML read-back
+    assert.include(Convert.docxToHtml(richOlDocx), "<ol start=\"2\">\n<li>C</li>\n</ol>")
   }))
