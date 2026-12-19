@@ -1515,8 +1515,7 @@ const flattenListItems = (
   level: number
 ): ReadonlyArray<{ readonly content: Content; readonly level: number }> =>
   Arr.flatMap(items, (item) => {
-    const isNested = typeof item === "object" && item !== null && !("_tag" in item) && !Arr.isArray(item) &&
-      "content" in item
+    const isNested = Predicate.isObject(item) && !Arr.isArray(item) && !("_tag" in item) && "content" in item
     if (!isNested) return [{ content: item as Content, level }]
     const nested = item as { readonly content: Content; readonly items?: ReadonlyArray<ListItem> | undefined }
     return [

@@ -261,6 +261,10 @@ it.effect("converts semantic HTML to Markdown, Docx, and Pdf while stripping scr
     const texts = reopenedDocx.pipe(Docx.nodes, Arr.map((n) => n.text))
     assert.include(texts, "Effect & Friends")
     assert.include(texts, "Untouched parts stay verbatim.")
+    assert.strictEqual(Docx.metadata(reopenedDocx).title, "Release Notes")
+    const roundTrippedHtml = Convert.docxToHtml(reopenedDocx)
+    assert.include(roundTrippedHtml, "<del>old</del>")
+    assert.include(roundTrippedHtml, "<ul>\n<li>Nested item</li>\n</ul>")
 
     const pdfBytes = yield* Convert.htmlToPdf(html).pipe(Pdf.encode)
     const reopenedPdf = yield* Pdf.decode(pdfBytes)
@@ -361,6 +365,10 @@ it.effect("flows YAML frontmatter metadata into Pdf, Epub, and standalone HTML, 
 
     const html = Convert.markdownToHtml(md, { standalone: true })
     assert.include(html, "<title>Annual Report</title>")
+
+    const docx = Convert.markdownToDocx(md)
+    assert.strictEqual(Docx.metadata(docx).title, "Annual Report")
+    assert.strictEqual(Docx.metadata(docx).author, "Ada Lovelace")
 
     const csv = "Module,Tests\nDocx,15\nPdf,6\n"
     const csvMd = yield* Convert.csvToMarkdown(csv)

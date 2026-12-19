@@ -6,7 +6,6 @@ import * as Str from "effect/String"
 import * as Docx from "../Docx.ts"
 import * as Opc from "../Opc.ts"
 import {
-  flattenListItems,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -447,11 +446,20 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
   flushAll()
 
+  const coreMeta = Docx.metadata(doc)
   const firstHeading = blocks[0]?._tag === "Heading" && blocks[0]!.level === 1
     ? plainText(blocks[0]!.children)
     : undefined
+  const title = coreMeta.title ?? firstHeading
+  const author = coreMeta.author
+  const metadata = title !== undefined || author !== undefined
+    ? {
+      ...(title === undefined ? {} : { title }),
+      ...(author === undefined ? {} : { author })
+    }
+    : undefined
   return {
-    ...(firstHeading === undefined ? {} : { metadata: { title: firstHeading } }),
+    ...(metadata === undefined ? {} : { metadata }),
     blocks
   }
 }
@@ -460,18 +468,24 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
 const toDocxInlines = (
   inlines: ReadonlyArray<IrInline>,
-  style: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined } = {}
+  style: {
+    readonly bold?: boolean | undefined
+    readonly italic?: boolean | undefined
+    readonly strike?: boolean | undefined
+  } = {}
 ): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> =>
   Arr.flatMap(inlines, (node): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> => {
     switch (node._tag) {
       case "Text":
-        return style.bold === true || style.italic === true ? [Docx.text(node.text, style)] : [node.text]
+        return style.bold === true || style.italic === true || style.strike === true
+          ? [Docx.text(node.text, style)]
+          : [node.text]
       case "Strong":
         return toDocxInlines(node.children, { ...style, bold: true })
       case "Emphasis":
         return toDocxInlines(node.children, { ...style, italic: true })
       case "Strike":
-        return toDocxInlines(node.children, style)
+        return toDocxInlines(node.children, { ...style, strike: true })
       case "Code":
         return [Docx.text(node.code, { ...style, style: "Code" })]
       case "Link": {
@@ -526,7 +540,19 @@ const renderDocxBlocks = (
         return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
       }
       case "List": {
-        const items = Arr.map(flattenListItems(block.items), (item) => toDocxInlines(item))
+        const toDocxListItems = (entries: ReadonlyArray<ReadonlyArray<IrBlock>>): ReadonlyArray<Docx.ListItem> =>
+          Arr.flatMap(entries, (itemBlocks): ReadonlyArray<Docx.ListItem> => {
+            const first = itemBlocks[0]
+            const content = first?._tag === "Paragraph"
+              ? toDocxInlines(first.children)
+              : [plainBlocksText(Arr.filter(itemBlocks, (b) => b._tag !== "List"))]
+            const nested = Arr.flatMap(
+              itemBlocks,
+              (b) => b._tag === "List" ? toDocxListItems(b.items) : []
+            )
+            return nested.length > 0 ? [{ content, items: nested }] : [content]
+          })
+        const items = toDocxListItems(block.items)
         return items.length === 0 ? [] : [block.ordered ? Docx.numbered(items) : Docx.bullets(items)]
       }
       case "Table": {
@@ -628,5 +654,12 @@ export const writeDocx = (ir: IrDocument): Docx.Document =>
       keepWithNext: true,
       outlineLevel: 1
     }),
+    (doc) =>
+      ir.metadata === undefined
+        ? doc
+        : Docx.setMetadata(doc, {
+          ...(ir.metadata.title === undefined ? {} : { title: ir.metadata.title }),
+          ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author })
+        }),
     (doc) => appendDocx(doc, ir)
   )
