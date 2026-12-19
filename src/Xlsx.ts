@@ -1892,7 +1892,7 @@ const mapFormulaNonStrings = (
       }
       // Keep scanning the following token in the plain segment so sheet-qualified refs stay together
       let k = j
-      while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[") k++
+      while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[" && formulaText[k] !== "'") k++
       const seg = Str.slice(i, k)(formulaText)
       out += f(seg, prevChar)
       prevChar = seg.length > 0 ? seg[seg.length - 1]! : prevChar
@@ -1916,7 +1916,9 @@ const mapFormulaNonStrings = (
       const afterBracket = Str.slice(j)(formulaText)
       if (/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
         let k = j
-        while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[") k++
+        while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[" && formulaText[k] !== "'") {
+          k++
+        }
         const seg = Str.slice(i, k)(formulaText)
         out += f(seg, prevChar)
         prevChar = seg.length > 0 ? seg[seg.length - 1]! : prevChar
@@ -2101,6 +2103,18 @@ const shiftAxisRange = (
   return Num.between(nextStart, { minimum: 1, maximum: nextEnd }) ? [nextStart, nextEnd] : undefined
 }
 
+const shiftBoundedAxisRange = (
+  start: number,
+  end: number,
+  from: number,
+  delta: number,
+  maxBound: number
+): readonly [number, number] | undefined => {
+  const shifted = shiftAxisRange(start, end, from, delta)
+  if (shifted === undefined || shifted[0] > maxBound) return undefined
+  return [shifted[0], Math.min(shifted[1], maxBound)]
+}
+
 const shiftRange = (
   range: string,
   rowFrom: number,
@@ -2112,16 +2126,28 @@ const shiftRange = (
   if (parts.length === 1) {
     if (!/^[A-Z]{1,3}[1-9]\d*$/i.test(parts[0]!)) return range
     const a = parseAddress(parts[0]!)
-    const cols = shiftAxisRange(a.column, a.column, colFrom, colDelta)
-    const rows = shiftAxisRange(a.row, a.row, rowFrom, rowDelta)
+    const cols = shiftBoundedAxisRange(a.column, a.column, colFrom, colDelta, maxExcelColumn)
+    const rows = shiftBoundedAxisRange(a.row, a.row, rowFrom, rowDelta, maxExcelRow)
     if (cols === undefined || rows === undefined) return undefined
     return formatAddress(cols[0], rows[0])
   }
   if (parts.length !== 2) return range
   const a = parseAddress(parts[0]!)
   const b = parseAddress(parts[1]!)
-  const cols = shiftAxisRange(Math.min(a.column, b.column), Math.max(a.column, b.column), colFrom, colDelta)
-  const rows = shiftAxisRange(Math.min(a.row, b.row), Math.max(a.row, b.row), rowFrom, rowDelta)
+  const cols = shiftBoundedAxisRange(
+    Math.min(a.column, b.column),
+    Math.max(a.column, b.column),
+    colFrom,
+    colDelta,
+    maxExcelColumn
+  )
+  const rows = shiftBoundedAxisRange(
+    Math.min(a.row, b.row),
+    Math.max(a.row, b.row),
+    rowFrom,
+    rowDelta,
+    maxExcelRow
+  )
   if (cols === undefined || rows === undefined) return undefined
   return `${formatAddress(cols[0], rows[0])}:${formatAddress(cols[1], rows[1])}`
 }
@@ -2284,8 +2310,8 @@ const shiftSheetGrid = (
     const oldC2 = Math.max(a.column, b.column)
     const oldR1 = Math.min(a.row, b.row)
     const oldR2 = Math.max(a.row, b.row)
-    const nextCols = shiftAxisRange(oldC1, oldC2, colFrom, colDelta)
-    const nextRows = shiftAxisRange(oldR1, oldR2, rowFrom, rowDelta)
+    const nextCols = shiftBoundedAxisRange(oldC1, oldC2, colFrom, colDelta, maxExcelColumn)
+    const nextRows = shiftBoundedAxisRange(oldR1, oldR2, rowFrom, rowDelta, maxExcelRow)
     const hasHeader = tableXml.attributes.headerRowCount !== "0"
     const headerDeleted = hasHeader && rowDelta < 0 && oldR1 >= rowFrom && oldR1 < rowFrom - rowDelta
     const noDataRowLeft = hasHeader && oldR2 > oldR1 && nextRows !== undefined && nextRows[1] <= nextRows[0]
@@ -2388,12 +2414,14 @@ const shiftSheetGrid = (
     }
   }
 
-  // Shift cross-sheet formula references on all other sheets targeting `sheet`
+  // Shift cross-sheet formula references on all other sheets (cells, data validations, conditional formatting) targeting `sheet`
   for (const otherName of allSheetNames) {
     if (isNamed(sheet)(otherName)) continue
     const other = getSheet(self, otherName)
+    let otherXml = other.xml
     let otherChanged = false
-    const otherRows = Arr.map(rowsOf(other.xml), (r) => {
+    let otherRowsChanged = false
+    const otherRows = Arr.map(rowsOf(otherXml), (r) => {
       let rowChanged = false
       const otherCells = Arr.map(cellsOf(r.element), (c) => {
         const f = child(c.element, "f")
@@ -2402,18 +2430,60 @@ const shiftSheetGrid = (
         const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
         if (shifted === orig) return c.element
         rowChanged = true
+        otherRowsChanged = true
         otherChanged = true
         touchedFormula = true
         return updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
       })
       return rowChanged ? withChildren(r.element, otherCells) : r.element
     })
+    if (otherRowsChanged) {
+      otherXml = updateChild(otherXml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), otherRows))
+    }
+    const otherDvs = child(otherXml, "dataValidations")
+    if (otherDvs !== undefined) {
+      let dvChanged = false
+      const mappedDvs = Arr.map(childrenNamed(otherDvs, "dataValidation"), (dv) => {
+        const mappedChildren = Arr.map(elements(dv), (ch) => {
+          if (ch.name !== "formula1" && ch.name !== "formula2") return ch
+          const orig = ownText(ch)
+          const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          if (shifted === orig) return ch
+          dvChanged = true
+          return withChildren(ch, [shifted])
+        })
+        return withChildren(dv, mappedChildren)
+      })
+      if (dvChanged) {
+        otherChanged = true
+        otherXml = insertSheetChild(otherXml, list("dataValidations", ...mappedDvs))
+      }
+    }
+    if (childrenNamed(otherXml, "conditionalFormatting").length > 0) {
+      let cfChanged = false
+      const mappedEls = Arr.map(elements(otherXml), (n) => {
+        if (n.name !== "conditionalFormatting") return n
+        const rules = Arr.map(elements(n), (rule) => {
+          if (rule.name !== "cfRule") return rule
+          const ruleChildren = Arr.map(elements(rule), (rc) => {
+            if (rc.name !== "formula") return rc
+            const orig = ownText(rc)
+            const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+            if (shifted === orig) return rc
+            cfChanged = true
+            return withChildren(rc, [shifted])
+          })
+          return withChildren(rule, ruleChildren)
+        })
+        return withChildren(n, rules)
+      })
+      if (cfChanged) {
+        otherChanged = true
+        otherXml = withChildren(otherXml, mappedEls)
+      }
+    }
     if (otherChanged) {
-      pkg = Opc.setXml(
-        pkg,
-        other.path,
-        updateChild(other.xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), otherRows))
-      )
+      pkg = Opc.setXml(pkg, other.path, otherXml)
     }
   }
 

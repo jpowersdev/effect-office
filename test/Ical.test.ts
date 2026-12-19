@@ -376,4 +376,29 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     )
     assert.strictEqual(thirtyYr.length, 10958)
     assert.strictEqual(DateTime.formatIsoDateUtc(thirtyYr[thirtyYr.length - 1]!.start), "2020-01-01")
+
+    // Sparse counted recurrence (leap days) does not truncate early, and huge INTERVAL does not throw Invalid date
+    const sparseAndHuge = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "leap-40@example.com",
+          summary: "Leap Day",
+          start: DateTime.makeUnsafe("2000-02-29T09:00:00Z"),
+          rrule: "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=29;COUNT=40"
+        }),
+        Ical.event({
+          uid: "huge-interval@example.com",
+          summary: "Once",
+          start: DateTime.makeUnsafe("2000-01-01T09:00:00Z"),
+          rrule: "FREQ=DAILY;INTERVAL=100000000;COUNT=2"
+        })
+      ])
+    )
+    const twoCenturies = Ical.expand(
+      sparseAndHuge,
+      DateTime.makeUnsafe("2000-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2200-12-31T23:59:59Z")
+    )
+    assert.strictEqual(Arr.filter(twoCenturies, (o) => o.uid === "leap-40@example.com").length, 40)
+    assert.strictEqual(Arr.filter(twoCenturies, (o) => o.uid === "huge-interval@example.com").length, 1)
   }))

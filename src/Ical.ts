@@ -947,12 +947,16 @@ const expandRRuleTimestamps = (
       return p === undefined ? [] : [p.day]
     })
 
+  const maxDateMs = 8_640_000_000_000_000
+  const isValidEpochMs = (ms: number): boolean =>
+    Number.isFinite(ms) && Num.between(ms, { minimum: -maxDateMs, maximum: maxDateMs })
   const spanDays = Number.isFinite(hardEnd)
     ? Math.max(0, Math.ceil((hardEnd - Math.min(startMs, effectiveRangeStartMs)) / 86_400_000))
     : 50_000
-  const maxSteps = hasCount
-    ? Math.max(50_000, maxCount * 366)
-    : Num.clamp(spanDays + 366, { minimum: 50_000, maximum: maxSafetyOccurrences })
+  const maxSteps = Num.clamp(
+    Math.max(50_000, spanDays + 366, hasCount ? maxCount * 366 : 0),
+    { minimum: 50_000, maximum: maxSafetyOccurrences }
+  )
   if (rule.freq === "DAILY") {
     const startWallUtc = makeUtcMs(startY, startM, startD, 0, 0, 0)
     const stepMs = interval * 86_400_000
@@ -961,9 +965,11 @@ const expandRRuleTimestamps = (
       startStep = Math.max(0, Math.floor((effectiveRangeStartMs - startMs) / stepMs) - 2)
     }
     for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
-      const d = utcParts(startWallUtc + (startStep + step) * stepMs)
+      const candWallMs = startWallUtc + (startStep + step) * stepMs
+      if (!isValidEpochMs(candWallMs) || candWallMs > hardEnd + 86_400_000) break
+      const d = utcParts(candWallMs)
       const ms = toMs(d.year, d.month, d.day)
-      if (ms > hardEnd) break
+      if (!isValidEpochMs(ms) || ms > hardEnd) break
       const okMonth = rule.byMonth === undefined || Arr.contains(rule.byMonth, d.month)
       const okMday = rule.byMonthDay === undefined ||
         Arr.contains(monthDaysMatchingByMonthDay(d.year, d.month, rule.byMonthDay), d.day)
@@ -989,12 +995,15 @@ const expandRRuleTimestamps = (
     }
     for (let w = 0; w < maxSteps && results.length < maxCount; w++) {
       const weekBase = week0WallUtc + (startWeek + w) * weekStepMs
-      if (weekBase > hardEnd + 7 * 86_400_000) break
+      if (!isValidEpochMs(weekBase) || weekBase > hardEnd + 7 * 86_400_000) break
       const periodCandidates: Array<number> = []
       for (const offset of orderedOffsets) {
-        const d = utcParts(weekBase + offset * 86_400_000)
+        const dayMs = weekBase + offset * 86_400_000
+        if (!isValidEpochMs(dayMs)) continue
+        const d = utcParts(dayMs)
         if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, d.month)) continue
-        periodCandidates.push(toMs(d.year, d.month, d.day))
+        const ms = toMs(d.year, d.month, d.day)
+        if (isValidEpochMs(ms)) periodCandidates.push(ms)
       }
       const filtered = applyBySetPos(periodCandidates, rule.bySetPos)
       let stop = false
@@ -1019,7 +1028,8 @@ const expandRRuleTimestamps = (
       const totalMonths = startTotalMonths + (startStep + step) * interval
       const y = Math.floor(totalMonths / 12)
       const m1 = (totalMonths % 12) + 1
-      if (makeUtcMs(y, m1, 1, 0, 0, 0) > hardEnd + 86_400_000) break
+      const monthStartMs = makeUtcMs(y, m1, 1, 0, 0, 0)
+      if (!isValidEpochMs(monthStartMs) || monthStartMs > hardEnd + 86_400_000) break
       if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, m1)) continue
       let candidateDays: ReadonlyArray<number>
       if (rule.byDay !== undefined && rule.byDay.length > 0) {
@@ -1053,7 +1063,8 @@ const expandRRuleTimestamps = (
     }
     for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
       const y = startY + (startStep + step) * interval
-      if (makeUtcMs(y, 1, 1, 0, 0, 0) > hardEnd + 86_400_000) break
+      const yearStartMs = makeUtcMs(y, 1, 1, 0, 0, 0)
+      if (!isValidEpochMs(yearStartMs) || yearStartMs > hardEnd + 86_400_000) break
       const periodCandidates: Array<number> = []
       if (
         rule.byMonth === undefined && rule.byDay !== undefined && rule.byDay.length > 0 && rule.byMonthDay === undefined

@@ -1085,4 +1085,45 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
           destTarget.id === prependedPage3.pageId
       )
     }
+
+    // 8. Merging two independently decoded PDFs with overlapping source page IDs keeps each doc's internal links valid
+    const docABytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("A1 -> A2", { link: "#page:2" })]), Pdf.page([Pdf.paragraph("A2")])]),
+      Pdf.encode
+    )
+    const docBBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("B1 -> B2", { link: "#page:2" })]), Pdf.page([Pdf.paragraph("B2")])]),
+      Pdf.encode
+    )
+    const mergedBytes = yield* Pdf.merge([yield* Pdf.decode(docABytes), yield* Pdf.decode(docBBytes)]).pipe(Pdf.encode)
+    const mergedDoc = yield* Pdf.decode(mergedBytes)
+    assert.strictEqual(mergedDoc.items.length, 4)
+    const getFirstLinkDestId = (item: typeof mergedDoc.items[number]): number | undefined => {
+      if (item._tag !== "Existing") return undefined
+      const pDict = item.objects.get(item.pageId)
+      const annots = pDict !== null && typeof pDict === "object" && pDict._tag === "Dict"
+        ? pDict.entries.get("Annots")
+        : undefined
+      const firstRef = annots !== null && typeof annots === "object" && annots._tag === "Array"
+        ? annots.items[0]
+        : undefined
+      const aDict = firstRef !== null && typeof firstRef === "object" && firstRef._tag === "Ref"
+        ? item.objects.get(firstRef.id)
+        : undefined
+      const dest = aDict !== null && typeof aDict === "object" && aDict._tag === "Dict"
+        ? aDict.entries.get("Dest")
+        : undefined
+      const target = dest !== null && typeof dest === "object" && dest._tag === "Array"
+        ? dest.items[0]
+        : undefined
+      return target !== null && typeof target === "object" && target._tag === "Ref" ? target.id : undefined
+    }
+    const mergedP2 = mergedDoc.items[1]!
+    const mergedP4 = mergedDoc.items[3]!
+    assert.strictEqual(mergedP2._tag, "Existing")
+    assert.strictEqual(mergedP4._tag, "Existing")
+    if (mergedP2._tag === "Existing" && mergedP4._tag === "Existing") {
+      assert.strictEqual(getFirstLinkDestId(mergedDoc.items[0]!), mergedP2.pageId)
+      assert.strictEqual(getFirstLinkDestId(mergedDoc.items[2]!), mergedP4.pageId)
+    }
   }))

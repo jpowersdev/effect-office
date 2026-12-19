@@ -3139,13 +3139,17 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       sharedMaps.set(src, m)
     }
 
-    const pageUseCount = new Map<string, number>()
+    const pageUseCount = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
     for (const item of self.items) {
       if (item._tag === "Existing") {
         const sanitized = getSanitized(item.objects)
-        const key = `${item.pageId}`
-        const seenCount = pageUseCount.get(key) ?? 0
-        pageUseCount.set(key, seenCount + 1)
+        let sourceCounts = pageUseCount.get(item.objects)
+        if (sourceCounts === undefined) {
+          sourceCounts = new Map<number, number>()
+          pageUseCount.set(item.objects, sourceCounts)
+        }
+        const seenCount = sourceCounts.get(item.pageId) ?? 0
+        sourceCounts.set(item.pageId, seenCount + 1)
         const sourceShared = sharedMaps.get(item.objects)!
         let idMapForPage: Map<number, number>
         if (seenCount === 0) {

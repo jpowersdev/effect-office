@@ -200,4 +200,25 @@ it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access
     assert.strictEqual(Eml.text(cl2TrailStream[0]!.email), "hello\r\n\r\n")
     assert.strictEqual(Eml.text(cl2TrailBuf[1]!.email), "Second body")
     assert.strictEqual(Eml.text(cl2TrailStream[1]!.email), "Second body")
+
+    // mboxcl2 preserves exact binary attachment bytes (including bare LF and trailing CR) across decode and encode
+    const binPayload = new Uint8Array([65, 10, 66, 13])
+    const binHdr = new TextEncoder().encode(
+      "From a@example.com Fri May  1 10:00:00 2026\nFrom: a@example.com\nSubject: Bin\nContent-Type: application/octet-stream; name=\"x.bin\"\nContent-Disposition: attachment; filename=\"x.bin\"\nContent-Transfer-Encoding: binary\nContent-Length: 4\n\n"
+    )
+    const binRaw = new Uint8Array(binHdr.length + binPayload.length + 2)
+    binRaw.set(binHdr, 0)
+    binRaw.set(binPayload, binHdr.length)
+    binRaw[binHdr.length + binPayload.length] = 0x0a
+    binRaw[binHdr.length + binPayload.length + 1] = 0x0a
+    const binBuf = yield* Stream.runCollect(Mbox.decode(binRaw, { mode: "mboxcl2" }))
+    const binStream = yield* Stream.make(binRaw.subarray(0, 80), binRaw.subarray(80)).pipe(
+      (s) => Mbox.decodeStream(s, { mode: "mboxcl2" }),
+      Stream.runCollect
+    )
+    assert.deepStrictEqual(Eml.attachments(binBuf[0]!.email)[0]?.bytes, binPayload)
+    assert.deepStrictEqual(Eml.attachments(binStream[0]!.email)[0]?.bytes, binPayload)
+    const binReencoded = yield* Mbox.encode(binBuf, { mode: "mboxcl2" })
+    const binRoundTripped = yield* Stream.runCollect(Mbox.decode(binReencoded, { mode: "mboxcl2" }))
+    assert.deepStrictEqual(Eml.attachments(binRoundTripped[0]!.email)[0]?.bytes, binPayload)
   }))

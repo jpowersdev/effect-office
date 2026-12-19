@@ -413,6 +413,36 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       "XFE2+A1048577+B3+SUM(B:B)+Table1[Sales Q1]+LOG10 (B2)+SUM([1]Data!$A$2:$B$3)+SUM([1]Data!A2:B3)+SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2)+SUM(B3:B1048576)+SUM(B:XFD)"
     )
 
+    // Mixed unquoted + quoted external refs, bounded validation sqref clamping, and cross-sheet CF/DV formula shifting
+    const mixedExt = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1], [2]]),
+      Xlsx.addSheet("Calc", [
+        [Xlsx.formula("[1]Data!A2+'[2]Other Data'!A2:B3+A2")]
+      ]),
+      Xlsx.addDataValidation("Data", { range: "A2:A1048576", type: "list", values: "=B2:B5" }),
+      Xlsx.addConditionalFormat("Calc", {
+        range: "A1:A5",
+        type: "expression",
+        formula: "Data!A2>0",
+        style: { fill: "FEF08A" }
+      }),
+      Xlsx.addDataValidation("Calc", { range: "B1:B5", type: "list", values: "=Data!A2:A4" }),
+      Xlsx.insertRows("Calc", 1, 1),
+      Xlsx.insertRows("Data", 1, 1)
+    )
+    assert.strictEqual(
+      mixedExt.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula,
+      "[1]Data!A2+'[2]Other Data'!A2:B3+A3"
+    )
+    const dataPath = Opc.related(mixedExt.package, mixedExt.main, "worksheet")[0]!
+    const calcPath2 = Opc.related(mixedExt.package, mixedExt.main, "worksheet")[1]!
+    const dataXmlText = JSON.stringify(Opc.getXml(mixedExt.package, dataPath))
+    const calcXmlText2 = JSON.stringify(Opc.getXml(mixedExt.package, calcPath2))
+    assert.include(dataXmlText, "A3:A1048576")
+    assert.notInclude(dataXmlText, "1048577")
+    assert.include(calcXmlText2, "Data!A3>0")
+    assert.include(calcXmlText2, "=Data!A3:A5")
+
     // Worksheet table part reconciliation across interior column insert, column delete, and full/header deletion
     const baseTableWb = Xlsx.empty.pipe(
       Xlsx.addSheet("T", [["A", "B", "C"], [1, 2, 3]])
