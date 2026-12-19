@@ -833,4 +833,84 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.strictEqual(dvalsContainer.attributes.count, "1")
     assert.deepStrictEqual(descendants(partialSheetXml, "xm:sqref").map(ownText), ["B2"])
   })
+
+  it.effect("invalidates calcChain on formula deletion, updates table totals and internal hyperlinks, and validates grid counts", () =>
+    Effect.gen(function*() {
+      // Deleting all formula rows removes stale xl/calcChain.xml
+      const foreignBytes = yield* fixture("foreign.xlsx")
+      const foreignWb = yield* Xlsx.decode(foreignBytes)
+      assert.isTrue(foreignWb.package.parts.has("xl/calcChain.xml"))
+      const clearedForeign = Xlsx.deleteRows(foreignWb, "Sales", 2, 999)
+      assert.isFalse(clearedForeign.package.parts.has("xl/calcChain.xml"))
+
+      // Deleting a table's totals row clears totals metadata; deleting all data rows unlinks the table
+      const totBase = Xlsx.empty.pipe(Xlsx.addSheet("Tot", [["H"], [1], [2], [3]]))
+      const totPath = Opc.related(totBase.package, totBase.main, "worksheet")[0]!
+      const totSheetXml = Opc.getXml(totBase.package, totPath)!
+      const totTableXml = el(
+        "table",
+        { id: "1", name: "TotTbl", displayName: "TotTbl", ref: "A1:A4", totalsRowCount: "1" },
+        [
+          el("tableColumns", { count: "1" }, [
+            el("tableColumn", { id: "1", name: "H", totalsRowFunction: "sum" }, [
+              el("totalsRowFormula", {}, ["SUBTOTAL(109,[H])"])
+            ])
+          ])
+        ]
+      )
+      const totPkg = Opc.addPart(totBase.package, totPath, {
+        path: "xl/tables/table1.xml",
+        type: "table",
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+        xml: totTableXml
+      })
+      const totRelId = Opc.relationships(totPkg, totPath).find((r) => r.type === "table")!.id
+      const totWb: Xlsx.Workbook = {
+        ...totBase,
+        package: Opc.setXml(totPkg, totPath, {
+          ...totSheetXml,
+          children: [...totSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": totRelId })])]
+        })
+      }
+      const afterDelTotals = Xlsx.deleteRows(totWb, "Tot", 4, 1)
+      const nextTotTbl = Opc.getXml(afterDelTotals.package, "xl/tables/table1.xml")!
+      assert.strictEqual(nextTotTbl.attributes.ref, "A1:A3")
+      assert.isUndefined(nextTotTbl.attributes.totalsRowCount)
+      assert.isUndefined(descendants(nextTotTbl, "tableColumn")[0]?.attributes.totalsRowFunction)
+      assert.strictEqual(descendants(nextTotTbl, "totalsRowFormula").length, 0)
+      const afterDelAllData = Xlsx.deleteRows(totWb, "Tot", 2, 2)
+      assert.isUndefined(Opc.getXml(afterDelAllData.package, "xl/tables/table1.xml"))
+
+      // Internal hyperlink locations rewrite across renameSheet and structural edits while external links stay untouched
+      const navBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("T", [["H"], [1]]),
+        Xlsx.addSheet("Nav", [["Jump", "Ext"]]),
+        Xlsx.setHyperlink("Nav", "B1", "https://example.com")
+      )
+      const navPath = Opc.related(navBase.package, navBase.main, "worksheet")[1]!
+      const navXml = Opc.getXml(navBase.package, navPath)!
+      const navHl = descendants(navXml, "hyperlinks")[0]!
+      const navWithInternal: Xlsx.Workbook = {
+        ...navBase,
+        package: Opc.setXml(navBase.package, navPath, {
+          ...navXml,
+          children: navXml.children.map((ch) =>
+            typeof ch !== "string" && ch.name === "hyperlinks"
+              ? { ...navHl, children: [...navHl.children, el("hyperlink", { ref: "A1", location: "'T'!A2" })] }
+              : ch
+          )
+        })
+      }
+      const navAfterRename = Xlsx.renameSheet(navWithInternal, "T", "New")
+      const renamedLinks = descendants(Opc.getXml(navAfterRename.package, navPath)!, "hyperlink")
+      assert.strictEqual(renamedLinks.find((h) => h.attributes.ref === "A1")?.attributes.location, "New!A2")
+      assert.isDefined(renamedLinks.find((h) => h.attributes.ref === "B1")?.attributes["r:id"])
+      const navAfterIns = Xlsx.insertRows(navWithInternal, "T", 2, 1)
+      const shiftedLinks = descendants(Opc.getXml(navAfterIns.package, navPath)!, "hyperlink")
+      assert.strictEqual(shiftedLinks.find((h) => h.attributes.ref === "A1")?.attributes.location, "'T'!A3")
+
+      // Non-finite structural edit counts throw cleanly instead of hanging
+      assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))
+      assert.throws(() => Xlsx.insertRows(totWb, "Tot", 1, Number.NaN))
+    }))
 })

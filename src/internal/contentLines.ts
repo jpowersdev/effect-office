@@ -165,8 +165,12 @@ const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, 
   return Result.succeed({ ...(group === undefined ? {} : { group }), name, params, value })
 }
 
-const formatParamValue = (value: string): string =>
-  /[:;,]/.test(value) ? `"${Str.replaceAll("\"", "'")(value)}"` : value
+const stripLineBreaks = (value: string): string => Str.replace(/\r\n|\r|\n/g, "\\n")(value)
+
+const formatParamValue = (value: string): string => {
+  const safe = Str.replace(/\r\n|\r|\n/g, " ")(value)
+  return /[:;,]/.test(safe) ? `"${Str.replaceAll("\"", "'")(safe)}"` : safe
+}
 
 const formatLine = (line: ContentLine): string => {
   const head = line.group === undefined ? line.name : `${line.group}.${line.name}`
@@ -174,7 +178,7 @@ const formatLine = (line: ContentLine): string => {
     line.params,
     ([key, values]) => values.length === 0 ? `;${key}` : `;${key}=${Arr.join(Arr.map(values, formatParamValue), ",")}`
   )
-  return fold(`${head}${Arr.join(params, "")}:${line.value}`)
+  return fold(`${head}${Arr.join(params, "")}:${stripLineBreaks(line.value)}`)
 }
 
 export const escapeText = (text: string): string =>

@@ -1467,6 +1467,23 @@ export const renameSheet: {
           : updateChild(sheetXml, "extLst", [], () => nextExt)
       }
     }
+    const hl = child(sheetXml, "hyperlinks")
+    if (hl !== undefined) {
+      let hlChanged = false
+      const mappedLinks = Arr.map(elements(hl), (h) => {
+        if (h.name !== "hyperlink" || h.attributes["r:id"] !== undefined || h.attributes.location === undefined) {
+          return h
+        }
+        const updated = rewriteFormulaSheetName(h.attributes.location, oldName, newName, existingSheets)
+        if (updated === h.attributes.location) return h
+        hlChanged = true
+        return withAttributes(h, { location: updated })
+      })
+      if (hlChanged) {
+        sheetChanged = true
+        sheetXml = insertSheetChild(sheetXml, withChildren(hl, mappedLinks))
+      }
+    }
     if (sheetChanged) {
       pkg = Opc.setXml(pkg, path, sheetXml)
     }
@@ -2508,14 +2525,24 @@ const shiftSheetGrid = (
   const nextRows: Array<Xml.Element> = []
   let touchedFormula = false
   for (const r of rowsOf(xml)) {
-    if (rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta) continue
+    const rowDeleted = rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta
     const newRow = rowDelta !== 0 && r.index >= rowFrom ? r.index + rowDelta : r.index
-    if (newRow > maxExcelRow) continue
+    if (rowDeleted || newRow > maxExcelRow) {
+      if (!touchedFormula && Arr.some(cellsOf(r.element), (c) => child(c.element, "f") !== undefined)) {
+        touchedFormula = true
+      }
+      continue
+    }
     const nextCells: Array<Xml.Element> = []
     for (const c of cellsOf(r.element)) {
-      if (colDelta < 0 && c.index >= colFrom && c.index < colFrom - colDelta) continue
+      const colDeleted = colDelta < 0 && c.index >= colFrom && c.index < colFrom - colDelta
       const newCol = colDelta !== 0 && c.index >= colFrom ? c.index + colDelta : c.index
-      if (newCol > maxExcelColumn) continue
+      if (colDeleted || newCol > maxExcelColumn) {
+        if (!touchedFormula && child(c.element, "f") !== undefined) {
+          touchedFormula = true
+        }
+        continue
+      }
       const newAddr = formatAddress(newCol, newRow)
       let cellEl = withAttributes(c.element, { r: newAddr })
       const f = child(cellEl, "f")
@@ -2572,7 +2599,16 @@ const shiftSheetGrid = (
   if (hl !== undefined) {
     const shiftedLinks = Arr.flatMap(childrenNamed(hl, "hyperlink"), (h) => {
       const s = shiftRange(h.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
-      return s === undefined ? [] : [withAttributes(h, { ref: s })]
+      if (s === undefined) return []
+      const nextLocation = h.attributes["r:id"] === undefined && h.attributes.location !== undefined
+        ? shiftFormulaRefs(h.attributes.location, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+        : undefined
+      return [
+        withAttributes(h, {
+          ref: s,
+          ...(nextLocation === undefined ? {} : { location: nextLocation })
+        })
+      ]
     })
     next = shiftedLinks.length === 0
       ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "hyperlinks"))
@@ -2664,8 +2700,20 @@ const shiftSheetGrid = (
     const nextCols = shiftBoundedAxisRange(oldC1, oldC2, colFrom, colDelta, maxExcelColumn)
     const nextRows = shiftBoundedAxisRange(oldR1, oldR2, rowFrom, rowDelta, maxExcelRow)
     const hasHeader = tableXml.attributes.headerRowCount !== "0"
+    const rawTotalsCount = Number(tableXml.attributes.totalsRowCount ?? "0")
+    const totalsCount = Number.isInteger(rawTotalsCount) && rawTotalsCount > 0 ? rawTotalsCount : 0
+    const hasTotals = totalsCount > 0
     const headerDeleted = hasHeader && rowDelta < 0 && oldR1 >= rowFrom && oldR1 < rowFrom - rowDelta
-    const noDataRowLeft = hasHeader && oldR2 > oldR1 && nextRows !== undefined && nextRows[1] <= nextRows[0]
+    const totalsDeleted = hasTotals && (
+      (rowDelta < 0 && oldR2 >= rowFrom && oldR2 < rowFrom - rowDelta) ||
+      (rowDelta > 0 && oldR2 >= rowFrom && oldR2 + rowDelta > maxExcelRow)
+    )
+    const oldDataStart = oldR1 + (hasHeader ? 1 : 0)
+    const oldDataEnd = oldR2 - totalsCount
+    const survivingDataRows = oldDataEnd >= oldDataStart
+      ? shiftBoundedAxisRange(oldDataStart, oldDataEnd, rowFrom, rowDelta, maxExcelRow)
+      : undefined
+    const noDataRowLeft = oldDataEnd >= oldDataStart && survivingDataRows === undefined
     if (nextCols === undefined || nextRows === undefined || headerDeleted || noDataRowLeft) {
       pkg = Opc.unlink(pkg, path, [tablePath])
       removedTableRelIds.add(rel.id)
@@ -2674,7 +2722,10 @@ const shiftSheetGrid = (
     const nextTableRef = refParts.length === 1 && nextCols[0] === nextCols[1] && nextRows[0] === nextRows[1]
       ? formatAddress(nextCols[0], nextRows[0])
       : `${formatAddress(nextCols[0], nextRows[0])}:${formatAddress(nextCols[1], nextRows[1])}`
-    let nextTable = withAttributes(tableXml, { ref: nextTableRef })
+    const baseTableAttrs = totalsDeleted
+      ? Record.filter(tableXml.attributes, (_v, k) => k !== "totalsRowCount" && k !== "totalsRowShown")
+      : tableXml.attributes
+    let nextTable = el(tableXml.name, { ...baseTableAttrs, ref: nextTableRef }, tableXml.children)
     const tAf = child(nextTable, "autoFilter")
     if (tAf?.attributes.ref !== undefined) {
       const shiftedTAf = shiftAutoFilterElement(tAf, rowFrom, rowDelta, colFrom, colDelta)
@@ -2690,7 +2741,7 @@ const shiftSheetGrid = (
         : updateChild(nextTable, "sortState", [], () => shiftedTSort)
     }
     // Reconcile <tableColumns> when columns are inserted inside or deleted across the table,
-    // and shift any <calculatedColumnFormula> / <totalsRowFormula> expressions
+    // clear totals-row metadata if the totals row was deleted, and shift column formulas
     const tcEl = child(nextTable, "tableColumns")
     if (tcEl !== undefined) {
       let currentTc = tcEl
@@ -2707,7 +2758,8 @@ const shiftSheetGrid = (
           }
           const inserted: Array<Xml.Element> = []
           let nameNum = oldCols.length + 1
-          for (let k = 0; k < colDelta; k++) {
+          const insertedCount = Num.clamp(colDelta, { minimum: 0, maximum: Math.max(0, nextCols[1] - colFrom + 1) })
+          for (let k = 0; k < insertedCount; k++) {
             let colName = `Column${nameNum++}`
             while (usedNames.has(Str.toLowerCase(colName))) colName = `Column${nameNum++}`
             usedNames.add(Str.toLowerCase(colName))
@@ -2732,6 +2784,23 @@ const shiftSheetGrid = (
         if (updatedCols !== oldCols) {
           currentTc = list("tableColumns", ...updatedCols)
         }
+      }
+      if (totalsDeleted) {
+        currentTc = withChildren(
+          currentTc,
+          Arr.map(elements(currentTc), (colEl) => {
+            if (colEl.name !== "tableColumn") return colEl
+            const cleanedAttrs = Record.filter(
+              colEl.attributes,
+              (_v, k) => k !== "totalsRowFunction" && k !== "totalsRowLabel" && k !== "totalsRowDxfId"
+            )
+            const cleanedChildren = Arr.filter(
+              colEl.children,
+              (ch) => typeof ch === "string" || ch.name !== "totalsRowFormula"
+            )
+            return el(colEl.name, cleanedAttrs, cleanedChildren)
+          })
+        )
       }
       const [formulaShiftedTc, formulaChanged] = rewriteTableColumnsFormulas(
         currentTc,
@@ -2871,6 +2940,23 @@ const shiftSheetGrid = (
           : updateChild(otherXml, "extLst", [], () => nextExt)
       }
     }
+    const otherHl = child(otherXml, "hyperlinks")
+    if (otherHl !== undefined) {
+      let hlChanged = false
+      const mappedLinks = Arr.map(elements(otherHl), (h) => {
+        if (h.name !== "hyperlink" || h.attributes["r:id"] !== undefined || h.attributes.location === undefined) {
+          return h
+        }
+        const shiftedLoc = shiftFormulaRefs(h.attributes.location, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+        if (shiftedLoc === h.attributes.location) return h
+        hlChanged = true
+        return withAttributes(h, { location: shiftedLoc })
+      })
+      if (hlChanged) {
+        otherChanged = true
+        otherXml = insertSheetChild(otherXml, withChildren(otherHl, mappedLinks))
+      }
+    }
     if (otherChanged) {
       pkg = Opc.setXml(pkg, other.path, otherXml)
     }
@@ -2892,6 +2978,19 @@ const shiftSheetGrid = (
   return recalculate(make(pkg, self.main), touchedFormula)
 }
 
+const validateGridEdit = (at: number, count: number, maxAxis: number, label: string): void => {
+  if (!Number.isFinite(at) || !Number.isInteger(at) || !Num.between(at, { minimum: 1, maximum: maxAxis })) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `${label} index must be an integer between 1 and ${maxAxis}, got ${at}` })
+    })
+  }
+  if (!Number.isFinite(count) || !Number.isInteger(count)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `${label} count must be a finite integer, got ${count}` })
+    })
+  }
+}
+
 /**
  * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
  * formula references (including `$`-anchored, whole-row/column, and cross-sheet
@@ -2910,8 +3009,10 @@ export const insertRows: {
   (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
 } = dual(
   (args) => typeof args[0] !== "string",
-  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook =>
-    count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, count, 1, 0)
+  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook => {
+    validateGridEdit(atRow, count, maxExcelRow, "Row")
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, count, 1, 0)
+  }
 )
 
 /**
@@ -2928,8 +3029,10 @@ export const deleteRows: {
   (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
 } = dual(
   (args) => typeof args[0] !== "string",
-  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook =>
-    count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, -count, 1, 0)
+  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook => {
+    validateGridEdit(atRow, count, maxExcelRow, "Row")
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, -count, 1, 0)
+  }
 )
 
 /**
@@ -2948,6 +3051,7 @@ export const insertColumns: {
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
     const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
+    validateGridEdit(col, count, maxExcelColumn, "Column")
     return count <= 0 ? self : shiftSheetGrid(self, sheet, 1, 0, col, count)
   }
 )
@@ -2968,6 +3072,7 @@ export const deleteColumns: {
   (args) => typeof args[0] !== "string",
   (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
     const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
+    validateGridEdit(col, count, maxExcelColumn, "Column")
     return count <= 0 ? self : shiftSheetGrid(self, sheet, 1, 0, col, -count)
   }
 )

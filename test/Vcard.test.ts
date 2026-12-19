@@ -251,4 +251,35 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     assert.strictEqual(Vcard.contacts(qpLiteralEqCard)[0]?.note, `${"a".repeat(42)}=Atail`)
     const qpLiteralEqRoundTrip = yield* qpLiteralEqCard.pipe(Vcard.encodeString, Vcard.decodeString)
     assert.strictEqual(Vcard.contacts(qpLiteralEqRoundTrip)[0]?.note, `${"a".repeat(42)}=Atail`)
+
+    // Re-rendering parsed QP CR/LF fields through Vcard.append/renderContact cannot inject lines,
+    // and uncommon image subtypes (e.g. image/jxl) survive 4.0 -> 3.0 -> 4.0 normalization.
+    const parsedInject = Vcard.contacts(injectV21)[0]!
+    const rebuiltBook = Vcard.empty.pipe(
+      Vcard.append([
+        Vcard.contact({
+          fullName: parsedInject.fullName ?? "Safe",
+          photo: parsedInject.photo,
+          url: "http://x\r\nEVIL:1",
+          uid: "u\r\nEVIL2:1",
+          emails: [{ value: "a@b\r\nEVIL3:1" }]
+        })
+      ])
+    )
+    const rebuiltEncoded = Vcard.encodeString(rebuiltBook)
+    assert.notInclude(rebuiltEncoded, "\r\nEVIL:")
+    assert.notInclude(rebuiltEncoded, "\r\nEVIL2:")
+    assert.notInclude(rebuiltEncoded, "\r\nEVIL3:")
+    assert.notInclude(rebuiltEncoded, "\r\nEMAIL:dataevil@example.org")
+    const rebuiltDecoded = yield* Vcard.decodeString(rebuiltEncoded)
+    assert.strictEqual(Vcard.contacts(rebuiltDecoded)[0]?.emails.length, 1)
+
+    const jxlCard = yield* Vcard.decodeString(
+      "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:JXL User\r\nPHOTO:data:image/jxl;base64,AQID\r\nEND:VCARD\r\n"
+    )
+    const jxlV3Str = jxlCard.pipe(Vcard.normalizeVersion("3.0"), Vcard.encodeString)
+    assert.include(jxlV3Str, "TYPE=JXL")
+    const jxlFromV3 = yield* Vcard.decodeString(jxlV3Str)
+    const jxlPhoto = Vcard.contacts(jxlFromV3)[0]?.photo
+    assert.isTrue(jxlPhoto !== undefined && "bytes" in jxlPhoto && jxlPhoto.mediaType === "image/jxl")
   }))

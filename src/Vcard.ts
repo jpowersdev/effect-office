@@ -292,14 +292,48 @@ const decodedScalarText = (item: ContentLine): string =>
 const allParamValues = (item: ContentLine, name: string): ReadonlyArray<string> =>
   Arr.flatMap(item.params, ([key, vals]) => (Str.toUpperCase(key) === name ? vals : []))
 
-const isImageTypeValue = (v: string): boolean => {
-  const lower = Str.toLowerCase(v)
-  return Str.includes("/")(lower) || /^(?:jpeg|jpg|png|gif|webp|bmp|tiff?|svg|ico|heic|heif|avif)$/.test(lower)
-}
+const nonImagePhotoTypes = new Set([
+  "work",
+  "home",
+  "pref",
+  "voice",
+  "cell",
+  "fax",
+  "msg",
+  "pager",
+  "bbs",
+  "modem",
+  "car",
+  "isdn",
+  "video",
+  "pcs",
+  "internet",
+  "x400",
+  "dom",
+  "intl",
+  "postal",
+  "parcel",
+  "text",
+  "textphone",
+  "main",
+  "other",
+  "base64",
+  "b",
+  "quoted-printable",
+  "uri",
+  "url"
+])
 
 const validMimeType = (raw: string): string | undefined => {
   const lower = Str.toLowerCase(Str.trim(raw))
   return /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(lower) ? lower : undefined
+}
+
+const isImageTypeValue = (v: string): boolean => {
+  const lower = Str.toLowerCase(Str.trim(v))
+  if (lower.length === 0 || nonImagePhotoTypes.has(lower)) return false
+  if (Str.includes("/")(lower)) return validMimeType(lower) !== undefined
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(lower)
 }
 
 const canonicalImageMediaType = (raw: string): string | undefined => {
