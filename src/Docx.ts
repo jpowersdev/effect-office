@@ -14,6 +14,7 @@ import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import type * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
@@ -1673,8 +1674,7 @@ const flag = (name: string, value: boolean | undefined) => optional(value, (on) 
 const group = (name: string, children: ReadonlyArray<Xml.Element>) =>
   children.length === 0 ? [] : [el(name, {}, children)]
 
-const isTableCell = (value: Content | TableCell): value is TableCell =>
-  typeof value === "object" && value !== null && !Arr.isArray(value) && "_tag" in value && value._tag === "TableCell"
+const isTableCell = (value: Content | TableCell): value is TableCell => Predicate.isTagged(value, "TableCell")
 
 const cellBorderXml = (border: TableFormat["border"]): ReadonlyArray<Xml.Element> =>
   optional(border, ({ color, width }) =>

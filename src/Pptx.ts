@@ -14,6 +14,7 @@ import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import type * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
@@ -865,8 +866,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       )
     } else if (item._tag === "Table") {
       const tbl = item
-      const isTableCell = (c: RichText.Content | TableCell): c is TableCell =>
-        typeof c === "object" && c !== null && !Arr.isArray(c) && "_tag" in c && c._tag === "TableCell"
+      const isTableCell = (c: RichText.Content | TableCell): c is TableCell => Predicate.isTagged(c, "TableCell")
       const rowCols = (r: ReadonlyArray<RichText.Content | TableCell>): number =>
         Arr.reduce(r, 0, (sum, c) => sum + (isTableCell(c) ? Math.max(1, c.colSpan ?? 1) : 1))
       const cols = Math.max(1, tbl.columnWidths?.length ?? 0, ...Arr.map(tbl.rows, rowCols))

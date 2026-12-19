@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
@@ -138,14 +139,6 @@ export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPacka
   return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
 }
 
-const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 export const addOdfMedia = (
   pkg: OdfPackage,
   bytes: Uint8Array,
@@ -153,7 +146,7 @@ export const addOdfMedia = (
   mediaType: string
 ): readonly [OdfPackage, string] => {
   for (const [path, part] of pkg.parts) {
-    if (Str.startsWith("Pictures/")(path) && part.bytes !== undefined && bytesEqual(part.bytes, bytes)) {
+    if (Str.startsWith("Pictures/")(path) && part.bytes !== undefined && Bytes.Equivalence(part.bytes, bytes)) {
       return [pkg, path] as const
     }
   }

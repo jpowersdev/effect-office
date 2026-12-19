@@ -244,7 +244,7 @@ export const parseParams = (raw: string): ParameterizedValue => {
     }
   }
   for (const [base, chunks] of continuations) {
-    const sorted = [...chunks].sort((a, b) => a.idx - b.idx)
+    const sorted = Arr.sortWith(chunks, (c) => c.idx, Num.Order)
     const combined = Arr.join(Arr.map(sorted, (c) => c.val), "")
     const isEncoded = Arr.some(sorted, (c) => c.encoded)
     params.push([`${base}*`, isEncoded ? decodeRfc2231(combined) : combined])

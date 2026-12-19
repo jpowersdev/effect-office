@@ -1036,7 +1036,7 @@ export const expand: {
       })
     }
   }
-  return occurrences.sort((a, b) => DateTime.toEpochMillis(a.start) - DateTime.toEpochMillis(b.start))
+  return Arr.sortWith(occurrences, (o) => o.start, DateTime.Order)
 })
 
 /**

@@ -257,7 +257,34 @@ const namedEntities: Readonly<Record<string, string>> = {
   rdquo: "\u201D",
   copy: "\u00A9",
   reg: "\u00AE",
-  trade: "\u2122"
+  trade: "\u2122",
+  times: "\u00d7",
+  divide: "\u00f7",
+  plusmn: "\u00b1",
+  bull: "\u2022",
+  middot: "\u00b7",
+  laquo: "\u00ab",
+  raquo: "\u00bb"
+}
+
+export const decodeHtmlEntityAt = (input: string, pos: number): readonly [string, number] | undefined => {
+  const rest = Str.slice(pos)(input)
+  const hex = /^&#[xX]([0-9a-fA-F]{1,6});/.exec(rest)
+  if (hex !== null) {
+    const cp = Number.parseInt(hex[1]!, 16)
+    if (cp > 0 && cp <= 0x10ffff) return [String.fromCodePoint(cp), hex[0].length] as const
+  }
+  const dec = /^&#(\d{1,7});/.exec(rest)
+  if (dec !== null) {
+    const cp = Number.parseInt(dec[1]!, 10)
+    if (cp > 0 && cp <= 0x10ffff) return [String.fromCodePoint(cp), dec[0].length] as const
+  }
+  const named = /^&([a-zA-Z]+);/.exec(rest)
+  if (named !== null) {
+    const mapped = namedEntities[Str.toLowerCase(named[1]!)]
+    if (mapped !== undefined) return [mapped, named[0].length] as const
+  }
+  return undefined
 }
 
 const decodeEntities = (input: string): string => {

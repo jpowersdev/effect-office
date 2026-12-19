@@ -12,6 +12,7 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
@@ -391,10 +392,8 @@ export const addSheet: {
   if (self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${name}"` }) })
   }
-  const isStyled = (v: CellInput): v is StyledCell =>
-    typeof v === "object" && v !== null && "_tag" in v && v._tag === "StyledCell"
-  const isFormula = (v: CellInput): v is Formula =>
-    typeof v === "object" && v !== null && "_tag" in v && v._tag === "Formula"
+  const isStyled = (v: CellInput): v is StyledCell => Predicate.isTagged(v, "StyledCell")
+  const isFormula = (v: CellInput): v is Formula => Predicate.isTagged(v, "Formula")
   const rowCols = (r: ReadonlyArray<CellInput>): number =>
     Arr.reduce(r, 0, (sum, c) => sum + (isStyled(c) ? Math.max(1, c.colSpan ?? 1) : 1))
   const cols = Math.max(1, ...Arr.map(data, rowCols))

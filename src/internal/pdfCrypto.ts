@@ -5,8 +5,10 @@
  * @internal
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { utf8Encode } from "./text.ts"
 
 const PAD = new Uint8Array([
   0x28,
@@ -110,7 +112,7 @@ const MD5_S = [
   21
 ]
 
-const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0)
+const MD5_K = Arr.makeBy(64, (i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0)
 
 export const md5 = (input: Uint8Array): Uint8Array => {
   const bitLen = input.length * 8
@@ -198,7 +200,7 @@ export const rc4 = (key: Uint8Array, data: Uint8Array): Uint8Array => {
 
 const padPassword = (password: string): Uint8Array => {
   const out = new Uint8Array(32)
-  const raw = new TextEncoder().encode(password)
+  const raw = utf8Encode(password)
   const take = Math.min(32, raw.length)
   out.set(raw.subarray(0, take), 0)
   if (take < 32) out.set(PAD.subarray(0, 32 - take), take)
@@ -228,14 +230,7 @@ export const computeEncryptionKey = (
   if (info.r >= 4 && !info.encryptMetadata) {
     parts.push(new Uint8Array([0xff, 0xff, 0xff, 0xff]))
   }
-  const total = Arr.reduce(parts, 0, (n, b) => n + b.length)
-  const buf = new Uint8Array(total)
-  let pos = 0
-  for (const part of parts) {
-    buf.set(part, pos)
-    pos += part.length
-  }
-  let digest = md5(buf)
+  let digest = md5(Bytes.concat(parts))
   if (info.r >= 3) {
     for (let i = 0; i < 50; i++) {
       digest = md5(digest.subarray(0, info.keyLengthBytes))
@@ -245,26 +240,9 @@ export const computeEncryptionKey = (
 }
 
 export const verifyUserPassword = (info: PdfEncryptionInfo, key: Uint8Array): boolean => {
-  if (info.r === 2) {
-    const expected = rc4(key, PAD)
-    for (let i = 0; i < 32; i++) {
-      if (expected[i] !== info.u[i]) return false
-    }
-    return true
-  }
-  const buf = new Uint8Array(32 + info.fileId.length)
-  buf.set(PAD, 0)
-  buf.set(info.fileId, 32)
-  let enc = rc4(key, md5(buf))
-  for (let i = 1; i <= 19; i++) {
-    const derived = new Uint8Array(key.length)
-    for (let k = 0; k < key.length; k++) derived[k] = key[k]! ^ i
-    enc = rc4(derived, enc)
-  }
-  for (let i = 0; i < 16; i++) {
-    if (enc[i] !== info.u[i]) return false
-  }
-  return true
+  const expected = computeUserEntry(info, key)
+  const checkLen = info.r === 2 ? 32 : 16
+  return Bytes.Equivalence(expected.subarray(0, checkLen), info.u.subarray(0, checkLen))
 }
 
 export const computeObjectKey = (
@@ -327,10 +305,7 @@ export const decryptBytes = (
 
 export const computeUserEntry = (info: Omit<PdfEncryptionInfo, "u">, key: Uint8Array): Uint8Array => {
   if (info.r === 2) return rc4(key, PAD)
-  const buf = new Uint8Array(32 + info.fileId.length)
-  buf.set(PAD, 0)
-  buf.set(info.fileId, 32)
-  let enc = rc4(key, md5(buf))
+  let enc = rc4(key, md5(Bytes.concat([PAD, info.fileId])))
   for (let i = 1; i <= 19; i++) {
     const derived = new Uint8Array(key.length)
     for (let k = 0; k < key.length; k++) derived[k] = key[k]! ^ i

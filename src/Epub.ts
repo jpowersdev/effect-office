@@ -15,6 +15,7 @@ import * as Zip from "effect/encoding/Zip"
 import { dual, pipe } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
 import { escapeHtml } from "./internal/html.ts"
 import { inspectImage } from "./internal/images.ts"
@@ -210,7 +211,7 @@ export const setCover: {
   (bytes: Uint8Array, mediaType?: string): (self: Book) => Book
   (self: Book, bytes: Uint8Array, mediaType?: string): Book
 } = dual(
-  (args) => typeof args[0] === "object" && args[0] !== null && "_tag" in args[0],
+  (args) => Predicate.isTagged(args[0], "Book"),
   (self: Book, bytes: Uint8Array, mediaType?: string): Book => {
     let resolvedType = mediaType
     let ext = "png"
@@ -281,7 +282,7 @@ export const addFont: {
   (bytes: Uint8Array, filename: string, mediaType?: string): (self: Book) => Book
   (self: Book, bytes: Uint8Array, filename: string, mediaType?: string): Book
 } = dual(
-  (args) => typeof args[0] === "object" && args[0] !== null && "_tag" in args[0],
+  (args) => Predicate.isTagged(args[0], "Book"),
   (self: Book, bytes: Uint8Array, filename: string, mediaType?: string): Book =>
     addAsset(self, {
       path: Str.includes("/")(filename) ? filename : `fonts/${filename}`,

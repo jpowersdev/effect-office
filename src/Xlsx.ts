@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
@@ -1110,7 +1111,7 @@ export const setColumns: {
         ...(opts.width === undefined ? { width: "10" } : { width: String(opts.width), customWidth: "1" }),
         ...(opts.hidden === true ? { hidden: "1" } : {})
       }))
-    const cols = [...existing, ...added].sort((a, b) => Number(a.attributes.min) - Number(b.attributes.min))
+    const cols = Arr.sortWith([...existing, ...added], (c) => Number(c.attributes.min), Num.Order)
     const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
     return make(Opc.setXml(self.package, path, next), self.main)
   }
