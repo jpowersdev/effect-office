@@ -805,4 +805,13 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
       ),
       ["1"]
     )
+
+    // List item containing only a nested list preserves its parent marker across HTML <-> DOCX round-trip
+    const nestedOnlyDocx = Convert.htmlToDocx("<ol><li><ul><li>child</li></ul></li><li>B</li></ol>")
+    const nestedOnlyHtml = Convert.docxToHtml(nestedOnlyDocx)
+    assert.strictEqual(nestedOnlyHtml, "<ol>\n<li>\n<ul>\n<li>child</li>\n</ul>\n</li>\n<li>B</li>\n</ol>")
+
+    // ODT reader preserves empty list items so ordered numbering is not shifted
+    const emptyOdtList = Odt.empty.pipe(Odt.append([Odt.numbered(["A", "", "C"])]))
+    assert.strictEqual(Convert.odtToHtml(emptyOdtList), "<ol>\n<li>A</li>\n<li></li>\n<li>C</li>\n</ol>")
   }))

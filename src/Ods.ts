@@ -789,6 +789,22 @@ const rewriteOdsConditionValue = (value: string, oldName: string, newName: strin
   }
   while (i < value.length) {
     const ch = value[i]!
+    if (ch === "'") {
+      let j = i + 1
+      while (j < value.length) {
+        if (value[j] === "'") {
+          if (value[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      i = j
+      continue
+    }
     if (ch === "\"") {
       flushPlain(i)
       let j = i + 1

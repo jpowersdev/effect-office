@@ -356,7 +356,8 @@ const buildNestedLists = (items: ReadonlyArray<RawListItem>): ReadonlyArray<IrBl
       const item = items[i]!
       if (item.level < baseLevel) break
       if (item.level === baseLevel && (item.ordered !== ordered || item.numId !== numId)) break
-      const blocks: Array<IrBlock> = [{ _tag: "Paragraph", children: item.inlines }]
+      const blocks: Array<IrBlock> = []
+      if (item.inlines.length > 0) blocks.push({ _tag: "Paragraph", children: item.inlines })
       i++
       const nested: Array<RawListItem> = []
       while (i < items.length && items[i]!.level > baseLevel) {
@@ -366,6 +367,7 @@ const buildNestedLists = (items: ReadonlyArray<RawListItem>): ReadonlyArray<IrBl
       if (nested.length > 0) {
         for (const sub of buildNestedLists(nested)) blocks.push(sub)
       }
+      if (blocks.length === 0) blocks.push({ _tag: "Paragraph", children: [] })
       listItems.push(blocks)
     }
     lists.push({
@@ -706,8 +708,10 @@ const renderDocxBlocks = (
         const inlineContentOf = (b: IrBlock): Docx.Content =>
           b._tag === "Paragraph" ? toDocxInlines(b.children) : [plainBlocksText([b])]
         const isSimpleEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
-          if (itemBlocks.length === 0 || !isInlineableFirst(itemBlocks[0]!)) return false
-          for (let i = 1; i < itemBlocks.length; i++) {
+          if (itemBlocks.length === 0) return false
+          const startIdx = isInlineableFirst(itemBlocks[0]!) ? 1 : itemBlocks[0]!._tag === "List" ? 0 : -1
+          if (startIdx < 0) return false
+          for (let i = startIdx; i < itemBlocks.length; i++) {
             const sub = itemBlocks[i]!
             if (sub._tag !== "List" || !Arr.every(sub.items, isSimpleEntry)) return false
           }
@@ -721,9 +725,10 @@ const renderDocxBlocks = (
             )
             : Docx.bullets(Arr.map(sub.items, toSimpleListItem))
         const toSimpleListItem = (itemBlocks: ReadonlyArray<IrBlock>): Docx.ListItem => {
-          const content = inlineContentOf(itemBlocks[0]!)
+          const hasHead = isInlineableFirst(itemBlocks[0]!)
+          const content: Docx.Content = hasHead ? inlineContentOf(itemBlocks[0]!) : []
           const nested = Arr.flatMap(
-            Arr.drop(itemBlocks, 1),
+            hasHead ? Arr.drop(itemBlocks, 1) : itemBlocks,
             (b): ReadonlyArray<Docx.List> => b._tag === "List" ? [toNestedList(b)] : []
           )
           return nested.length > 0 ? { content, items: nested } : content
@@ -776,6 +781,20 @@ const renderDocxBlocks = (
               }
             }
             pending.push(nested.length > 0 ? { content, items: nested } : content)
+            bumpStart()
+            flushPending()
+          } else if (itemBlocks[0]!._tag === "List") {
+            const nested: Array<Docx.List> = []
+            while (idx < itemBlocks.length) {
+              const cur = itemBlocks[idx]!
+              if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
+                nested.push(toNestedList(cur))
+                idx++
+              } else {
+                break
+              }
+            }
+            pending.push(nested.length > 0 ? { content: [], items: nested } : [])
             bumpStart()
             flushPending()
           } else {

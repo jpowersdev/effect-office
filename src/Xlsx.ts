@@ -1809,17 +1809,47 @@ export const removeSheet: {
   // Adjust workbookView activeTab so it stays in bounds and points to a visible sheet
   const bv = child(main, "bookViews")
   if (bv !== undefined && removedIdx >= 0) {
-    const updatedViews = Arr.map(elements(bv), (v) => {
-      if (v.name !== "workbookView" || v.attributes.activeTab === undefined) return v
-      const tab = Number(v.attributes.activeTab)
-      if (!Number.isInteger(tab)) return v
-      const candidate = Math.max(0, tab > removedIdx ? tab - 1 : Math.min(tab, remainingCount - 1))
-      const nextTab = survivingSheets[candidate] !== undefined && isVisibleSheet(survivingSheets[candidate]!)
-        ? candidate
-        : firstVisibleIdx
-      return withAttributes(v, { activeTab: String(nextTab) })
-    })
+    const viewChildren = elements(bv)
+    const hasView = Arr.some(viewChildren, (v) => v.name === "workbookView")
+    const updatedViews = hasView
+      ? Arr.map(viewChildren, (v) => {
+        if (v.name !== "workbookView") return v
+        const hasExplicit = v.attributes.activeTab !== undefined
+        const tab = hasExplicit ? Number(v.attributes.activeTab) : 0
+        if (!Number.isInteger(tab)) return v
+        const candidate = Math.max(0, tab > removedIdx ? tab - 1 : Math.min(tab, remainingCount - 1))
+        const nextTab = survivingSheets[candidate] !== undefined && isVisibleSheet(survivingSheets[candidate]!)
+          ? candidate
+          : firstVisibleIdx
+        if (!hasExplicit && nextTab === 0) return v
+        return withAttributes(v, { activeTab: String(nextTab) })
+      })
+      : firstVisibleIdx > 0
+      ? [...viewChildren, el("workbookView", { activeTab: String(firstVisibleIdx) })]
+      : viewChildren
     main = updateChild(main, "bookViews", [], () => withChildren(bv, updatedViews))
+  } else if (bv === undefined && firstVisibleIdx > 0) {
+    main = updateChild(
+      main,
+      "bookViews",
+      [
+        "sheets",
+        "functionGroups",
+        "externalReferences",
+        "definedNames",
+        "calcPr",
+        "oleSize",
+        "customWorkbookViews",
+        "pivotCaches",
+        "smartTagPr",
+        "smartTagTypes",
+        "webPublishing",
+        "fileRecoveryPr",
+        "webPublishObjects",
+        "extLst"
+      ],
+      () => el("bookViews", {}, [el("workbookView", { activeTab: String(firstVisibleIdx) })])
+    )
   }
   return recalculate(make(Opc.setXml(pkg, self.main, main), self.main), true)
 })

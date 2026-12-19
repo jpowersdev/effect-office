@@ -1120,6 +1120,43 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.strictEqual(renamedCond.attributes["calcext:base-cell-address"], "$'O''Brien 2'.$A$1")
     const renamedDb = descendants(extraRenamedXml, "table:database-range")[0]!
     assert.strictEqual(renamedDb.attributes["table:target-range-address"], "$'O''Brien 2'.$A$1:$'O''Brien 2'.$B$5")
+
+    // Condition scanner handles double quotes inside single-quoted sheet names (e.g. A"B)
+    const quoteSheetXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"A&quot;B\">",
+      "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>",
+      "<calcext:conditional-formats>",
+      "<calcext:conditional-format calcext:target-range-address=\"$'A&quot;B'.$A$1\">",
+      "<calcext:condition calcext:apply-style-name=\"Good\" calcext:value=\"formula-is($'A&quot;B'.$A$1&gt;0)\" calcext:base-cell-address=\"$'A&quot;B'.$A$1\"/>",
+      "</calcext:conditional-format>",
+      "</calcext:conditional-formats>",
+      "</table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const quoteSheetWb = yield* Ods.empty.pipe(
+      Ods.addSheet("A\"B", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(quoteSheetXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const quoteRenamedXml = Ods.renameSheet(quoteSheetWb, "A\"B", "New").pkg.parts.get("content.xml")!.xml!
+    const quoteCond = descendants(quoteRenamedXml, "calcext:condition")[0]!
+    assert.strictEqual(quoteCond.attributes["calcext:value"], "formula-is($New.$A$1>0)")
+    assert.strictEqual(quoteCond.attributes["calcext:base-cell-address"], "$New.$A$1")
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

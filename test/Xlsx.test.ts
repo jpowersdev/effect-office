@@ -1328,5 +1328,35 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       // Removing a hidden sheet still succeeds because a visible sheet remains
       const afterRemoveHidden = Xlsx.removeSheet(visHiddenWb, "Hidden")
       assert.deepStrictEqual(Xlsx.sheetNames(afterRemoveHidden), ["Visible", "VeryHidden"])
+
+      // Removing sheet 0 when sheet 1 is hidden updates implicit activeTab (omitted or missing bookViews) to visible sheet 2
+      const impTabBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("A", [[1]]),
+        Xlsx.addSheet("B", [[2]]),
+        Xlsx.addSheet("C", [[3]])
+      )
+      const impWbRoot = Opc.getXml(impTabBase.package, impTabBase.main)!
+      const hideB = (node: typeof impWbRoot): typeof impWbRoot =>
+        node.name === "sheet" && node.attributes.name === "B"
+          ? { ...node, attributes: { ...node.attributes, state: "hidden" } }
+          : { ...node, children: node.children.map((c) => typeof c === "string" ? c : hideB(c)) }
+      const impNoViews: Xlsx.Workbook = {
+        ...impTabBase,
+        package: Opc.setXml(impTabBase.package, impTabBase.main, hideB(impWbRoot))
+      }
+      const removedNoViews = Xlsx.removeSheet(impNoViews, "A")
+      const bvNoViews = descendants(Opc.getXml(removedNoViews.package, removedNoViews.main)!, "workbookView")
+      assert.strictEqual(bvNoViews[0]?.attributes.activeTab, "1")
+      const impOmittedAttrRoot = hideB(impWbRoot)
+      const impWithOmittedAttr: Xlsx.Workbook = {
+        ...impTabBase,
+        package: Opc.setXml(impTabBase.package, impTabBase.main, {
+          ...impOmittedAttrRoot,
+          children: [el("bookViews", {}, [el("workbookView", { xWindow: "0" })]), ...impOmittedAttrRoot.children]
+        })
+      }
+      const removedOmittedAttr = Xlsx.removeSheet(impWithOmittedAttr, "A")
+      const bvOmitted = descendants(Opc.getXml(removedOmittedAttr.package, removedOmittedAttr.main)!, "workbookView")
+      assert.strictEqual(bvOmitted[0]?.attributes.activeTab, "1")
     }))
 })

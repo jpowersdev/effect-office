@@ -12,22 +12,19 @@ import { childrenNamed, descendants, elements } from "./xml.ts"
 const readOdtList = (listEl: Xml.Element, budget: OdfExpansionBudget): IrBlock | undefined => {
   const style = Str.toLowerCase(listEl.attributes["text:style-name"] ?? "")
   const ordered = Str.includes("number")(style)
-  const items = Arr.filter(
-    Arr.map(childrenNamed(listEl, "text:list-item"), (li): ReadonlyArray<IrBlock> => {
-      const itemBlocks: Array<IrBlock> = []
-      for (const childEl of elements(li)) {
-        if (childEl.name === "text:list") {
-          const nested = readOdtList(childEl, budget)
-          if (nested !== undefined) itemBlocks.push(nested)
-        } else {
-          const text = Str.trim(collectOdfText(childEl, budget))
-          if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: [{ _tag: "Text", text }] })
-        }
+  const items = Arr.map(childrenNamed(listEl, "text:list-item"), (li): ReadonlyArray<IrBlock> => {
+    const itemBlocks: Array<IrBlock> = []
+    for (const childEl of elements(li)) {
+      if (childEl.name === "text:list") {
+        const nested = readOdtList(childEl, budget)
+        if (nested !== undefined) itemBlocks.push(nested)
+      } else {
+        const text = Str.trim(collectOdfText(childEl, budget))
+        if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: [{ _tag: "Text", text }] })
       }
-      return itemBlocks
-    }),
-    (item) => item.length > 0
-  )
+    }
+    return itemBlocks.length > 0 ? itemBlocks : [{ _tag: "Paragraph", children: [] }]
+  })
   return items.length > 0 ? { _tag: "List", ordered, items } : undefined
 }
 
