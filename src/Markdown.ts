@@ -433,8 +433,31 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
 const splitTableRow = (line: string): ReadonlyArray<string> => {
   let trimmed = Str.trim(line)
   if (Str.startsWith("|")(trimmed)) trimmed = Str.slice(1)(trimmed)
-  if (Str.endsWith("|")(trimmed)) trimmed = Str.slice(0, -1)(trimmed)
-  return Arr.map(Str.split("|")(trimmed), Str.trim)
+  if (Str.endsWith("|")(trimmed) && !Str.endsWith("\\|")(trimmed)) trimmed = Str.slice(0, -1)(trimmed)
+  const cells: Array<string> = []
+  let current = ""
+  let inCode = false
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!
+    if (ch === "\\" && trimmed[i + 1] === "|") {
+      current += "|"
+      i++
+      continue
+    }
+    if (ch === "`") {
+      inCode = !inCode
+      current += ch
+      continue
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(Str.trim(current))
+      current = ""
+      continue
+    }
+    current += ch
+  }
+  cells.push(Str.trim(current))
+  return cells
 }
 
 const parseTableSeparator = (line: string): ReadonlyArray<"left" | "center" | "right" | undefined> | undefined => {
@@ -776,8 +799,10 @@ const serializeBlock = (block: Block): string => {
         "\n"
       )
     case "Table": {
-      const headerCells = Arr.map(block.headers, serializeInlines)
-      const bodyCells = Arr.map(block.rows, (row) => Arr.map(row, serializeInlines))
+      const serializeCell = (inlines: ReadonlyArray<Inline>): string =>
+        Str.replaceAll("|", "\\|")(serializeInlines(inlines))
+      const headerCells = Arr.map(block.headers, serializeCell)
+      const bodyCells = Arr.map(block.rows, (row) => Arr.map(row, serializeCell))
       const widths = Arr.map(
         headerCells,
         (cell, idx) => Math.max(3, cell.length, ...Arr.map(bodyCells, (row) => (row[idx] ?? "").length))

@@ -33,6 +33,8 @@ Source: <https://github.com/Hopding/pdf-lib>
 - `pdflib-standard-fonts.pdf` (`standard_fonts_demo.pdf`)
 - `pdflib-just-metadata.pdf` (`just_metadata.pdf`)
 - `pdflib-encrypted.pdf` (`encrypted_new.pdf`)
+- `pdflib-invalid-stream-eol.pdf` (`with_invalid_stream_EOL.pdf`)
+- `pdflib-missing-endobj.pdf` (`missing_endobj_keyword.pdf`)
 
 ## `collective/icalendar` — BSD-2-Clause
 

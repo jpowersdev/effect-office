@@ -404,6 +404,7 @@ const parseObjectAt = (bytes: Uint8Array, offset: number, resolveLength?: (ref: 
   const saved = scanner.pos
   const next = scanner.readWord()
   if (next === "stream" && isDict(value)) {
+    while (bytes[scanner.pos] === 0x20 || bytes[scanner.pos] === 0x09) scanner.pos++
     if (bytes[scanner.pos] === 0x0d && bytes[scanner.pos + 1] === 0x0a) scanner.pos += 2
     else if (bytes[scanner.pos] === 0x0a || bytes[scanner.pos] === 0x0d) scanner.pos += 1
     const lenVal = value.entries.get("Length")
