@@ -2,6 +2,7 @@
   "name": "@jpowersdev/effect-office",
   "version": "0.1.0",
   "type": "module",
+  "sideEffects": false,
   "description": "Create, read, edit, and convert Office, PDF, Markdown, EPUB, OpenDocument, calendar, and email files with Effect",
   "license": "MIT",
   "keywords": [
