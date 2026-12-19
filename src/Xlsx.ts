@@ -1239,8 +1239,10 @@ export const renameSheet: {
   let touchedFormula = false
   for (const sName of sheetNames(self)) {
     const { path, xml } = getSheet(self, sName)
+    let sheetXml = xml
     let sheetChanged = false
-    const nextRows = Arr.map(rowsOf(xml), (r) => {
+    let rowsChanged = false
+    const nextRows = Arr.map(rowsOf(sheetXml), (r) => {
       let rowChanged = false
       const nextCells = Arr.map(cellsOf(r.element), (c) => {
         const f = child(c.element, "f")
@@ -1249,15 +1251,60 @@ export const renameSheet: {
         const updated = rewriteFormulaSheetName(orig, oldName, newName)
         if (updated === orig) return c.element
         rowChanged = true
+        rowsChanged = true
         sheetChanged = true
         touchedFormula = true
         return updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
       })
       return rowChanged ? withChildren(r.element, nextCells) : r.element
     })
+    if (rowsChanged) {
+      sheetXml = updateChild(sheetXml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+    }
+    const dvs = child(sheetXml, "dataValidations")
+    if (dvs !== undefined) {
+      let dvChanged = false
+      const mappedDvs = Arr.map(childrenNamed(dvs, "dataValidation"), (dv) => {
+        const mappedChildren = Arr.map(elements(dv), (ch) => {
+          if (ch.name !== "formula1" && ch.name !== "formula2") return ch
+          const orig = ownText(ch)
+          const updated = rewriteFormulaSheetName(orig, oldName, newName)
+          if (updated === orig) return ch
+          dvChanged = true
+          return withChildren(ch, [updated])
+        })
+        return withChildren(dv, mappedChildren)
+      })
+      if (dvChanged) {
+        sheetChanged = true
+        sheetXml = insertSheetChild(sheetXml, withChildren(dvs, mappedDvs))
+      }
+    }
+    if (childrenNamed(sheetXml, "conditionalFormatting").length > 0) {
+      let cfChanged = false
+      const mappedEls = Arr.map(elements(sheetXml), (n) => {
+        if (n.name !== "conditionalFormatting") return n
+        const rules = Arr.map(elements(n), (rule) => {
+          if (rule.name !== "cfRule") return rule
+          const ruleChildren = Arr.map(elements(rule), (rc) => {
+            if (rc.name !== "formula") return rc
+            const orig = ownText(rc)
+            const updated = rewriteFormulaSheetName(orig, oldName, newName)
+            if (updated === orig) return rc
+            cfChanged = true
+            return withChildren(rc, [updated])
+          })
+          return withChildren(rule, ruleChildren)
+        })
+        return withChildren(n, rules)
+      })
+      if (cfChanged) {
+        sheetChanged = true
+        sheetXml = withChildren(sheetXml, mappedEls)
+      }
+    }
     if (sheetChanged) {
-      const updatedSheet = updateChild(xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
-      pkg = Opc.setXml(pkg, path, updatedSheet)
+      pkg = Opc.setXml(pkg, path, sheetXml)
     }
   }
   let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
@@ -2253,7 +2300,7 @@ const shiftSheetGrid = (
     })
     next = shiftedDvs.length === 0
       ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "dataValidations"))
-      : insertSheetChild(next, list("dataValidations", ...shiftedDvs))
+      : insertSheetChild(next, withChildren(withAttributes(dvs, { count: String(shiftedDvs.length) }), shiftedDvs))
   }
   const cfs = childrenNamed(next, "conditionalFormatting")
   if (cfs.length > 0) {
@@ -2351,7 +2398,7 @@ const shiftSheetGrid = (
           while (usedNames.has(Str.toLowerCase(colName))) colName = `Column${nameNum++}`
           usedNames.add(Str.toLowerCase(colName))
           inserted.push(el("tableColumn", { id: String(++maxId), name: colName }))
-          if (hasHeader) {
+          if (hasHeader && colFrom + k <= nextCols[1]) {
             headerCellsToWrite.push({ address: formatAddress(colFrom + k, nextRows[0]), value: colName })
           }
         }
@@ -2363,6 +2410,10 @@ const shiftSheetGrid = (
           const origCol = oldC1 + idx
           return !(origCol >= colFrom && origCol < delEnd)
         })
+      }
+      const expectedWidth = nextCols[1] - nextCols[0] + 1
+      if (updatedCols.length > expectedWidth) {
+        updatedCols = Arr.take(updatedCols, expectedWidth)
       }
       if (updatedCols !== oldCols) {
         nextTable = updateChild(nextTable, "tableColumns", [], () => list("tableColumns", ...updatedCols))
@@ -2456,7 +2507,10 @@ const shiftSheetGrid = (
       })
       if (dvChanged) {
         otherChanged = true
-        otherXml = insertSheetChild(otherXml, list("dataValidations", ...mappedDvs))
+        otherXml = insertSheetChild(
+          otherXml,
+          withChildren(withAttributes(otherDvs, { count: String(mappedDvs.length) }), mappedDvs)
+        )
       }
     }
     if (childrenNamed(otherXml, "conditionalFormatting").length > 0) {

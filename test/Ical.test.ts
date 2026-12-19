@@ -401,4 +401,68 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     )
     assert.strictEqual(Arr.filter(twoCenturies, (o) => o.uid === "leap-40@example.com").length, 40)
     assert.strictEqual(Arr.filter(twoCenturies, (o) => o.uid === "huge-interval@example.com").length, 1)
+
+    // RFC 5545 §3.3.10: skip nonexistent DST spring-forward local time without consuming COUNT
+    const dstGapCal = yield* Ical.decodeString([
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//test//EN",
+      "BEGIN:VEVENT",
+      "UID:dst-gap@example.com",
+      "SUMMARY:2:30am NY",
+      "DTSTART;TZID=America/New_York:20260307T023000",
+      "RRULE:FREQ=DAILY;COUNT=3",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].join("\r\n"))
+    const dstGapOccs = Ical.expand(
+      dstGapCal,
+      DateTime.makeUnsafe("2026-03-01T00:00:00Z"),
+      DateTime.makeUnsafe("2026-03-20T00:00:00Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(dstGapOccs, (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2026-03-07", "2026-03-09", "2026-03-10"]
+    )
+
+    // Counted recurrence over >500k daily steps reaches full COUNT, and Date-max BYDAY + huge WEEKLY interval never throw
+    const longCounted = Ical.expand(
+      Ical.empty.pipe(
+        Ical.append([
+          Ical.event({
+            uid: "mon-75k@example.com",
+            summary: "Mondays",
+            start: DateTime.makeUnsafe("2000-01-03T09:00:00Z"),
+            rrule: "FREQ=DAILY;BYDAY=MO;COUNT=75000"
+          })
+        ])
+      ),
+      DateTime.makeUnsafe("2000-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("3500-12-31T23:59:59Z")
+    )
+    assert.strictEqual(longCounted.length, 75000)
+
+    const maxBoundCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "thanksgiving@example.com",
+          summary: "Thanksgiving",
+          start: DateTime.makeUnsafe("2000-11-23T12:00:00Z"),
+          rrule: "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH"
+        }),
+        Ical.event({
+          uid: "weekly-huge@example.com",
+          summary: "Weekly Once",
+          start: DateTime.makeUnsafe("2000-01-03T09:00:00Z"),
+          rrule: "FREQ=WEEKLY;INTERVAL=1000000000000;COUNT=2"
+        })
+      ])
+    )
+    const maxBoundOccs = Ical.expand(
+      maxBoundCal,
+      DateTime.makeUnsafe(0),
+      DateTime.makeUnsafe(8_640_000_000_000_000)
+    )
+    assert.isTrue(Arr.filter(maxBoundOccs, (o) => o.uid === "thanksgiving@example.com").length > 200_000)
+    assert.strictEqual(Arr.filter(maxBoundOccs, (o) => o.uid === "weekly-huge@example.com").length, 1)
   }))

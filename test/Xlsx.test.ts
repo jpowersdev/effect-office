@@ -443,6 +443,29 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.include(calcXmlText2, "Data!A3>0")
     assert.include(calcXmlText2, "=Data!A3:A5")
 
+    // renameSheet updates cross-sheet CF/DV formulas and preserves <dataValidations> container attributes
+    const calcXmlObj = Opc.getXml(mixedExt.package, calcPath2)!
+    const withDvAttrs: Xlsx.Workbook = {
+      ...mixedExt,
+      package: Opc.setXml(mixedExt.package, calcPath2, {
+        ...calcXmlObj,
+        children: calcXmlObj.children.map((ch) =>
+          typeof ch !== "string" && ch.name === "dataValidations"
+            ? { ...ch, attributes: { ...ch.attributes, disablePrompts: "1", xWindow: "22" } }
+            : ch
+        )
+      })
+    }
+    const renamedCross = withDvAttrs.pipe(
+      Xlsx.insertRows("Data", 1, 1),
+      Xlsx.renameSheet("Data", "Inputs")
+    )
+    const renamedCalcText = JSON.stringify(Opc.getXml(renamedCross.package, calcPath2))
+    assert.include(renamedCalcText, "Inputs!A4>0")
+    assert.include(renamedCalcText, "=Inputs!A4:A6")
+    assert.include(renamedCalcText, "\"disablePrompts\":\"1\"")
+    assert.include(renamedCalcText, "\"xWindow\":\"22\"")
+
     // Worksheet table part reconciliation across interior column insert, column delete, and full/header deletion
     const baseTableWb = Xlsx.empty.pipe(
       Xlsx.addSheet("T", [["A", "B", "C"], [1, 2, 3]])
@@ -487,5 +510,33 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     const afterHeaderDelete = Xlsx.deleteRows(wbWithTable, "T", 1, 1)
     assert.isUndefined(Opc.getXml(afterHeaderDelete.package, "xl/tables/table1.xml"))
     assert.strictEqual(Opc.related(afterHeaderDelete.package, tSheetPath, "table").length, 0)
+
+    // Clamped table at grid edge trims displaced <tableColumns> to surviving width
+    const edgeTableWb = Xlsx.empty.pipe(Xlsx.addSheet("E", [["x"]]))
+    const eSheetPath = Opc.related(edgeTableWb.package, edgeTableWb.main, "worksheet")[0]!
+    const edgePkg = Opc.addPart(edgeTableWb.package, eSheetPath, {
+      path: "xl/tables/table1.xml",
+      type: "table",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+      xml: el("table", { id: "1", name: "Edge", displayName: "Edge", ref: "XFC1:XFD2" }, [
+        el("tableColumns", { count: "2" }, [
+          el("tableColumn", { id: "1", name: "C1" }),
+          el("tableColumn", { id: "2", name: "C2" })
+        ])
+      ])
+    })
+    const edgeRelId = Opc.relationships(edgePkg, eSheetPath).find((r) => r.type === "table")!.id
+    const eSheetXml = Opc.getXml(edgePkg, eSheetPath)!
+    const wbWithEdgeTable: Xlsx.Workbook = {
+      ...edgeTableWb,
+      package: Opc.setXml(edgePkg, eSheetPath, {
+        ...eSheetXml,
+        children: [...eSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": edgeRelId })])]
+      })
+    }
+    const clampedEdge = Xlsx.insertColumns(wbWithEdgeTable, "E", "A", 1)
+    const clampedXml = Opc.getXml(clampedEdge.package, "xl/tables/table1.xml")!
+    assert.strictEqual(clampedXml.attributes.ref, "XFD1:XFD2")
+    assert.strictEqual(descendants(clampedXml, "tableColumn").length, 1)
   })
 })

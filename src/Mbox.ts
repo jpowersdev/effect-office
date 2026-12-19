@@ -453,35 +453,42 @@ const splitRawByteLines = <E, R>(
     Stream.map((bytes): StreamChunkEvent => ({ _tag: "Chunk", bytes })),
     Stream.concat(Stream.make({ _tag: "End" } as StreamChunkEvent)),
     Stream.mapAccum(
-      () => new Uint8Array(0),
-      (buf, event): readonly [Uint8Array, ReadonlyArray<RawByteLine>] => {
+      (): Array<Uint8Array> => [],
+      (pending, event): readonly [Array<Uint8Array>, ReadonlyArray<RawByteLine>] => {
         if (event._tag === "End") {
           const out: Array<RawByteLine> = []
-          if (buf.length > 0) {
-            const trimmedEnd = buf[buf.length - 1] === 0x0d ? buf.length - 1 : buf.length
-            out.push({ bytes: buf.subarray(0, trimmedEnd), rawBytes: buf, byteLength: buf.length })
+          if (pending.length > 0) {
+            const raw = pending.length === 1 ? pending[0]! : Bytes.concat(pending)
+            const trimmedEnd = raw.length > 0 && raw[raw.length - 1] === 0x0d ? raw.length - 1 : raw.length
+            out.push({ bytes: raw.subarray(0, trimmedEnd), rawBytes: raw, byteLength: raw.length })
           }
           out.push({ bytes: new Uint8Array(0), rawBytes: new Uint8Array(0), byteLength: 0, eof: true })
-          return [new Uint8Array(0), out]
+          return [[], out]
         }
         const chunk = event.bytes
-        if (chunk.length === 0) return [buf, []]
-        const combined = buf.length === 0 ? chunk : Bytes.concat([buf, chunk])
+        if (chunk.length === 0) return [pending, []]
         const out: Array<RawByteLine> = []
         let start = 0
-        for (let i = 0; i < combined.length; i++) {
-          if (combined[i] === 0x0a) {
+        for (let i = 0; i < chunk.length; i++) {
+          if (chunk[i] === 0x0a) {
             const endWithLf = i + 1
-            const trimmedEnd = i > start && combined[i - 1] === 0x0d ? i - 1 : i
+            const slice = chunk.subarray(start, endWithLf)
+            const raw = pending.length === 0 ? slice : Bytes.concat([...pending, slice])
+            if (pending.length > 0) pending.length = 0
+            const lineEnd = raw.length - 1
+            const trimmedEnd = lineEnd > 0 && raw[lineEnd - 1] === 0x0d ? lineEnd - 1 : lineEnd
             out.push({
-              bytes: combined.subarray(start, trimmedEnd),
-              rawBytes: combined.subarray(start, endWithLf),
-              byteLength: endWithLf - start
+              bytes: raw.subarray(0, trimmedEnd),
+              rawBytes: raw,
+              byteLength: raw.length
             })
             start = endWithLf
           }
         }
-        return [start < combined.length ? combined.subarray(start) : new Uint8Array(0), out]
+        if (start < chunk.length) {
+          pending.push(chunk.subarray(start))
+        }
+        return [pending, out]
       }
     )
   )

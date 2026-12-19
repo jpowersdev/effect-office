@@ -357,6 +357,11 @@ const formatLocalDateTime = (date: DateTime.Utc, tzid?: string): string => {
 
 const formatDateOnly = (date: DateTime.Utc): string => date.pipe(DateTime.formatIsoDateUtc, Str.replaceAll("-", ""))
 
+const maxDateMs = 8_640_000_000_000_000
+
+const isValidEpochMs = (ms: number): boolean =>
+  Number.isFinite(ms) && Num.between(ms, { minimum: -maxDateMs, maximum: maxDateMs })
+
 const wallClockToUtcMs = (
   y: number,
   m1: number,
@@ -370,6 +375,31 @@ const wallClockToUtcMs = (
   if (tzid === undefined) return wallUtcMs
   const zoned = DateTime.makeZoned(wallUtcMs, { timeZone: tzid, adjustForTimeZone: true })
   return Option.isSome(zoned) ? DateTime.toEpochMillis(zoned.value) : wallUtcMs
+}
+
+const wallClockToUtcMsStrict = (
+  y: number,
+  m1: number,
+  d: number,
+  hh: number,
+  mm: number,
+  ss: number,
+  tzid?: string
+): number | undefined => {
+  const wallUtcMs = Date.UTC(y, m1 - 1, d, hh, mm, ss)
+  if (!isValidEpochMs(wallUtcMs)) return undefined
+  if (tzid === undefined) return wallUtcMs
+  const zoned = DateTime.makeZoned(wallUtcMs, { timeZone: tzid, adjustForTimeZone: true })
+  if (Option.isNone(zoned)) return wallUtcMs
+  const parts = DateTime.toParts(zoned.value)
+  if (
+    parts.year !== y || parts.month !== m1 || parts.day !== d ||
+    parts.hour !== hh || parts.minute !== mm || parts.second !== ss
+  ) {
+    return undefined
+  }
+  const ms = DateTime.toEpochMillis(zoned.value)
+  return isValidEpochMs(ms) ? ms : undefined
 }
 
 const parseIcalDate = (raw: string | undefined, tzid?: string): DateTime.Utc | undefined => {
@@ -807,6 +837,13 @@ const makeUtcMs = (y: number, m1: number, d: number, hh: number, mm: number, ss:
 
 const utcParts = (ms: number) => DateTime.toPartsUtc(DateTime.makeUnsafe(ms))
 
+const weekdayOfUtc = (year: number, month1: number, day: number): number | undefined => {
+  const ms = makeUtcMs(year, month1, day, 0, 0, 0)
+  if (!isValidEpochMs(ms)) return undefined
+  const dt = DateTime.make(ms)
+  return Option.isSome(dt) ? DateTime.toPartsUtc(dt.value).weekDay : undefined
+}
+
 const monthDaysMatchingByDay = (year: number, month1: number, specs: ReadonlyArray<string>): ReadonlyArray<number> => {
   const total = daysInMonth(year, month1)
   const days = new Set<number>()
@@ -815,7 +852,7 @@ const monthDaysMatchingByDay = (year: number, month1: number, specs: ReadonlyArr
     if (parsed === undefined) continue
     const matching: Array<number> = []
     for (let d = 1; d <= total; d++) {
-      if (utcParts(makeUtcMs(year, month1, d, 0, 0, 0)).weekDay === parsed.day) matching.push(d)
+      if (weekdayOfUtc(year, month1, d) === parsed.day) matching.push(d)
     }
     if (parsed.ord === undefined) {
       for (const d of matching) days.add(d)
@@ -876,7 +913,8 @@ const yearDatesMatchingByDay = (
   for (let m1 = 1; m1 <= 12; m1++) {
     const total = daysInMonth(year, m1)
     for (let d = 1; d <= total; d++) {
-      allDays.push([m1, d, utcParts(makeUtcMs(year, m1, d, 0, 0, 0)).weekDay])
+      const wd = weekdayOfUtc(year, m1, d)
+      if (wd !== undefined) allDays.push([m1, d, wd])
     }
   }
   for (const spec of specs) {
@@ -915,12 +953,13 @@ const expandRRuleTimestamps = (
   durationMs = 0
 ): ReadonlyArray<number> => {
   if (rule.count === 0) return []
-  const interval = Math.max(1, rule.interval ?? 1)
+  const interval = Num.clamp(Math.trunc(rule.interval ?? 1), { minimum: 1, maximum: 100_000_000 })
   const untilMs = rule.until === undefined ? Number.POSITIVE_INFINITY : DateTime.toEpochMillis(rule.until)
   const hardEnd = Math.min(rangeEndMs, untilMs)
   const effectiveRangeStartMs = rangeStartMs - Math.max(0, durationMs)
   const hasCount = rule.count !== undefined
   const maxSafetyOccurrences = 500_000
+  const maxStepBudget = 5_000_000
   const maxCount = rule.count ?? maxSafetyOccurrences
   const sp = localParts(startMs, tzid)
   const startY = sp.year
@@ -929,7 +968,8 @@ const expandRRuleTimestamps = (
   const hh = sp.hour
   const mm = sp.minute
   const ss = sp.second
-  const toMs = (y: number, m1: number, d: number): number => wallClockToUtcMs(y, m1, d, hh, mm, ss, tzid)
+  const toMs = (y: number, m1: number, d: number): number | undefined =>
+    wallClockToUtcMsStrict(y, m1, d, hh, mm, ss, tzid)
   const results: Array<number> = []
 
   const pushCandidate = (ms: number): boolean => {
@@ -947,16 +987,12 @@ const expandRRuleTimestamps = (
       return p === undefined ? [] : [p.day]
     })
 
-  const maxDateMs = 8_640_000_000_000_000
-  const isValidEpochMs = (ms: number): boolean =>
-    Number.isFinite(ms) && Num.between(ms, { minimum: -maxDateMs, maximum: maxDateMs })
   const spanDays = Number.isFinite(hardEnd)
     ? Math.max(0, Math.ceil((hardEnd - Math.min(startMs, effectiveRangeStartMs)) / 86_400_000))
     : 50_000
-  const maxSteps = Num.clamp(
-    Math.max(50_000, spanDays + 366, hasCount ? maxCount * 366 : 0),
-    { minimum: 50_000, maximum: maxSafetyOccurrences }
-  )
+  const maxSteps = hasCount
+    ? Num.clamp(Math.max(50_000, spanDays + 366, maxCount * 10), { minimum: 50_000, maximum: maxStepBudget })
+    : Num.clamp(spanDays + 366, { minimum: 50_000, maximum: maxSafetyOccurrences })
   if (rule.freq === "DAILY") {
     const startWallUtc = makeUtcMs(startY, startM, startD, 0, 0, 0)
     const stepMs = interval * 86_400_000
@@ -969,7 +1005,8 @@ const expandRRuleTimestamps = (
       if (!isValidEpochMs(candWallMs) || candWallMs > hardEnd + 86_400_000) break
       const d = utcParts(candWallMs)
       const ms = toMs(d.year, d.month, d.day)
-      if (!isValidEpochMs(ms) || ms > hardEnd) break
+      if (ms === undefined) continue
+      if (ms > hardEnd) break
       const okMonth = rule.byMonth === undefined || Arr.contains(rule.byMonth, d.month)
       const okMday = rule.byMonthDay === undefined ||
         Arr.contains(monthDaysMatchingByMonthDay(d.year, d.month, rule.byMonthDay), d.day)
@@ -1003,7 +1040,7 @@ const expandRRuleTimestamps = (
         const d = utcParts(dayMs)
         if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, d.month)) continue
         const ms = toMs(d.year, d.month, d.day)
-        if (isValidEpochMs(ms)) periodCandidates.push(ms)
+        if (ms !== undefined) periodCandidates.push(ms)
       }
       const filtered = applyBySetPos(periodCandidates, rule.bySetPos)
       let stop = false
@@ -1043,7 +1080,13 @@ const expandRRuleTimestamps = (
       } else {
         candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
       }
-      const periodCandidates = applyBySetPos(Arr.map(candidateDays, (d) => toMs(y, m1, d)), rule.bySetPos)
+      const periodCandidates = applyBySetPos(
+        Arr.flatMap(candidateDays, (d) => {
+          const ms = toMs(y, m1, d)
+          return ms === undefined ? [] : [ms]
+        }),
+        rule.bySetPos
+      )
       let stop = false
       for (const ms of periodCandidates) {
         if (ms < startMs) continue
@@ -1070,7 +1113,8 @@ const expandRRuleTimestamps = (
         rule.byMonth === undefined && rule.byDay !== undefined && rule.byDay.length > 0 && rule.byMonthDay === undefined
       ) {
         for (const [m1, d] of yearDatesMatchingByDay(y, rule.byDay)) {
-          periodCandidates.push(toMs(y, m1, d))
+          const ms = toMs(y, m1, d)
+          if (ms !== undefined) periodCandidates.push(ms)
         }
       } else {
         const months = rule.byMonth !== undefined && rule.byMonth.length > 0
@@ -1092,7 +1136,8 @@ const expandRRuleTimestamps = (
             candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
           }
           for (const d of candidateDays) {
-            periodCandidates.push(toMs(y, m1, d))
+            const ms = toMs(y, m1, d)
+            if (ms !== undefined) periodCandidates.push(ms)
           }
         }
       }
