@@ -55,9 +55,9 @@
     <path d="M76.8 3.6 L5.6 44.6 C3.9 45.6 3.5 47.4 4.4 48.9 L18.5 57.0 L98.5 11.2 L83.4 2.7 C81.3 1.7 78.7 2.4 76.8 3.6 Z" fill="#41A5EE" opacity="0.34" />
 
     <!-- Soft shadow cast by the upturned flap onto Layer 1 -->
-    <path d="M56 79.2 Q75 70 80.5 61.5 Q86 70 105 79.2 Q80.5 76 56 79.2 Z" fill="#0A275C" opacity="0.22" />
+    <path d="M56 79.4 C66.25 75.0 72.85 70.05 76.8 66.0 C78.95 63.95 82.05 63.95 84.2 66.0 C88.15 70.05 94.75 75.0 105 79.4 Q80.5 76.85 56 79.4 Z" fill="#0A275C" opacity="0.22" />
 
     <!-- Upturned front corner flap (#41A5EE Fluent Word light blue) -->
-    <path d="M53.5 80.0 Q73.5 73.2 78.8 64.8 Q80.5 62.2 82.2 64.8 Q87.5 73.2 107.5 80.0 Q80.5 82.8 53.5 80.0 Z" fill="url(#eo-curl)" stroke="#103F91" stroke-width="2.4" stroke-linejoin="round" />
+    <path d="M53.5 80.0 C65.35 76.1 72.4 71.2 76.8 66.95 C78.95 64.85 82.05 64.85 84.2 66.95 C88.6 71.2 95.65 76.1 107.5 80.0 Q80.5 82.8 53.5 80.0 Z" fill="url(#eo-curl)" stroke="#103F91" stroke-width="2.4" stroke-linejoin="round" />
   </g>
 </svg>
