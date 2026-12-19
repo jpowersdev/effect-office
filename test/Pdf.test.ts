@@ -968,4 +968,121 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
       trimmedDoc.pipe(Pdf.formFields, Arr.map((f) => f.name)),
       ["Shared"]
     )
+
+    // 6. Parent field with sibling child text fields on different pages prunes removed child's /V before page import
+    const siblingObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(40)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3), pdfRef(4)])], ["Count", 2]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Annots", pdfArray([pdfRef(43)])]
+        ])
+      ],
+      [
+        4,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Annots", pdfArray([pdfRef(45)])]
+        ])
+      ],
+      [40, pdfDict([["Fields", pdfArray([pdfRef(41)])]])],
+      [41, pdfDict([["T", pdfString("Group")], ["Kids", pdfArray([pdfRef(42), pdfRef(44)])]])],
+      [
+        42,
+        pdfDict([
+          ["Parent", pdfRef(41)],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Pub")],
+          ["V", pdfString("OPEN")],
+          ["Kids", pdfArray([pdfRef(43)])]
+        ])
+      ],
+      [
+        43,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(42)],
+          ["P", pdfRef(3)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ],
+      [
+        44,
+        pdfDict([
+          ["Parent", pdfRef(41)],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Priv")],
+          ["V", pdfString("SIBLING_SECRET")],
+          ["Kids", pdfArray([pdfRef(45)])]
+        ])
+      ],
+      [
+        45,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(44)],
+          ["P", pdfRef(4)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ]
+    ])
+    const siblingDoc = yield* Pdf.decode(writePdf(siblingObjs, 1))
+    const siblingTrimmedBytes = yield* siblingDoc.pipe(
+      Pdf.flatMap((n) => n.index === 0 ? [n] : []),
+      Pdf.encode
+    )
+    const siblingTrimmedRaw = new TextDecoder("latin1").decode(siblingTrimmedBytes)
+    assert.include(siblingTrimmedRaw, "OPEN")
+    assert.notInclude(siblingTrimmedRaw, "SIBLING_SECRET")
+
+    // 7. Forward links between retained pages stay valid when prepending a page or dropping a middle page
+    const linkedBytes = yield* Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([Pdf.paragraph("Jump to page 3", { link: "#page:3" })]),
+        Pdf.page([Pdf.paragraph("Middle page")]),
+        Pdf.page([Pdf.paragraph("Target page 3")])
+      ]),
+      Pdf.encode
+    )
+    const linkedDoc = yield* Pdf.decode(linkedBytes)
+    const prependedBytes = yield* linkedDoc.pipe(
+      Pdf.flatMap((n) => n.index === 0 ? [Pdf.page([Pdf.paragraph("Cover")]), n] : [n]),
+      Pdf.encode
+    )
+    const prependedDoc = yield* Pdf.decode(prependedBytes)
+    // Page at index 1 (original page 1) must have its link /Dest pointing to page at index 3 (original page 3), not a stream
+    const prependedPage1 = prependedDoc.items[1]!
+    const prependedPage3 = prependedDoc.items[3]!
+    assert.strictEqual(prependedPage1._tag, "Existing")
+    assert.strictEqual(prependedPage3._tag, "Existing")
+    if (prependedPage1._tag === "Existing" && prependedPage3._tag === "Existing") {
+      const p1Dict = prependedPage1.objects.get(prependedPage1.pageId)
+      const annots = p1Dict !== null && typeof p1Dict === "object" && p1Dict._tag === "Dict"
+        ? p1Dict.entries.get("Annots")
+        : undefined
+      const firstAnnotRef = annots !== null && typeof annots === "object" && annots._tag === "Array"
+        ? annots.items[0]
+        : undefined
+      const annotDict = firstAnnotRef !== null && typeof firstAnnotRef === "object" && firstAnnotRef._tag === "Ref"
+        ? prependedPage1.objects.get(firstAnnotRef.id)
+        : undefined
+      const dest = annotDict !== null && typeof annotDict === "object" && annotDict._tag === "Dict"
+        ? annotDict.entries.get("Dest")
+        : undefined
+      const destTarget = dest !== null && typeof dest === "object" && dest._tag === "Array"
+        ? dest.items[0]
+        : undefined
+      assert.isTrue(
+        destTarget !== null && typeof destTarget === "object" && destTarget._tag === "Ref" &&
+          destTarget.id === prependedPage3.pageId
+      )
+    }
   }))

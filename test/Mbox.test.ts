@@ -182,4 +182,22 @@ it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access
       Stream.runCollect
     )
     assert.strictEqual(Eml.text(reencodedStream8[0]!.email), "café")
+
+    // mboxcl2 preserves explicit trailing blank lines inside Content-Length across buffered and streaming decode
+    const trailingMsg = Eml.make({
+      from: "a@example.com",
+      to: "b@example.com",
+      subject: "Trailing",
+      text: "hello\r\n\r\n"
+    })
+    const cl2TrailBytes = yield* Mbox.encode([trailingMsg, m2], { mode: "mboxcl2" })
+    const cl2TrailBuf = yield* Stream.runCollect(Mbox.decode(cl2TrailBytes, { mode: "mboxcl2" }))
+    const cl2TrailStream = yield* Stream.make(cl2TrailBytes.subarray(0, 40), cl2TrailBytes.subarray(40)).pipe(
+      (s) => Mbox.decodeStream(s, { mode: "mboxcl2" }),
+      Stream.runCollect
+    )
+    assert.strictEqual(Eml.text(cl2TrailBuf[0]!.email), "hello\r\n\r\n")
+    assert.strictEqual(Eml.text(cl2TrailStream[0]!.email), "hello\r\n\r\n")
+    assert.strictEqual(Eml.text(cl2TrailBuf[1]!.email), "Second body")
+    assert.strictEqual(Eml.text(cl2TrailStream[1]!.email), "Second body")
   }))

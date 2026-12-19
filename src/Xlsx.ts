@@ -1912,6 +1912,17 @@ const mapFormulaNonStrings = (
         else if (c === "]") depth--
         j++
       }
+      // If immediately followed by an unquoted external sheet name + '!', keep the entire external workbook ref together
+      const afterBracket = Str.slice(j)(formulaText)
+      if (/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
+        let k = j
+        while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[") k++
+        const seg = Str.slice(i, k)(formulaText)
+        out += f(seg, prevChar)
+        prevChar = seg.length > 0 ? seg[seg.length - 1]! : prevChar
+        i = k
+        continue
+      }
       out += Str.slice(i, j)(formulaText)
       prevChar = "]"
       i = j
@@ -1945,7 +1956,7 @@ const shiftFormulaSegment = (
   const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
   const offset = prevChar.length
   const re =
-    /(?<![\p{L}\p{N}_.!'[\]])(?:('(?:[^']|'')+'|(?:\[[^\]]+\])?[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(\$?)([1-9]\d*))(?![\p{L}\p{N}_.]|\s*\()/gu
+    /(?<![\p{L}\p{N}_.!'[\]])(?:('(?:[^']|'')+'|(?:\[[^\]]+\])?[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(\$?)([1-9]\d*))(?![\p{L}\p{N}_.!]|\s*\()/gu
   let out = ""
   let last = offset
   re.lastIndex = offset
@@ -1993,10 +2004,11 @@ const shiftFormulaSegment = (
         out += whole
       } else {
         const cols = shiftAxisRange(Math.min(c1, c2), Math.max(c1, c2), colFrom, colDelta)
-        if (cols === undefined || cols[1] > maxExcelColumn) {
+        if (cols === undefined || cols[0] > maxExcelColumn) {
           out += "#REF!"
         } else {
-          const [nc1, nc2] = c1 <= c2 ? [cols[0], cols[1]] : [cols[1], cols[0]]
+          const clampedEnd = Math.min(cols[1], maxExcelColumn)
+          const [nc1, nc2] = c1 <= c2 ? [cols[0], clampedEnd] : [clampedEnd, cols[0]]
           out += `${prefix}${wc1Abs}${columnName(nc1)}:${wc2Abs}${columnName(nc2)}`
         }
       }
@@ -2007,10 +2019,11 @@ const shiftFormulaSegment = (
         out += whole
       } else {
         const rows = shiftAxisRange(Math.min(r1, r2), Math.max(r1, r2), rowFrom, rowDelta)
-        if (rows === undefined || rows[1] > maxExcelRow) {
+        if (rows === undefined || rows[0] > maxExcelRow) {
           out += "#REF!"
         } else {
-          const [nr1, nr2] = r1 <= r2 ? [rows[0], rows[1]] : [rows[1], rows[0]]
+          const clampedEnd = Math.min(rows[1], maxExcelRow)
+          const [nr1, nr2] = r1 <= r2 ? [rows[0], clampedEnd] : [clampedEnd, rows[0]]
           out += `${prefix}${wr1Abs}${nr1}:${wr2Abs}${nr2}`
         }
       }
@@ -2027,11 +2040,13 @@ const shiftFormulaSegment = (
         } else {
           const cols = shiftAxisRange(Math.min(col1, col2), Math.max(col1, col2), colFrom, colDelta)
           const rows = shiftAxisRange(Math.min(row1, row2), Math.max(row1, row2), rowFrom, rowDelta)
-          if (cols === undefined || rows === undefined || cols[1] > maxExcelColumn || rows[1] > maxExcelRow) {
+          if (cols === undefined || rows === undefined || cols[0] > maxExcelColumn || rows[0] > maxExcelRow) {
             out += "#REF!"
           } else {
-            const [nc1, nc2] = col1 <= col2 ? [cols[0], cols[1]] : [cols[1], cols[0]]
-            const [nr1, nr2] = row1 <= row2 ? [rows[0], rows[1]] : [rows[1], rows[0]]
+            const clampedColEnd = Math.min(cols[1], maxExcelColumn)
+            const clampedRowEnd = Math.min(rows[1], maxExcelRow)
+            const [nc1, nc2] = col1 <= col2 ? [cols[0], clampedColEnd] : [clampedColEnd, cols[0]]
+            const [nr1, nr2] = row1 <= row2 ? [rows[0], clampedRowEnd] : [clampedRowEnd, rows[0]]
             out += `${prefix}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}:${col2Abs}${columnName(nc2)}${row2Abs}${nr2}`
           }
         }
@@ -2255,15 +2270,16 @@ const shiftSheetGrid = (
 
   // Shift or prune worksheet table parts (xl/tables/*.xml) attached to this sheet
   const removedTableRelIds = new Set<string>()
+  const headerCellsToWrite: Array<{ readonly address: string; readonly value: string }> = []
   for (const rel of Opc.relationships(pkg, path)) {
     if (rel.type !== "table") continue
     const tablePath = rel.path
     const tableXml = Opc.getXml(pkg, tablePath)
     if (tableXml === undefined || tableXml.attributes.ref === undefined) continue
     const refParts = Str.split(":")(tableXml.attributes.ref)
-    if (refParts.length !== 2) continue
+    if (refParts.length !== 1 && refParts.length !== 2) continue
     const a = parseAddress(refParts[0]!)
-    const b = parseAddress(refParts[1]!)
+    const b = refParts.length === 2 ? parseAddress(refParts[1]!) : a
     const oldC1 = Math.min(a.column, b.column)
     const oldC2 = Math.max(a.column, b.column)
     const oldR1 = Math.min(a.row, b.row)
@@ -2278,7 +2294,9 @@ const shiftSheetGrid = (
       removedTableRelIds.add(rel.id)
       continue
     }
-    const nextTableRef = `${formatAddress(nextCols[0], nextRows[0])}:${formatAddress(nextCols[1], nextRows[1])}`
+    const nextTableRef = refParts.length === 1 && nextCols[0] === nextCols[1] && nextRows[0] === nextRows[1]
+      ? formatAddress(nextCols[0], nextRows[0])
+      : `${formatAddress(nextCols[0], nextRows[0])}:${formatAddress(nextCols[1], nextRows[1])}`
     let nextTable = withAttributes(tableXml, { ref: nextTableRef })
     const tAf = child(nextTable, "autoFilter")
     if (tAf?.attributes.ref !== undefined) {
@@ -2307,6 +2325,9 @@ const shiftSheetGrid = (
           while (usedNames.has(Str.toLowerCase(colName))) colName = `Column${nameNum++}`
           usedNames.add(Str.toLowerCase(colName))
           inserted.push(el("tableColumn", { id: String(++maxId), name: colName }))
+          if (hasHeader) {
+            headerCellsToWrite.push({ address: formatAddress(colFrom + k, nextRows[0]), value: colName })
+          }
         }
         const insertIdx = colFrom - oldC1
         updatedCols = [...Arr.take(oldCols, insertIdx), ...inserted, ...Arr.drop(oldCols, insertIdx)]
@@ -2322,6 +2343,11 @@ const shiftSheetGrid = (
       }
     }
     pkg = Opc.setXml(pkg, tablePath, nextTable)
+  }
+  if (headerCellsToWrite.length > 0) {
+    const headerPatch: Record<string, string> = {}
+    for (const hCell of headerCellsToWrite) headerPatch[hCell.address] = hCell.value
+    pkg = setCells(make(pkg, self.main), sheet, headerPatch).package
   }
   if (removedTableRelIds.size > 0) {
     const currentSheet = Opc.getXml(pkg, path)

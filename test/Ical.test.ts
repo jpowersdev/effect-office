@@ -358,4 +358,22 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     assert.strictEqual(narrowQuery.length, 1)
     assert.strictEqual(narrowQuery[0]?.summary, "Moved Workshop")
     assert.strictEqual(DateTime.formatIso(narrowQuery[0]!.end!), "2024-01-01T17:00:00.000Z")
+
+    // Long 30-year daily window (1990..2020 = 10,958 days) is not silently truncated at 10,000
+    const thirtyYr = Ical.expand(
+      Ical.empty.pipe(
+        Ical.append([
+          Ical.event({
+            uid: "daily-30yr@example.com",
+            summary: "Daily",
+            start: DateTime.makeUnsafe("1990-01-01T09:00:00Z"),
+            rrule: { freq: "DAILY" }
+          })
+        ])
+      ),
+      DateTime.makeUnsafe("1990-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2020-01-01T23:59:59Z")
+    )
+    assert.strictEqual(thirtyYr.length, 10958)
+    assert.strictEqual(DateTime.formatIsoDateUtc(thirtyYr[thirtyYr.length - 1]!.start), "2020-01-01")
   }))

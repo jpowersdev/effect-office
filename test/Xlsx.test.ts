@@ -393,10 +393,16 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     assert.include(afterMainText, "\"localSheetId\":\"0\"")
     assert.notInclude(afterMainText, "\"localSheetId\":\"1\"")
 
-    // Excel grid bounds (XFE2 / A1048577), lowercase refs (a2 / a:a), structured refs, spaced functions, and table columns
+    // Excel grid bounds (XFE2 / A1048577), lowercase refs (a2 / a:a), structured refs, spaced functions,
+    // external workbook ranges, 3D sheet ranges, and grid-edge range clamping
     const boundsWb = Xlsx.empty.pipe(
       Xlsx.addSheet("S", [
-        [1, Xlsx.formula("XFE2+A1048577+a2+SUM(a:a)+Table1[Sales Q1]+LOG10 (A1)")],
+        [
+          1,
+          Xlsx.formula(
+            "XFE2+A1048577+a2+SUM(a:a)+Table1[Sales Q1]+LOG10 (A1)+SUM([1]Data!$A$2:$B$3)+SUM([1]Data!A2:B3)+SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2)+SUM(A2:A1048576)+SUM(A:XFD)"
+          )
+        ],
         [2, null]
       ]),
       Xlsx.insertRows("S", 1, 1),
@@ -404,7 +410,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     )
     assert.strictEqual(
       boundsWb.pipe(Xlsx.cell("S", "C2"), Option.getOrThrow).formula,
-      "XFE2+A1048577+B3+SUM(B:B)+Table1[Sales Q1]+LOG10 (B2)"
+      "XFE2+A1048577+B3+SUM(B:B)+Table1[Sales Q1]+LOG10 (B2)+SUM([1]Data!$A$2:$B$3)+SUM([1]Data!A2:B3)+SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2)+SUM(B3:B1048576)+SUM(B:XFD)"
     )
 
     // Worksheet table part reconciliation across interior column insert, column delete, and full/header deletion
@@ -440,6 +446,8 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     const insTable = Opc.getXml(afterColInsert.package, "xl/tables/table1.xml")!
     assert.strictEqual(insTable.attributes.ref, "A1:D2")
     assert.strictEqual(descendants(insTable, "tableColumn").length, 4)
+    // Newly inserted table column also populates its matching header cell
+    assert.strictEqual(afterColInsert.pipe(Xlsx.cell("T", "B1"), Option.getOrThrow).value, "Column4")
 
     const afterColDelete = Xlsx.deleteColumns(wbWithTable, "T", "B", 1)
     const delTable = Opc.getXml(afterColDelete.package, "xl/tables/table1.xml")!

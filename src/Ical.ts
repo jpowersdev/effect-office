@@ -920,7 +920,8 @@ const expandRRuleTimestamps = (
   const hardEnd = Math.min(rangeEndMs, untilMs)
   const effectiveRangeStartMs = rangeStartMs - Math.max(0, durationMs)
   const hasCount = rule.count !== undefined
-  const maxCount = rule.count ?? 10_000
+  const maxSafetyOccurrences = 500_000
+  const maxCount = rule.count ?? maxSafetyOccurrences
   const sp = localParts(startMs, tzid)
   const startY = sp.year
   const startM = sp.month
@@ -946,7 +947,12 @@ const expandRRuleTimestamps = (
       return p === undefined ? [] : [p.day]
     })
 
-  const maxSteps = 50_000
+  const spanDays = Number.isFinite(hardEnd)
+    ? Math.max(0, Math.ceil((hardEnd - Math.min(startMs, effectiveRangeStartMs)) / 86_400_000))
+    : 50_000
+  const maxSteps = hasCount
+    ? Math.max(50_000, maxCount * 366)
+    : Num.clamp(spanDays + 366, { minimum: 50_000, maximum: maxSafetyOccurrences })
   if (rule.freq === "DAILY") {
     const startWallUtc = makeUtcMs(startY, startM, startD, 0, 0, 0)
     const stepMs = interval * 86_400_000
@@ -1106,7 +1112,8 @@ const readDateList = (component: Component, name: string): ReadonlyArray<number>
 /**
  * Expands all `VEVENT`s (including `RRULE`, `RDATE`, `EXDATE`, and
  * `RECURRENCE-ID` overrides) within the inclusive `[start, end]` window, sorted
- * chronologically.
+ * chronologically. Unbounded recurrence rules are capped at a safety ceiling of
+ * 500,000 occurrences per event.
  *
  * @stability experimental
  * @category accessors

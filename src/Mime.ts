@@ -392,7 +392,7 @@ export const encodeQuotedPrintable = (bytes: Uint8Array): string => {
       ((byte === 32 || byte === 9) && !atLineEnd)
     pushToken(printable ? String.fromCharCode(byte) : `=${Str.toUpperCase(Str.padStart(2, "0")(byte.toString(16)))}`)
   }
-  if (current.length > 0 || lines.length === 0) lines.push(current)
+  lines.push(current)
   return Arr.join(lines, "\r\n")
 }
 
