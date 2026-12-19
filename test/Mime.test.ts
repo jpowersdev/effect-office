@@ -58,3 +58,22 @@ it.effect("rejects malformed MIME headers", () =>
     const error = yield* Effect.flip(Mime.decodeString("NotAValidHeader\r\n\r\nbody"))
     assert.strictEqual(error.reason._tag, "Unsupported")
   }))
+
+it("decodes non-UTF-8 charsets in RFC 2047 words and RFC 2231 extended & continuation parameters", () => {
+  // ISO-8859-1 and Windows-1252 encoded-words
+  assert.strictEqual(Mime.decodeHeaderWord("=?iso-8859-1?Q?Caf=E9?="), "Café")
+  assert.strictEqual(Mime.decodeHeaderWord("=?windows-1252?Q?Cost_=8042?="), "Cost €42")
+  assert.strictEqual(Mime.decodeText(new Uint8Array([0x82, 0xa0]), "shift_jis"), "あ")
+
+  // RFC 2231 single extended param + fallback
+  const disp = Mime.parseParams(
+    `attachment; filename="fallback.pdf"; filename*=${Mime.encodeRfc2231("résumé — 東京.pdf")}`
+  )
+  assert.strictEqual(Mime.getParam(disp, "filename"), "résumé — 東京.pdf")
+
+  // RFC 2231 multi-part continuation
+  const cont = Mime.parseParams(
+    "attachment; filename*0*=UTF-8''%E6%97%A5%E6%9C%AC; filename*1*=%E8%AA%9E.txt"
+  )
+  assert.strictEqual(Mime.getParam(cont, "filename"), "日本語.txt")
+})

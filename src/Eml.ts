@@ -56,6 +56,21 @@ export interface Attachment {
 }
 
 /**
+ * An inline MIME resource referenced from HTML via `cid:<cid>` inside
+ * `multipart/related`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface InlineAsset {
+  readonly cid: string
+  readonly contentType: string
+  readonly bytes: Uint8Array
+  readonly filename?: string | undefined
+}
+
+/**
  * Fields for creating a new email message.
  *
  * @stability experimental
@@ -69,8 +84,11 @@ export interface EmailOptions {
   readonly subject: string
   readonly date?: DateTime.Utc | undefined
   readonly messageId?: string | undefined
+  readonly inReplyTo?: string | undefined
+  readonly references?: ReadonlyArray<string> | undefined
   readonly text?: string | undefined
   readonly html?: string | undefined
+  readonly inline?: ReadonlyArray<InlineAsset> | undefined
   readonly attachments?: ReadonlyArray<Attachment> | undefined
   readonly headers?: ReadonlyArray<Mime.Header> | undefined
 }
@@ -111,21 +129,58 @@ const textPart = (subtype: "plain" | "html", content: string): Mime.LeafEntity =
   body: utf8Encode(content)
 })
 
+const isAscii = (s: string): boolean => /^[\x20-\x7e]*$/.test(s)
+
+const formatDisposition = (kind: "attachment" | "inline", filename?: string): string => {
+  if (filename === undefined) return kind
+  if (isAscii(filename)) return Mime.formatParams(kind, [["filename", filename]])
+  const fallback = Str.replace(/[^\x20-\x7e]/g, "_")(filename)
+  return `${Mime.formatParams(kind, [["filename", fallback]])}; filename*=${Mime.encodeRfc2231(filename)}`
+}
+
 const attachmentPart = (attachment: Attachment): Mime.LeafEntity => ({
   _tag: "Leaf",
   headers: [
-    { name: "Content-Type", value: Mime.formatParams(attachment.contentType, [["name", attachment.filename]]) },
-    { name: "Content-Disposition", value: Mime.formatParams("attachment", [["filename", attachment.filename]]) },
+    {
+      name: "Content-Type",
+      value: isAscii(attachment.filename)
+        ? Mime.formatParams(attachment.contentType, [["name", attachment.filename]])
+        : `${
+          Mime.formatParams(attachment.contentType, [["name", Str.replace(/[^\x20-\x7e]/g, "_")(attachment.filename)]])
+        }; name*=${Mime.encodeRfc2231(attachment.filename)}`
+    },
+    { name: "Content-Disposition", value: formatDisposition("attachment", attachment.filename) },
     { name: "Content-Transfer-Encoding", value: "base64" }
   ],
   body: attachment.bytes
 })
 
+const inlinePart = (asset: InlineAsset): Mime.LeafEntity => {
+  const cleanCid = Str.replace(/^<|>$/g, "")(Str.trim(asset.cid))
+  return {
+    _tag: "Leaf",
+    headers: [
+      {
+        name: "Content-Type",
+        value: asset.filename === undefined
+          ? asset.contentType
+          : Mime.formatParams(asset.contentType, [["name", Str.replace(/[^\x20-\x7e]/g, "_")(asset.filename)]])
+      },
+      { name: "Content-Disposition", value: formatDisposition("inline", asset.filename) },
+      { name: "Content-ID", value: `<${cleanCid}>` },
+      { name: "Content-Transfer-Encoding", value: "base64" }
+    ],
+    body: asset.bytes
+  }
+}
+
 const altBoundary = "effect-office-alt"
+const relatedBoundary = "effect-office-related"
 const mixedBoundary = "effect-office-mixed"
 
 /**
- * Creates a new email message with optional plain text, HTML, and attachments.
+ * Creates a new email message with optional plain text, HTML, inline `cid:`
+ * assets, threading headers, and file attachments.
  *
  * @stability experimental
  * @category constructors
@@ -141,18 +196,44 @@ export const make = (options: EmailOptions): Email => {
   headers.push({ name: "Subject", value: Mime.encodeHeaderWord(options.subject) })
   if (options.date !== undefined) headers.push({ name: "Date", value: formatRfc5322Date(options.date) })
   if (options.messageId !== undefined) headers.push({ name: "Message-ID", value: options.messageId })
+  if (options.inReplyTo !== undefined) headers.push({ name: "In-Reply-To", value: options.inReplyTo })
+  if (options.references !== undefined && options.references.length > 0) {
+    headers.push({ name: "References", value: Arr.join(options.references, " ") })
+  }
   for (const extra of options.headers ?? []) headers.push(extra)
 
-  const bodyEntity: Mime.Entity = options.text !== undefined && options.html !== undefined
-    ? {
+  const inlineFiles = options.inline ?? []
+  const htmlOrRelated = (htmlContent: string): Mime.Entity =>
+    inlineFiles.length === 0
+      ? textPart("html", htmlContent)
+      : {
+        _tag: "Multipart",
+        headers: [{ name: "Content-Type", value: `multipart/related; boundary="${relatedBoundary}"` }],
+        boundary: relatedBoundary,
+        parts: [textPart("html", htmlContent), ...Arr.map(inlineFiles, inlinePart)]
+      }
+
+  let bodyEntity: Mime.Entity
+  if (options.text !== undefined && options.html !== undefined) {
+    bodyEntity = {
       _tag: "Multipart",
       headers: [{ name: "Content-Type", value: `multipart/alternative; boundary="${altBoundary}"` }],
       boundary: altBoundary,
-      parts: [textPart("plain", options.text), textPart("html", options.html)]
+      parts: [textPart("plain", options.text), htmlOrRelated(options.html)]
     }
-    : options.html !== undefined
-    ? textPart("html", options.html)
-    : textPart("plain", options.text ?? "")
+  } else if (options.html !== undefined) {
+    bodyEntity = htmlOrRelated(options.html)
+  } else {
+    const plain = textPart("plain", options.text ?? "")
+    bodyEntity = inlineFiles.length === 0
+      ? plain
+      : {
+        _tag: "Multipart",
+        headers: [{ name: "Content-Type", value: `multipart/related; boundary="${relatedBoundary}"` }],
+        boundary: relatedBoundary,
+        parts: [plain, ...Arr.map(inlineFiles, inlinePart)]
+      }
+  }
 
   const files = options.attachments ?? []
   if (files.length === 0) {
@@ -225,7 +306,15 @@ export const date = (self: Email): DateTime.Utc | undefined => {
   return Number.isNaN(millis) ? undefined : Option.getOrUndefined(DateTime.make(millis))
 }
 
+const isInlineCidLeaf = (leaf: Mime.LeafEntity): boolean => {
+  const cid = Mime.getHeader(leaf.headers, "Content-ID")
+  if (cid === undefined || Str.trim(cid).length === 0) return false
+  const disp = Mime.parseParams(Mime.getHeader(leaf.headers, "Content-Disposition") ?? "")
+  return disp.value !== "attachment"
+}
+
 const isAttachmentLeaf = (leaf: Mime.LeafEntity): boolean => {
+  if (isInlineCidLeaf(leaf)) return false
   const disp = Mime.parseParams(Mime.getHeader(leaf.headers, "Content-Disposition") ?? "")
   return disp.value === "attachment" || Mime.getParam(disp, "filename") !== undefined
 }
@@ -233,14 +322,161 @@ const isAttachmentLeaf = (leaf: Mime.LeafEntity): boolean => {
 const collectLeaves = (entity: Mime.Entity): ReadonlyArray<Mime.LeafEntity> =>
   entity._tag === "Leaf" ? [entity] : Arr.flatMap(entity.parts, collectLeaves)
 
+const collectEntities = (entity: Mime.Entity): ReadonlyArray<Mime.Entity> =>
+  entity._tag === "Leaf" ? [entity] : [entity, ...Arr.flatMap(entity.parts, collectEntities)]
+
 const findBody = (self: Email, mimeType: "text/plain" | "text/html"): string | undefined => {
   const leaf = Arr.filter(collectLeaves(self.entity), (part) => {
-    if (isAttachmentLeaf(part)) return false
+    if (isAttachmentLeaf(part) || isInlineCidLeaf(part)) return false
     const ct = Mime.parseParams(Mime.getHeader(part.headers, "Content-Type") ?? "text/plain")
     return ct.value === mimeType
   })[0]
-  return leaf === undefined ? undefined : utf8Decode(leaf.body)
+  if (leaf === undefined) return undefined
+  const ct = Mime.parseParams(Mime.getHeader(leaf.headers, "Content-Type") ?? "text/plain")
+  return Mime.decodeText(leaf.body, Mime.getParam(ct, "charset"))
 }
+
+/**
+ * Returns the `Message-ID` header, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const messageId = (self: Email): string | undefined => header(self, "Message-ID")
+
+/**
+ * Returns the `In-Reply-To` header, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const inReplyTo = (self: Email): string | undefined => header(self, "In-Reply-To")
+
+/**
+ * Returns the list of message IDs in the `References` header.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const references = (self: Email): ReadonlyArray<string> => {
+  const raw = Mime.getHeader(self.entity.headers, "References")
+  if (raw === undefined) return []
+  return Arr.filter(Str.split(/\s+/)(Str.trim(raw)), Str.isNonEmpty)
+}
+
+/**
+ * Creates a threaded reply to an existing email, populating `In-Reply-To`,
+ * `References`, a `Re:` subject prefix (if not already present), and defaulting
+ * `to` to the original `Reply-To` or `From` header.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const reply: {
+  (
+    options: Omit<EmailOptions, "to" | "subject"> & {
+      readonly to?: string | Address | ReadonlyArray<string | Address> | undefined
+      readonly subject?: string | undefined
+    }
+  ): (original: Email) => Email
+  (
+    original: Email,
+    options: Omit<EmailOptions, "to" | "subject"> & {
+      readonly to?: string | Address | ReadonlyArray<string | Address> | undefined
+      readonly subject?: string | undefined
+    }
+  ): Email
+} = /*#__PURE__*/ dual(
+  2,
+  (
+    original: Email,
+    options: Omit<EmailOptions, "to" | "subject"> & {
+      readonly to?: string | Address | ReadonlyArray<string | Address> | undefined
+      readonly subject?: string | undefined
+    }
+  ): Email => {
+    const origId = messageId(original)
+    const origRefs = references(original)
+    const nextRefs = origId === undefined
+      ? origRefs
+      : Arr.dedupe([...origRefs, origId])
+    const origSubject = subject(original) ?? ""
+    const replySubject = options.subject ??
+      (/^re:/i.test(Str.trim(origSubject)) ? origSubject : `Re: ${origSubject}`)
+    const replyTo = options.to ?? header(original, "Reply-To") ?? from(original) ?? ""
+    return make({
+      ...options,
+      to: replyTo,
+      subject: replySubject,
+      ...(origId !== undefined && options.inReplyTo === undefined ? { inReplyTo: origId } : {}),
+      ...(nextRefs.length > 0 && options.references === undefined ? { references: nextRefs } : {})
+    })
+  }
+)
+
+/**
+ * Lists the inline `Content-ID` assets (`cid:` resources) embedded in an email.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const inlineAssets = (self: Email): ReadonlyArray<InlineAsset> =>
+  Arr.flatMap(collectLeaves(self.entity), (part): ReadonlyArray<InlineAsset> => {
+    if (!isInlineCidLeaf(part)) return []
+    const rawCid = Mime.getHeader(part.headers, "Content-ID") ?? ""
+    const cid = Str.replace(/^<|>$/g, "")(Str.trim(rawCid))
+    const ct = Mime.parseParams(Mime.getHeader(part.headers, "Content-Type") ?? "application/octet-stream")
+    const disp = Mime.parseParams(Mime.getHeader(part.headers, "Content-Disposition") ?? "")
+    const filename = Mime.getParam(disp, "filename") ?? Mime.getParam(ct, "name")
+    return [{
+      cid,
+      contentType: ct.value,
+      bytes: part.body,
+      ...(filename !== undefined ? { filename: Mime.decodeHeaderWord(filename) } : {})
+    }]
+  })
+
+/**
+ * Returns `true` if the email carries an S/MIME or PGP/MIME signature
+ * (`multipart/signed`, `application/pkcs7-signature`, or signed `pkcs7-mime`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const isSigned = (self: Email): boolean =>
+  Arr.some(collectEntities(self.entity), (ent) => {
+    const ct = Mime.parseParams(Mime.getHeader(ent.headers, "Content-Type") ?? "")
+    if (ct.value === "multipart/signed") return true
+    if (ct.value === "application/pkcs7-signature" || ct.value === "application/x-pkcs7-signature") return true
+    if (ct.value === "application/pkcs7-mime" || ct.value === "application/x-pkcs7-mime") {
+      return Str.toLowerCase(Mime.getParam(ct, "smime-type") ?? "") === "signed-data"
+    }
+    return false
+  })
+
+/**
+ * Returns `true` if the email is S/MIME or PGP/MIME encrypted
+ * (`multipart/encrypted` or enveloped `application/pkcs7-mime`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const isEncrypted = (self: Email): boolean =>
+  Arr.some(collectEntities(self.entity), (ent) => {
+    const ct = Mime.parseParams(Mime.getHeader(ent.headers, "Content-Type") ?? "")
+    if (ct.value === "multipart/encrypted") return true
+    if (ct.value === "application/pkcs7-mime" || ct.value === "application/x-pkcs7-mime") {
+      return Str.toLowerCase(Mime.getParam(ct, "smime-type") ?? "enveloped-data") !== "signed-data"
+    }
+    return false
+  })
 
 /**
  * Returns the `text/plain` body of an email, if present.

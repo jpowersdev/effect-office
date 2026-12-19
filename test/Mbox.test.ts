@@ -68,3 +68,39 @@ it.effect("round-trips multiple emails through Mbox with mboxrd escaping and inc
       ["First message", "Second message"]
     )
   }))
+
+it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access indexing", () =>
+  Effect.gen(function*() {
+    const m1 = Eml.make({
+      from: "a@example.com",
+      to: "b@example.com",
+      subject: "One",
+      date: DateTime.makeUnsafe("2026-05-01T10:00:00Z"),
+      text: "Line 1\nFrom someone inside body\nLine 3"
+    })
+    const m2 = Eml.make({
+      from: "c@example.com",
+      to: "b@example.com",
+      subject: "Two",
+      date: DateTime.makeUnsafe("2026-05-02T10:00:00Z"),
+      text: "Second body"
+    })
+    const cl2Bytes = yield* Mbox.encode([m1, m2], { mode: "mboxcl2" })
+    const cl2Text = new TextDecoder().decode(cl2Bytes)
+    assert.include(cl2Text, "Content-Length:")
+    assert.notInclude(cl2Text, ">From someone")
+
+    const entries = yield* Stream.runCollect(Mbox.decode(cl2Bytes, { mode: "mboxcl2" }))
+    assert.strictEqual(entries.length, 2)
+    assert.include(Eml.text(entries[0]!.email) ?? "", "From someone inside body")
+    assert.strictEqual(Eml.subject(entries[1]!.email), "Two")
+
+    // Random-access index seek directly to the 2nd message
+    const idx = Mbox.index(cl2Bytes, { mode: "mboxcl2" })
+    assert.strictEqual(idx.length, 2)
+    assert.strictEqual(idx[1]?.envelopeFrom, "c@example.com")
+    const secondSlice = cl2Bytes.subarray(idx[1]!.offset, idx[1]!.offset + idx[1]!.length)
+    const sought = yield* Stream.runCollect(Mbox.decode(secondSlice, { mode: "mboxcl2" }))
+    assert.strictEqual(sought.length, 1)
+    assert.strictEqual(Eml.subject(sought[0]!.email), "Two")
+  }))

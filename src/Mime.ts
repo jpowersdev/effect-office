@@ -107,7 +107,87 @@ export const setHeader = (headers: ReadonlyArray<Header>, name: string, value: s
 }
 
 /**
- * Parses a semicolon-delimited header value such as `text/plain; charset="utf-8"`.
+ * Decodes raw bytes using an IANA charset label (such as `"utf-8"`,
+ * `"iso-8859-1"`, `"windows-1252"`, `"shift_jis"`, `"gbk"`, or `"koi8-r"`),
+ * falling back to UTF-8 if the charset is unsupported.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.2.0
+ */
+export const decodeText = (bytes: Uint8Array, charset?: string): string => {
+  if (charset === undefined || charset.length === 0) return utf8Decode(bytes)
+  const label = Str.toLowerCase(Str.trim(charset))
+  if (label === "utf-8" || label === "utf8" || label === "us-ascii" || label === "ascii") {
+    return utf8Decode(bytes)
+  }
+  try {
+    return new TextDecoder(label, { fatal: false }).decode(bytes)
+  } catch {
+    return utf8Decode(bytes)
+  }
+}
+
+const decodePercentBytes = (encoded: string): Uint8Array => {
+  const out: Array<number> = []
+  for (let i = 0; i < encoded.length; i++) {
+    if (encoded[i] === "%" && i + 2 < encoded.length) {
+      const hex = Str.slice(i + 1, i + 3)(encoded)
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        out.push(Number.parseInt(hex, 16))
+        i += 2
+        continue
+      }
+    }
+    out.push(Option.getOrElse(Str.charCodeAt(i)(encoded), () => 0) & 0xff)
+  }
+  return new Uint8Array(out)
+}
+
+/**
+ * Decodes an RFC 2231 extended parameter value (`charset'language'value`).
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.2.0
+ */
+export const decodeRfc2231 = (raw: string): string => {
+  const firstQuote = Option.getOrElse(Str.indexOf("'")(raw), () => -1)
+  if (firstQuote < 0) return utf8Decode(decodePercentBytes(raw))
+  const secondQuote = Option.getOrElse(Str.indexOf("'")(Str.slice(firstQuote + 1)(raw)), () => -1)
+  if (secondQuote < 0) return utf8Decode(decodePercentBytes(raw))
+  const charset = Str.slice(0, firstQuote)(raw)
+  const encoded = Str.slice(firstQuote + 1 + secondQuote + 1)(raw)
+  return decodeText(decodePercentBytes(encoded), charset || "utf-8")
+}
+
+/**
+ * Encodes a string as an RFC 2231 UTF-8 extended parameter value
+ * (`UTF-8''percent-encoded`).
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.2.0
+ */
+export const encodeRfc2231 = (value: string): string => {
+  const bytes = utf8Encode(value)
+  let out = "UTF-8''"
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!
+    const isAttrChar = Num.between(b, { minimum: 0x30, maximum: 0x39 }) ||
+      Num.between(b, { minimum: 0x41, maximum: 0x5a }) ||
+      Num.between(b, { minimum: 0x61, maximum: 0x7a }) ||
+      b === 0x2d || b === 0x2e || b === 0x5f || b === 0x7e
+    out += isAttrChar
+      ? String.fromCharCode(b)
+      : `%${Str.toUpperCase(Str.padStart(2, "0")(b.toString(16)))}`
+  }
+  return out
+}
+
+/**
+ * Parses a semicolon-delimited header value such as `text/plain; charset="utf-8"`,
+ * including RFC 2231 extended (`param*=`) and continuation (`param*0=`) parameters.
  *
  * @stability experimental
  * @category decoding
@@ -132,6 +212,10 @@ export const parseParams = (raw: string): ParameterizedValue => {
   segments.push(Str.trim(Str.slice(start)(raw)))
   const value = Str.toLowerCase(segments[0] ?? "")
   const params: Array<readonly [string, string]> = []
+  const continuations = new Map<
+    string,
+    Array<{ readonly idx: number; readonly val: string; readonly encoded: boolean }>
+  >()
   for (const segment of Arr.drop(segments, 1)) {
     const eq = Option.getOrElse(Str.indexOf("=")(segment), () => -1)
     if (eq <= 0) continue
@@ -140,13 +224,37 @@ export const parseParams = (raw: string): ParameterizedValue => {
     if (paramVal.length >= 2 && Str.startsWith("\"")(paramVal) && Str.endsWith("\"")(paramVal)) {
       paramVal = pipe(Str.slice(1, -1)(paramVal), Str.replaceAll("\\\"", "\""), Str.replaceAll("\\\\", "\\"))
     }
-    params.push([key, paramVal])
+    const contMatch = /^([^*]+)\*(\d+)(\*?)$/.exec(key)
+    if (contMatch !== null) {
+      const base = contMatch[1]!
+      const idx = Number(contMatch[2]!)
+      const encoded = contMatch[3] === "*"
+      let list = continuations.get(base)
+      if (list === undefined) {
+        list = []
+        continuations.set(base, list)
+      }
+      list.push({ idx, val: paramVal, encoded })
+      continue
+    }
+    if (Str.endsWith("*")(key)) {
+      params.push([key, decodeRfc2231(paramVal)])
+    } else {
+      params.push([key, paramVal])
+    }
+  }
+  for (const [base, chunks] of continuations) {
+    const sorted = [...chunks].sort((a, b) => a.idx - b.idx)
+    const combined = Arr.join(Arr.map(sorted, (c) => c.val), "")
+    const isEncoded = Arr.some(sorted, (c) => c.encoded)
+    params.push([`${base}*`, isEncoded ? decodeRfc2231(combined) : combined])
   }
   return { value, params }
 }
 
 /**
- * Looks up a parameter by name (case-insensitive) in a parsed header value.
+ * Looks up a parameter by name (case-insensitive) in a parsed header value,
+ * preferring RFC 2231 extended parameters (`name*`) over plain `name` when both exist.
  *
  * @stability experimental
  * @category accessors
@@ -154,7 +262,8 @@ export const parseParams = (raw: string): ParameterizedValue => {
  */
 export const getParam = (parsed: ParameterizedValue, name: string): string | undefined => {
   const lower = Str.toLowerCase(name)
-  return Arr.filter(parsed.params, ([key]) => key === lower)[0]?.[1]
+  const ext = Str.endsWith("*")(lower) ? undefined : Arr.filter(parsed.params, ([key]) => key === `${lower}*`)[0]?.[1]
+  return ext ?? Arr.filter(parsed.params, ([key]) => key === lower)[0]?.[1]
 }
 
 /**
@@ -230,13 +339,14 @@ export const decodeHeaderWord = (value: string): string => {
   for (const match of Str.matchAll(pattern)(collapsed)) {
     const index = match.index ?? cursor
     out += Str.slice(cursor, index)(collapsed)
+    const charset = match[1] ?? "utf-8"
     const encoding = match[2] ?? ""
     const data = match[3] ?? ""
     if (Str.toUpperCase(encoding) === "B") {
       const decoded = Base64.decode(data)
-      out += Result.isSuccess(decoded) ? utf8Decode(decoded.success) : data
+      out += Result.isSuccess(decoded) ? decodeText(decoded.success, charset) : data
     } else {
-      out += utf8Decode(decodeQpBytes(data, true))
+      out += decodeText(decodeQpBytes(data, true), charset)
     }
     cursor = index + match[0].length
   }
