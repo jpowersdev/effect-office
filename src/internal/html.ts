@@ -3,6 +3,7 @@ import * as Base64 from "effect/encoding/Base64"
 import { pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import {
@@ -99,7 +100,7 @@ const makeEmailStyles = (theme?: HtmlTheme): ResolvedStyles => {
   }
 }
 
-const styleAttr = (styled: boolean, css: string): string => styled ? ` style="${css}"` : ""
+const styleAttr = (styled: boolean, css: string): string => styled ? ` style="${escapeHtml(css)}"` : ""
 
 const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles: ResolvedStyles): string =>
   Arr.join(
@@ -281,8 +282,8 @@ export const decodeHtmlEntityAt = (input: string, pos: number): readonly [string
   }
   const named = /^&([a-zA-Z]+);/.exec(rest)
   if (named !== null) {
-    const mapped = namedEntities[Str.toLowerCase(named[1]!)]
-    if (mapped !== undefined) return [mapped, named[0].length] as const
+    const mapped = Record.get(namedEntities, Str.toLowerCase(named[1]!))
+    if (Option.isSome(mapped)) return [mapped.value, named[0].length] as const
   }
   return undefined
 }
@@ -305,7 +306,7 @@ const decodeEntities = (input: string): string => {
       const code = Option.getOrElse(Num.parse(dec), () => Number.NaN)
       if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) decoded = String.fromCodePoint(code)
     } else if (name !== undefined) {
-      decoded = namedEntities[Str.toLowerCase(name)] ?? raw
+      decoded = Option.getOrElse(Record.get(namedEntities, Str.toLowerCase(name)), () => raw)
     }
     parts.push(decoded)
     last = index + raw.length

@@ -170,4 +170,12 @@ Effect
   assert.isTrue(underscoreInlines.some((n) => n._tag === "Text" && n.text.includes("foo__bar__baz")))
   assert.isTrue(underscoreInlines.some((n) => n._tag === "Emphasis" && Markdown.plainText(n.children) === "italic"))
   assert.isTrue(underscoreInlines.some((n) => n._tag === "Strong" && Markdown.plainText(n.children) === "bold"))
+
+  // Currency amounts stay plain text (not inline math) and prototype-property entities stay literal
+  const currencyInlines = Markdown.parseInlines("Tickets are $5-$10 today (US$3, CA$4) &constructor; &toString;")
+  assert.isFalse(currencyInlines.some((n) => n._tag === "Math"))
+  assert.strictEqual(
+    Markdown.plainText(currencyInlines),
+    "Tickets are $5-$10 today (US$3, CA$4) &constructor; &toString;"
+  )
 })

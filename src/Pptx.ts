@@ -553,12 +553,38 @@ const notesSlideXml = (text: string): Xml.Element =>
     el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
   ])
 
+const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element => {
+  const newParagraphs = Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+  let updated = false
+  const mapped = mapChildren(existingXml, (node) => {
+    if (node.name !== "p:cSld") return node
+    return mapChildren(node, (cSldChild) => {
+      if (cSldChild.name !== "p:spTree") return cSldChild
+      return mapChildren(cSldChild, (sp) => {
+        if (updated || sp.name !== "p:sp" || !isBody(sp)) return sp
+        updated = true
+        return updateChild(sp, "p:txBody", [], (txBody) => {
+          const bodyPr = child(txBody, "a:bodyPr") ?? el("a:bodyPr")
+          const lstStyle = child(txBody, "a:lstStyle") ?? el("a:lstStyle")
+          return el("p:txBody", {}, [bodyPr, lstStyle, ...newParagraphs])
+        })
+      })
+    })
+  })
+  return updated ? mapped : notesSlideXml(text)
+}
+
 const attachNotesPart = (pkg: Opc.Package, slidePath: string, text: string): Opc.Package => {
   const existing = Opc.related(pkg, slidePath, "notesSlide")[0]
-  const xml = notesSlideXml(text)
   if (existing !== undefined) {
-    return Opc.setXml(pkg, existing, xml)
+    const existingXml = Opc.getXml(pkg, existing)
+    return Opc.setXml(
+      pkg,
+      existing,
+      existingXml === undefined ? notesSlideXml(text) : updateNotesBodyXml(existingXml, text)
+    )
   }
+  const xml = notesSlideXml(text)
   const notesPath = Opc.freePath(pkg, "ppt/notesSlides/notesSlide")
   const withNotes = Opc.addPart(pkg, slidePath, {
     path: notesPath,

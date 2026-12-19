@@ -593,10 +593,21 @@ export const odsSheetToHtml: {
  * @category CSV
  * @since 0.1.0
  */
-export const csvToMarkdown = (
-  csv: string,
-  options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
-): Effect.Effect<Markdown.Document, Csv.CsvError> => Effect.map(readCsv(csv, options), writeMarkdown)
+export const csvToMarkdown: {
+  (options: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }): (
+    csv: string
+  ) => Effect.Effect<Markdown.Document, Csv.CsvError>
+  (
+    csv: string,
+    options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+  ): Effect.Effect<Markdown.Document, Csv.CsvError>
+} = dual(
+  (args) => typeof args[0] === "string",
+  (
+    csv: string,
+    options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+  ): Effect.Effect<Markdown.Document, Csv.CsvError> => Effect.map(readCsv(csv, options), writeMarkdown)
+)
 
 /**
  * Converts CSV (or TSV) text parsed with `effect/encoding/Csv` into an escaped
@@ -611,14 +622,31 @@ export const csvToMarkdown = (
  * @category CSV
  * @since 0.1.0
  */
-export const csvToHtml = (
-  csv: string,
-  options?: HtmlOptions & {
-    readonly delimiter?: string | undefined
-    readonly ignoreEmptyLines?: boolean | undefined
-  }
-): Effect.Effect<string, Csv.CsvError> =>
-  Effect.map(
-    readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
-    (ir) => writeHtml(ir, options)
-  )
+export const csvToHtml: {
+  (
+    options: HtmlOptions & {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+    }
+  ): (csv: string) => Effect.Effect<string, Csv.CsvError>
+  (
+    csv: string,
+    options?: HtmlOptions & {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+    }
+  ): Effect.Effect<string, Csv.CsvError>
+} = dual(
+  (args) => typeof args[0] === "string",
+  (
+    csv: string,
+    options?: HtmlOptions & {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+    }
+  ): Effect.Effect<string, Csv.CsvError> =>
+    Effect.map(
+      readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
+      (ir) => writeHtml(ir, options)
+    )
+)

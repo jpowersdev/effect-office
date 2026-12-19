@@ -516,6 +516,54 @@ it.effect("inspects, fills, and flattens AcroForm text and checkbox fields", () 
     assert.deepStrictEqual(Pdf.formFields(flattenedDoc), [])
     const flatText = yield* Pdf.text(flattenedDoc)
     assert.include(flatText, "Ada Lovelace")
+
+    // Separate field & unnamed widget dictionaries + data-last fillForm({ _tag: "Document" })
+    const sepObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(6)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([])],
+          ["Contents", pdfRef(4)],
+          ["Annots", pdfArray([pdfRef(8)])]
+        ])
+      ],
+      [4, pdfStream([], new TextEncoder().encode(""))],
+      [6, pdfDict([["Fields", pdfArray([pdfRef(7)])]])],
+      [7, pdfDict([["FT", pdfName("Tx")], ["T", pdfString("Name")], ["Kids", pdfArray([pdfRef(8)])]])],
+      [
+        8,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(7)],
+          ["Rect", pdfArray([72, 700, 300, 720])],
+          ["P", pdfRef(3)]
+        ])
+      ]
+    ])
+    const sepPdf = yield* Pdf.decode(writePdf(sepObjs, 1))
+    const sepFlatBytes = yield* sepPdf.pipe(
+      Pdf.fillForm({ Name: "Grace Hopper" }, { flatten: true }),
+      Pdf.encode
+    )
+    const sepFlatDoc = yield* Pdf.decode(sepFlatBytes)
+    assert.deepStrictEqual(Pdf.formFields(sepFlatDoc), [])
+    const sepFlatText = yield* Pdf.text(sepFlatDoc)
+    assert.include(sepFlatText, "Grace Hopper")
+    assert.strictEqual(typeof Pdf.fillForm({ _tag: "Document" }), "function")
+
+    // Pdf.flatMap remaps outline page indices when earlier pages are dropped
+    const bookmarked = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("P0")]), Pdf.page([Pdf.paragraph("P1")]), Pdf.page([Pdf.paragraph("P2")])]),
+      Pdf.setOutline([{ title: "Second", page: 1 }, { title: "Third", page: 2 }]),
+      Pdf.flatMap((p) => p.index === 0 ? [] : [p])
+    )
+    assert.deepStrictEqual(Pdf.outline(bookmarked), [{ title: "Second", page: 0 }, { title: "Third", page: 1 }])
   }))
 
 it.effect("extracts embedded JPEG and PNG images from decoded PDFs", () =>
@@ -632,4 +680,26 @@ it.effect("decrypts standard RC4-128 password-protected PDFs and rejects wrong/m
     assert.strictEqual(decrypted.metadata.title, "Vault")
     const extracted = yield* Pdf.text(decrypted)
     assert.strictEqual(Str.trim(extracted), "Top Secret Text")
+  }))
+
+it.effect("Pdf.stamp preserves existing page /GS1 ExtGState resources without collision", () =>
+  Effect.gen(function*() {
+    const baseBytes = yield* Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.drawing(100, 60, [{ op: "rect", x: 0, y: 0, width: 100, height: 60, fill: "#2563EB", opacity: 0.5 }])
+        ])
+      ]),
+      Pdf.encode
+    )
+    const decoded = yield* Pdf.decode(baseBytes)
+    const stampedBytes = yield* decoded.pipe(
+      Pdf.stamp({ text: "CONFIDENTIAL", x: 100, y: 400, size: 24, opacity: 0.25, pages: [0] }),
+      Pdf.encode
+    )
+    const raw = new TextDecoder("latin1").decode(stampedBytes)
+    // Original page /GS1 (0.5) must stay intact alongside the newly allocated stamp /EoGS* (0.25)
+    assert.include(raw, "/ca 0.5")
+    assert.include(raw, "/ca 0.25")
+    assert.include(raw, "/EoGS")
   }))

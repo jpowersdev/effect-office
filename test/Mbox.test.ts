@@ -116,4 +116,41 @@ it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access
     assert.strictEqual(streamedCl2.length, 2)
     assert.include(Eml.text(streamedCl2[0]!.email) ?? "", "From someone inside body")
     assert.strictEqual(Eml.subject(streamedCl2[1]!.email), "Two")
+
+    // CRLF mboxcl2 framing matches exact raw bytes in index, decode, and decodeStream
+    const crlfRaw = new TextEncoder().encode(
+      [
+        "From a@example.com Fri May  1 10:00:00 2026",
+        "From: a@example.com",
+        "To: b@example.com",
+        "Subject: First",
+        "Content-Length: 9",
+        "",
+        "a",
+        "b",
+        "c",
+        "From c@example.com Fri May  2 10:00:00 2026",
+        "From: c@example.com",
+        "To: b@example.com",
+        "Subject: Second",
+        "Content-Length: 9",
+        "",
+        "x",
+        "y",
+        "z",
+        ""
+      ].join("\r\n")
+    )
+    assert.strictEqual(Mbox.index(crlfRaw, { mode: "mboxcl2" }).length, 2)
+    const crlfBuffered = yield* Stream.runCollect(Mbox.decode(crlfRaw, { mode: "mboxcl2" }))
+    const crlfStreamed = yield* Stream.runCollect(Mbox.decodeStream(Stream.make(crlfRaw), { mode: "mboxcl2" }))
+    assert.strictEqual(crlfBuffered.length, 2)
+    assert.strictEqual(crlfStreamed.length, 2)
+    assert.strictEqual(Eml.subject(crlfStreamed[1]!.email), "Second")
+
+    // Re-encoding an edited email with a stale Content-Length header recomputes Content-Length
+    const staleEmail = Eml.setHeader(m1, "Content-Length", "999999")
+    const reencoded = yield* Mbox.encode([staleEmail, m2], { mode: "mboxcl2" })
+    const redecoded = yield* Stream.runCollect(Mbox.decode(reencoded, { mode: "mboxcl2" }))
+    assert.strictEqual(redecoded.length, 2)
   }))

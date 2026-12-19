@@ -1196,8 +1196,30 @@ export const setMetadata: {
   (self: Workbook, patch: Metadata): Workbook => make(writeCoreMetadata(self.package, patch), self.main)
 )
 
+const formatSheetPrefix = (name: string): string =>
+  /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) && !/^[A-Z]{1,3}\d+$/i.test(name)
+    ? name
+    : `'${Str.replaceAll("'", "''")(name)}'`
+
+const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: string): string => {
+  const replacement = formatSheetPrefix(newName)
+  return mapFormulaNonStrings(formulaText, (seg) => {
+    const re = /(?<!\w)(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_.]*))!/g
+    let out = ""
+    let last = 0
+    for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
+      out += Str.slice(last, m.index)(seg)
+      const [whole, quoted, bare] = m
+      const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+      out += isNamed(oldName)(candidate) ? `${replacement}!` : whole
+      last = m.index + whole.length
+    }
+    return out + Str.slice(last)(seg)
+  })
+}
+
 /**
- * Renames an existing sheet.
+ * Renames an existing sheet and updates sheet-qualified formulas and defined names.
  *
  * @stability experimental
  * @category editing
@@ -1213,7 +1235,32 @@ export const renameSheet: {
     const message = taken ? `There already is a sheet "${newName}"` : `Excel does not allow the sheet name "${newName}"`
     throw OfficeError.make({ reason: Unsupported.make({ message }) })
   }
-  const main = updateChild(root(self), "sheets", [], (sheets) => {
+  let pkg = self.package
+  let touchedFormula = false
+  for (const sName of sheetNames(self)) {
+    const { path, xml } = getSheet(self, sName)
+    let sheetChanged = false
+    const nextRows = Arr.map(rowsOf(xml), (r) => {
+      let rowChanged = false
+      const nextCells = Arr.map(cellsOf(r.element), (c) => {
+        const f = child(c.element, "f")
+        if (f === undefined) return c.element
+        const orig = ownText(f)
+        const updated = rewriteFormulaSheetName(orig, oldName, newName)
+        if (updated === orig) return c.element
+        rowChanged = true
+        sheetChanged = true
+        touchedFormula = true
+        return updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
+      })
+      return rowChanged ? withChildren(r.element, nextCells) : r.element
+    })
+    if (sheetChanged) {
+      const updatedSheet = updateChild(xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+      pkg = Opc.setXml(pkg, path, updatedSheet)
+    }
+  }
+  let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
     const parent = sheets ?? el("sheets")
     return withChildren(
       parent,
@@ -1224,11 +1271,20 @@ export const renameSheet: {
       )
     )
   })
-  return make(Opc.setXml(self.package, self.main, main), self.main)
+  const dn = child(main, "definedNames")
+  if (dn !== undefined) {
+    const updatedNames = Arr.map(elements(dn), (entry) =>
+      entry.name === "definedName"
+        ? withChildren(entry, [rewriteFormulaSheetName(ownText(entry), oldName, newName)])
+        : entry)
+    main = updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
+  }
+  return recalculate(make(Opc.setXml(pkg, self.main, main), self.main), touchedFormula)
 })
 
 /**
- * Removes a sheet and unlinks its worksheet part.
+ * Removes a sheet and unlinks its worksheet part. Throws if it is the only
+ * remaining sheet in the workbook.
  *
  * @stability experimental
  * @category editing
@@ -1239,6 +1295,11 @@ export const removeSheet: {
   (self: Workbook, name: string): Workbook
 } = dual(2, (self: Workbook, name: string): Workbook => {
   const { path } = getSheet(self, name)
+  if (sheetNames(self).length <= 1) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: "Cannot remove the only remaining sheet in a workbook" })
+    })
+  }
   const pkg = Opc.unlink(self.package, self.main, [path])
   const main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
     const parent = sheets ?? el("sheets")
@@ -1366,8 +1427,19 @@ export const freezePanes: {
     const r = Math.max(0, Math.round(options.rows ?? 0))
     const c = Math.max(0, Math.round(options.columns ?? 0))
     const { path, xml } = getSheet(self, sheet)
+    const existingViews = child(xml, "sheetViews")
+    const existingView = existingViews === undefined ? undefined : childrenNamed(existingViews, "sheetView")[0]
+    const otherViews = existingViews === undefined
+      ? []
+      : Arr.filter(elements(existingViews), (v) => v !== existingView)
+    const viewAttrs = existingView?.attributes ?? { workbookViewId: "0" }
+    const otherViewChildren = existingView === undefined
+      ? []
+      : Arr.filter(elements(existingView), (n) => n.name !== "pane" && n.name !== "selection")
     if (r === 0 && c === 0) {
-      const next = withChildren(xml, Arr.filter(elements(xml), (n) => n.name !== "sheetViews"))
+      if (existingViews === undefined) return self
+      const clearedView = el("sheetView", viewAttrs, otherViewChildren)
+      const next = insertSheetChild(xml, el("sheetViews", {}, [clearedView, ...otherViews]))
       return make(Opc.setXml(self.package, path, next), self.main)
     }
     const activePane = r > 0 && c > 0 ? "bottomRight" : r > 0 ? "bottomLeft" : "topRight"
@@ -1379,11 +1451,12 @@ export const freezePanes: {
       activePane,
       state: "frozen"
     })
-    const view = el("sheetView", { workbookViewId: "0" }, [
+    const view = el("sheetView", viewAttrs, [
       pane,
-      el("selection", { pane: activePane, activeCell: topLeftCell, sqref: topLeftCell })
+      el("selection", { pane: activePane, activeCell: topLeftCell, sqref: topLeftCell }),
+      ...otherViewChildren
     ])
-    const next = insertSheetChild(xml, el("sheetViews", {}, [view]))
+    const next = insertSheetChild(xml, el("sheetViews", {}, [view, ...otherViews]))
     return make(Opc.setXml(self.package, path, next), self.main)
   }
 )
@@ -1724,45 +1797,7 @@ export const setPrintSetup: {
   return make(Opc.setXml(self.package, path, next), self.main)
 })
 
-const shiftFormulaSegment = (
-  seg: string,
-  rowFrom: number,
-  rowDelta: number,
-  colFrom: number,
-  colDelta: number
-): string => {
-  const re = /(?<!['!\w])(\$?)([A-Z]{1,3})(\$?)([1-9]\d*)(?!\s*\()/g
-  let out = ""
-  let last = 0
-  for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
-    out += Str.slice(last, m.index)(seg)
-    const [whole, colAbs, colStr, rowAbs, rowStr] = m
-    const col = parseColumn(colStr!)
-    const row = Number(rowStr!)
-    const colDeleted = colDelta < 0 && colAbs === "" && col >= colFrom && col < colFrom - colDelta
-    const rowDeleted = rowDelta < 0 && rowAbs === "" && row >= rowFrom && row < rowFrom - rowDelta
-    if (colDeleted || rowDeleted) {
-      out += "#REF!"
-    } else {
-      const nextCol = colDelta !== 0 && colAbs === "" && col >= colFrom ? col + colDelta : col
-      const nextRow = rowDelta !== 0 && rowAbs === "" && row >= rowFrom ? row + rowDelta : row
-      if (nextCol < 1 || nextRow < 1) out += "#REF!"
-      else if (nextCol === col && nextRow === row) out += whole
-      else out += `${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
-    }
-    last = m.index + whole.length
-  }
-  return out + Str.slice(last)(seg)
-}
-
-const shiftFormulaRefs = (
-  formulaText: string,
-  rowFrom: number,
-  rowDelta: number,
-  colFrom: number,
-  colDelta: number
-): string => {
-  // Tokenize string literals vs non-string formula segments so quoted text is never touched
+const mapFormulaNonStrings = (formulaText: string, f: (segment: string) => string): string => {
   let out = ""
   let i = 0
   while (i < formulaText.length) {
@@ -1786,11 +1821,86 @@ const shiftFormulaRefs = (
     const rest = Str.slice(i)(formulaText)
     const nextRel = Str.indexOf("\"")(rest)
     const seg = Option.isNone(nextRel) ? rest : Str.slice(0, nextRel.value)(rest)
-    out += shiftFormulaSegment(seg, rowFrom, rowDelta, colFrom, colDelta)
+    out += f(seg)
     i = Option.isNone(nextRel) ? formulaText.length : i + nextRel.value
   }
   return out
 }
+
+const shiftFormulaSegment = (
+  seg: string,
+  targetSheet: string,
+  sameSheet: boolean,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string => {
+  const re =
+    /(?<!\w)(?:('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?)([A-Z]{1,3})(\$?)([1-9]\d*)(?::(\$?)([A-Z]{1,3})(\$?)([1-9]\d*))?(?!\s*\()/g
+  let out = ""
+  let last = 0
+  for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
+    out += Str.slice(last, m.index)(seg)
+    const [whole, sheetRaw, col1Abs, col1Str, row1Abs, row1Str, col2Abs, col2Str, row2Abs, row2Str] = m
+    const matchesTarget = sheetRaw === undefined
+      ? sameSheet
+      : isNamed(targetSheet)(
+        Str.startsWith("'")(sheetRaw) && Str.endsWith("'")(sheetRaw)
+          ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheetRaw))
+          : sheetRaw
+      )
+    if (!matchesTarget) {
+      out += whole
+      last = m.index + whole.length
+      continue
+    }
+    const prefix = sheetRaw === undefined ? "" : `${sheetRaw}!`
+    const col1 = parseColumn(col1Str!)
+    const row1 = Number(row1Str!)
+    if (col2Str !== undefined && row2Str !== undefined) {
+      const col2 = parseColumn(col2Str)
+      const row2 = Number(row2Str)
+      const cols = shiftAxisRange(Math.min(col1, col2), Math.max(col1, col2), colFrom, colDelta)
+      const rows = shiftAxisRange(Math.min(row1, row2), Math.max(row1, row2), rowFrom, rowDelta)
+      if (cols === undefined || rows === undefined) {
+        out += "#REF!"
+      } else {
+        const [nc1, nc2] = col1 <= col2 ? [cols[0], cols[1]] : [cols[1], cols[0]]
+        const [nr1, nr2] = row1 <= row2 ? [rows[0], rows[1]] : [rows[1], rows[0]]
+        out += `${prefix}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}:${col2Abs}${columnName(nc2)}${row2Abs}${nr2}`
+      }
+    } else {
+      const colDeleted = colDelta < 0 && col1 >= colFrom && col1 < colFrom - colDelta
+      const rowDeleted = rowDelta < 0 && row1 >= rowFrom && row1 < rowFrom - rowDelta
+      if (colDeleted || rowDeleted) {
+        out += "#REF!"
+      } else {
+        const nextCol = colDelta !== 0 && col1 >= colFrom ? col1 + colDelta : col1
+        const nextRow = rowDelta !== 0 && row1 >= rowFrom ? row1 + rowDelta : row1
+        if (nextCol < 1 || nextRow < 1) out += "#REF!"
+        else if (nextCol === col1 && nextRow === row1) out += whole
+        else out += `${prefix}${col1Abs}${columnName(nextCol)}${row1Abs}${nextRow}`
+      }
+    }
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(seg)
+}
+
+const shiftFormulaRefs = (
+  formulaText: string,
+  targetSheet: string,
+  sameSheet: boolean,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string =>
+  mapFormulaNonStrings(
+    formulaText,
+    (seg) => shiftFormulaSegment(seg, targetSheet, sameSheet, rowFrom, rowDelta, colFrom, colDelta)
+  )
 
 const shiftAxisRange = (
   start: number,
@@ -1817,6 +1927,14 @@ const shiftRange = (
   colDelta: number
 ): string | undefined => {
   const parts = Str.split(":")(range)
+  if (parts.length === 1) {
+    if (!/^[A-Z]{1,3}[1-9]\d*$/i.test(parts[0]!)) return range
+    const a = parseAddress(parts[0]!)
+    const cols = shiftAxisRange(a.column, a.column, colFrom, colDelta)
+    const rows = shiftAxisRange(a.row, a.row, rowFrom, rowDelta)
+    if (cols === undefined || rows === undefined) return undefined
+    return formatAddress(cols[0], rows[0])
+  }
   if (parts.length !== 2) return range
   const a = parseAddress(parts[0]!)
   const b = parseAddress(parts[1]!)
@@ -1824,6 +1942,21 @@ const shiftRange = (
   const rows = shiftAxisRange(Math.min(a.row, b.row), Math.max(a.row, b.row), rowFrom, rowDelta)
   if (cols === undefined || rows === undefined) return undefined
   return `${formatAddress(cols[0], rows[0])}:${formatAddress(cols[1], rows[1])}`
+}
+
+const shiftSqref = (
+  sqref: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string | undefined => {
+  const shifted = Arr.flatMap(Str.split(/\s+/)(Str.trim(sqref)), (tok) => {
+    if (tok.length === 0) return []
+    const next = shiftRange(tok, rowFrom, rowDelta, colFrom, colDelta)
+    return next === undefined ? [] : [next]
+  })
+  return shifted.length === 0 ? undefined : Arr.join(shifted, " ")
 }
 
 const shiftSheetGrid = (
@@ -1849,7 +1982,7 @@ const shiftSheetGrid = (
       const f = child(cellEl, "f")
       if (f !== undefined) {
         touchedFormula = true
-        const shifted = shiftFormulaRefs(ownText(f), rowFrom, rowDelta, colFrom, colDelta)
+        const shifted = shiftFormulaRefs(ownText(f), sheet, true, rowFrom, rowDelta, colFrom, colDelta)
         cellEl = updateChild(cellEl, "f", ["v"], () => withChildren(f, [shifted]))
       }
       nextCells.push(cellEl)
@@ -1877,14 +2010,97 @@ const shiftSheetGrid = (
   const af = child(next, "autoFilter")
   if (af?.attributes.ref !== undefined) {
     const s = shiftRange(af.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
-    if (s !== undefined) next = insertSheetChild(next, withAttributes(af, { ref: s }))
+    next = s === undefined
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "autoFilter"))
+      : insertSheetChild(next, withAttributes(af, { ref: s }))
   }
-  return recalculate(make(Opc.setXml(self.package, path, next), self.main), touchedFormula)
+  const hl = child(next, "hyperlinks")
+  if (hl !== undefined) {
+    const shiftedLinks = Arr.flatMap(childrenNamed(hl, "hyperlink"), (h) => {
+      const s = shiftRange(h.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      return s === undefined ? [] : [withAttributes(h, { ref: s })]
+    })
+    next = shiftedLinks.length === 0
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "hyperlinks"))
+      : insertSheetChild(next, withChildren(hl, shiftedLinks))
+  }
+  const dvs = child(next, "dataValidations")
+  if (dvs !== undefined) {
+    const shiftedDvs = Arr.flatMap(childrenNamed(dvs, "dataValidation"), (dv) => {
+      const s = shiftSqref(dv.attributes.sqref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      return s === undefined ? [] : [withAttributes(dv, { sqref: s })]
+    })
+    next = shiftedDvs.length === 0
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "dataValidations"))
+      : insertSheetChild(next, list("dataValidations", ...shiftedDvs))
+  }
+  const cfs = childrenNamed(next, "conditionalFormatting")
+  if (cfs.length > 0) {
+    const mapped = Arr.flatMap(elements(next), (n) => {
+      if (n.name !== "conditionalFormatting") return [n]
+      const s = shiftSqref(n.attributes.sqref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      return s === undefined ? [] : [withAttributes(n, { sqref: s })]
+    })
+    next = withChildren(next, mapped)
+  }
+
+  let pkg = Opc.setXml(self.package, path, next)
+
+  // Shift cell refs in attached worksheet comments part if present
+  const commentsPath = Opc.related(pkg, path, "comments")[0]
+  const commentsXml = commentsPath === undefined ? undefined : Opc.getXml(pkg, commentsPath)
+  if (commentsPath !== undefined && commentsXml !== undefined) {
+    const cl = child(commentsXml, "commentList")
+    if (cl !== undefined) {
+      const shiftedComments = Arr.flatMap(childrenNamed(cl, "comment"), (cm) => {
+        const s = shiftRange(cm.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+        return s === undefined ? [] : [withAttributes(cm, { ref: s })]
+      })
+      pkg = Opc.setXml(
+        pkg,
+        commentsPath,
+        updateChild(commentsXml, "commentList", [], () => withChildren(cl, shiftedComments))
+      )
+    }
+  }
+
+  // Shift cross-sheet formula references on all other sheets targeting `sheet`
+  for (const otherName of sheetNames(self)) {
+    if (isNamed(sheet)(otherName)) continue
+    const other = getSheet(self, otherName)
+    let otherChanged = false
+    const otherRows = Arr.map(rowsOf(other.xml), (r) => {
+      let rowChanged = false
+      const otherCells = Arr.map(cellsOf(r.element), (c) => {
+        const f = child(c.element, "f")
+        if (f === undefined) return c.element
+        const orig = ownText(f)
+        const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+        if (shifted === orig) return c.element
+        rowChanged = true
+        otherChanged = true
+        touchedFormula = true
+        return updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
+      })
+      return rowChanged ? withChildren(r.element, otherCells) : r.element
+    })
+    if (otherChanged) {
+      pkg = Opc.setXml(
+        pkg,
+        other.path,
+        updateChild(other.xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), otherRows))
+      )
+    }
+  }
+
+  return recalculate(make(pkg, self.main), touchedFormula)
 }
 
 /**
  * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
- * merge ranges, auto-filters, and relative formula references down.
+ * formula references (including `$`-anchored and cross-sheet refs), merge
+ * ranges, auto-filters, hyperlinks, comments, validations, and conditional
+ * formatting down.
  *
  * @stability experimental
  * @category editing
@@ -1900,8 +2116,9 @@ export const insertRows: {
 )
 
 /**
- * Deletes `count` rows starting at 1-based row `atRow`, shifting lower rows and
- * relative formula references up.
+ * Deletes `count` rows starting at 1-based row `atRow`, shifting lower rows,
+ * formula references, merge ranges, auto-filters, hyperlinks, comments,
+ * validations, and conditional formatting up.
  *
  * @stability experimental
  * @category editing
@@ -1918,7 +2135,8 @@ export const deleteRows: {
 
 /**
  * Inserts `count` blank columns at `atColumn` (1-based index or column letter like `"B"`),
- * shifting existing columns and relative formula references right.
+ * shifting existing columns, formula references, merges, auto-filters, hyperlinks,
+ * comments, validations, and conditional formatting right.
  *
  * @stability experimental
  * @category editing
@@ -1937,7 +2155,8 @@ export const insertColumns: {
 
 /**
  * Deletes `count` columns starting at `atColumn` (1-based index or column letter like `"B"`),
- * shifting columns to the right and relative formula references left.
+ * shifting columns to the right, formula references, merges, auto-filters,
+ * hyperlinks, comments, validations, and conditional formatting left.
  *
  * @stability experimental
  * @category editing

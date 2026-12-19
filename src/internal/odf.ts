@@ -139,6 +139,24 @@ export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPacka
   return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
 }
 
+export const upsertAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPackage => {
+  const content = getContentXml(pkg)
+  const name = style.attributes["style:name"]
+  const auto = child(content, "office:automatic-styles")
+  if (auto !== undefined) {
+    const kept = Arr.filter(
+      auto.children,
+      (c) => typeof c === "string" || c.attributes["style:name"] !== name
+    )
+    const updated = mapChildren(content, (node) =>
+      node.name === "office:automatic-styles"
+        ? withChildren(node, [...kept, style])
+        : node)
+    return setContentXml(pkg, updated)
+  }
+  return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
+}
+
 export const addOdfMedia = (
   pkg: OdfPackage,
   bytes: Uint8Array,

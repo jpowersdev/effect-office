@@ -236,6 +236,24 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     )
     assert.deepStrictEqual(Ods.rows(mergedWb, "Span"), [["Group", "Q1", "Q2"], [null, 10, 10]])
     assert.deepStrictEqual(Ods.formulas(mergedWb, "Span"), [{ row: 2, col: 3, formula: "SUM([.B2:.B2])" }])
+
+    // Repeated setColumnWidths overwrites style width and renameSheet updates named ranges
+    const resized = Ods.empty.pipe(
+      Ods.addSheet("Sales", [["A"]]),
+      Ods.setColumnWidths("Sales", [2]),
+      Ods.setColumnWidths("Sales", [8]),
+      Ods.defineName("AllSales", "$Sales.$A$1:$A$1"),
+      Ods.renameSheet("Sales", "Revenue")
+    )
+    const resizedXml = resized.pkg.parts.get("content.xml")!.xml!
+    assert.isTrue(
+      descendants(resizedXml, "style:table-column-properties").some((p) =>
+        p.attributes["style:column-width"] === "8.00cm"
+      )
+    )
+    assert.deepStrictEqual(Ods.namedRanges(resized), [
+      { name: "AllSales", range: "$Revenue.$A$1:$A$1", baseCell: "$Revenue.$A$1" }
+    ])
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

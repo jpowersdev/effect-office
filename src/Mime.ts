@@ -16,7 +16,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
-import { utf8Decode, utf8Encode } from "./internal/text.ts"
+import { binaryStringToBytes, bytesToBinaryString, utf8Decode, utf8Encode } from "./internal/text.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -464,7 +464,7 @@ const splitMultipart = (body: string, boundary: string): ReadonlyArray<string> =
   return Arr.map(parts, (part) => Arr.join(part, "\r\n"))
 }
 
-const parseEntityResult = (raw: string): Result.Result<Entity, OfficeError> => {
+const parseEntityResult = (raw: string, binaryMode = false): Result.Result<Entity, OfficeError> => {
   const [headerBlock, bodyText] = splitHeaderAndBody(raw)
   const parsedHeaders = parseHeadersBlock(headerBlock)
   if (Result.isFailure(parsedHeaders)) return Result.fail(parsedHeaders.failure)
@@ -478,7 +478,7 @@ const parseEntityResult = (raw: string): Result.Result<Entity, OfficeError> => {
     const rawParts = splitMultipart(bodyText, boundary)
     const parts: Array<Entity> = []
     for (const rawPart of rawParts) {
-      const child = parseEntityResult(rawPart)
+      const child = parseEntityResult(rawPart, binaryMode)
       if (Result.isFailure(child)) return Result.fail(child.failure)
       parts.push(child.success)
     }
@@ -496,7 +496,7 @@ const parseEntityResult = (raw: string): Result.Result<Entity, OfficeError> => {
   } else if (transfer === "quoted-printable") {
     body = decodeQuotedPrintable(bodyText)
   } else {
-    body = utf8Encode(bodyText)
+    body = binaryMode ? binaryStringToBytes(bodyText) : utf8Encode(bodyText)
   }
   return Result.succeed({ _tag: "Leaf", headers, body })
 }
@@ -512,19 +512,25 @@ export const decodeString: (text: string) => Effect.Effect<Entity, OfficeError> 
   "Mime.decodeString"
 )(
   function*(text: string) {
-    return yield* Effect.fromResult(parseEntityResult(text))
+    return yield* Effect.fromResult(parseEntityResult(text, false))
   }
 )
 
 /**
- * Parses a MIME message or entity from UTF-8 bytes.
+ * Parses a MIME message or entity from raw bytes, preserving 8-bit leaf
+ * payloads for charset-aware decoding via `Mime.decodeText`.
  *
  * @stability experimental
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Entity, OfficeError> = (bytes) =>
-  decodeString(utf8Decode(bytes))
+export const decode: (bytes: Uint8Array) => Effect.Effect<Entity, OfficeError> = Effect.fn(
+  "Mime.decode"
+)(
+  function*(bytes: Uint8Array) {
+    return yield* Effect.fromResult(parseEntityResult(bytesToBinaryString(bytes), true))
+  }
+)
 
 const formatHeaders = (headers: ReadonlyArray<Header>): string =>
   Arr.join(Arr.map(headers, (header) => `${header.name}: ${header.value}`), "\r\n")

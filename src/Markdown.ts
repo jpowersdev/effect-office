@@ -497,10 +497,15 @@ const parseInlinesWithRefs = (
         continue
       }
     }
-    // Inline TeX math ($...$, not $$ and not preceded/followed by space in a way that looks like currency)
+    // Inline TeX math ($...$, Pandoc rule: no space after opening $, no space before closing $, closing $ not followed by digit)
     if (ch === "$" && input[i + 1] !== "$" && input[i + 1] !== " " && i + 1 < input.length) {
       const close = findClosing(input, "$", i + 1)
-      if (close > i + 1 && input[close - 1] !== " " && input[close + 1] !== "$") {
+      if (
+        close > i + 1 &&
+        input[close - 1] !== " " &&
+        input[close + 1] !== "$" &&
+        !/\d/.test(input[close + 1] ?? "")
+      ) {
         const tex = Str.slice(i + 1, close)(input)
         if (!Str.includes("\n")(tex)) {
           flush()

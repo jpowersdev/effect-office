@@ -218,4 +218,65 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     assert.strictEqual(Ical.todos(reopened)[0]?.percentComplete, 75)
     assert.strictEqual(Ical.todos(reopened)[0]?.priority, 1)
     assert.strictEqual(Ical.journals(reopened)[0]?.summary, "Sprint Retro")
+
+    // TZID converts real UTC instants <-> wall-clock time across DST
+    const tzCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "ny@example.com",
+          summary: "NY 9am",
+          start: DateTime.makeUnsafe("2026-01-05T14:00:00Z"),
+          tzid: "America/New_York",
+          rrule: { freq: "MONTHLY", byMonth: [1, 7], byMonthDay: [5] }
+        })
+      ])
+    )
+    const tzText = Ical.encodeString(tzCal)
+    assert.include(tzText, "DTSTART;TZID=America/New_York:20260105T090000")
+    const tzDecoded = yield* Ical.decodeString(tzText)
+    assert.strictEqual(DateTime.formatIso(Ical.events(tzDecoded)[0]!.start!), "2026-01-05T14:00:00.000Z")
+    const tzOccs = Ical.expand(
+      tzDecoded,
+      DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2026-08-01T00:00:00Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(tzOccs, (o) => DateTime.formatIso(o.start)),
+      ["2026-01-05T14:00:00.000Z", "2026-07-05T13:00:00.000Z"]
+    )
+
+    // Unbounded daily event from 1990 expands in 2026, yearly BYDAY without BYMONTH, and BYSETPOS=-1
+    const edgeCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "old@example.com",
+          summary: "Daily since 1990",
+          start: DateTime.makeUnsafe("1990-01-01T09:00:00Z"),
+          rrule: { freq: "DAILY" }
+        }),
+        Ical.event({
+          uid: "yr-mo@example.com",
+          summary: "Yearly Mondays",
+          start: DateTime.makeUnsafe("2026-01-05T10:00:00Z"),
+          rrule: "FREQ=YEARLY;BYDAY=MO;COUNT=6"
+        }),
+        Ical.event({
+          uid: "last-wd@example.com",
+          summary: "Last weekday",
+          start: DateTime.makeUnsafe("2026-01-01T12:00:00Z"),
+          rrule: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2"
+        })
+      ])
+    )
+    const jan2026 = Ical.expand(
+      edgeCal,
+      DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2026-02-28T23:59:59Z")
+    )
+    assert.strictEqual(Arr.filter(jan2026, (o) => o.uid === "old@example.com").length, 59)
+    assert.strictEqual(Arr.filter(jan2026, (o) => o.uid === "yr-mo@example.com").length, 6)
+    assert.deepStrictEqual(
+      Arr.map(Arr.filter(jan2026, (o) => o.uid === "last-wd@example.com"), (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2026-01-30", "2026-02-27"]
+    )
   }))

@@ -20,7 +20,7 @@ import {
   type PdfValue,
   readPdfLiteralBytes
 } from "./pdfObjects.ts"
-import { latin1Decode, utf16beDecode, winAnsiDecode } from "./text.ts"
+import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
 
 interface ToUnicodeMap {
   readonly codeBytes: number
@@ -257,7 +257,7 @@ export const extractExistingPageText = (
         const toUni = resolve(objects, fontDict.entries.get("ToUnicode"))
         if (isStream(toUni)) {
           const decoded = yield* decodeRawStream(toUni)
-          cmaps.set(fontName, parseToUnicode(latin1Decode(decoded)))
+          cmaps.set(fontName, parseToUnicode(bytesToBinaryString(decoded)))
         }
       }
     }

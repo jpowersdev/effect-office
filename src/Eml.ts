@@ -307,7 +307,12 @@ const isInlineCidLeaf = (leaf: Mime.LeafEntity): boolean => {
   const cid = Mime.getHeader(leaf.headers, "Content-ID")
   if (cid === undefined || Str.trim(cid).length === 0) return false
   const disp = Mime.parseParams(Mime.getHeader(leaf.headers, "Content-Disposition") ?? "")
-  return disp.value !== "attachment"
+  if (disp.value === "attachment") return false
+  const ct = Mime.parseParams(Mime.getHeader(leaf.headers, "Content-Type") ?? "text/plain")
+  if ((ct.value === "text/plain" || ct.value === "text/html") && Mime.getParam(disp, "filename") === undefined) {
+    return false
+  }
+  return true
 }
 
 const isAttachmentLeaf = (leaf: Mime.LeafEntity): boolean => {

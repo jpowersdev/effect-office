@@ -6,6 +6,7 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Cause from "effect/Cause"
 import * as Channel from "effect/Channel"
 import * as DateTime from "effect/DateTime"
@@ -142,22 +143,23 @@ const parseContentLengthHeader = (headerBlock: string): number | undefined => {
   return Option.isSome(parsed) && parsed.value >= 0 ? Math.trunc(parsed.value) : undefined
 }
 
-const splitRecords = (text: string, mode: MboxMode): ReadonlyArray<RawRecord> => {
-  const normalized = normalizeNewlines(text)
+const splitRecordsFromBytes = (bytes: Uint8Array, mode: MboxMode): ReadonlyArray<RawRecord> => {
   if (mode === "mboxcl" || mode === "mboxcl2") {
-    const bytes = utf8Encode(normalized)
     const entries = index(bytes, { mode })
     return Arr.map(entries, (entry): RawRecord => {
-      const slice = utf8Decode(bytes.subarray(entry.offset, entry.offset + entry.length))
-      const firstNl = Option.getOrElse(Str.indexOf("\n")(slice), () => slice.length)
-      const bodyPart = firstNl < slice.length ? Str.slice(firstNl + 1)(slice) : ""
+      const slice = bytes.subarray(entry.offset, entry.offset + entry.length)
+      let firstNl = 0
+      while (firstNl < slice.length && slice[firstNl] !== 0x0a) firstNl++
+      const bodyBytes = firstNl < slice.length ? slice.subarray(firstNl + 1) : new Uint8Array(0)
+      const bodyText = normalizeNewlines(utf8Decode(bodyBytes))
       return {
         envelopeFrom: entry.envelopeFrom,
         envelopeDate: entry.envelopeDate,
-        lines: Str.split("\n")(bodyPart)
+        lines: Str.split("\n")(bodyText)
       }
     })
   }
+  const normalized = normalizeNewlines(utf8Decode(bytes))
   const lines = Str.split("\n")(normalized)
   const records: Array<RawRecord> = []
   let current: { envelopeFrom: string; envelopeDate: string; lines: Array<string> } | undefined
@@ -177,9 +179,13 @@ const splitRecords = (text: string, mode: MboxMode): ReadonlyArray<RawRecord> =>
   return records
 }
 
+const splitRecords = (text: string, mode: MboxMode): ReadonlyArray<RawRecord> =>
+  splitRecordsFromBytes(utf8Encode(text), mode)
+
 /**
  * Scans raw `.mbox` bytes and returns the byte offset and length of each
- * message for O(1) random access (`bytes.subarray(entry.offset, entry.offset + entry.length)`).
+ * message (including its leading `From ` separator line) for O(1) random access.
+ * Pass `bytes.subarray(entry.offset, entry.offset + entry.length)` to `Mbox.decode`.
  *
  * @stability experimental
  * @category accessors
@@ -286,10 +292,53 @@ export const decodeString = (text: string, options?: MboxOptions): Stream.Stream
  * @category decoding
  * @since 0.1.0
  */
-export const decode = (bytes: Uint8Array, options?: MboxOptions): Stream.Stream<Entry, OfficeError> =>
-  decodeString(utf8Decode(bytes), options)
+export const decode = (bytes: Uint8Array, options?: MboxOptions): Stream.Stream<Entry, OfficeError> => {
+  const mode: MboxMode = options?.mode ?? "mboxrd"
+  return Stream.fromIterable(splitRecordsFromBytes(bytes, mode)).pipe(Stream.mapEffect((r) => decodeRecord(r, mode)))
+}
 
-const eofSentinel = "\u0000MBOX_EOF\u0000"
+interface RawByteLine {
+  readonly line: string
+  readonly byteLength: number
+  readonly eof?: boolean | undefined
+}
+
+const splitRawByteLines = <E, R>(
+  chunks: Stream.Stream<Uint8Array, E, R>
+): Stream.Stream<RawByteLine, E, R> =>
+  chunks.pipe(
+    Stream.concat(Stream.make(new Uint8Array(0))),
+    Stream.mapAccum(
+      () => ({ buf: new Uint8Array(0), done: false }),
+      (state, chunk): readonly [{ buf: Uint8Array; done: boolean }, ReadonlyArray<RawByteLine>] => {
+        if (chunk.length === 0) {
+          const out: Array<RawByteLine> = []
+          if (state.buf.length > 0) {
+            const raw = state.buf
+            const trimmedEnd = raw.length > 0 && raw[raw.length - 1] === 0x0d ? raw.length - 1 : raw.length
+            out.push({ line: utf8Decode(raw.subarray(0, trimmedEnd)), byteLength: raw.length })
+          }
+          out.push({ line: "", byteLength: 0, eof: true })
+          return [{ buf: new Uint8Array(0), done: true }, out]
+        }
+        const combined = state.buf.length === 0 ? chunk : Bytes.concat([state.buf, chunk])
+        const out: Array<RawByteLine> = []
+        let start = 0
+        for (let i = 0; i < combined.length; i++) {
+          if (combined[i] === 0x0a) {
+            const endWithLf = i + 1
+            const trimmedEnd = i > start && combined[i - 1] === 0x0d ? i - 1 : i
+            out.push({
+              line: utf8Decode(combined.subarray(start, trimmedEnd)),
+              byteLength: endWithLf - start
+            })
+            start = endWithLf
+          }
+        }
+        return [{ buf: start < combined.length ? combined.subarray(start) : new Uint8Array(0), done: false }, out]
+      }
+    )
+  )
 
 /**
  * Incrementally decodes a byte stream into `.mbox` `Entry` records without
@@ -313,17 +362,14 @@ export const decodeStream = <E, R>(
     contentLength: number | undefined
     remainingBytes: number
   }
-  return chunks.pipe(
-    Stream.decodeText({ encoding: "utf-8" }),
-    Stream.splitLines,
-    Stream.concat(Stream.make(eofSentinel)),
+  return splitRawByteLines(chunks).pipe(
     Stream.mapAccum(
       () => undefined as StreamState | undefined,
-      (current, rawLine): readonly [StreamState | undefined, ReadonlyArray<RawRecord>] => {
-        if (rawLine === eofSentinel) {
+      (current, item): readonly [StreamState | undefined, ReadonlyArray<RawRecord>] => {
+        if (item.eof === true) {
           return [undefined, current === undefined ? [] : [current]]
         }
-        const line = Str.endsWith("\r")(rawLine) ? Str.slice(0, -1)(rawLine) : rawLine
+        const line = item.line
         const canSplit = current === undefined || !useContentLength || current.remainingBytes <= 0
         if (canSplit && isFromSeparator(line)) {
           const parsed = parseFromLine(line)
@@ -349,7 +395,7 @@ export const decodeStream = <E, R>(
                 if (cl !== undefined) current.contentLength = cl
               }
             } else if (current.remainingBytes > 0) {
-              current.remainingBytes -= utf8Encode(line).length + 1
+              current.remainingBytes -= item.byteLength
             }
           }
         }
@@ -359,6 +405,12 @@ export const decodeStream = <E, R>(
     Stream.mapEffect((r) => decodeRecord(r, mode))
   )
 }
+
+const stripContentLengthHeader = (headers: string): string =>
+  Arr.join(
+    Arr.filter(Str.split("\n")(headers), (line) => !/^Content-Length:/i.test(line)),
+    "\n"
+  )
 
 const encodeOne = (item: Eml.Email | Entry, mode: MboxMode): string => {
   const email = item._tag === "Entry" ? item.email : item
@@ -371,12 +423,13 @@ const encodeOne = (item: Eml.Email | Entry, mode: MboxMode): string => {
   if (mode === "mboxcl" || mode === "mboxcl2") {
     const sepIdx = Option.getOrElse(Str.indexOf("\n\n")(escaped), () => -1)
     if (sepIdx >= 0) {
-      const headers = Str.slice(0, sepIdx)(escaped)
+      const headers = stripContentLengthHeader(Str.slice(0, sepIdx)(escaped))
       const body = Str.slice(sepIdx + 2)(escaped)
       const trailingBody = Str.endsWith("\n")(body) ? body : `${body}\n`
       const byteLen = utf8Encode(trailingBody).length
-      const hasCl = /^Content-Length:/im.test(headers)
-      const finalHeaders = hasCl ? headers : `${headers}\nContent-Length: ${byteLen}`
+      const finalHeaders = headers.length === 0
+        ? `Content-Length: ${byteLen}`
+        : `${headers}\nContent-Length: ${byteLen}`
       return `From ${sender} ${dateStr}\n${finalHeaders}\n\n${trailingBody}\n`
     }
   }

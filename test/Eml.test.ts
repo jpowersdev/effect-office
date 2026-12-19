@@ -117,4 +117,39 @@ it.effect("supports inline cid: assets, RFC 2231 non-ASCII filenames, threading 
     const encrypted = yield* Eml.decodeString(encryptedRaw)
     assert.isTrue(Eml.isEncrypted(encrypted))
     assert.isFalse(Eml.isSigned(encrypted))
+
+    // Raw 8-bit ISO-8859-1 leaf body preserves exact byte 0xe9 ("café")
+    const raw8BitHead = new TextEncoder().encode(
+      "From: a@example.com\r\nTo: b@example.com\r\nSubject: Latin\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+    )
+    const raw8BitBody = new Uint8Array([0x63, 0x61, 0x66, 0xe9])
+    const raw8BitBytes = new Uint8Array(raw8BitHead.length + raw8BitBody.length)
+    raw8BitBytes.set(raw8BitHead, 0)
+    raw8BitBytes.set(raw8BitBody, raw8BitHead.length)
+    const decoded8Bit = yield* Eml.decode(raw8BitBytes)
+    assert.strictEqual(Eml.text(decoded8Bit), "caf\u00e9")
+
+    // Exchange-style text/plain and text/html parts with Content-ID still resolve as bodies
+    const exchangeRaw = [
+      "From: a@example.com",
+      "To: b@example.com",
+      "Subject: Exchange",
+      "Content-Type: multipart/alternative; boundary=\"alt\"",
+      "",
+      "--alt",
+      "Content-Type: text/plain; charset=utf-8",
+      "Content-ID: <plain-body@ex>",
+      "",
+      "Plain body",
+      "--alt",
+      "Content-Type: text/html; charset=utf-8",
+      "Content-ID: <html-body@ex>",
+      "",
+      "<p>HTML body</p>",
+      "--alt--"
+    ].join("\r\n")
+    const exMail = yield* Eml.decodeString(exchangeRaw)
+    assert.strictEqual(Eml.text(exMail), "Plain body")
+    assert.strictEqual(Eml.html(exMail), "<p>HTML body</p>")
+    assert.strictEqual(Eml.inlineAssets(exMail).length, 0)
   }))

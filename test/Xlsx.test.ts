@@ -279,7 +279,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         Xlsx.insertColumns("Calc", "A", 1)
       )
       const total = wb.pipe(Xlsx.cell("Calc", "C6"), Option.getOrThrow)
-      assert.strictEqual(total.formula, "SUM(C4:C5)+$B$2+Other!B2+\"B2\"")
+      assert.strictEqual(total.formula, "SUM(C4:C5)+$C$4+Other!B2+\"B2\"")
       assert.deepStrictEqual(Xlsx.mergedCells(wb, "Calc"), ["B1:C1"])
 
       const deleted = yield* wb.pipe(
@@ -292,13 +292,35 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(totalAfter.formula, "SUM(B2:B3)+$B$2+Other!B2+\"B2\"")
       assert.deepStrictEqual(Xlsx.mergedCells(deleted, "Calc"), ["A1:B1"])
 
-      // Deleting a row referenced by a formula produces #REF! and drops merges confined to that row
-      const delRefWb = Xlsx.empty.pipe(
-        Xlsx.addSheet("S", [["H", null], ["A", 10], ["B", 20], ["Sum", Xlsx.formula("B2+B3")]]),
+      // Deleting an endpoint of a range shrinks it, ignores other-sheet ranges, and updates cross-sheet refs & sheet renames
+      const rangeWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("S", [
+          ["H", null],
+          ["A", 10],
+          ["B", 20],
+          ["C", 30],
+          ["Sum", Xlsx.formula("SUM(B2:B4)+SUM(Other!A2:A4)+B2")]
+        ]),
+        Xlsx.addSheet("Other", [["Ref", Xlsx.formula("S!B3+SUM(S!B2:B4)")]]),
+        Xlsx.setHyperlink("S", "A3", "https://effect.website"),
+        Xlsx.setComment("S", "A3", "Moved note"),
         Xlsx.mergeCells("S", "A2:B2"),
         Xlsx.deleteRows("S", 2, 1)
       )
-      assert.strictEqual(delRefWb.pipe(Xlsx.cell("S", "B3"), Option.getOrThrow).formula, "#REF!+B2")
-      assert.deepStrictEqual(Xlsx.mergedCells(delRefWb, "S"), [])
+      assert.strictEqual(
+        rangeWb.pipe(Xlsx.cell("S", "B4"), Option.getOrThrow).formula,
+        "SUM(B2:B3)+SUM(Other!A2:A4)+#REF!"
+      )
+      assert.strictEqual(rangeWb.pipe(Xlsx.cell("Other", "B1"), Option.getOrThrow).formula, "S!B2+SUM(S!B2:B3)")
+      assert.deepStrictEqual(Xlsx.mergedCells(rangeWb, "S"), [])
+      assert.strictEqual(Xlsx.hyperlinks(rangeWb, "S")[0]?.address, "A2")
+      assert.strictEqual(Xlsx.comments(rangeWb, "S")[0]?.address, "A2")
+
+      const renamed = Xlsx.renameSheet(rangeWb, "S", "Sales Data")
+      assert.strictEqual(
+        renamed.pipe(Xlsx.cell("Other", "B1"), Option.getOrThrow).formula,
+        "'Sales Data'!B2+SUM('Sales Data'!B2:B3)"
+      )
+      assert.throws(() => Xlsx.removeSheet(Xlsx.empty.pipe(Xlsx.addSheet("Only", [["x"]])), "Only"))
     }))
 })

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import { pipe } from "effect/Function"
 import * as fs from "node:fs"
 import * as Convert from "../src/Convert.ts"
 import * as Docx from "../src/Docx.ts"
@@ -410,15 +411,34 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
 
     const deck = Odp.empty.pipe(
       Odp.append([
-        Odp.slide({ title: "Intro", body: ["First bullet"], notes: "Speaker tip" }),
+        Odp.slide({
+          title: "Intro",
+          body: ["First bullet"],
+          notes: "Speaker tip",
+          shapes: [Odp.table({ x: 1, y: 8, width: 18, height: 5 }, [["Metric", "Value"], ["Latency", "12ms"]])]
+        }),
         Odp.slide({ title: "Next", body: ["Second bullet"] })
       ])
     )
     const deckMd = deck.pipe(Convert.odpToMarkdown, Markdown.encodeString)
     assert.include(deckMd, "## Intro")
+    assert.include(deckMd, "| Metric  | Value |")
+    assert.include(deckMd, "| Latency | 12ms  |")
     assert.include(deckMd, "> Speaker tip")
     assert.include(deckMd, "---")
-    assert.include(Convert.odpToHtml(deck), "<blockquote>")
+    const deckHtml = Convert.odpToHtml(deck)
+    assert.include(deckHtml, "<blockquote>")
+    assert.include(deckHtml, "<table>")
+
+    // Data-last dual forms for csvToMarkdown / csvToHtml and escaped HtmlTheme quotes
+    const pipedCsvHtml = yield* pipe("A;B\n1;2\n", Convert.csvToHtml({ delimiter: ";", styled: true }))
+    assert.include(pipedCsvHtml, "<table style=")
+    const pipedCsvMd = yield* pipe("A;B\n1;2\n", Convert.csvToMarkdown({ delimiter: ";" }))
+    assert.include(Markdown.encodeString(pipedCsvMd), "| A   | B   |")
+    const quotedTheme = Convert.markdownToHtml(md, {
+      theme: { fontFamily: "\"Inter\", sans-serif" }
+    })
+    assert.include(quotedTheme, "&quot;Inter&quot;")
 
     const odtDoc = Odt.empty.pipe(Odt.append([Odt.heading(1, "ODT PDF"), Odt.paragraph("Hello PDF")]))
     const odtPdf = yield* odtDoc.pipe(Convert.odtToPdf, Pdf.encode)

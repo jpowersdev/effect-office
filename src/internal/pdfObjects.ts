@@ -9,7 +9,7 @@ import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { computeEncryptionKey, decryptBytes, type PdfEncryptionInfo, verifyUserPassword } from "./pdfCrypto.ts"
-import { latin1Decode, utf16beDecode, utf8Decode, winAnsiDecode } from "./text.ts"
+import { binaryStringToBytes, bytesToBinaryString, utf16beDecode, utf8Decode, winAnsiDecode } from "./text.ts"
 
 const pdfStringToBytes = (s: PdfString): Uint8Array => {
   if (s.hex === true) {
@@ -18,7 +18,7 @@ const pdfStringToBytes = (s: PdfString): Uint8Array => {
     const decoded = Hex.decode(padded)
     return Result.isSuccess(decoded) ? decoded.success : new Uint8Array(0)
   }
-  return latin1Encode(s.value)
+  return binaryStringToBytes(s.value)
 }
 
 export interface PdfName {
@@ -90,7 +90,7 @@ export const decodePdfString = (str: PdfString): string => {
     if (Result.isFailure(decoded)) return str.value
     raw = decoded.success
   } else {
-    raw = latin1Encode(str.value)
+    raw = binaryStringToBytes(str.value)
   }
   if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
     return utf16beDecode(raw.subarray(2))
@@ -101,13 +101,7 @@ export const decodePdfString = (str: PdfString): string => {
   return winAnsiDecode(raw)
 }
 
-const byteAt = (text: string, index: number): number => Option.getOrElse(Str.charCodeAt(index)(text), () => 0) & 0xff
-
-const latin1Encode = (text: string): Uint8Array => {
-  const out = new Uint8Array(text.length)
-  for (let i = 0; i < text.length; i++) out[i] = byteAt(text, i)
-  return out
-}
+const latin1Encode = binaryStringToBytes
 
 const escapePdfString = (value: string): string => {
   let out = ""
@@ -569,7 +563,7 @@ const scanIndirectObjects = (
   bytes: Uint8Array
 ): { readonly offsets: Map<number, number>; readonly trailer: PdfDict | undefined } => {
   const offsets = new Map<number, number>()
-  const text = latin1Decode(bytes)
+  const text = bytesToBinaryString(bytes)
   for (const match of Str.matchAll(/(?:^|[\r\n])\s*(\d+)\s+(\d+)\s+obj(?=[\s\r\n<[/(])/g)(text)) {
     const id = Number(match[1])
     if (Number.isInteger(id) && id > 0) {
@@ -762,7 +756,7 @@ export const parsePdf = (
               return value
             case "String": {
               const plain = yield* decryptBytes(fileKey, objId, 0, pdfStringToBytes(value), aes)
-              return pdfString(latin1Decode(plain))
+              return pdfString(bytesToBinaryString(plain))
             }
             case "Array": {
               const items = yield* Effect.forEach(value.items, (item) => decryptValue(objId, item), { concurrency: 1 })
@@ -778,7 +772,11 @@ export const parsePdf = (
             }
             case "Stream": {
               const dictType = value.dict.entries.get("Type")
-              if (isName(dictType) && dictType.value === "XRef") return value
+              if (
+                isName(dictType) && (dictType.value === "XRef" || (!encryptMetadata && dictType.value === "Metadata"))
+              ) {
+                return value
+              }
               const nextDict = (yield* decryptValue(objId, value.dict)) as PdfDict
               const plain = yield* decryptBytes(fileKey, objId, 0, value.data, aes)
               return { _tag: "Stream", dict: nextDict, data: plain }

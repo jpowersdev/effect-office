@@ -521,6 +521,8 @@ export const link = (content: Link["content"], url: string): Link => ({ _tag: "L
 
 /**
  * Creates a Word field (`"page"`, `"pages"`, `"date"`, `"title"`, `"author"`, or `"toc"`).
+ * `"date"`, `"title"`, `"author"`, and `"toc"` emit empty cached field values that Word
+ * populates when fields are updated.
  *
  * @stability experimental
  * @category constructors
@@ -810,8 +812,10 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
 const textOf = (element: Xml.Element): string => {
   switch (element.name) {
     case "w:t":
-    case "w:delText":
       return ownText(element)
+    case "w:del":
+    case "w:delText":
+      return ""
     case "w:tab":
       return "\t"
     case "w:br":
@@ -1120,7 +1124,20 @@ const setHeaderOrFooter = (
     : Arr.filter(Opc.relationships(context.doc.package, context.doc.main), (rel) => rel.id === existingRelId)[0]?.path
 
   if (existingPath !== undefined) {
-    return make(Opc.setXml(context.doc.package, existingPath, partXml), context.doc.main)
+    let nextDoc = make(Opc.setXml(context.doc.package, existingPath, partXml), context.doc.main)
+    if (variant === "first") {
+      const { body, content, end } = bodyOf(nextDoc)
+      const sectPr = end[0]
+      if (sectPr !== undefined && !Arr.some(elements(sectPr), (node) => node.name === "w:titlePg")) {
+        const nextSectPr = withChildren(sectPr, [...elements(sectPr), el("w:titlePg")])
+        const nextRoot = mapChildren(
+          root(nextDoc),
+          (node) => node === body ? withChildren(body, [...content, nextSectPr]) : node
+        )
+        nextDoc = make(Opc.setXml(nextDoc.package, nextDoc.main, nextRoot), nextDoc.main)
+      }
+    }
+    return nextDoc
   }
 
   const partPath = Opc.freePath(context.doc.package, `word/${kind}`)
@@ -1409,7 +1426,7 @@ export const trackedChanges = (doc: Document): ReadonlyArray<{
       id: elNode.attributes["w:id"] ?? "",
       author: elNode.attributes["w:author"] ?? "",
       date: elNode.attributes["w:date"],
-      text: textOf(elNode)
+      text: Arr.join(Arr.map(descendants(elNode, "w:delText"), ownText), "")
     }))
     return [...ins, ...del]
   })
@@ -1434,8 +1451,9 @@ const acceptChangesInXml = (node: Xml.Element): Xml.Element => {
 }
 
 /**
- * Accepts all tracked changes (`w:ins` unwrapped, `w:del` removed) across body,
- * tables, headers, and footers.
+ * Accepts tracked insertions and deletions (`w:ins` unwrapped, `w:del` removed)
+ * across body, tables, headers, and footers. Formatting revisions and move
+ * markers are left untouched.
  *
  * @stability experimental
  * @category editing
@@ -1586,7 +1604,9 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
     case "Image":
       return [imageElement(context, block)]
     case "SectionBreak":
-      return [el("w:p", {}, [el("w:pPr", {}, [buildSectPr(undefined, block.setup ?? {}, block.kind)])])]
+      return [
+        el("w:p", {}, [el("w:pPr", {}, [buildSectPr(bodyOf(context.doc).end[0], block.setup ?? {}, block.kind)])])
+      ]
   }
 }
 
@@ -1660,7 +1680,15 @@ const imageRun = (context: Context, image: Image): Xml.Element => {
         : wrapMode === "topAndBottom"
         ? el("wp:wrapTopAndBottom")
         : wrapMode === "tight"
-        ? el("wp:wrapTight", { wrapText: "bothSides" })
+        ? el("wp:wrapTight", { wrapText: "bothSides" }, [
+          el("wp:wrapPolygon", { edited: "0" }, [
+            el("wp:start", { x: "0", y: "0" }),
+            el("wp:lineTo", { x: "0", y: "21600" }),
+            el("wp:lineTo", { x: "21600", y: "21600" }),
+            el("wp:lineTo", { x: "21600", y: "0" }),
+            el("wp:lineTo", { x: "0", y: "0" })
+          ])
+        ])
         : el("wp:wrapSquare", { wrapText: "bothSides" })
       return el("wp:anchor", {
         distT: "0",

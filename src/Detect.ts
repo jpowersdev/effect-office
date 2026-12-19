@@ -149,11 +149,12 @@ const isOle2 = (bytes: Uint8Array): boolean =>
   bytes[6] === 0x1a &&
   bytes[7] === 0xe1
 
-const containsUtf16Le = (bytes: Uint8Array, asciiName: string): boolean => {
+const containsUtf16LeInRange = (bytes: Uint8Array, start: number, end: number, asciiName: string): boolean => {
   const needleLen = asciiName.length * 2
-  if (bytes.length < needleLen) return false
-  const limit = Math.min(bytes.length, 65536) - needleLen
-  for (let i = 0; i <= limit; i++) {
+  const hi = Math.min(bytes.length, end)
+  if (hi - start < needleLen) return false
+  const limit = hi - needleLen
+  for (let i = start; i <= limit; i++) {
     let ok = true
     for (let j = 0; j < asciiName.length; j++) {
       const code = Option.getOrElse(Str.charCodeAt(j)(asciiName), () => 0)
@@ -167,12 +168,32 @@ const containsUtf16Le = (bytes: Uint8Array, asciiName: string): boolean => {
   return false
 }
 
-const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
-  if (containsUtf16Le(bytes, "EncryptedPackage")) return Option.some(formats["encrypted-ooxml"])
-  if (containsUtf16Le(bytes, "WordDocument")) return Option.some(formats.doc)
-  if (containsUtf16Le(bytes, "Workbook") || containsUtf16Le(bytes, "Book")) return Option.some(formats.xls)
-  if (containsUtf16Le(bytes, "PowerPoint Document")) return Option.some(formats.ppt)
+const classifyOle2Slice = (bytes: Uint8Array, start: number, end: number): Option.Option<DetectedFormat> => {
+  if (containsUtf16LeInRange(bytes, start, end, "EncryptedPackage")) return Option.some(formats["encrypted-ooxml"])
+  if (containsUtf16LeInRange(bytes, start, end, "WordDocument")) return Option.some(formats.doc)
+  if (containsUtf16LeInRange(bytes, start, end, "Workbook") || containsUtf16LeInRange(bytes, start, end, "Book")) {
+    return Option.some(formats.xls)
+  }
+  if (containsUtf16LeInRange(bytes, start, end, "PowerPoint Document")) return Option.some(formats.ppt)
   return Option.none()
+}
+
+const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
+  // Read OLE2 CFBF header to locate the actual directory sector (works even for large files where directory sits near EOF)
+  if (bytes.length >= 512) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 512)
+    const sectorShift = view.getUint16(0x1e, true)
+    const firstDirSector = view.getUint32(0x30, true)
+    if ((sectorShift === 9 || sectorShift === 12) && firstDirSector < 0xfffffff0) {
+      const sectorSize = 1 << sectorShift
+      const dirStart = 512 + firstDirSector * sectorSize
+      if (dirStart < bytes.length) {
+        const found = classifyOle2Slice(bytes, dirStart, dirStart + sectorSize * 16)
+        if (Option.isSome(found)) return found
+      }
+    }
+  }
+  return classifyOle2Slice(bytes, 0, 65536)
 }
 
 const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>

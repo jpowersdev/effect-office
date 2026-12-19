@@ -72,6 +72,7 @@ export interface RRule {
   readonly byDay?: ReadonlyArray<string> | undefined
   readonly byMonthDay?: ReadonlyArray<number> | undefined
   readonly byMonth?: ReadonlyArray<number> | undefined
+  readonly bySetPos?: ReadonlyArray<number> | undefined
   readonly wkst?: Weekday | undefined
 }
 
@@ -343,16 +344,44 @@ const formatUtcDateTime = (date: DateTime.Utc): string =>
     Str.replaceAll(":", "")
   )
 
-const formatLocalDateTime = (date: DateTime.Utc): string => date.pipe(formatUtcDateTime, Str.replace(/Z$/, ""))
+const pad2 = (n: number): string => Str.padStart(2, "0")(String(n))
+const pad4 = (n: number): string => Str.padStart(4, "0")(String(n))
+
+const formatLocalDateTime = (date: DateTime.Utc, tzid?: string): string => {
+  const zoned = tzid === undefined ? Option.none() : DateTime.setZoneNamed(date, tzid)
+  const parts = Option.isSome(zoned) ? DateTime.toParts(zoned.value) : DateTime.toPartsUtc(date)
+  return `${pad4(parts.year)}${pad2(parts.month)}${pad2(parts.day)}T${pad2(parts.hour)}${pad2(parts.minute)}${
+    pad2(parts.second)
+  }`
+}
 
 const formatDateOnly = (date: DateTime.Utc): string => date.pipe(DateTime.formatIsoDateUtc, Str.replaceAll("-", ""))
 
-const parseIcalDate = (raw: string | undefined): DateTime.Utc | undefined => {
+const wallClockToUtcMs = (
+  y: number,
+  m1: number,
+  d: number,
+  hh: number,
+  mm: number,
+  ss: number,
+  tzid?: string
+): number => {
+  const wallUtcMs = Date.UTC(y, m1 - 1, d, hh, mm, ss)
+  if (tzid === undefined) return wallUtcMs
+  const zoned = DateTime.makeZoned(wallUtcMs, { timeZone: tzid, adjustForTimeZone: true })
+  return Option.isSome(zoned) ? DateTime.toEpochMillis(zoned.value) : wallUtcMs
+}
+
+const parseIcalDate = (raw: string | undefined, tzid?: string): DateTime.Utc | undefined => {
   if (raw === undefined) return undefined
-  const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(raw)
+  const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/i.exec(raw)
   if (dateTime !== null) {
-    const [, y, m, d, hh, mm, ss] = dateTime
-    return Option.getOrUndefined(DateTime.make(`${y}-${m}-${d}T${hh}:${mm}:${ss}Z`))
+    const [, y, m, d, hh, mm, ss, z] = dateTime
+    if (Str.toUpperCase(z ?? "") === "Z" || tzid === undefined) {
+      return Option.getOrUndefined(DateTime.make(`${y}-${m}-${d}T${hh}:${mm}:${ss}Z`))
+    }
+    const ms = wallClockToUtcMs(Number(y), Number(m), Number(d), Number(hh), Number(mm), Number(ss), tzid)
+    return DateTime.makeUnsafe(ms)
   }
   const dateOnly = /^(\d{4})(\d{2})(\d{2})$/.exec(raw)
   if (dateOnly !== null) {
@@ -360,6 +389,11 @@ const parseIcalDate = (raw: string | undefined): DateTime.Utc | undefined => {
     return Option.getOrUndefined(DateTime.make(`${y}-${m}-${d}T00:00:00Z`))
   }
   return undefined
+}
+
+const parseDateLine = (item: ContentLine | undefined): DateTime.Utc | undefined => {
+  if (item === undefined) return undefined
+  return parseIcalDate(item.value, getParam(item, "TZID")[0])
 }
 
 const isWeekday = (v: string): v is Weekday =>
@@ -382,9 +416,11 @@ export const parseRRule = (raw: string): RRule | undefined => {
     if (k.length > 0 && v.length > 0) parts.set(k, v)
   }
   const freqRaw = parts.get("FREQ")
-  if (freqRaw !== "DAILY" && freqRaw !== "WEEKLY" && freqRaw !== "MONTHLY" && freqRaw !== "YEARLY") {
+  const freqUpper: string | undefined = freqRaw === undefined ? undefined : Str.toUpperCase(freqRaw)
+  if (freqUpper !== "DAILY" && freqUpper !== "WEEKLY" && freqUpper !== "MONTHLY" && freqUpper !== "YEARLY") {
     return undefined
   }
+  const freq: RRule["freq"] = freqUpper
   const parseInts = (s: string | undefined): ReadonlyArray<number> | undefined => {
     if (s === undefined) return undefined
     const nums = Arr.flatMap(Str.split(",")(s), (tok) => {
@@ -407,18 +443,20 @@ export const parseRRule = (raw: string): RRule | undefined => {
     : Arr.filter(Arr.map(Str.split(",")(byDayRaw), (d) => Str.toUpperCase(Str.trim(d))), Str.isNonEmpty)
   const byMonthDay = parseInts(parts.get("BYMONTHDAY"))
   const byMonth = parseInts(parts.get("BYMONTH"))
+  const bySetPos = parseInts(parts.get("BYSETPOS"))
   const wkstRaw = parts.get("WKST")
   const wkst = wkstRaw !== undefined && isWeekday(Str.toUpperCase(wkstRaw))
     ? (Str.toUpperCase(wkstRaw) as Weekday)
     : undefined
   return {
-    freq: freqRaw,
+    freq,
     ...(interval !== undefined && interval >= 1 ? { interval: Math.trunc(interval) } : {}),
-    ...(count !== undefined && count >= 1 ? { count: Math.trunc(count) } : {}),
+    ...(count !== undefined && count >= 0 ? { count: Math.trunc(count) } : {}),
     ...(until !== undefined ? { until } : {}),
     ...(byDay !== undefined && byDay.length > 0 ? { byDay } : {}),
     ...(byMonthDay !== undefined ? { byMonthDay } : {}),
     ...(byMonth !== undefined ? { byMonth } : {}),
+    ...(bySetPos !== undefined ? { bySetPos } : {}),
     ...(wkst !== undefined ? { wkst } : {})
   }
 }
@@ -430,11 +468,13 @@ export const parseRRule = (raw: string): RRule | undefined => {
  * @category encoding
  * @since 0.2.0
  */
-export const formatRRule = (rule: RRule): string => {
+export const formatRRule = (rule: RRule, allDay?: boolean): string => {
   const parts: Array<string> = [`FREQ=${rule.freq}`]
   if (rule.interval !== undefined && rule.interval > 1) parts.push(`INTERVAL=${Math.trunc(rule.interval)}`)
   if (rule.count !== undefined) parts.push(`COUNT=${Math.trunc(rule.count)}`)
-  if (rule.until !== undefined) parts.push(`UNTIL=${formatUtcDateTime(rule.until)}`)
+  if (rule.until !== undefined) {
+    parts.push(`UNTIL=${allDay === true ? formatDateOnly(rule.until) : formatUtcDateTime(rule.until)}`)
+  }
   if (rule.byMonth !== undefined && rule.byMonth.length > 0) {
     parts.push(`BYMONTH=${Arr.join(Arr.map(rule.byMonth, String), ",")}`)
   }
@@ -442,6 +482,9 @@ export const formatRRule = (rule: RRule): string => {
     parts.push(`BYMONTHDAY=${Arr.join(Arr.map(rule.byMonthDay, String), ",")}`)
   }
   if (rule.byDay !== undefined && rule.byDay.length > 0) parts.push(`BYDAY=${Arr.join(rule.byDay, ",")}`)
+  if (rule.bySetPos !== undefined && rule.bySetPos.length > 0) {
+    parts.push(`BYSETPOS=${Arr.join(Arr.map(rule.bySetPos, String), ",")}`)
+  }
   if (rule.wkst !== undefined) parts.push(`WKST=${rule.wkst}`)
   return Arr.join(parts, ";")
 }
@@ -454,14 +497,14 @@ const readText = (component: Component, name: string): string | undefined => {
 const toEventNode = (component: Component): EventNode => {
   const dtStartLine = getLine(component, "DTSTART")
   const rrule = getLine(component, "RRULE")?.value
-  const recurrenceId = parseIcalDate(getLine(component, "RECURRENCE-ID")?.value)
+  const recurrenceId = parseDateLine(getLine(component, "RECURRENCE-ID"))
   const tzid = dtStartLine === undefined ? undefined : getParam(dtStartLine, "TZID")[0]
   return {
     _tag: "EventNode",
     uid: getLine(component, "UID")?.value,
     summary: readText(component, "SUMMARY"),
-    start: parseIcalDate(dtStartLine?.value),
-    end: parseIcalDate(getLine(component, "DTEND")?.value),
+    start: parseDateLine(dtStartLine),
+    end: parseDateLine(getLine(component, "DTEND")),
     location: readText(component, "LOCATION"),
     description: readText(component, "DESCRIPTION"),
     status: getLine(component, "STATUS")?.value,
@@ -479,8 +522,8 @@ const toTodoNode = (component: Component): TodoNode => {
     _tag: "TodoNode",
     uid: getLine(component, "UID")?.value,
     summary: readText(component, "SUMMARY"),
-    due: parseIcalDate(getLine(component, "DUE")?.value),
-    start: parseIcalDate(getLine(component, "DTSTART")?.value),
+    due: parseDateLine(getLine(component, "DUE")),
+    start: parseDateLine(getLine(component, "DTSTART")),
     status: getLine(component, "STATUS")?.value,
     priority: prioRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(prioRaw)),
     percentComplete: pctRaw === undefined ? undefined : Option.getOrUndefined(Num.parse(pctRaw)),
@@ -493,7 +536,7 @@ const toJournalNode = (component: Component): JournalNode => ({
   _tag: "JournalNode",
   uid: getLine(component, "UID")?.value,
   summary: readText(component, "SUMMARY"),
-  start: parseIcalDate(getLine(component, "DTSTART")?.value),
+  start: parseDateLine(getLine(component, "DTSTART")),
   description: readText(component, "DESCRIPTION"),
   status: getLine(component, "STATUS")?.value,
   component
@@ -513,8 +556,21 @@ const renderAlarm = (a: Alarm): Component => {
 
 const renderDateLine = (name: string, date: DateTime.Utc, allDay?: boolean, tzid?: string): ContentLine => {
   if (allDay === true) return line(name, formatDateOnly(date), [["VALUE", ["DATE"]]])
-  if (tzid !== undefined) return line(name, formatLocalDateTime(date), [["TZID", [tzid]]])
+  if (tzid !== undefined) return line(name, formatLocalDateTime(date, tzid), [["TZID", [tzid]]])
   return line(name, formatUtcDateTime(date))
+}
+
+const renderDateListLine = (
+  name: string,
+  dates: ReadonlyArray<DateTime.Utc>,
+  allDay?: boolean,
+  tzid?: string
+): ContentLine => {
+  if (allDay === true) return line(name, Arr.join(Arr.map(dates, formatDateOnly), ","), [["VALUE", ["DATE"]]])
+  if (tzid !== undefined) {
+    return line(name, Arr.join(Arr.map(dates, (d) => formatLocalDateTime(d, tzid)), ","), [["TZID", [tzid]]])
+  }
+  return line(name, Arr.join(Arr.map(dates, formatUtcDateTime), ","))
 }
 
 const renderEvent = (input: Event): Component => {
@@ -535,15 +591,13 @@ const renderEvent = (input: Event): Component => {
   if (input.url !== undefined) lines.push(line("URL", input.url))
   if (input.status !== undefined) lines.push(line("STATUS", input.status))
   if (input.rrule !== undefined) {
-    lines.push(line("RRULE", typeof input.rrule === "string" ? input.rrule : formatRRule(input.rrule)))
+    lines.push(line("RRULE", typeof input.rrule === "string" ? input.rrule : formatRRule(input.rrule, input.allDay)))
   }
   if (input.exdates !== undefined && input.exdates.length > 0) {
-    const vals = Arr.map(input.exdates, (d) => input.allDay === true ? formatDateOnly(d) : formatUtcDateTime(d))
-    lines.push(line("EXDATE", Arr.join(vals, ","), input.allDay === true ? [["VALUE", ["DATE"]]] : []))
+    lines.push(renderDateListLine("EXDATE", input.exdates, input.allDay, input.tzid))
   }
   if (input.rdates !== undefined && input.rdates.length > 0) {
-    const vals = Arr.map(input.rdates, (d) => input.allDay === true ? formatDateOnly(d) : formatUtcDateTime(d))
-    lines.push(line("RDATE", Arr.join(vals, ","), input.allDay === true ? [["VALUE", ["DATE"]]] : []))
+    lines.push(renderDateListLine("RDATE", input.rdates, input.allDay, input.tzid))
   }
   if (input.organizer !== undefined) {
     const params: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = input.organizer.name === undefined
@@ -789,23 +843,96 @@ const monthDaysMatchingByMonthDay = (
   return Arr.sort(Arr.fromIterable(out), Num.Order)
 }
 
-const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number): ReadonlyArray<number> => {
+const localParts = (ms: number, tzid?: string) => {
+  const dt = DateTime.makeUnsafe(ms)
+  if (tzid !== undefined) {
+    const zoned = DateTime.setZoneNamed(dt, tzid)
+    if (Option.isSome(zoned)) return DateTime.toParts(zoned.value)
+  }
+  return DateTime.toPartsUtc(dt)
+}
+
+const applyBySetPos = (
+  candidates: ReadonlyArray<number>,
+  bySetPos: ReadonlyArray<number> | undefined
+): ReadonlyArray<number> => {
+  if (bySetPos === undefined || bySetPos.length === 0) return candidates
+  const n = candidates.length
+  const picked = new Set<number>()
+  for (const pos of bySetPos) {
+    const idx = pos > 0 ? pos - 1 : n + pos
+    if (idx >= 0 && idx < n) picked.add(candidates[idx]!)
+  }
+  return Arr.sort(Arr.fromIterable(picked), Num.Order)
+}
+
+const yearDatesMatchingByDay = (
+  year: number,
+  specs: ReadonlyArray<string>
+): ReadonlyArray<readonly [number, number]> => {
+  const seen = new Set<number>()
+  const out: Array<readonly [number, number]> = []
+  const allDays: Array<readonly [number, number, number]> = []
+  for (let m1 = 1; m1 <= 12; m1++) {
+    const total = daysInMonth(year, m1)
+    for (let d = 1; d <= total; d++) {
+      allDays.push([m1, d, utcParts(makeUtcMs(year, m1, d, 0, 0, 0)).weekDay])
+    }
+  }
+  for (const spec of specs) {
+    const parsed = parseByDaySpec(spec)
+    if (parsed === undefined) continue
+    const matching = Arr.filter(allDays, (entry) => entry[2] === parsed.day)
+    if (parsed.ord === undefined) {
+      for (const [m1, d] of matching) {
+        const key = m1 * 100 + d
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push([m1, d])
+        }
+      }
+    } else {
+      const idx = parsed.ord > 0 ? parsed.ord - 1 : matching.length + parsed.ord
+      if (idx >= 0 && idx < matching.length) {
+        const [m1, d] = matching[idx]!
+        const key = m1 * 100 + d
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push([m1, d])
+        }
+      }
+    }
+  }
+  return Arr.sortWith(out, ([m1, d]) => m1 * 100 + d, Num.Order)
+}
+
+const expandRRuleTimestamps = (
+  startMs: number,
+  rule: RRule,
+  rangeStartMs: number,
+  rangeEndMs: number,
+  tzid?: string
+): ReadonlyArray<number> => {
+  if (rule.count === 0) return []
   const interval = Math.max(1, rule.interval ?? 1)
   const untilMs = rule.until === undefined ? Number.POSITIVE_INFINITY : DateTime.toEpochMillis(rule.until)
   const hardEnd = Math.min(rangeEndMs, untilMs)
+  const hasCount = rule.count !== undefined
   const maxCount = rule.count ?? 10_000
-  const sp = utcParts(startMs)
+  const sp = localParts(startMs, tzid)
   const startY = sp.year
   const startM = sp.month
   const startD = sp.day
   const hh = sp.hour
   const mm = sp.minute
   const ss = sp.second
+  const toMs = (y: number, m1: number, d: number): number => wallClockToUtcMs(y, m1, d, hh, mm, ss, tzid)
   const results: Array<number> = []
 
   const pushCandidate = (ms: number): boolean => {
     if (ms < startMs) return true
     if (ms > hardEnd) return false
+    if (!hasCount && ms < rangeStartMs - 86_400_000) return true
     results.push(ms)
     return results.length < maxCount
   }
@@ -819,41 +946,52 @@ const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number)
 
   const maxSteps = 50_000
   if (rule.freq === "DAILY") {
-    let cursor = startMs
-    for (let step = 0; step < maxSteps && cursor <= hardEnd && results.length < maxCount; step++) {
-      const d = utcParts(cursor)
+    const startWallUtc = makeUtcMs(startY, startM, startD, 0, 0, 0)
+    const stepMs = interval * 86_400_000
+    let startStep = 0
+    if (!hasCount && rangeStartMs > startMs + stepMs) {
+      startStep = Math.max(0, Math.floor((rangeStartMs - startMs) / stepMs) - 2)
+    }
+    for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
+      const d = utcParts(startWallUtc + (startStep + step) * stepMs)
+      const ms = toMs(d.year, d.month, d.day)
+      if (ms > hardEnd) break
       const okMonth = rule.byMonth === undefined || Arr.contains(rule.byMonth, d.month)
       const okMday = rule.byMonthDay === undefined ||
         Arr.contains(monthDaysMatchingByMonthDay(d.year, d.month, rule.byMonthDay), d.day)
       const okDay = byDayNums === undefined || Arr.contains(byDayNums, d.weekDay)
       if (okMonth && okMday && okDay) {
-        if (!pushCandidate(cursor)) break
+        if (!pushCandidate(ms)) break
       }
-      cursor += interval * 86_400_000
     }
   } else if (rule.freq === "WEEKLY") {
     const wkstNum = weekdayIndex[rule.wkst ?? "MO"]
     const startDow = sp.weekDay
     const offsetToWeekStart = (startDow - wkstNum + 7) % 7
-    const week0StartMs = startMs - offsetToWeekStart * 86_400_000
+    const week0WallUtc = makeUtcMs(startY, startM, startD, 0, 0, 0) - offsetToWeekStart * 86_400_000
     const targetDays = byDayNums !== undefined && byDayNums.length > 0 ? byDayNums : [startDow]
     const orderedOffsets = Arr.filter(
       Arr.makeBy(7, (i) => i),
       (offset) => Arr.contains(targetDays, (wkstNum + offset) % 7)
     )
+    const weekStepMs = interval * 7 * 86_400_000
+    let startWeek = 0
+    if (!hasCount && rangeStartMs > startMs + weekStepMs) {
+      startWeek = Math.max(0, Math.floor((rangeStartMs - startMs) / weekStepMs) - 2)
+    }
     for (let w = 0; w < maxSteps && results.length < maxCount; w++) {
-      const weekBase = week0StartMs + w * interval * 7 * 86_400_000
+      const weekBase = week0WallUtc + (startWeek + w) * weekStepMs
       if (weekBase > hardEnd + 7 * 86_400_000) break
-      let stop = false
+      const periodCandidates: Array<number> = []
       for (const offset of orderedOffsets) {
-        const ms = weekBase + offset * 86_400_000
-        if (ms < startMs) continue
-        if (ms > hardEnd) {
-          stop = true
-          break
-        }
-        const d = utcParts(ms)
+        const d = utcParts(weekBase + offset * 86_400_000)
         if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, d.month)) continue
+        periodCandidates.push(toMs(d.year, d.month, d.day))
+      }
+      const filtered = applyBySetPos(periodCandidates, rule.bySetPos)
+      let stop = false
+      for (const ms of filtered) {
+        if (ms < startMs) continue
         if (!pushCandidate(ms)) {
           stop = true
           break
@@ -862,11 +1000,18 @@ const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number)
       if (stop) break
     }
   } else if (rule.freq === "MONTHLY") {
+    const startTotalMonths = startY * 12 + (startM - 1)
+    let startStep = 0
+    if (!hasCount && rangeStartMs > startMs) {
+      const rp = localParts(rangeStartMs, tzid)
+      const rangeTotalMonths = rp.year * 12 + (rp.month - 1)
+      startStep = Math.max(0, Math.floor((rangeTotalMonths - startTotalMonths) / interval) - 1)
+    }
     for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
-      const totalMonths = (startY * 12 + (startM - 1)) + step * interval
+      const totalMonths = startTotalMonths + (startStep + step) * interval
       const y = Math.floor(totalMonths / 12)
       const m1 = (totalMonths % 12) + 1
-      if (makeUtcMs(y, m1, 1, 0, 0, 0) > hardEnd) break
+      if (makeUtcMs(y, m1, 1, 0, 0, 0) > hardEnd + 86_400_000) break
       if (rule.byMonth !== undefined && !Arr.contains(rule.byMonth, m1)) continue
       let candidateDays: ReadonlyArray<number>
       if (rule.byDay !== undefined && rule.byDay.length > 0) {
@@ -880,9 +1025,9 @@ const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number)
       } else {
         candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
       }
+      const periodCandidates = applyBySetPos(Arr.map(candidateDays, (d) => toMs(y, m1, d)), rule.bySetPos)
       let stop = false
-      for (const d of candidateDays) {
-        const ms = makeUtcMs(y, m1, d, hh, mm, ss)
+      for (const ms of periodCandidates) {
         if (ms < startMs) continue
         if (!pushCandidate(ms)) {
           stop = true
@@ -893,35 +1038,51 @@ const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number)
     }
   } else {
     // YEARLY
+    let startStep = 0
+    if (!hasCount && rangeStartMs > startMs) {
+      const rp = localParts(rangeStartMs, tzid)
+      startStep = Math.max(0, Math.floor((rp.year - startY) / interval) - 1)
+    }
     for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
-      const y = startY + step * interval
-      if (makeUtcMs(y, 1, 1, 0, 0, 0) > hardEnd) break
-      const months = rule.byMonth !== undefined && rule.byMonth.length > 0
-        ? Arr.sort(Arr.dedupe(rule.byMonth), Num.Order)
-        : [startM]
+      const y = startY + (startStep + step) * interval
+      if (makeUtcMs(y, 1, 1, 0, 0, 0) > hardEnd + 86_400_000) break
+      const periodCandidates: Array<number> = []
+      if (
+        rule.byMonth === undefined && rule.byDay !== undefined && rule.byDay.length > 0 && rule.byMonthDay === undefined
+      ) {
+        for (const [m1, d] of yearDatesMatchingByDay(y, rule.byDay)) {
+          periodCandidates.push(toMs(y, m1, d))
+        }
+      } else {
+        const months = rule.byMonth !== undefined && rule.byMonth.length > 0
+          ? Arr.sort(Arr.dedupe(rule.byMonth), Num.Order)
+          : [startM]
+        for (const m1 of months) {
+          let candidateDays: ReadonlyArray<number>
+          if (rule.byDay !== undefined && rule.byDay.length > 0) {
+            candidateDays = monthDaysMatchingByDay(y, m1, rule.byDay)
+            if (rule.byMonthDay !== undefined) {
+              const allowed = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
+              candidateDays = Arr.filter(candidateDays, (d) => Arr.contains(allowed, d))
+            }
+          } else if (rule.byMonthDay !== undefined && rule.byMonthDay.length > 0) {
+            candidateDays = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
+          } else {
+            candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
+          }
+          for (const d of candidateDays) {
+            periodCandidates.push(toMs(y, m1, d))
+          }
+        }
+      }
+      const filtered = applyBySetPos(Arr.sort(periodCandidates, Num.Order), rule.bySetPos)
       let stop = false
-      for (const m1 of months) {
-        let candidateDays: ReadonlyArray<number>
-        if (rule.byDay !== undefined && rule.byDay.length > 0) {
-          candidateDays = monthDaysMatchingByDay(y, m1, rule.byDay)
-          if (rule.byMonthDay !== undefined) {
-            const allowed = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
-            candidateDays = Arr.filter(candidateDays, (d) => Arr.contains(allowed, d))
-          }
-        } else if (rule.byMonthDay !== undefined && rule.byMonthDay.length > 0) {
-          candidateDays = monthDaysMatchingByMonthDay(y, m1, rule.byMonthDay)
-        } else {
-          candidateDays = startD <= daysInMonth(y, m1) ? [startD] : []
+      for (const ms of filtered) {
+        if (ms < startMs) continue
+        if (!pushCandidate(ms)) {
+          stop = true
+          break
         }
-        for (const d of candidateDays) {
-          const ms = makeUtcMs(y, m1, d, hh, mm, ss)
-          if (ms < startMs) continue
-          if (!pushCandidate(ms)) {
-            stop = true
-            break
-          }
-        }
-        if (stop) break
       }
       if (stop) break
     }
@@ -930,11 +1091,13 @@ const expandRRuleTimestamps = (startMs: number, rule: RRule, rangeEndMs: number)
 }
 
 const readDateList = (component: Component, name: string): ReadonlyArray<number> =>
-  Arr.flatMap(getLines(component, name), (item) =>
-    Arr.flatMap(Str.split(",")(item.value), (tok) => {
-      const parsed = parseIcalDate(Str.trim(tok))
+  Arr.flatMap(getLines(component, name), (item) => {
+    const tzid = getParam(item, "TZID")[0]
+    return Arr.flatMap(Str.split(",")(item.value), (tok) => {
+      const parsed = parseIcalDate(Str.trim(tok), tzid)
       return parsed === undefined ? [] : [DateTime.toEpochMillis(parsed)]
-    }))
+    })
+  })
 
 /**
  * Expands all `VEVENT`s (including `RRULE`, `RDATE`, `EXDATE`, and
@@ -974,7 +1137,7 @@ export const expand: {
     const rdates = readDateList(ev.component, "RDATE")
     const rule = ev.rrule === undefined ? undefined : parseRRule(ev.rrule)
     const timestamps = new Set<number>(
-      rule !== undefined ? expandRRuleTimestamps(startMs, rule, rangeEndMs) : [startMs]
+      rule !== undefined ? expandRRuleTimestamps(startMs, rule, rangeStartMs, rangeEndMs, ev.tzid) : [startMs]
     )
     for (const r of rdates) timestamps.add(r)
     const isRecurring = rule !== undefined || rdates.length > 0

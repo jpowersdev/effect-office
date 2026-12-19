@@ -53,32 +53,8 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
       }
       case "Table": {
-        const allRows = [
-          ...Arr.flatMap(
-            childrenNamed(node.element, "table:table-header-rows"),
-            (h) => childrenNamed(h, "table:table-row")
-          ),
-          ...childrenNamed(node.element, "table:table-row")
-        ]
-        const rows = Arr.map(
-          allRows,
-          (tr) =>
-            Arr.flatMap(elements(tr), (tc) => {
-              if (tc.name === "table:covered-table-cell") return [[]]
-              if (tc.name !== "table:table-cell") return []
-              const text = Str.trim(collectOdfText(tc))
-              return [text.length === 0 ? [] : [{ _tag: "Text" as const, text }]]
-            })
-        )
-        const first = rows[0]
-        if (first !== undefined && first.length > 0) {
-          blocks.push({
-            _tag: "Table",
-            headers: first,
-            align: Arr.makeBy(first.length, () => undefined),
-            rows: Arr.drop(rows, 1)
-          })
-        }
+        const tbl = readOdfTable(node.element)
+        if (tbl !== undefined) blocks.push(tbl)
         break
       }
       case "Other":
@@ -150,6 +126,36 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
   return Odt.append(base, odtBlocks)
 }
 
+const readOdfTable = (tbl: Xml.Element): IrBlock | undefined => {
+  const rowEls = [
+    ...Arr.flatMap(childrenNamed(tbl, "table:table-header-rows"), (h) => childrenNamed(h, "table:table-row")),
+    ...childrenNamed(tbl, "table:table-row")
+  ]
+  const rows = Arr.map(rowEls, (row) => {
+    const rowCells: Array<ReadonlyArray<{ readonly _tag: "Text"; readonly text: string }>> = []
+    for (const c of elements(row)) {
+      const rep = Number(c.attributes["table:number-columns-repeated"] ?? "1")
+      const count = Number.isInteger(rep) && rep > 0 ? Math.min(rep, 64) : 1
+      if (c.name === "table:covered-table-cell") {
+        for (let k = 0; k < count; k++) rowCells.push([])
+      } else if (c.name === "table:table-cell") {
+        const text = Str.trim(collectOdfText(c))
+        const cellVal = text.length > 0 ? [{ _tag: "Text" as const, text }] : []
+        for (let k = 0; k < count; k++) rowCells.push(cellVal)
+      }
+    }
+    return rowCells
+  })
+  const first = rows[0]
+  if (first === undefined || first.length === 0) return undefined
+  return {
+    _tag: "Table",
+    headers: first,
+    align: Arr.makeBy(first.length, () => undefined),
+    rows: Arr.drop(rows, 1)
+  }
+}
+
 export const readOdp = (deck: Odp.Presentation): IrDocument => {
   const slides = Odp.nodes(deck)
   const blocks: Array<IrBlock> = []
@@ -159,16 +165,35 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
     if (s.title !== undefined && s.title.length > 0) {
       blocks.push({ _tag: "Heading", level: 2, children: [{ _tag: "Text", text: s.title }] })
     }
-    const lines = Arr.filter(Str.split("\n")(s.text), (line) => line.length > 0 && line !== s.title)
-    if (lines.length > 0) {
+    const bodyLines: Array<string> = []
+    const slideTables: Array<IrBlock> = []
+    for (const frame of childrenNamed(s.element, "draw:frame")) {
+      if (frame.attributes["presentation:class"] === "title") continue
+      const tbls = childrenNamed(frame, "table:table")
+      if (tbls.length > 0) {
+        for (const tbl of tbls) {
+          const parsed = readOdfTable(tbl)
+          if (parsed !== undefined) slideTables.push(parsed)
+        }
+        continue
+      }
+      for (const box of childrenNamed(frame, "draw:text-box")) {
+        for (const p of childrenNamed(box, "text:p")) {
+          const line = collectOdfText(p)
+          if (line.length > 0) bodyLines.push(line)
+        }
+      }
+    }
+    if (bodyLines.length > 0) {
       blocks.push({
         _tag: "List",
         ordered: false,
-        items: Arr.map(lines, (line): ReadonlyArray<IrBlock> => [
+        items: Arr.map(bodyLines, (line): ReadonlyArray<IrBlock> => [
           { _tag: "Paragraph", children: [{ _tag: "Text", text: line }] }
         ])
       })
     }
+    for (const tbl of slideTables) blocks.push(tbl)
     const speakerNotes = Odp.notes(deck, s)
     if (speakerNotes !== undefined && Str.trim(speakerNotes).length > 0) {
       blocks.push({

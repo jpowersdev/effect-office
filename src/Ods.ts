@@ -28,6 +28,7 @@ import {
   type OdfMetadata,
   type OdfPackage,
   readOdfMetadata,
+  upsertAutomaticStyle,
   writeOdfMetadata
 } from "./internal/odf.ts"
 import { child, childrenNamed, el, elements, withChildren } from "./internal/xml.ts"
@@ -172,7 +173,14 @@ const make = (pkg: OdfPackage): Workbook => ({
 export const empty: Workbook = make(makeOdfPackage(mimeType, "office:spreadsheet"))
 
 /**
- * Creates a formula cell (`of:=...`), optionally with a cached value.
+ * Creates an OpenFormula cell (e.g. `Ods.formula("SUM([.B2:.C2])", 220)`),
+ * optionally with a cached value.
+ *
+ * **Details**
+ *
+ * OpenFormula wraps cell references in square brackets with a leading dot
+ * (e.g. `[.A1]`, `[.B2:.C2]`, `[$Sheet2.A1]`). The `of:=` prefix is added
+ * automatically when omitted.
  *
  * @stability experimental
  * @category constructors
@@ -482,8 +490,39 @@ export const addSheet: {
   )
 })
 
+const formatOdsSheetRef = (name: string): string =>
+  /^[A-Za-z0-9_]+$/.test(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
+
+const rewriteOdsSheetRefs = (text: string, oldName: string, newName: string): string => {
+  const oldLower = Str.toLowerCase(oldName)
+  const replacement = formatOdsSheetRef(newName)
+  const re = /(\$?)(?:'((?:[^']|'')+)'|([A-Za-z0-9_]+))\./g
+  let out = ""
+  let last = 0
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    out += Str.slice(last, m.index)(text)
+    const [whole, dollar, quoted, bare] = m
+    const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+    out += Str.toLowerCase(candidate) === oldLower ? `${dollar ?? ""}${replacement}.` : whole
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(text)
+}
+
+const rewriteOdsFormulasInElement = (elem: Xml.Element, oldName: string, newName: string): Xml.Element => {
+  const formulaAttr = elem.attributes["table:formula"]
+  const nextAttrs = formulaAttr !== undefined
+    ? { ...elem.attributes, "table:formula": rewriteOdsSheetRefs(formulaAttr, oldName, newName) }
+    : elem.attributes
+  const nextChildren = Arr.map(
+    elem.children,
+    (c) => typeof c === "string" ? c : rewriteOdsFormulasInElement(c, oldName, newName)
+  )
+  return el(elem.name, nextAttrs, nextChildren)
+}
+
 /**
- * Renames a sheet in the workbook.
+ * Renames a sheet in the workbook and updates formula and named-range sheet references.
  *
  * @stability experimental
  * @category editing
@@ -506,12 +545,35 @@ export const renameSheet: {
     mapBody(self.pkg, "office:spreadsheet", (body) =>
       withChildren(
         body,
-        Arr.map(body.children, (node) =>
-          typeof node !== "string" &&
-            node.name === "table:table" &&
-            Str.toLowerCase(node.attributes["table:name"] ?? "") === oldLower
-            ? el("table:table", { ...node.attributes, "table:name": newName }, node.children)
-            : node)
+        Arr.map(body.children, (node) => {
+          if (typeof node === "string") return node
+          if (node.name === "table:table") {
+            const renamed = Str.toLowerCase(node.attributes["table:name"] ?? "") === oldLower
+              ? el("table:table", { ...node.attributes, "table:name": newName }, node.children)
+              : node
+            return rewriteOdsFormulasInElement(renamed, oldName, newName)
+          }
+          if (node.name === "table:named-expressions") {
+            return withChildren(
+              node,
+              Arr.map(node.children, (nr) => {
+                if (typeof nr === "string" || nr.name !== "table:named-range") return nr
+                const rangeAttr = nr.attributes["table:cell-range-address"]
+                const baseAttr = nr.attributes["table:base-cell-address"]
+                return el("table:named-range", {
+                  ...nr.attributes,
+                  ...(rangeAttr === undefined
+                    ? {}
+                    : { "table:cell-range-address": rewriteOdsSheetRefs(rangeAttr, oldName, newName) }),
+                  ...(baseAttr === undefined
+                    ? {}
+                    : { "table:base-cell-address": rewriteOdsSheetRefs(baseAttr, oldName, newName) })
+                }, nr.children)
+              })
+            )
+          }
+          return node
+        })
       ))
   )
 })
@@ -528,13 +590,15 @@ export const setColumnWidths: {
   (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook
 } = dual(3, (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook => {
   const lower = Str.toLowerCase(sheet)
-  if (!self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
+  const names = sheetNames(self)
+  const sheetIdx = Arr.findFirstIndex(names, (s) => Str.toLowerCase(s) === lower)
+  if (Option.isNone(sheetIdx)) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
   let pkg = self.pkg
   const colEls = Arr.map(widthsCm, (w, idx) => {
-    const styleName = `co_${Str.replace(/[^a-zA-Z0-9]/g, "_")(sheet)}_${idx + 1}`
-    pkg = addAutomaticStyle(
+    const styleName = `co_s${sheetIdx.value + 1}_${idx + 1}`
+    pkg = upsertAutomaticStyle(
       pkg,
       el("style:style", { "style:name": styleName, "style:family": "table-column" }, [
         el("style:table-column-properties", { "style:column-width": `${w.toFixed(2)}cm` })
@@ -592,10 +656,11 @@ export const defineName: {
 } = dual(
   (args) => typeof args[0] !== "string",
   (self: Workbook, name: string, range: string, baseCell?: string): Workbook => {
+    const defaultSheet = formatOdsSheetRef(sheetNames(self)[0] ?? "Sheet1")
     const nrEl = el("table:named-range", {
       "table:name": name,
       "table:cell-range-address": range,
-      "table:base-cell-address": baseCell ?? "$Sheet1.$A$1"
+      "table:base-cell-address": baseCell ?? `$${defaultSheet}.$A$1`
     })
     return make(
       mapBody(self.pkg, "office:spreadsheet", (body) => {
