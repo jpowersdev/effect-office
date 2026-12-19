@@ -1,6 +1,6 @@
 /**
- * Read and write `.mbox` email archives (RFC 4155 / mboxrd) as `Effect`
- * streams of `Eml.Email` messages.
+ * Read, index, and write `.mbox` email archives (`mboxo`, `mboxrd`, `mboxcl`,
+ * `mboxcl2`) as `Effect` streams and channels of `Eml.Email` messages.
  *
  * @stability experimental
  * @since 0.1.0

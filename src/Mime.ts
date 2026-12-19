@@ -1,7 +1,8 @@
 /**
- * Parse and serialize MIME entities (RFC 5322, RFC 2045, RFC 2047).
+ * Parse and serialize MIME entities (RFC 5322, RFC 2045, RFC 2047, RFC 2231).
  *
- * Supports folded headers, RFC 2047 UTF-8 encoded-words, `base64` and
+ * Supports folded headers, RFC 2047 encoded-words, RFC 2231 extended
+ * parameters and continuations, IANA charset decoding, `base64` and
  * `quoted-printable` transfer encodings, and recursive `multipart/*` trees.
  *
  * @stability experimental

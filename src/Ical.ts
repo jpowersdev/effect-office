@@ -1,9 +1,9 @@
 /**
- * Create and edit iCalendar (`.ics`) files (RFC 5545).
+ * Create, edit, and expand iCalendar (`.ics`) files (RFC 5545).
  *
- * A `Calendar` is an immutable value and every edit returns a new one. New events
- * are described as plain data, while events already in a calendar come back as
- * `EventNode` values that keep their original properties and alarms untouched.
+ * A `Calendar` is an immutable value holding `VEVENT`, `VTODO`, `VJOURNAL`,
+ * `VALARM`, and `VTIMEZONE` components. Existing items come back as `*Node`
+ * values that keep their original properties and alarms untouched.
  *
  * @stability experimental
  * @since 0.1.0

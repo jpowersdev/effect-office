@@ -1,5 +1,5 @@
 /**
- * Errors shared by the Word, Excel and PowerPoint modules.
+ * Typed errors shared across all `effect-office` modules.
  *
  * @stability experimental
  * @since 0.1.0

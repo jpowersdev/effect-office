@@ -1,10 +1,11 @@
 /**
- * Create, merge, reorder, and edit PDF files.
+ * Create, merge, reorder, inspect, and edit PDF files.
  *
  * A `Document` is an immutable value. Pages decoded from an existing PDF come
  * back as `PageNode` values whose objects and streams stay intact when kept,
- * duplicated, reordered, or merged via `flatMap` and `merge`. New pages are
- * described with plain blocks and laid out using the standard PDF fonts.
+ * duplicated, reordered, rotated, cropped, stamped, or merged via `flatMap`
+ * and `merge`. New pages are laid out from blocks and vector drawings using
+ * standard PDF fonts or subsetted TTF/OTF fonts.
  *
  * @stability experimental
  * @since 0.1.0

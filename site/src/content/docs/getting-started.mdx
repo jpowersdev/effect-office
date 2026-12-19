@@ -60,7 +60,8 @@ const program = Effect.gen(function*() {
     ]),
     Docx.replaceText("{{customer}}", "Acme & Sons")
   )
-  yield* fs.writeFile("report.docx", yield* Docx.encode(doc))
+  const docxBytes = yield* Docx.encode(doc)
+  yield* fs.writeFile("report.docx", docxBytes)
 
   const workbook = yield* Xlsx.empty.pipe(
     Xlsx.addSheet("Sales", []),
@@ -69,7 +70,8 @@ const program = Effect.gen(function*() {
       { Region: "South", Q4: 98 }
     ])
   )
-  yield* fs.writeFile("sales.xlsx", yield* Xlsx.encode(workbook))
+  const xlsxBytes = yield* Xlsx.encode(workbook)
+  yield* fs.writeFile("sales.xlsx", xlsxBytes)
 })
 ```
 

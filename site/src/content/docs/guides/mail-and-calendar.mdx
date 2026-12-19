@@ -1,13 +1,13 @@
 ---
 title: "Mail, calendar & contacts"
-description: "Work with EML, MIME trees, streaming MBOX archives, iCalendar (.ics), vCard (.vcf), and format detection."
+description: "Work with EML, MIME trees, streaming MBOX archives, iCalendar (.ics) recurrence, vCard (.vcf), and format detection."
 sidebar:
   order: 4
 ---
 
 ## Email and Mbox
 
-[`Eml`](/effect-office/api/eml/) builds and edits RFC 5322 messages over [`Mime`](/effect-office/api/mime/) (folded headers, RFC 2047 UTF-8 `B`/`Q` encoded-words, `base64`, `quoted-printable`, and `multipart/*` trees):
+[`Eml`](/effect-office/api/eml/) builds and edits RFC 5322 messages over [`Mime`](/effect-office/api/mime/) (folded headers, RFC 2047 encoded-words, RFC 2231 `filename*=` parameters, IANA charset decoding via `Mime.decodeText`, `base64`/`quoted-printable`, inline `cid:` `multipart/related` assets, threading via `Eml.reply`, and S/MIME inspection via `isSigned`/`isEncrypted`):
 
 ```ts
 import { Convert, Eml, Markdown } from "@jpowersdev/effect-office"
@@ -21,13 +21,13 @@ const email = Eml.make({
   subject: "Effect Meetup — {{city}}",
   date: DateTime.makeUnsafe("2026-05-01T17:00:00Z"),
   text: Markdown.encodeString(body),
-  html: Convert.markdownToHtml(body, { styled: true })
+  html: body.pipe(Convert.markdownToHtml({ styled: true }))
 }).pipe(
   Eml.replaceText("{{city}}", "San Francisco")
 )
 ```
 
-[`Mbox`](/effect-office/api/mbox/) streams RFC 4155 / mboxrd archives through `Stream` or `Channel` without buffering the whole file:
+[`Mbox`](/effect-office/api/mbox/) streams `mboxo`, `mboxrd`, `mboxcl`, and `mboxcl2` archives through `Stream` or `Channel` without buffering the whole file, and supports byte-offset indexing via `Mbox.index`:
 
 ```ts
 import { Eml, Mbox } from "@jpowersdev/effect-office"
@@ -42,7 +42,9 @@ const subjects = (chunks: Stream.Stream<Uint8Array>) =>
 
 ## iCalendar and vCard
 
-[`Ical`](/effect-office/api/ical/) (RFC 5545) and [`Vcard`](/effect-office/api/vcard/) (RFC 6350, plus 2.1/3.0 compatibility) handle 75-octet UTF-8 folding, escaping, and verbatim preservation of untouched blocks (`VTIMEZONE`, `VALARM`, `VTODO`, `VJOURNAL`, `item1.*` properties):
+[`Ical`](/effect-office/api/ical/) (RFC 5545) supports `VEVENT`, `VTODO`, `VJOURNAL`, `VALARM`, structured `RRule` parsing/formatting, and full recurrence expansion (`Ical.expand` with `EXDATE`, `RDATE`, and `RECURRENCE-ID` overrides) while keeping `VTIMEZONE` and custom properties intact.
+
+[`Vcard`](/effect-office/api/vcard/) (RFC 6350 + vCard 2.1/3.0 compatibility) supports structured `N`, `ADR`, `ORG`, `PHOTO`, `BDAY`, `CATEGORIES`, `GEO`, `X-SOCIALPROFILE`, and `Vcard.normalizeVersion`:
 
 ```ts
 import { Ical, Vcard } from "@jpowersdev/effect-office"
@@ -55,15 +57,25 @@ const calendar = Ical.empty.pipe(
       uid: "standup@example.com",
       summary: "Weekly Sync",
       start: DateTime.makeUnsafe("2026-05-14T16:00:00Z"),
-      end: DateTime.makeUnsafe("2026-05-14T16:30:00Z")
-    })
+      end: DateTime.makeUnsafe("2026-05-14T16:30:00Z"),
+      rrule: { freq: "WEEKLY", byDay: ["TH"], count: 4 },
+      alarms: [Ical.alarm({ action: "DISPLAY", trigger: "-PT15M", description: "Starts soon" })]
+    }),
+    Ical.todo({ uid: "ship@example.com", summary: "Publish release", priority: 1 })
   ])
+)
+
+const occurrences = Ical.expand(
+  calendar,
+  DateTime.makeUnsafe("2026-05-01T00:00:00Z"),
+  DateTime.makeUnsafe("2026-06-30T23:59:59Z")
 )
 
 const contacts = Vcard.empty.pipe(
   Vcard.append([
     Vcard.contact({
       fullName: "Ada Lovelace",
+      name: { family: "Lovelace", given: "Ada" },
       emails: [{ value: "ada@example.com", type: "work" }]
     })
   ])
@@ -72,7 +84,7 @@ const contacts = Vcard.empty.pipe(
 
 ## Format detection
 
-[`Detect.detect`](/effect-office/api/detect/#detect) inspects magic bytes, ZIP manifests (`mimetype`, `[Content_Types].xml`), and text headers to return the format, MIME type, and extension:
+[`Detect.detect`](/effect-office/api/detect/#detect) inspects magic bytes, ZIP manifests (`mimetype`, `[Content_Types].xml`, `META-INF/container.xml`), OLE2 directory entries (`.doc`, `.xls`, `.ppt`, encrypted OOXML), and text headers (`.rtf`, `.ics`, `.vcf`, `.mbox`, `.eml`) to return the format, MIME type, and extension:
 
 ```ts
 import { Detect } from "@jpowersdev/effect-office"

@@ -1,13 +1,14 @@
 /**
  * Cross-format document conversions across Markdown, HTML, Word (`.docx`),
- * PowerPoint (`.pptx`), Excel (`.xlsx`), and PDF.
+ * PowerPoint (`.pptx`), Excel (`.xlsx`), EPUB (`.epub`), OpenDocument
+ * (`.odt`, `.ods`, `.odp`), CSV, and PDF.
  *
  * Conversions pass through an internal semantic document representation
  * (headings, paragraphs, bold, italic, strikethrough, inline code, links,
- * images, code blocks, blockquotes, lists, tables, and rules). Unlike native
- * format edits (`Docx.flatMap`, `Pdf.flatMap`, etc.), cross-format conversion
- * is inherently lossy: format-specific layout, custom styles, headers/footers,
- * comments, and arbitrary HTML wrappers/CSS are not preserved.
+ * images, code blocks, blockquotes, nested lists, tables, rules, and metadata).
+ * Unlike native format edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format
+ * conversion is lossy: page layout, custom styles, headers/footers, comments,
+ * and arbitrary CSS are not preserved.
  *
  * @stability experimental
  * @since 0.1.0
@@ -116,9 +117,9 @@ export const appendMarkdownToDocx: {
  * **Details**
  *
  * Lossy conversion: maps semantic blocks onto auto-paginated PDF layout
- * primitives using standard built-in fonts (`WinAnsiEncoding`). Inline link
- * targets and mixed inline styles within a single paragraph flatten to plain
- * text, and URL-only images render as alt text.
+ * primitives using standard built-in fonts (`WinAnsiEncoding`). Standalone
+ * link paragraphs emit clickable URI annotations; mixed inline styles within
+ * a paragraph flatten to plain text, and URL-only images render as alt text.
  *
  * @stability experimental
  * @category Markdown
@@ -456,8 +457,9 @@ export const epubToPdf = (book: Epub.Book): Pdf.Document => book.pipe(readEpub, 
  *
  * **Details**
  *
- * Lossy conversion: maps headings, paragraphs, lists, and tables to ODF text
- * blocks; inline formatting and code languages flatten to plain text.
+ * Lossy conversion: maps headings, paragraphs, nested lists, header tables,
+ * and metadata to ODF text blocks; inline formatting and code languages
+ * flatten to plain text.
  *
  * @stability experimental
  * @category OpenDocument
