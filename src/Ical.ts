@@ -363,10 +363,12 @@ const isValidEpochMs = (ms: number): boolean =>
   Number.isFinite(ms) && Num.between(ms, { minimum: -maxDateMs, maximum: maxDateMs })
 
 const makeUtcMs = (y: number, m1: number, d: number, hh: number, mm: number, ss: number): number =>
-  Option.match(DateTime.make({ year: y, month: m1, day: d, hour: hh, minute: mm, second: ss }), {
-    onNone: () => Number.NaN,
-    onSome: DateTime.toEpochMillis
-  })
+  y >= 0 && y < 100
+    ? Option.match(DateTime.make({ year: y, month: m1, day: d, hour: hh, minute: mm, second: ss }), {
+      onNone: () => Number.NaN,
+      onSome: DateTime.toEpochMillis
+    })
+    : Date.UTC(y, m1 - 1, d, hh, mm, ss)
 
 const wallClockToUtcMs = (
   y: number,
@@ -843,8 +845,7 @@ const utcParts = (ms: number) => DateTime.toPartsUtc(DateTime.makeUnsafe(ms))
 const weekdayOfUtc = (year: number, month1: number, day: number): number | undefined => {
   const ms = makeUtcMs(year, month1, day, 0, 0, 0)
   if (!isValidEpochMs(ms)) return undefined
-  const dt = DateTime.make(ms)
-  return Option.isSome(dt) ? DateTime.toPartsUtc(dt.value).weekDay : undefined
+  return (((Math.floor(ms / 86_400_000) + 4) % 7) + 7) % 7
 }
 
 const monthDaysMatchingByDay = (year: number, month1: number, specs: ReadonlyArray<string>): ReadonlyArray<number> => {
