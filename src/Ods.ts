@@ -389,6 +389,14 @@ export const formulas: {
   return out
 })
 
+const parseOdsSpan = (n: number | undefined): number => {
+  if (n === undefined) return 1
+  if (!Number.isFinite(n)) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `Table span must be a finite number, got ${n}` }) })
+  }
+  return Math.max(1, Math.trunc(n))
+}
+
 const computeOdsGridCols = (
   data: ReadonlyArray<ReadonlyArray<CellInput>>,
   isStyled: (v: CellInput) => v is StyledCell
@@ -400,11 +408,11 @@ const computeOdsGridCols = (
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
-      const rawCs = isStyled(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      const rawCs = isStyled(entry) ? parseOdsSpan(entry.colSpan) : 1
       let cs = 1
       while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
       const rs = isStyled(entry)
-        ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: data.length - r })
+        ? Num.clamp(parseOdsSpan(entry.rowSpan), { minimum: 1, maximum: data.length - r })
         : 1
       for (let dr = 0; dr < rs; dr++) {
         for (let dc = 0; dc < cs; dc++) {
@@ -473,9 +481,9 @@ export const addSheet: {
         value = entry.value
         formulaStr = entry.formula
         style = entry.style
-        const maxCs = Num.clamp(Math.trunc(entry.colSpan ?? 1), { minimum: 1, maximum: cols - c })
+        const maxCs = Num.clamp(parseOdsSpan(entry.colSpan), { minimum: 1, maximum: cols - c })
         while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
-        rowSpan = Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: data.length - rIdx })
+        rowSpan = Num.clamp(parseOdsSpan(entry.rowSpan), { minimum: 1, maximum: data.length - rIdx })
       } else if (isFormula(entry)) {
         value = entry.value ?? null
         formulaStr = entry.formula

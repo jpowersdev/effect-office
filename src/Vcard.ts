@@ -297,13 +297,18 @@ const isImageTypeValue = (v: string): boolean => {
   return Str.includes("/")(lower) || /^(?:jpeg|jpg|png|gif|webp|bmp|tiff?|svg|ico|heic|heif|avif)$/.test(lower)
 }
 
-const canonicalImageMediaType = (raw: string): string => {
+const validMimeType = (raw: string): string | undefined => {
   const lower = Str.toLowerCase(Str.trim(raw))
-  if (Str.includes("/")(lower)) return lower
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(lower) ? lower : undefined
+}
+
+const canonicalImageMediaType = (raw: string): string | undefined => {
+  const lower = Str.toLowerCase(Str.trim(raw))
+  if (Str.includes("/")(lower)) return validMimeType(lower)
   if (lower === "jpg") return "image/jpeg"
   if (lower === "tif") return "image/tiff"
   if (lower === "svg") return "image/svg+xml"
-  return `image/${lower}`
+  return validMimeType(`image/${lower}`)
 }
 
 const imageSubtypeOf = (mediaType: string): string =>
@@ -393,11 +398,12 @@ const parseAddress = (item: ContentLine): Address => {
 const parsePhoto = (item: ContentLine | undefined): Photo | undefined => {
   if (item === undefined) return undefined
   const val = Str.trim(decodedRawValue(item))
-  const dataUri = /^data:([^;,]+);base64,(.+)$/i.exec(val)
+  const dataUri = /^data:([a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*);base64,(.+)$/i.exec(val)
   if (dataUri !== null) {
     const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(dataUri[2]!))
-    if (Result.isSuccess(decoded)) {
-      return { bytes: decoded.success, mediaType: canonicalImageMediaType(dataUri[1]!) }
+    const mediaType = validMimeType(dataUri[1]!)
+    if (Result.isSuccess(decoded) && mediaType !== undefined) {
+      return { bytes: decoded.success, mediaType }
     }
   }
   const encoding = Str.toUpperCase(getParam(item, "ENCODING")[0] ?? "")
@@ -406,7 +412,8 @@ const parsePhoto = (item: ContentLine | undefined): Photo | undefined => {
     const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(val))
     if (Result.isSuccess(decoded)) {
       const rawType = firstImageType(item) ?? "jpeg"
-      return { bytes: decoded.success, mediaType: canonicalImageMediaType(rawType) }
+      const mediaType = canonicalImageMediaType(rawType) ?? "image/jpeg"
+      return { bytes: decoded.success, mediaType }
     }
   }
   const rawMedia = getParam(item, "MEDIATYPE")[0] ?? firstImageType(item)

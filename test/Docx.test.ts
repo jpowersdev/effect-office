@@ -521,6 +521,22 @@ it.layer(NodeServices.layer)("Docx", (it) => {
       assert.strictEqual(descendants(editedRow0.element, "w:sdt").length, 2)
       const editedRow1 = Docx.setTableCell(editedRow0, 1, 0, "EDIT1")
       assert.deepStrictEqual(Docx.tableRows(editedRow1), [["r0c0", "EDIT0"], ["EDIT1", "r1c1"]])
+
+      // Overlapping horizontal + vertical merges clamp colSpan cleanly without dropping cells,
+      // and non-finite spans throw cleanly.
+      const overlapDoc = Docx.empty.pipe(
+        Docx.append([
+          Docx.table([
+            ["A", Docx.cell("B", { rowSpan: 2 })],
+            [Docx.cell("C", { colSpan: 2 }), "D"]
+          ])
+        ])
+      )
+      const overlapTbl = Docx.nodes(overlapDoc)[0]!
+      assert.deepStrictEqual(Docx.tableRows(overlapTbl), [["A", "B", ""], ["C", "", "D"]])
+      assert.throws(() =>
+        Docx.empty.pipe(Docx.append([Docx.table([[Docx.cell("Bad", { colSpan: Number.POSITIVE_INFINITY })]])]))
+      )
     }))
 
   it.effect("supports floating anchored images and core document metadata", () =>

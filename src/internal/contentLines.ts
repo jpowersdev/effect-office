@@ -82,9 +82,16 @@ export const fold = (line: string): string => {
     // Never end a folded QP line on a literal '=' (unfold would treat it as a soft line break)
     const wouldEndOnEq = qp && token === "=" && idx + 1 < tokens.length && bytes + size === limit
     if ((bytes + size > limit || wouldEndOnEq) && current.length > 0) {
+      let carried = ""
+      if (qp) {
+        while (Str.endsWith("=")(current) && current.length > 1) {
+          carried = `=${carried}`
+          current = Str.slice(0, -1)(current)
+        }
+      }
       parts.push(current)
-      current = token
-      bytes = size
+      current = `${carried}${token}`
+      bytes = utf8Encode(current).length
       // Continuation lines start with a single leading space (1 octet)
       limit = 74
     } else {

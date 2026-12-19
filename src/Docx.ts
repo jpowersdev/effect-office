@@ -1878,31 +1878,44 @@ const cellBorderXml = (border: TableFormat["border"]): ReadonlyArray<Xml.Element
         }))
     ))
 
+const parseTableSpan = (n: number | undefined): number => {
+  if (n === undefined) return 1
+  if (!Number.isFinite(n)) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `Table span must be a finite number, got ${n}` }) })
+  }
+  return Math.max(1, Math.trunc(n))
+}
+
+const isColOccupiedByVSpan = (spans: ReadonlyMap<number, { readonly colSpan: number }>, col: number): boolean => {
+  for (const [start, s] of spans.entries()) {
+    if (col >= start && col < start + s.colSpan) return true
+  }
+  return false
+}
+
 const tableElement = (context: Context, table: Table): Xml.Element => {
   const style = styleId(context, "table", table.style ?? "Table Grid")
-  // Compute grid column count accounting for colSpan and vertical merge occupancy
-  const activeVSpans = new Map<number, { remaining: number; colSpan: number; fill: string | undefined }>()
+  // Compute grid column count accounting for non-overlapping colSpan and vertical merge occupancy
+  const occupied = new Set<string>()
   let maxCols = Math.max(1, table.widths?.length ?? 0)
-  for (const row of table.rows) {
+  for (let r = 0; r < table.rows.length; r++) {
+    const row = table.rows[r]!
     let col = 0
-    let idx = 0
-    while (idx < row.length || activeVSpans.size > 0) {
-      const span = activeVSpans.get(col)
-      if (span !== undefined) {
-        col += span.colSpan
-        continue
+    for (const raw of row) {
+      while (occupied.has(`${r},${col}`)) col++
+      const rawCs = isTableCell(raw) ? parseTableSpan(raw.colSpan) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${col + cs}`)) cs++
+      const rs = isTableCell(raw)
+        ? Num.clamp(parseTableSpan(raw.rowSpan), { minimum: 1, maximum: table.rows.length - r })
+        : 1
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          occupied.add(`${r + dr},${col + dc}`)
+        }
       }
-      if (idx >= row.length) break
-      const raw = row[idx++]!
-      const cs = isTableCell(raw) ? Math.max(1, Math.round(raw.colSpan ?? 1)) : 1
-      const rs = isTableCell(raw) ? Math.max(1, Math.round(raw.rowSpan ?? 1)) : 1
-      if (rs > 1) activeVSpans.set(col, { remaining: rs, colSpan: cs, fill: undefined })
       col += cs
-    }
-    maxCols = Math.max(maxCols, col)
-    for (const [k, v] of activeVSpans.entries()) {
-      if (v.remaining <= 1) activeVSpans.delete(k)
-      else activeVSpans.set(k, { ...v, remaining: v.remaining - 1 })
+      if (col > maxCols) maxCols = col
     }
   }
   const widths = Arr.makeBy(maxCols, (column) => table.widths?.[column] ?? Math.floor(468 / maxCols))
@@ -1946,8 +1959,10 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
       const raw = row[idx++]
       const tc: TableCell | undefined = raw !== undefined && isTableCell(raw) ? raw : undefined
       const content: Content = tc !== undefined ? tc.content : (raw !== undefined && !isTableCell(raw) ? raw : "")
-      const colSpan = Num.clamp(Math.round(tc?.colSpan ?? 1), { minimum: 1, maximum: maxCols - col })
-      const rowSpan = Math.max(1, Math.round(tc?.rowSpan ?? 1))
+      const maxCs = Num.clamp(parseTableSpan(tc?.colSpan), { minimum: 1, maximum: maxCols - col })
+      let colSpan = 1
+      while (colSpan < maxCs && !isColOccupiedByVSpan(rowVSpans, col + colSpan)) colSpan++
+      const rowSpan = Num.clamp(parseTableSpan(tc?.rowSpan), { minimum: 1, maximum: table.rows.length - index })
       const fill = tc?.fill ?? rowFill
       const cellBase: TextStyle = {
         ...base,

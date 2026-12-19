@@ -279,6 +279,10 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.isFalse(
       descendants(wideOdtXml, "table:table-cell").some((c) => c.attributes["table:number-columns-spanned"] === "2")
     )
+    assert.throws(() => Ods.empty.pipe(Ods.addSheet("Inf", [[Ods.cell("X", { colSpan: Number.POSITIVE_INFINITY })]])))
+    assert.throws(() =>
+      Odt.empty.pipe(Odt.append([Odt.table([[Odt.cell("X", { colSpan: Number.POSITIVE_INFINITY })]])]))
+    )
 
     // Automatic cell style names stay unique across sheets with colliding sanitized names ("A B" vs "A-B")
     const collidingSheets = Ods.empty.pipe(

@@ -220,6 +220,7 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
       "FN:Safe User",
       "X-DETAIL;ENCODING=QUOTED-PRINTABLE:Line=0D=0AEMAIL:other@example.org",
       "PHOTO;VALUE=URL;ENCODING=QUOTED-PRINTABLE:https://a.com/?x=3D1=0D=0AEMAIL:evil@example.org",
+      "PHOTO;ENCODING=QUOTED-PRINTABLE:data:image/png=0D=0AEMAIL:dataevil@example.org;base64,iVBORwEC",
       "END:VCARD"
     ].join("\r\n"))
     const normalizedInject = injectV21.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
@@ -237,4 +238,17 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     assert.strictEqual(Vcard.contacts(qpBoundaryCard)[0]?.note, `${"A".repeat(43)}é`)
     const qpBoundaryRoundTrip = yield* qpBoundaryCard.pipe(Vcard.encodeString, Vcard.decodeString)
     assert.strictEqual(Vcard.contacts(qpBoundaryRoundTrip)[0]?.note, `${"A".repeat(43)}é`)
+
+    // Malformed literal '=' sitting just before a wide token at the 75-octet fold boundary still round-trips
+    const qpLiteralEqRaw = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Fold Eq Test",
+      `NOTE;ENCODING=QUOTED-PRINTABLE:${"a".repeat(42)}==41tail`,
+      "END:VCARD"
+    ].join("\r\n")
+    const qpLiteralEqCard = yield* Vcard.decodeString(qpLiteralEqRaw)
+    assert.strictEqual(Vcard.contacts(qpLiteralEqCard)[0]?.note, `${"a".repeat(42)}=Atail`)
+    const qpLiteralEqRoundTrip = yield* qpLiteralEqCard.pipe(Vcard.encodeString, Vcard.decodeString)
+    assert.strictEqual(Vcard.contacts(qpLiteralEqRoundTrip)[0]?.note, `${"a".repeat(42)}=Atail`)
   }))

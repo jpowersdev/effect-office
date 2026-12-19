@@ -741,6 +741,49 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       ["0", "1"]
     )
 
+    // Sibling worksheet <sortState> and table <sortState> + <calculatedColumnFormula> shift on structural edits
+    const sortBase = Xlsx.empty.pipe(
+      Xlsx.addSheet("Sort", [["H1", "H2", "H3", "H4"], [1, 2, 3, 4], [5, 6, 7, 8]])
+    )
+    const sortPath = Opc.related(sortBase.package, sortBase.main, "worksheet")[0]!
+    const sortSheetXml = Opc.getXml(sortBase.package, sortPath)!
+    const tblWithSortAndCalc = el("table", { id: "1", name: "T1", displayName: "T1", ref: "A1:B3" }, [
+      el("autoFilter", { ref: "A1:B3" }),
+      el("sortState", { ref: "A2:B3" }, [el("sortCondition", { ref: "A2:A3" })]),
+      el("tableColumns", { count: "2" }, [
+        el("tableColumn", { id: "1", name: "H1" }),
+        el("tableColumn", { id: "2", name: "H2" }, [el("calculatedColumnFormula", {}, ["A2*2"])])
+      ])
+    ])
+    const sortPkgWithTbl = Opc.addPart(sortBase.package, sortPath, {
+      path: "xl/tables/table1.xml",
+      type: "table",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+      xml: tblWithSortAndCalc
+    })
+    const sortTblRelId = Opc.relationships(sortPkgWithTbl, sortPath).find((r) => r.type === "table")!.id
+    const sortWb: Xlsx.Workbook = {
+      ...sortBase,
+      package: Opc.setXml(sortPkgWithTbl, sortPath, {
+        ...sortSheetXml,
+        children: [
+          ...sortSheetXml.children,
+          el("sortState", { ref: "A2:D3" }, [el("sortCondition", { ref: "C2:C3" })]),
+          el("tableParts", { count: "1" }, [el("tablePart", { "r:id": sortTblRelId })])
+        ]
+      })
+    }
+    const sortAfterIns = Xlsx.insertColumns(sortWb, "Sort", "A", 1)
+    const shiftedSheetSort = descendants(Opc.getXml(sortAfterIns.package, sortPath)!, "sortState")[0]!
+    assert.strictEqual(shiftedSheetSort.attributes.ref, "B2:E3")
+    assert.strictEqual(descendants(shiftedSheetSort, "sortCondition")[0]?.attributes.ref, "D2:D3")
+    const shiftedTblXml = Opc.getXml(sortAfterIns.package, "xl/tables/table1.xml")!
+    assert.strictEqual(descendants(shiftedTblXml, "sortState")[0]?.attributes.ref, "B2:C3")
+    assert.strictEqual(descendants(shiftedTblXml, "sortCondition")[0]?.attributes.ref, "B2:B3")
+    assert.strictEqual(ownText(descendants(shiftedTblXml, "calculatedColumnFormula")[0]!), "B2*2")
+    const sortAfterDelKey = Xlsx.deleteColumns(sortWb, "Sort", "C", 1)
+    assert.strictEqual(descendants(Opc.getXml(sortAfterDelKey.package, sortPath)!, "sortState").length, 0)
+
     // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
     const extWb = Xlsx.empty.pipe(Xlsx.addSheet("Check", [["h"], ["v1"], ["v2"]]))
     const extSheetPath = Opc.related(extWb.package, extWb.main, "worksheet")[0]!

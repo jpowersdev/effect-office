@@ -1470,6 +1470,19 @@ export const renameSheet: {
     if (sheetChanged) {
       pkg = Opc.setXml(pkg, path, sheetXml)
     }
+    for (const rel of Opc.relationships(pkg, path)) {
+      if (rel.type !== "table") continue
+      const tableXml = Opc.getXml(pkg, rel.path)
+      const tcEl = tableXml === undefined ? undefined : child(tableXml, "tableColumns")
+      if (tableXml === undefined || tcEl === undefined) continue
+      const [nextTc, tcChanged] = rewriteTableColumnsFormulas(
+        tcEl,
+        (t) => rewriteFormulaSheetName(t, oldName, newName, existingSheets)
+      )
+      if (tcChanged) {
+        pkg = Opc.setXml(pkg, rel.path, updateChild(tableXml, "tableColumns", [], () => nextTc))
+      }
+    }
   }
   let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
     const parent = sheets ?? el("sheets")
@@ -2402,6 +2415,52 @@ const rangeColBounds = (range: string): readonly [number, number] | undefined =>
   return [Math.min(a.column, b.column), Math.max(a.column, b.column)]
 }
 
+const rewriteTableColumnsFormulas = (
+  tcEl: Xml.Element,
+  rewriteFormula: (text: string) => string
+): readonly [Xml.Element, boolean] => {
+  let changed = false
+  const mappedCols = Arr.map(elements(tcEl), (colEl) => {
+    if (colEl.name !== "tableColumn") return colEl
+    let colChanged = false
+    const mappedChildren = Arr.map(colEl.children, (ch) => {
+      if (typeof ch === "string" || (ch.name !== "calculatedColumnFormula" && ch.name !== "totalsRowFormula")) {
+        return ch
+      }
+      const orig = ownText(ch)
+      const updated = rewriteFormula(orig)
+      if (updated === orig) return ch
+      colChanged = true
+      changed = true
+      return withChildren(ch, [updated])
+    })
+    return colChanged ? withChildren(colEl, mappedChildren) : colEl
+  })
+  return changed ? [withChildren(tcEl, mappedCols), true] : [tcEl, false]
+}
+
+const shiftSortStateElement = (
+  ss: Xml.Element,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): Xml.Element | undefined => {
+  const shiftedSortRef = ss.attributes.ref === undefined
+    ? undefined
+    : shiftRange(ss.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+  if (ss.attributes.ref !== undefined && shiftedSortRef === undefined) return undefined
+  const hadConds = childrenNamed(ss, "sortCondition").length > 0
+  const mappedSortChildren = Arr.flatMap(elements(ss), (sc): ReadonlyArray<Xml.Element> => {
+    if (sc.name !== "sortCondition" || sc.attributes.ref === undefined) return [sc]
+    const shiftedCondRef = shiftRange(sc.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+    return shiftedCondRef === undefined ? [] : [withAttributes(sc, { ref: shiftedCondRef })]
+  })
+  if (hadConds && !Arr.some(mappedSortChildren, (sc) => sc.name === "sortCondition")) return undefined
+  const nextSortEl = shiftedSortRef === undefined ? ss : withAttributes(ss, { ref: shiftedSortRef })
+  return withChildren(nextSortEl, mappedSortChildren)
+}
+
 const shiftAutoFilterElement = (
   af: Xml.Element,
   rowFrom: number,
@@ -2429,19 +2488,8 @@ const shiftAutoFilterElement = (
       return [withAttributes(ch, { colId: String(nextAbsCol - nextBounds[0]) })]
     }
     if (ch.name === "sortState") {
-      const shiftedSortRef = ch.attributes.ref === undefined
-        ? undefined
-        : shiftRange(ch.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
-      if (ch.attributes.ref !== undefined && shiftedSortRef === undefined) return []
-      const hadConds = childrenNamed(ch, "sortCondition").length > 0
-      const mappedSortChildren = Arr.flatMap(elements(ch), (sc): ReadonlyArray<Xml.Element> => {
-        if (sc.name !== "sortCondition" || sc.attributes.ref === undefined) return [sc]
-        const shiftedCondRef = shiftRange(sc.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
-        return shiftedCondRef === undefined ? [] : [withAttributes(sc, { ref: shiftedCondRef })]
-      })
-      if (hadConds && !Arr.some(mappedSortChildren, (sc) => sc.name === "sortCondition")) return []
-      const nextSortEl = shiftedSortRef === undefined ? ch : withAttributes(ch, { ref: shiftedSortRef })
-      return [withChildren(nextSortEl, mappedSortChildren)]
+      const shiftedSs = shiftSortStateElement(ch, rowFrom, rowDelta, colFrom, colDelta)
+      return shiftedSs === undefined ? [] : [shiftedSs]
     }
     return [ch]
   })
@@ -2512,6 +2560,13 @@ const shiftSheetGrid = (
     next = shiftedAf === undefined
       ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "autoFilter"))
       : insertSheetChild(next, shiftedAf)
+  }
+  const sheetSort = child(next, "sortState")
+  if (sheetSort !== undefined) {
+    const shiftedSort = shiftSortStateElement(sheetSort, rowFrom, rowDelta, colFrom, colDelta)
+    next = shiftedSort === undefined
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "sortState"))
+      : insertSheetChild(next, shiftedSort)
   }
   const hl = child(next, "hyperlinks")
   if (hl !== undefined) {
@@ -2627,45 +2682,63 @@ const shiftSheetGrid = (
         ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "autoFilter"))
         : updateChild(nextTable, "autoFilter", [], () => shiftedTAf)
     }
-    // Reconcile <tableColumns> when columns are inserted inside or deleted across the table
+    const tSort = child(nextTable, "sortState")
+    if (tSort !== undefined) {
+      const shiftedTSort = shiftSortStateElement(tSort, rowFrom, rowDelta, colFrom, colDelta)
+      nextTable = shiftedTSort === undefined
+        ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "sortState"))
+        : updateChild(nextTable, "sortState", [], () => shiftedTSort)
+    }
+    // Reconcile <tableColumns> when columns are inserted inside or deleted across the table,
+    // and shift any <calculatedColumnFormula> / <totalsRowFormula> expressions
     const tcEl = child(nextTable, "tableColumns")
-    if (tcEl !== undefined && colDelta !== 0) {
-      const oldCols = childrenNamed(tcEl, "tableColumn")
-      let updatedCols: ReadonlyArray<Xml.Element> = oldCols
-      if (colDelta > 0 && colFrom > oldC1 && colFrom <= oldC2) {
-        let maxId = 0
-        const usedNames = new Set<string>()
-        for (const colEl of oldCols) {
-          const id = Number(colEl.attributes.id ?? "0")
-          if (Number.isInteger(id) && id > maxId) maxId = id
-          if (colEl.attributes.name !== undefined) usedNames.add(Str.toLowerCase(colEl.attributes.name))
-        }
-        const inserted: Array<Xml.Element> = []
-        let nameNum = oldCols.length + 1
-        for (let k = 0; k < colDelta; k++) {
-          let colName = `Column${nameNum++}`
-          while (usedNames.has(Str.toLowerCase(colName))) colName = `Column${nameNum++}`
-          usedNames.add(Str.toLowerCase(colName))
-          inserted.push(el("tableColumn", { id: String(++maxId), name: colName }))
-          if (hasHeader && colFrom + k <= nextCols[1]) {
-            headerCellsToWrite.push({ address: formatAddress(colFrom + k, nextRows[0]), value: colName })
+    if (tcEl !== undefined) {
+      let currentTc = tcEl
+      if (colDelta !== 0) {
+        const oldCols = childrenNamed(tcEl, "tableColumn")
+        let updatedCols: ReadonlyArray<Xml.Element> = oldCols
+        if (colDelta > 0 && colFrom > oldC1 && colFrom <= oldC2) {
+          let maxId = 0
+          const usedNames = new Set<string>()
+          for (const colEl of oldCols) {
+            const id = Number(colEl.attributes.id ?? "0")
+            if (Number.isInteger(id) && id > maxId) maxId = id
+            if (colEl.attributes.name !== undefined) usedNames.add(Str.toLowerCase(colEl.attributes.name))
           }
+          const inserted: Array<Xml.Element> = []
+          let nameNum = oldCols.length + 1
+          for (let k = 0; k < colDelta; k++) {
+            let colName = `Column${nameNum++}`
+            while (usedNames.has(Str.toLowerCase(colName))) colName = `Column${nameNum++}`
+            usedNames.add(Str.toLowerCase(colName))
+            inserted.push(el("tableColumn", { id: String(++maxId), name: colName }))
+            if (hasHeader && colFrom + k <= nextCols[1]) {
+              headerCellsToWrite.push({ address: formatAddress(colFrom + k, nextRows[0]), value: colName })
+            }
+          }
+          const insertIdx = colFrom - oldC1
+          updatedCols = [...Arr.take(oldCols, insertIdx), ...inserted, ...Arr.drop(oldCols, insertIdx)]
+        } else if (colDelta < 0) {
+          const delEnd = colFrom - colDelta
+          updatedCols = Arr.filter(oldCols, (_colEl, idx) => {
+            const origCol = oldC1 + idx
+            return !(origCol >= colFrom && origCol < delEnd)
+          })
         }
-        const insertIdx = colFrom - oldC1
-        updatedCols = [...Arr.take(oldCols, insertIdx), ...inserted, ...Arr.drop(oldCols, insertIdx)]
-      } else if (colDelta < 0) {
-        const delEnd = colFrom - colDelta
-        updatedCols = Arr.filter(oldCols, (_colEl, idx) => {
-          const origCol = oldC1 + idx
-          return !(origCol >= colFrom && origCol < delEnd)
-        })
+        const expectedWidth = nextCols[1] - nextCols[0] + 1
+        if (updatedCols.length > expectedWidth) {
+          updatedCols = Arr.take(updatedCols, expectedWidth)
+        }
+        if (updatedCols !== oldCols) {
+          currentTc = list("tableColumns", ...updatedCols)
+        }
       }
-      const expectedWidth = nextCols[1] - nextCols[0] + 1
-      if (updatedCols.length > expectedWidth) {
-        updatedCols = Arr.take(updatedCols, expectedWidth)
-      }
-      if (updatedCols !== oldCols) {
-        nextTable = updateChild(nextTable, "tableColumns", [], () => list("tableColumns", ...updatedCols))
+      const [formulaShiftedTc, formulaChanged] = rewriteTableColumnsFormulas(
+        currentTc,
+        (t) => shiftFormulaRefs(t, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+      )
+      if (currentTc !== tcEl || formulaChanged) {
+        nextTable = updateChild(nextTable, "tableColumns", [], () => formulaShiftedTc)
       }
     }
     pkg = Opc.setXml(pkg, tablePath, nextTable)
@@ -2800,6 +2873,19 @@ const shiftSheetGrid = (
     }
     if (otherChanged) {
       pkg = Opc.setXml(pkg, other.path, otherXml)
+    }
+    for (const rel of Opc.relationships(pkg, other.path)) {
+      if (rel.type !== "table") continue
+      const tableXml = Opc.getXml(pkg, rel.path)
+      const tcEl = tableXml === undefined ? undefined : child(tableXml, "tableColumns")
+      if (tableXml === undefined || tcEl === undefined) continue
+      const [nextTc, tcChanged] = rewriteTableColumnsFormulas(
+        tcEl,
+        (t) => shiftFormulaRefs(t, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+      )
+      if (tcChanged) {
+        pkg = Opc.setXml(pkg, rel.path, updateChild(tableXml, "tableColumns", [], () => nextTc))
+      }
     }
   }
 

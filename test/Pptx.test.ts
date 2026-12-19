@@ -367,5 +367,20 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       assert.include(wideCellTexts, "AfterFrac")
       assert.isFalse(descendants(wideSlideXml, "a:tc").some((tc) => tc.attributes.gridSpan === "1.5"))
       assert.isFalse(descendants(wideSlideXml, "a:tc").some((tc) => tc.attributes.gridSpan === "2"))
+      assert.throws(() =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "Inf",
+              shapes: [
+                Pptx.table(
+                  { x: 0.5, y: 1.5, width: 9, height: 2 },
+                  [[Pptx.cell("X", { colSpan: Number.POSITIVE_INFINITY })]]
+                )
+              ]
+            })
+          ])
+        )
+      )
     }))
 })

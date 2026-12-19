@@ -34,7 +34,7 @@ import {
   writeOdfMetadata
 } from "./internal/odf.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren, withChildren } from "./internal/xml.ts"
-import type { OfficeError } from "./OfficeError.ts"
+import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.text"
 
@@ -382,6 +382,14 @@ const renderInlines = (
     ])
   })
 
+const parseOdtSpan = (n: number | undefined): number => {
+  if (n === undefined) return 1
+  if (!Number.isFinite(n)) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `Table span must be a finite number, got ${n}` }) })
+  }
+  return Math.max(1, Math.trunc(n))
+}
+
 const renderTable = (tbl: Table): Xml.Element => {
   const isCell = (c: string | TableCell): c is TableCell => typeof c !== "string"
   const occupied = new Set<string>()
@@ -391,11 +399,11 @@ const renderTable = (tbl: Table): Xml.Element => {
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
-      const rawCs = isCell(entry) ? Math.max(1, Math.trunc(entry.colSpan ?? 1)) : 1
+      const rawCs = isCell(entry) ? parseOdtSpan(entry.colSpan) : 1
       let cs = 1
       while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
       const rs = isCell(entry)
-        ? Num.clamp(Math.trunc(entry.rowSpan ?? 1), { minimum: 1, maximum: tbl.rows.length - r })
+        ? Num.clamp(parseOdtSpan(entry.rowSpan), { minimum: 1, maximum: tbl.rows.length - r })
         : 1
       for (let dr = 0; dr < rs; dr++) {
         for (let dc = 0; dc < cs; dc++) {
@@ -418,13 +426,13 @@ const renderTable = (tbl: Table): Xml.Element => {
       }
       const entry = row[src++] ?? ""
       const text = isCell(entry) ? entry.text : entry
-      const maxCs = Num.clamp(Math.trunc(isCell(entry) ? (entry.colSpan ?? 1) : 1), {
+      const maxCs = Num.clamp(isCell(entry) ? parseOdtSpan(entry.colSpan) : 1, {
         minimum: 1,
         maximum: cols - c
       })
       let colSpan = 1
       while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
-      const rowSpan = Num.clamp(Math.trunc(isCell(entry) ? (entry.rowSpan ?? 1) : 1), {
+      const rowSpan = Num.clamp(isCell(entry) ? parseOdtSpan(entry.rowSpan) : 1, {
         minimum: 1,
         maximum: tbl.rows.length - rIdx
       })
