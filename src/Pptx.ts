@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
@@ -565,6 +566,8 @@ const notesSlideXml = (text: string): Xml.Element =>
     el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
   ])
 
+const isNotesBody = (shape: Xml.Element): boolean => placeholderOf(shape)?.attributes.type === "body"
+
 const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element => {
   const newParagraphs = Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
   let updated = false
@@ -573,7 +576,7 @@ const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element
     return mapChildren(node, (cSldChild) => {
       if (cSldChild.name !== "p:spTree") return cSldChild
       return mapChildren(cSldChild, (sp) => {
-        if (updated || sp.name !== "p:sp" || !isBody(sp)) return sp
+        if (updated || sp.name !== "p:sp" || !isNotesBody(sp)) return sp
         updated = true
         return updateChild(sp, "p:txBody", [], (txBody) => {
           const bodyPr = child(txBody, "a:bodyPr") ?? el("a:bodyPr")
@@ -584,7 +587,7 @@ const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element
     })
   })
   if (updated) return mapped
-  // Preserve existing shapes (footers, headers, slide thumbnails) by appending a body placeholder
+  // Preserve existing shapes (footers, headers, slide thumbnails) and insert before trailing p:extLst
   let appended = false
   const bodyShape = notesBodyShape(String(nextShapeId(existingXml)), text)
   const withAppended = mapChildren(existingXml, (node) => {
@@ -592,7 +595,15 @@ const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element
     return mapChildren(node, (cSldChild) => {
       if (cSldChild.name !== "p:spTree") return cSldChild
       appended = true
-      return withChildren(cSldChild, [...cSldChild.children, bodyShape])
+      const extIdx = Arr.findFirstIndex(cSldChild.children, (ch) => typeof ch !== "string" && ch.name === "p:extLst")
+      const nextChildren = Option.isNone(extIdx)
+        ? [...cSldChild.children, bodyShape]
+        : [
+          ...cSldChild.children.slice(0, extIdx.value),
+          bodyShape,
+          ...cSldChild.children.slice(extIdx.value)
+        ]
+      return withChildren(cSldChild, nextChildren)
     })
   })
   return appended ? withAppended : notesSlideXml(text)
@@ -634,7 +645,7 @@ export const notes: {
   if (notesPath === undefined) return undefined
   const xml = Opc.getXml(self.package, notesPath)
   if (xml === undefined) return undefined
-  const body = Arr.filter(shapesOf(xml), isBody)[0]
+  const body = Arr.filter(shapesOf(xml), isNotesBody)[0]
   return body === undefined ? undefined : textOf(body)
 })
 

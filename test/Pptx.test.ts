@@ -266,7 +266,8 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       assert.isTrue(tcs.some((c) => c.attributes.hMerge === "1"))
       assert.isTrue(tcs.some((c) => c.attributes.vMerge === "1"))
 
-      // Footer-only notes slide returns undefined from Pptx.notes and preserves footer when Pptx.setNotes appends a body placeholder
+      // Footer/obj-only notes slide returns undefined from Pptx.notes, preserves non-body shapes,
+      // and inserts the appended body placeholder before trailing p:extLst
       const footerSlide = Pptx.nodes(reopened)[0]!
       const footerNotesXml = el("p:notes", {
         "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
@@ -292,7 +293,21 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
                 el("a:lstStyle"),
                 el("a:p", {}, [el("a:r", {}, [el("a:t", {}, ["Confidential Footer"])])])
               ])
-            ])
+            ]),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "4", name: "Custom Object" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "2" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [
+                el("a:bodyPr"),
+                el("a:lstStyle"),
+                el("a:p", {}, [el("a:r", {}, [el("a:t", {}, ["Custom"])])])
+              ])
+            ]),
+            el("p:extLst", {}, [el("p:ext", { uri: "{00000000-0000-0000-0000-000000000000}" })])
           ])
         ])
       ])
@@ -314,6 +329,10 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       const updatedNotesXml = Opc.getXml(withSpeakerNotes.package, "ppt/notesSlides/notesSlide1.xml")!
       const allNotesTexts = descendants(updatedNotesXml, "a:t").map(ownText)
       assert.include(allNotesTexts, "Confidential Footer")
+      assert.include(allNotesTexts, "Custom")
       assert.include(allNotesTexts, "Talk track")
+      const spTree = descendants(updatedNotesXml, "p:spTree")[0]!
+      const spTreeElChildren = spTree.children.filter((c) => typeof c !== "string")
+      assert.strictEqual(spTreeElChildren[spTreeElChildren.length - 1]?.name, "p:extLst")
     }))
 })

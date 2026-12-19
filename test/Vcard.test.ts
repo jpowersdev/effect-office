@@ -150,4 +150,38 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     const decodedV4 = yield* Vcard.decodeString(prefAsV4)
     const prefV4ToV3 = decodedV4.pipe(Vcard.normalizeVersion("3.0"), Vcard.encodeString)
     assert.include(prefV4ToV3, "TEL;TYPE=work,pref:1234")
+
+    // Grouped PHOTO/GEO metadata and PREF survive normalization; TYPE=work is not misread as MEDIATYPE
+    const groupedV4 = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Grouped User",
+      "item1.PHOTO;PREF=2;TYPE=work:https://example.com/a.jpg",
+      "item1.X-ABLABEL:Staff",
+      "item2.GEO;PREF=3:geo:1,2",
+      "END:VCARD"
+    ].join("\r\n"))
+    const groupedNormV4 = groupedV4.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(groupedNormV4, "item1.PHOTO;TYPE=work;PREF=2:https://example.com/a.jpg")
+    assert.include(groupedNormV4, "item1.X-ABLABEL:Staff")
+    assert.include(groupedNormV4, "item2.GEO;PREF=3:geo:1,2")
+    assert.notInclude(groupedNormV4, "MEDIATYPE=work")
+
+    // vCard 2.1 quoted-printable values decode on read and normalize cleanly to 3.0/4.0
+    const qpV21 = yield* Vcard.decodeString([
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen",
+      "NOTE;QUOTED-PRINTABLE:a=20b",
+      "END:VCARD"
+    ].join("\r\n"))
+    const qpContact = Vcard.contacts(qpV21)[0]!
+    assert.strictEqual(qpContact.fullName, "Jürgen")
+    assert.strictEqual(qpContact.note, "a b")
+    const qpAsV4 = qpV21.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(qpAsV4, "FN:Jürgen")
+    assert.include(qpAsV4, "NOTE:a b")
+    assert.notInclude(qpAsV4, "QUOTED-PRINTABLE")
+    assert.notInclude(qpAsV4, "quoted-printable")
+    assert.notInclude(qpAsV4, "CHARSET=")
   }))

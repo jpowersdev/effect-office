@@ -228,9 +228,70 @@ const splitUnescaped = (raw: string, delimiter: string): ReadonlyArray<string> =
   return parts
 }
 
+const isQuotedPrintableLine = (item: ContentLine): boolean => {
+  const enc = Str.toUpperCase(getParam(item, "ENCODING")[0] ?? "")
+  if (enc === "QUOTED-PRINTABLE") return true
+  return Arr.some(item.params, ([k, vals]) => vals.length === 0 && Str.toUpperCase(k) === "QUOTED-PRINTABLE")
+}
+
+const decodeQuotedPrintableValue = (raw: string, charset?: string): string => {
+  const cleaned = Str.replace(/=\r?\n/g, "")(raw)
+  const bytes: Array<number> = []
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] === "=" && i + 2 < cleaned.length) {
+      const hex = Str.slice(i + 1, i + 3)(cleaned)
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16))
+        i += 2
+        continue
+      }
+    }
+    const code = Option.getOrElse(Str.charCodeAt(i)(cleaned), () => 0)
+    bytes.push(code & 0xff)
+  }
+  const label = charset !== undefined && Str.isNonEmpty(Str.trim(charset)) ? Str.trim(charset) : "utf-8"
+  try {
+    return new TextDecoder(label).decode(new Uint8Array(bytes))
+  } catch {
+    return new TextDecoder("utf-8").decode(new Uint8Array(bytes))
+  }
+}
+
+const splitDecodedFields = (item: ContentLine, separator: string): ReadonlyArray<string> => {
+  const parts = splitUnescaped(item.value, separator)
+  if (!isQuotedPrintableLine(item)) return parts
+  const charset = getParam(item, "CHARSET")[0]
+  return Arr.map(parts, (part) => decodeQuotedPrintableValue(part, charset))
+}
+
+const decodedScalarText = (item: ContentLine): string =>
+  isQuotedPrintableLine(item)
+    ? decodeQuotedPrintableValue(item.value, getParam(item, "CHARSET")[0])
+    : unescapeText(item.value)
+
+const isImageTypeValue = (v: string): boolean => {
+  const lower = Str.toLowerCase(v)
+  return Str.includes("/")(lower) || /^(?:jpeg|jpg|png|gif|webp|bmp|tiff?|svg|ico|heic|heif|avif)$/.test(lower)
+}
+
+const firstImageType = (item: ContentLine): string | undefined => {
+  const fromType = Arr.findFirst(getParam(item, "TYPE"), isImageTypeValue)
+  if (Option.isSome(fromType)) return Str.toLowerCase(fromType.value)
+  return Arr.findFirst(
+    item.params,
+    ([key, vals]) => vals.length === 0 && isImageTypeValue(key)
+  ).pipe(
+    Option.map(([key]) => Str.toLowerCase(key)),
+    Option.getOrUndefined
+  )
+}
+
 const firstType = (item: ContentLine): string | undefined => {
   const type = getParam(item, "TYPE")[0] ??
-    Arr.findFirst(item.params, ([key, vals]) => vals.length === 0 && key !== "PREF" && key !== "BASE64").pipe(
+    Arr.findFirst(
+      item.params,
+      ([key, vals]) => vals.length === 0 && key !== "PREF" && key !== "BASE64" && key !== "QUOTED-PRINTABLE"
+    ).pipe(
       Option.map(([key]) => key),
       Option.getOrUndefined
     )
@@ -240,14 +301,16 @@ const firstType = (item: ContentLine): string | undefined => {
 const toContactValue = (item: ContentLine): ContactValue => {
   const type = firstType(item)
   return {
-    value: item.value,
+    value: isQuotedPrintableLine(item)
+      ? decodeQuotedPrintableValue(item.value, getParam(item, "CHARSET")[0])
+      : item.value,
     ...(type === undefined ? {} : { type })
   }
 }
 
-const parseName = (raw: string | undefined): StructuredName | undefined => {
-  if (raw === undefined) return undefined
-  const parts = splitUnescaped(raw, ";")
+const parseName = (item: ContentLine | undefined): StructuredName | undefined => {
+  if (item === undefined) return undefined
+  const parts = splitDecodedFields(item, ";")
   const nonEmpty = (v: string | undefined): string | undefined => (v !== undefined && v.length > 0 ? v : undefined)
   const family = nonEmpty(parts[0])
   const given = nonEmpty(parts[1])
@@ -270,7 +333,7 @@ const parseName = (raw: string | undefined): StructuredName | undefined => {
 }
 
 const parseAddress = (item: ContentLine): Address => {
-  const parts = splitUnescaped(item.value, ";")
+  const parts = splitDecodedFields(item, ";")
   const nonEmpty = (v: string | undefined): string | undefined => (v !== undefined && v.length > 0 ? v : undefined)
   const poBox = nonEmpty(parts[0])
   const extended = nonEmpty(parts[1])
@@ -307,12 +370,12 @@ const parsePhoto = (item: ContentLine | undefined): Photo | undefined => {
   if (encoding === "B" || encoding === "BASE64" || hasBareBase64) {
     const decoded = Base64.decodeLenient(Str.replace(/\s+/g, "")(val))
     if (Result.isSuccess(decoded)) {
-      const rawType = firstType(item) ?? "jpeg"
+      const rawType = firstImageType(item) ?? "jpeg"
       const mediaType = Str.includes("/")(rawType) ? rawType : `image/${rawType}`
       return { bytes: decoded.success, mediaType }
     }
   }
-  const mediaType = getParam(item, "MEDIATYPE")[0] ?? firstType(item)
+  const mediaType = getParam(item, "MEDIATYPE")[0] ?? firstImageType(item)
   return { uri: val, ...(mediaType !== undefined ? { mediaType } : {}) }
 }
 
@@ -330,15 +393,15 @@ const parseGeo = (raw: string | undefined): Geo | undefined => {
 
 const readText = (component: Component, name: string): string | undefined => {
   const found = getLine(component, name)
-  return found === undefined ? undefined : unescapeText(found.value)
+  return found === undefined ? undefined : decodedScalarText(found)
 }
 
 const toContactNode = (component: Component): ContactNode => {
   const orgLine = getLine(component, "ORG")
-  const orgUnits = orgLine === undefined ? [] : Arr.filter(splitUnescaped(orgLine.value, ";"), Str.isNonEmpty)
+  const orgUnits = orgLine === undefined ? [] : Arr.filter(splitDecodedFields(orgLine, ";"), Str.isNonEmpty)
   const categories = Arr.flatMap(
     getLines(component, "CATEGORIES"),
-    (item) => Arr.filter(Arr.map(splitUnescaped(item.value, ","), Str.trim), Str.isNonEmpty)
+    (item) => Arr.filter(Arr.map(splitDecodedFields(item, ","), Str.trim), Str.isNonEmpty)
   )
   const socialProfiles = Arr.map(getLines(component, "X-SOCIALPROFILE"), (item): SocialProfile => {
     const type = firstType(item)
@@ -348,7 +411,7 @@ const toContactNode = (component: Component): ContactNode => {
     _tag: "ContactNode",
     version: getLine(component, "VERSION")?.value,
     fullName: readText(component, "FN"),
-    name: parseName(getLine(component, "N")?.value),
+    name: parseName(getLine(component, "N")),
     organization: readText(component, "ORG"),
     orgUnits,
     title: readText(component, "TITLE"),
@@ -453,6 +516,72 @@ const renderContact = (input: Contact): Component => {
   return { name: "VCARD", lines, children: [] }
 }
 
+const normalizeLineParams = (
+  params: ReadonlyArray<readonly [string, ReadonlyArray<string>]>,
+  target: "3.0" | "4.0",
+  options?: {
+    readonly dropKeys?: ReadonlySet<string>
+    readonly dropImageTypes?: boolean
+    readonly extraParams?: ReadonlyArray<readonly [string, ReadonlyArray<string>]>
+    readonly extraTypes?: ReadonlyArray<string>
+  }
+): ReadonlyArray<readonly [string, ReadonlyArray<string>]> => {
+  const dropKeys = options?.dropKeys
+  const dropImageTypes = options?.dropImageTypes === true
+  const bareTypes: Array<string> = []
+  const keptParams: Array<readonly [string, ReadonlyArray<string>]> = [...(options?.extraParams ?? [])]
+  let hasPrefFlag = false
+  let explicitPrefValue: ReadonlyArray<string> | undefined = undefined
+  for (const [k, vals] of params) {
+    const key = Str.toUpperCase(k)
+    if (dropKeys !== undefined && dropKeys.has(key)) continue
+    if (vals.length === 0) {
+      if (key === "PREF") {
+        hasPrefFlag = true
+      } else if (key !== "BASE64" && key !== "QUOTED-PRINTABLE") {
+        const lower = Str.toLowerCase(key)
+        if (!dropImageTypes || !isImageTypeValue(lower)) bareTypes.push(lower)
+      }
+    } else if (key === "TYPE") {
+      for (const v of vals) {
+        const lower = Str.toLowerCase(v)
+        if (lower === "pref") {
+          hasPrefFlag = true
+        } else if (!dropImageTypes || !isImageTypeValue(lower)) {
+          bareTypes.push(lower)
+        }
+      }
+    } else if (key === "PREF") {
+      explicitPrefValue = vals
+    } else {
+      keptParams.push([k, vals])
+    }
+  }
+  for (const t of options?.extraTypes ?? []) bareTypes.push(t)
+  if (target === "3.0") {
+    if (hasPrefFlag || explicitPrefValue !== undefined) {
+      bareTypes.push("pref")
+    }
+    if (bareTypes.length > 0) {
+      keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+    }
+  } else {
+    if (bareTypes.length > 0) {
+      keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+    }
+    if (explicitPrefValue !== undefined) {
+      keptParams.push(["PREF", explicitPrefValue])
+    } else if (hasPrefFlag) {
+      keptParams.push(["PREF", ["1"]])
+    }
+  }
+  return keptParams
+}
+
+const photoDroppedParamKeys = new Set(["ENCODING", "VALUE", "MEDIATYPE"])
+const qpDroppedParamKeys = new Set(["ENCODING", "CHARSET"])
+const structuredSemicolonProps = new Set(["N", "ADR", "ORG"])
+
 const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component => {
   const normalizedLines: Array<ContentLine> = [line("VERSION", target)]
   for (const item of card.lines) {
@@ -461,22 +590,50 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
       const parsed = parsePhoto(item)
       if (parsed !== undefined && "bytes" in parsed) {
         if (target === "4.0") {
-          normalizedLines.push(line("PHOTO", `data:${parsed.mediaType};base64,${Base64.encode(parsed.bytes)}`))
+          normalizedLines.push({
+            ...item,
+            value: `data:${parsed.mediaType};base64,${Base64.encode(parsed.bytes)}`,
+            params: normalizeLineParams(item.params, target, {
+              dropKeys: photoDroppedParamKeys,
+              dropImageTypes: true
+            })
+          })
         } else {
           const subtype = Str.toUpperCase(Str.replace(/^image\//i, "")(parsed.mediaType))
-          normalizedLines.push(
-            line("PHOTO", Base64.encode(parsed.bytes), [["ENCODING", ["b"]], ["TYPE", [subtype]]])
-          )
+          normalizedLines.push({
+            ...item,
+            value: Base64.encode(parsed.bytes),
+            params: normalizeLineParams(item.params, target, {
+              dropKeys: photoDroppedParamKeys,
+              dropImageTypes: true,
+              extraParams: [["ENCODING", ["b"]]],
+              extraTypes: [subtype]
+            })
+          })
         }
         continue
       }
       if (parsed !== undefined && "uri" in parsed) {
         if (target === "4.0") {
-          normalizedLines.push(
-            line("PHOTO", parsed.uri, parsed.mediaType === undefined ? [] : [["MEDIATYPE", [parsed.mediaType]]])
-          )
+          normalizedLines.push({
+            ...item,
+            value: parsed.uri,
+            params: normalizeLineParams(item.params, target, {
+              dropKeys: photoDroppedParamKeys,
+              dropImageTypes: true,
+              extraParams: parsed.mediaType === undefined ? [] : [["MEDIATYPE", [parsed.mediaType]]]
+            })
+          })
         } else {
-          normalizedLines.push(line("PHOTO", parsed.uri, [["VALUE", ["URI"]]]))
+          normalizedLines.push({
+            ...item,
+            value: parsed.uri,
+            params: normalizeLineParams(item.params, target, {
+              dropKeys: photoDroppedParamKeys,
+              dropImageTypes: true,
+              extraParams: [["VALUE", ["URI"]]]
+            })
+          })
         }
         continue
       }
@@ -484,58 +641,31 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
     if (item.name === "GEO") {
       const geo = parseGeo(item.value)
       if (geo !== undefined) {
-        normalizedLines.push(
-          line("GEO", target === "4.0" ? `geo:${geo.latitude},${geo.longitude}` : `${geo.latitude};${geo.longitude}`)
-        )
+        normalizedLines.push({
+          ...item,
+          value: target === "4.0" ? `geo:${geo.latitude},${geo.longitude}` : `${geo.latitude};${geo.longitude}`,
+          params: normalizeLineParams(item.params, target)
+        })
         continue
       }
     }
-    // Convert vCard 2.1 bare type/PREF flags and v3/v4 PREF forms into target syntax
-    const bareTypes: Array<string> = []
-    const keptParams: Array<readonly [string, ReadonlyArray<string>]> = []
-    let hasPrefFlag = false
-    let explicitPrefValue: ReadonlyArray<string> | undefined = undefined
-    for (const [k, vals] of item.params) {
-      const key = Str.toUpperCase(k)
-      if (vals.length === 0) {
-        if (key === "PREF") {
-          hasPrefFlag = true
-        } else if (key !== "BASE64") {
-          bareTypes.push(Str.toLowerCase(key))
-        }
-      } else if (key === "TYPE") {
-        for (const v of vals) {
-          const lower = Str.toLowerCase(v)
-          if (lower === "pref") {
-            hasPrefFlag = true
-          } else {
-            bareTypes.push(lower)
-          }
-        }
-      } else if (key === "PREF") {
-        explicitPrefValue = vals
-      } else {
-        keptParams.push([k, vals])
-      }
+    if (isQuotedPrintableLine(item)) {
+      const nextValue = structuredSemicolonProps.has(item.name)
+        ? Arr.join(Arr.map(splitDecodedFields(item, ";"), escapeText), ";")
+        : item.name === "CATEGORIES"
+        ? Arr.join(Arr.map(splitDecodedFields(item, ","), escapeText), ",")
+        : escapeText(decodeQuotedPrintableValue(item.value, getParam(item, "CHARSET")[0]))
+      normalizedLines.push({
+        ...item,
+        value: nextValue,
+        params: normalizeLineParams(item.params, target, { dropKeys: qpDroppedParamKeys })
+      })
+      continue
     }
-    if (target === "3.0") {
-      if (hasPrefFlag || explicitPrefValue !== undefined) {
-        bareTypes.push("pref")
-      }
-      if (bareTypes.length > 0) {
-        keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
-      }
-    } else {
-      if (bareTypes.length > 0) {
-        keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
-      }
-      if (explicitPrefValue !== undefined) {
-        keptParams.push(["PREF", explicitPrefValue])
-      } else if (hasPrefFlag) {
-        keptParams.push(["PREF", ["1"]])
-      }
-    }
-    normalizedLines.push({ ...item, params: keptParams })
+    normalizedLines.push({
+      ...item,
+      params: normalizeLineParams(item.params, target)
+    })
   }
   return { ...card, lines: normalizedLines }
 }

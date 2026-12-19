@@ -1216,7 +1216,7 @@ const tryParseExcelRow = (digits: string): number | undefined => {
 }
 
 const isCellReferenceLike = (name: string): boolean => {
-  const m = /^([A-Za-z]{1,3})([1-9]\d*)$/.exec(name)
+  const m = /^([A-Za-z]{1,3})(\d+)$/.exec(name)
   if (m !== null) {
     return tryParseExcelColumn(m[1]!) !== undefined && tryParseExcelRow(m[2]!) !== undefined
   }
@@ -1241,7 +1241,7 @@ const rewriteFormulaSheetName = (
       const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
       const offset = prevChar.length
       const re =
-        /(?<=\])[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!|(?<![\p{L}\p{N}_.#\]])'((?:[^']|'')+)'!|(?<![\p{L}\p{N}_.#\]!$:])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!|(?<![\p{L}\p{N}_.#\]!$])([\p{L}_][\p{L}\p{N}_.]*)!/gu
+        /(?:\[[^\]]+\]|(?<=\]))[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!|(?<![\p{L}\p{N}_.#\]])'((?:[^']|'')+)'!|(?<![\p{L}\p{N}_.#\]!$:])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!|(?<![\p{L}\p{N}_.#\]!$])([\p{L}_][\p{L}\p{N}_.]*)!/gu
       let out = ""
       let last = offset
       re.lastIndex = offset
@@ -2049,8 +2049,7 @@ const mapFormulaNonStrings = (
   let i = 0
   let prevChar = ""
   while (i < formulaText.length) {
-    const ch = formulaText[i]!
-    if (ch === "\"") {
+    if (formulaText[i] === "\"") {
       let j = i + 1
       while (j < formulaText.length) {
         if (formulaText[j] === "\"") {
@@ -2068,30 +2067,7 @@ const mapFormulaNonStrings = (
       i = j
       continue
     }
-    if (skipBrackets && ch === "'") {
-      // Preserve single-quoted sheet names intact so '[' inside quoted external names isn't treated as a table ref
-      let j = i + 1
-      while (j < formulaText.length) {
-        if (formulaText[j] === "'") {
-          if (formulaText[j + 1] === "'") {
-            j += 2
-            continue
-          }
-          j++
-          break
-        }
-        j++
-      }
-      // Keep scanning the following token in the plain segment so sheet-qualified refs stay together
-      let k = j
-      while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[" && formulaText[k] !== "'") k++
-      const seg = Str.slice(i, k)(formulaText)
-      out += f(seg, prevChar)
-      prevChar = seg.length > 0 ? seg[seg.length - 1]! : prevChar
-      i = k
-      continue
-    }
-    if (skipBrackets && ch === "[") {
+    if (skipBrackets && formulaText[i] === "[") {
       let j = i + 1
       let depth = 1
       while (j < formulaText.length && depth > 0) {
@@ -2104,29 +2080,54 @@ const mapFormulaNonStrings = (
         else if (c === "]") depth--
         j++
       }
-      // If immediately followed by an unquoted external sheet name + '!', keep the entire external workbook ref together
       const afterBracket = Str.slice(j)(formulaText)
-      if (/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
-        let k = j
-        while (k < formulaText.length && formulaText[k] !== "\"" && formulaText[k] !== "[" && formulaText[k] !== "'") {
-          k++
-        }
-        const seg = Str.slice(i, k)(formulaText)
-        out += f(seg, prevChar)
-        prevChar = seg.length > 0 ? seg[seg.length - 1]! : prevChar
-        i = k
+      if (!/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
+        out += Str.slice(i, j)(formulaText)
+        prevChar = "]"
+        i = j
         continue
       }
-      out += Str.slice(i, j)(formulaText)
-      prevChar = "]"
-      i = j
-      continue
     }
     let j = i
     while (j < formulaText.length) {
       const c = formulaText[j]!
       if (c === "\"") break
-      if (skipBrackets && (c === "[" || c === "'")) break
+      if (c === "'") {
+        // Keep single-quoted sheet prefixes intact inside the same segment
+        j++
+        while (j < formulaText.length) {
+          if (formulaText[j] === "'") {
+            if (formulaText[j + 1] === "'") {
+              j += 2
+              continue
+            }
+            j++
+            break
+          }
+          j++
+        }
+        continue
+      }
+      if (skipBrackets && c === "[") {
+        let k = j + 1
+        let depth = 1
+        while (k < formulaText.length && depth > 0) {
+          const bc = formulaText[k]!
+          if (bc === "'" && k + 1 < formulaText.length) {
+            k += 2
+            continue
+          }
+          if (bc === "[") depth++
+          else if (bc === "]") depth--
+          k++
+        }
+        const afterBracket = Str.slice(k)(formulaText)
+        if (/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
+          j = k
+          continue
+        }
+        break
+      }
       j++
     }
     const seg = Str.slice(i, j)(formulaText)
@@ -2135,6 +2136,38 @@ const mapFormulaNonStrings = (
     i = j
   }
   return out
+}
+
+const matchesSheetPrefix = (sheetRaw: string | undefined, targetSheet: string, sameSheet: boolean): boolean => {
+  if (sheetRaw === undefined) return sameSheet
+  if (Str.startsWith("[")(sheetRaw)) return false
+  const unquoted = Str.startsWith("'")(sheetRaw) && Str.endsWith("'")(sheetRaw)
+    ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheetRaw))
+    : sheetRaw
+  if (Str.includes("[")(unquoted) || Str.includes("]")(unquoted) || Str.includes(":")(unquoted)) return false
+  return isNamed(targetSheet)(unquoted)
+}
+
+const shiftSingleCell = (
+  prefix: string,
+  colAbs: string,
+  col: number,
+  rowAbs: string,
+  row: number,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number,
+  original: string
+): string => {
+  const colDeleted = colDelta < 0 && col >= colFrom && col < colFrom - colDelta
+  const rowDeleted = rowDelta < 0 && row >= rowFrom && row < rowFrom - rowDelta
+  if (colDeleted || rowDeleted) return "#REF!"
+  const nextCol = colDelta !== 0 && col >= colFrom ? col + colDelta : col
+  const nextRow = rowDelta !== 0 && row >= rowFrom ? row + rowDelta : row
+  if (nextCol < 1 || nextRow < 1 || nextCol > maxExcelColumn || nextRow > maxExcelRow) return "#REF!"
+  if (nextCol === col && nextRow === row) return original
+  return `${prefix}${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
 }
 
 const shiftFormulaSegment = (
@@ -2150,7 +2183,7 @@ const shiftFormulaSegment = (
   const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
   const offset = prevChar.length
   const re =
-    /(?<![\p{L}\p{N}_.!'[\]])(?:('(?:[^']|'')+'|(?:\[[^\]]+\])?[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(\$?)([1-9]\d*))(?![\p{L}\p{N}_.!]|\s*\()/gu
+    /(?<![\p{L}\p{N}_.!'[\]])(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?::(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3}):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*):(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*))(?![\p{L}\p{N}_.!]|\s*\()/gu
   let out = ""
   let last = offset
   re.lastIndex = offset
@@ -2158,67 +2191,71 @@ const shiftFormulaSegment = (
     out += Str.slice(last, m.index)(input)
     const [
       whole,
-      sheetRaw,
+      sheet1Raw,
       col1Abs,
       col1Str,
       row1Abs,
       row1Str,
+      sheet2CellRaw,
       col2Abs,
       col2Str,
       row2Abs,
       row2Str,
       wc1Abs,
       wc1Str,
+      sheet2ColRaw,
       wc2Abs,
       wc2Str,
       wr1Abs,
       wr1Str,
+      sheet2RowRaw,
       wr2Abs,
       wr2Str
     ] = m
-    const matchesTarget = (() => {
-      if (sheetRaw === undefined) return sameSheet
-      if (Str.startsWith("[")(sheetRaw)) return false
-      const unquoted = Str.startsWith("'")(sheetRaw) && Str.endsWith("'")(sheetRaw)
-        ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheetRaw))
-        : sheetRaw
-      if (Str.includes("[")(unquoted) || Str.includes("]")(unquoted)) return false
-      return isNamed(targetSheet)(unquoted)
-    })()
-    if (!matchesTarget) {
+    // External workbook ref or unquoted 3-D sheet range — preserve verbatim
+    if (col1Str === undefined && wc1Str === undefined && wr1Str === undefined) {
       out += whole
       last = m.index + whole.length
       continue
     }
-    const prefix = sheetRaw === undefined ? "" : `${sheetRaw}!`
+    const matches1 = matchesSheetPrefix(sheet1Raw, targetSheet, sameSheet)
+    const prefix1 = sheet1Raw === undefined ? "" : `${sheet1Raw}!`
     if (wc1Str !== undefined && wc2Str !== undefined) {
       const c1 = tryParseExcelColumn(wc1Str)
       const c2 = tryParseExcelColumn(wc2Str)
-      if (c1 === undefined || c2 === undefined) {
+      const matches2 = sheet2ColRaw === undefined
+        ? matches1
+        : matchesSheetPrefix(sheet2ColRaw, targetSheet, sameSheet)
+      if (c1 === undefined || c2 === undefined || !matches1 || !matches2) {
         out += whole
       } else {
+        const prefix2 = sheet2ColRaw === undefined ? "" : `${sheet2ColRaw}!`
         const cols = shiftAxisRange(Math.min(c1, c2), Math.max(c1, c2), colFrom, colDelta)
         if (cols === undefined || cols[0] > maxExcelColumn) {
           out += "#REF!"
         } else {
           const clampedEnd = Math.min(cols[1], maxExcelColumn)
           const [nc1, nc2] = c1 <= c2 ? [cols[0], clampedEnd] : [clampedEnd, cols[0]]
-          out += `${prefix}${wc1Abs}${columnName(nc1)}:${wc2Abs}${columnName(nc2)}`
+          out += `${prefix1}${wc1Abs}${columnName(nc1)}:${prefix2}${wc2Abs}${columnName(nc2)}`
         }
       }
     } else if (wr1Str !== undefined && wr2Str !== undefined) {
       const r1 = tryParseExcelRow(wr1Str)
       const r2 = tryParseExcelRow(wr2Str)
-      if (r1 === undefined || r2 === undefined) {
+      const matches2 = sheet2RowRaw === undefined
+        ? matches1
+        : matchesSheetPrefix(sheet2RowRaw, targetSheet, sameSheet)
+      if (r1 === undefined || r2 === undefined || !matches1 || !matches2) {
         out += whole
       } else {
+        const prefix2 = sheet2RowRaw === undefined ? "" : `${sheet2RowRaw}!`
         const rows = shiftAxisRange(Math.min(r1, r2), Math.max(r1, r2), rowFrom, rowDelta)
         if (rows === undefined || rows[0] > maxExcelRow) {
           out += "#REF!"
         } else {
           const clampedEnd = Math.min(rows[1], maxExcelRow)
           const [nr1, nr2] = r1 <= r2 ? [rows[0], clampedEnd] : [clampedEnd, rows[0]]
-          out += `${prefix}${wr1Abs}${nr1}:${wr2Abs}${nr2}`
+          out += `${prefix1}${wr1Abs}${nr1}:${prefix2}${wr2Abs}${nr2}`
         }
       }
     } else {
@@ -2229,9 +2266,13 @@ const shiftFormulaSegment = (
       } else if (col2Str !== undefined && row2Str !== undefined) {
         const col2 = tryParseExcelColumn(col2Str)
         const row2 = tryParseExcelRow(row2Str)
-        if (col2 === undefined || row2 === undefined) {
+        const matches2 = sheet2CellRaw === undefined
+          ? matches1
+          : matchesSheetPrefix(sheet2CellRaw, targetSheet, sameSheet)
+        if (col2 === undefined || row2 === undefined || !matches1 || !matches2) {
           out += whole
         } else {
+          const prefix2 = sheet2CellRaw === undefined ? "" : `${sheet2CellRaw}!`
           const cols = shiftAxisRange(Math.min(col1, col2), Math.max(col1, col2), colFrom, colDelta)
           const rows = shiftAxisRange(Math.min(row1, row2), Math.max(row1, row2), rowFrom, rowDelta)
           if (cols === undefined || rows === undefined || cols[0] > maxExcelColumn || rows[0] > maxExcelRow) {
@@ -2241,21 +2282,15 @@ const shiftFormulaSegment = (
             const clampedRowEnd = Math.min(rows[1], maxExcelRow)
             const [nc1, nc2] = col1 <= col2 ? [cols[0], clampedColEnd] : [clampedColEnd, cols[0]]
             const [nr1, nr2] = row1 <= row2 ? [rows[0], clampedRowEnd] : [clampedRowEnd, rows[0]]
-            out += `${prefix}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}:${col2Abs}${columnName(nc2)}${row2Abs}${nr2}`
+            out += `${prefix1}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}:${prefix2}${col2Abs}${
+              columnName(nc2)
+            }${row2Abs}${nr2}`
           }
         }
+      } else if (!matches1) {
+        out += whole
       } else {
-        const colDeleted = colDelta < 0 && col1 >= colFrom && col1 < colFrom - colDelta
-        const rowDeleted = rowDelta < 0 && row1 >= rowFrom && row1 < rowFrom - rowDelta
-        if (colDeleted || rowDeleted) {
-          out += "#REF!"
-        } else {
-          const nextCol = colDelta !== 0 && col1 >= colFrom ? col1 + colDelta : col1
-          const nextRow = rowDelta !== 0 && row1 >= rowFrom ? row1 + rowDelta : row1
-          if (nextCol < 1 || nextRow < 1 || nextCol > maxExcelColumn || nextRow > maxExcelRow) out += "#REF!"
-          else if (nextCol === col1 && nextRow === row1) out += whole
-          else out += `${prefix}${col1Abs}${columnName(nextCol)}${row1Abs}${nextRow}`
-        }
+        out += shiftSingleCell(prefix1, col1Abs!, col1, row1Abs!, row1, rowFrom, rowDelta, colFrom, colDelta, whole)
       }
     }
     last = m.index + whole.length

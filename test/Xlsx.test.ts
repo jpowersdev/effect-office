@@ -659,17 +659,47 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     )
     assert.strictEqual(renamedSpaced.pipe(Xlsx.cell("Calc", "A11"), Option.getOrThrow).formula, "SUM(A1:'New Name'!B2)")
 
-    // Out-of-grid 3-letter+digit sheet names (e.g. YTD1, where YTD > XFD) are valid bare sheet prefixes
+    // Out-of-grid 3-letter+digit sheet names (e.g. YTD1, where YTD > XFD) are valid bare sheet prefixes,
+    // while leading-zero in-grid names (e.g. A01) must still be quoted.
     const ytdWb = Xlsx.empty.pipe(
       Xlsx.addSheet("YTD1", [[10]]),
       Xlsx.addSheet("Last", [[20]]),
       Xlsx.addSheet("Calc", [[]]),
-      Xlsx.setCells("Calc", { A1: Xlsx.formula("SUM(YTD1:Last!A1)") })
+      Xlsx.setCells("Calc", { A1: Xlsx.formula("SUM(YTD1:Last!A1)"), A2: Xlsx.formula("YTD1!A1") })
     )
     const renamedYtd = Xlsx.renameSheet(ytdWb, "YTD1", "New Data")
     assert.strictEqual(
       renamedYtd.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula,
       "SUM('New Data:Last'!A1)"
+    )
+    const renamedLeadingZero = Xlsx.renameSheet(ytdWb, "YTD1", "A01")
+    assert.strictEqual(
+      renamedLeadingZero.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula,
+      "SUM('A01:Last'!A1)"
+    )
+    assert.strictEqual(renamedLeadingZero.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula, "'A01'!A1")
+
+    // Structural shifts handle separately qualified same-sheet range endpoints (unquoted and quoted)
+    const sepWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1, 2], [3, 4]]),
+      Xlsx.addSheet("My Sheet", [[1, 2], [3, 4]]),
+      Xlsx.setCells("Data", {
+        C1: Xlsx.formula("SUM(A1:Data!B2)"),
+        C2: Xlsx.formula("SUM(Data!A1:Data!B2)"),
+        C3: Xlsx.formula("SUM(Data!A:Data!B)"),
+        C4: Xlsx.formula("SUM('My Sheet'!A1:'My Sheet'!B2)")
+      })
+    )
+    const sepRowIns = Xlsx.insertRows(sepWb, "Data", 1, 1)
+    assert.strictEqual(sepRowIns.pipe(Xlsx.cell("Data", "C2"), Option.getOrThrow).formula, "SUM(A2:Data!B3)")
+    const sepRowDel = Xlsx.deleteRows(sepWb, "Data", 1, 1)
+    assert.strictEqual(sepRowDel.pipe(Xlsx.cell("Data", "C1"), Option.getOrThrow).formula, "SUM(Data!A1:Data!B1)")
+    const sepColIns = Xlsx.insertColumns(sepWb, "Data", "A", 1)
+    assert.strictEqual(sepColIns.pipe(Xlsx.cell("Data", "D3"), Option.getOrThrow).formula, "SUM(Data!B:Data!C)")
+    const sepQuotedDel = Xlsx.deleteRows(sepWb, "My Sheet", 1, 1)
+    assert.strictEqual(
+      sepQuotedDel.pipe(Xlsx.cell("Data", "C4"), Option.getOrThrow).formula,
+      "SUM('My Sheet'!A1:'My Sheet'!B1)"
     )
 
     // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
