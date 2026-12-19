@@ -1,5 +1,6 @@
 import starlight from "@astrojs/starlight"
 import { defineConfig } from "astro/config"
+import { officeFluentDark, officeFluentLight } from "./src/themes/office-fluent.mjs"
 
 export default defineConfig({
   site: "https://jpowersdev.github.io",
@@ -43,7 +44,7 @@ export default defineConfig({
       ],
       customCss: ["./src/styles/theme.css"],
       expressiveCode: {
-        themes: ["github-dark-default", "github-light-default"],
+        themes: [officeFluentDark, officeFluentLight],
         styleOverrides: {
           borderRadius: "0.625rem"
         }

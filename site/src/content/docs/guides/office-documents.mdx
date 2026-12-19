@@ -5,11 +5,11 @@ sidebar:
   order: 1
 ---
 
-`Docx`, `Xlsx`, `Pptx`, and the OpenDocument modules (`Odt`, `Ods`, `Odp`) all keep the original ZIP package intact so styles, themes, macros (`.docm`/`.xlsm`/`.pptm`), and untouched parts survive edits verbatim.
+`Docx`, `Xlsx`, `Pptx`, `Odt`, `Ods`, and `Odp` preserve the source ZIP archive so styles, themes, macros (`.docm`/`.xlsm`/`.pptm`), and untouched parts survive edits verbatim.
 
 ## Word (`Docx`)
 
-Build documents from blocks, replace placeholders across split runs, tables, and headers/footers, or edit existing paragraphs with `flatMap`:
+Build documents from blocks, replace placeholders across split runs, tables, and headers/footers, or transform paragraphs with `flatMap`:
 
 ```ts
 import { Docx } from "@jpowersdev/effect-office"
@@ -31,11 +31,11 @@ const doc = Docx.empty.pipe(
 )
 ```
 
-When opening a `.dotx` template, call `Docx.asDocument` to flip its main content type to a standard `.docx` document before encoding.
+Call `Docx.asDocument` on a decoded `.dotx` template to switch its content type to `.docx` before encoding.
 
 ## Excel (`Xlsx`) & OpenDocument Spreadsheets (`Ods`)
 
-Both `Xlsx` and `Ods` support cell arrays, typed `Schema` record decoding/appending, and CSV/TSV interop via `effect/encoding/Csv`:
+`Xlsx` and `Ods` support cell arrays, `Schema`-validated rows, and CSV/TSV via `effect/encoding/Csv`:
 
 ```ts
 import { Xlsx } from "@jpowersdev/effect-office"
@@ -62,11 +62,11 @@ const program = Effect.gen(function*() {
 })
 ```
 
-For `.ods` spreadsheets, [`Ods`](/effect-office/api/ods/) offers the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API.
+[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API.
 
 ## PowerPoint (`Pptx`) & OpenDocument (`Odt` / `Odp`)
 
-Fill existing slide layouts, embed deduplicated PNG/JPEG images, add styled tables, and keep/reorder/drop slides with `Pptx.flatMap`:
+Populate slide layouts, embed deduplicated PNG/JPEG images, add tables, and reorder or drop slides with `Pptx.flatMap`:
 
 ```ts
 import { Pptx } from "@jpowersdev/effect-office"
@@ -87,4 +87,4 @@ const deck = Pptx.empty.pipe(
 )
 ```
 
-For LibreOffice / OpenDocument text and presentations, see [`Odt`](/effect-office/api/odt/) and [`Odp`](/effect-office/api/odp/).
+See [`Odt`](/effect-office/api/odt/) and [`Odp`](/effect-office/api/odp/) for OpenDocument text and presentations.

@@ -5,15 +5,15 @@ sidebar:
   order: 3
 ---
 
-[`Convert`](/effect-office/api/convert/) routes cross-format document conversions through an internal semantic document IR (headings, paragraphs, bold, italic, strikethrough, inline code, links, images, code blocks, blockquotes, lists, tables, horizontal rules, and document metadata).
+[`Convert`](/effect-office/api/convert/) maps between formats through a semantic IR (headings, paragraphs, emphasis, strikethrough, code, links, images, blockquotes, lists, tables, rules, and metadata).
 
 :::note[Lossy by design]
-Unlike native edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format conversions carry semantic structure rather than format-specific page layout, custom Word styles, or arbitrary CSS.
+Cross-format conversions preserve semantic structure, not page layout, custom Word styles, or arbitrary CSS.
 :::
 
-## Markdown frontmatter & single-source publishing
+## Markdown and frontmatter
 
-[`Markdown`](/effect-office/api/markdown/) parses CommonMark + GFM (tables, strikethrough, task lists) along with YAML (`---`) and TOML (`+++`) frontmatter via `effect/encoding/Yaml` and `effect/encoding/Toml`. `title` and `author` metadata automatically flow into PDF `/Info`, EPUB OPF `<metadata>`, and standalone HTML `<title>`:
+[`Markdown`](/effect-office/api/markdown/) parses CommonMark + GFM with YAML (`---`) and TOML (`+++`) frontmatter via `effect/encoding/Yaml` and `effect/encoding/Toml`. `title` and `author` carry into PDF `/Info`, EPUB `<metadata>`, and standalone HTML `<title>`:
 
 ```ts
 import { Convert, Docx, Epub, Markdown, Odt, Pdf } from "@jpowersdev/effect-office"
@@ -49,9 +49,9 @@ const program = Effect.gen(function*() {
 })
 ```
 
-## Appending onto an existing Word template
+## Appending to a Word template
 
-To keep a corporate `.docx` / `.dotx` template's own margins, headers/footers, and `Normal`/`Heading` styles intact, use `Convert.appendMarkdownToDocx` or `Convert.appendHtmlToDocx`:
+Use `Convert.appendMarkdownToDocx` or `Convert.appendHtmlToDocx` to keep a template's margins, headers, footers, and styles:
 
 ```ts
 import { Convert, Docx, Markdown } from "@jpowersdev/effect-office"
@@ -63,7 +63,7 @@ const fillTemplate = (template: Docx.Document, body: string): Docx.Document =>
   )
 ```
 
-## Extracting slides, spreadsheets, EPUBs, and CSV
+## Other conversions
 
 - `Convert.pptxToMarkdown` / `Convert.pptxToHtml` — slides, titles, bullets, tables, and speaker notes
 - `Convert.xlsxSheetToMarkdown` / `Convert.xlsxSheetToHtml` and `Convert.odsSheetToMarkdown` / `Convert.odsSheetToHtml` — sheet grids with numeric right-alignment

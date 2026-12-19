@@ -5,11 +5,11 @@ sidebar:
   order: 2
 ---
 
-[`Pdf`](/effect-office/api/pdf/) handles both generating new multi-page PDFs and inspecting, merging, reordering, or extracting text from existing PDF 1.4 and PDF 1.5+ (`/XRef` stream + `/ObjStm` compressed object stream) documents.
+[`Pdf`](/effect-office/api/pdf/) generates multi-page PDFs and inspects, merges, reorders, or extracts text from PDF 1.4 and 1.5+ (`/XRef` and `/ObjStm`) files.
 
-## Auto-paginated documents with `Pdf.flow`
+## Pagination with `Pdf.flow`
 
-Use `Pdf.flow` to lay out long paragraphs, numbered lists (preserving item numbering across page breaks), tables (repeating header rows automatically), images, and rules across as many pages as needed:
+`Pdf.flow` paginates paragraphs, numbered lists (continuing numbering across breaks), tables (repeating header rows), images, and rules:
 
 ```ts
 import { Pdf } from "@jpowersdev/effect-office"
@@ -35,9 +35,9 @@ const doc = Pdf.empty.pipe(
 const bytes = Effect.runPromise(Pdf.encode(doc))
 ```
 
-## Custom TTF / OTF font embedding & subsetting
+## Custom TTF and OTF fonts
 
-Register any TrueType (`.ttf`) or OpenType CFF (`.otf`) font with `Pdf.registerFont`. TrueType fonts are automatically subsetted to only the glyphs used in the document (including composite glyph dependencies) and paired with a `/ToUnicode` CMap so text extraction and copy-paste work in every PDF viewer:
+`Pdf.registerFont` embeds TrueType (`.ttf`) and OpenType CFF (`.otf`) fonts. TrueType fonts are subsetted to used glyphs (including composite dependencies) with a `/ToUnicode` CMap for copy-paste and text extraction:
 
 ```ts
 import { Pdf } from "@jpowersdev/effect-office"
@@ -56,9 +56,9 @@ const program = Effect.gen(function*() {
 })
 ```
 
-## Merging, reordering, and text extraction
+## Merging and text extraction
 
-Existing pages decode into opaque `PageNode` values whose objects and streams stay untouched when kept, duplicated, reordered, or merged:
+Decoded pages are opaque `PageNode` values whose streams stay untouched when kept, duplicated, reordered, or merged:
 
 ```ts
 import { Pdf } from "@jpowersdev/effect-office"
@@ -74,4 +74,4 @@ const inspectAndMerge = (aBytes: Uint8Array, bBytes: Uint8Array) =>
   })
 ```
 
-`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi/octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Encrypted PDFs fail cleanly with a typed `OfficeError` (`Unsupported`).
+`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Encrypted PDFs fail with `OfficeError` (`Unsupported`).

@@ -18,7 +18,7 @@ editUrl: false
 
     <h1 class="eo-hero-title">effect<span class="eo-hero-title-muted">-office</span></h1>
 
-    <p class="eo-hero-tagline">Create, read, edit, and convert Office, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files with Effect — zero runtime dependencies beyond <code>effect</code>.</p>
+    <p class="eo-hero-tagline">Read, write, edit, and convert office documents, PDFs, e-books, calendars, contacts, and email in Effect 4.</p>
 
     <div class="eo-format-pills">
       <a class="eo-format-pill" href="/effect-office/api/docx/"><span class="eo-dot" style="background: #2b7cd3;"></span>.docx</a>
@@ -36,9 +36,19 @@ editUrl: false
     </div>
 
     <div class="eo-hero-actions">
-      <a class="eo-btn eo-btn-primary" href="/effect-office/getting-started/">Get started →</a>
+      <a class="eo-btn eo-btn-primary" href="/effect-office/getting-started/">
+        <span>Get started</span>
+        <svg class="eo-btn-icon eo-btn-arrow" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </a>
       <a class="eo-btn eo-btn-secondary" href="/effect-office/api/">API reference</a>
-      <a class="eo-btn eo-btn-secondary" href="https://github.com/jpowersdev/effect-office">GitHub ↗</a>
+      <a class="eo-btn eo-btn-secondary" href="https://github.com/jpowersdev/effect-office">
+        <span>GitHub</span>
+        <svg class="eo-btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.75 11.25L11.25 4.75M6 4.75h5.25V10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </a>
     </div>
   </div>
 
@@ -49,16 +59,16 @@ editUrl: false
 
 <section class="home-block">
   <div class="home-block-header">
-    <h2>Pure edits, effectful bytes</h2>
-    <p>Every format follows the same pattern: decode bytes with <code>Effect</code>, transform immutable values with pipeable functions, and encode back without disturbing untouched parts.</p>
+    <h2>Decode, pipe, encode</h2>
+    <p>Decode bytes with <code>Effect</code>, transform immutable values with pure functions, and encode back with untouched parts intact.</p>
   </div>
 
   <div class="eo-code-window">
     <div class="eo-code-bar">
-      <span class="eo-dots" aria-hidden="true">
-        <span class="eo-dot" style="background: #2b7cd3;"></span>
-        <span class="eo-dot" style="background: #21a366;"></span>
-        <span class="eo-dot" style="background: #d24726;"></span>
+      <span class="eo-dots" role="img" aria-label="Markdown to Docx to Pdf">
+        <span class="eo-dot" style="background: var(--eo-md);" title="Markdown"></span>
+        <span class="eo-dot" style="background: #2b7cd3;" title="Docx"></span>
+        <span class="eo-dot" style="background: #ef4444;" title="Pdf"></span>
       </span>
       <span>report.ts</span>
     </div>
@@ -70,7 +80,9 @@ import { Effect } from "effect"
 const program = Effect.gen(function*() {
   const md = Markdown.decodeString("# Q4 Report\n\nPrepared for **{{customer}}**.\n")
   const docx = Convert.markdownToDocx(md).pipe(
-    Docx.setFooter([Docx.paragraph(["Page ", Docx.field("page"), " of ", Docx.field("pages")])]),
+    Docx.setFooter([
+      Docx.paragraph(["Page ", Docx.field("page"), " of ", Docx.field("pages")])
+    ]),
     Docx.replaceText("{{customer}}", "Acme & Sons")
   )
   const pdf = Convert.docxToPdf(docx)
@@ -84,23 +96,23 @@ const program = Effect.gen(function*() {
   </div>
 
   <div class="home-code-footer">
-    Zero native binaries or runtime dependencies beyond <code>effect</code> — see <a href="/effect-office/getting-started/">Getting started</a> for install and runnable examples.
+    No native binaries or runtime dependencies beyond <code>effect</code>. See <a href="/effect-office/getting-started/">Getting started</a>.
   </div>
 </section>
 
 <section class="home-block">
   <div class="home-block-header">
-    <h2>19 modules, one consistent model</h2>
-    <p>Built directly on Effect 4's built-in <code>Zip</code>, <code>Xml</code>, <code>Csv</code>, <code>Yaml</code>, <code>Toml</code>, <code>Base64</code>, <code>Hex</code>, <code>Schema</code>, and <code>Stream</code> modules.</p>
+    <h2>Modules</h2>
+    <p>Built on Effect's <code>Zip</code>, <code>Xml</code>, <code>Csv</code>, <code>Yaml</code>, <code>Toml</code>, <code>Base64</code>, <code>Hex</code>, <code>Schema</code>, and <code>Stream</code>.</p>
   </div>
 
   <div class="eo-grid not-content">
-    <div class="eo-card" style="--eo-card-accent: #2b7cd3;">
-      <div class="eo-card-title">
-        <span>Microsoft Office (OOXML)</span>
-        <span class="eo-card-ext">.docx · .xlsx · .pptx</span>
+    <div class="eo-card" style="--eo-card-bg: var(--eo-card-office);">
+      <div class="eo-card-header">
+        <div class="eo-card-title">Microsoft Office (OOXML)</div>
+        <div class="eo-card-ext">.docx · .xlsx · .pptx</div>
       </div>
-      <p class="eo-card-desc">Templates, macros, headers &amp; footers, split-run placeholder replacement, styled tables, <code>Schema</code>-validated spreadsheet rows, CSV/TSV interop, and slide layouts.</p>
+      <p class="eo-card-desc">Templates, macros, headers and footers, split-run text replacement, tables, <code>Schema</code>-validated rows, CSV/TSV, and slide layouts.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/docx/">Docx</a>
         <a href="/effect-office/api/xlsx/">Xlsx</a>
@@ -109,24 +121,12 @@ const program = Effect.gen(function*() {
       </div>
     </div>
 
-    <div class="eo-card" style="--eo-card-accent: #d24726;">
-      <div class="eo-card-title">
-        <span>PDF generation &amp; editing</span>
-        <span class="eo-card-ext">PDF 1.4 · 1.5+ /XRef</span>
+    <div class="eo-card" style="--eo-card-bg: var(--eo-card-odf);">
+      <div class="eo-card-header">
+        <div class="eo-card-title">Publishing &amp; OpenDocument</div>
+        <div class="eo-card-ext">.md · .epub · .odt · .ods · .odp</div>
       </div>
-      <p class="eo-card-desc">Auto-paginated <code>Pdf.flow</code> with repeated table headers, custom TTF/OTF font subsetting, <code>extractText</code> with <code>/ToUnicode</code> CMaps, and lossless page merging.</p>
-      <div class="eo-card-links">
-        <a href="/effect-office/api/pdf/">Pdf</a>
-        <a href="/effect-office/guides/pdf-and-fonts/">Guide →</a>
-      </div>
-    </div>
-
-    <div class="eo-card" style="--eo-card-accent: #21a366;">
-      <div class="eo-card-title">
-        <span>Publishing &amp; OpenDocument</span>
-        <span class="eo-card-ext">.md · .epub · .odt · .ods · .odp</span>
-      </div>
-      <p class="eo-card-desc">CommonMark/GFM with YAML &amp; TOML frontmatter, EPUB 3 e-books with uncompressed <code>mimetype</code>, and full OpenDocument text, spreadsheets, and presentations.</p>
+      <p class="eo-card-desc">CommonMark/GFM with YAML and TOML frontmatter, EPUB 3 packages, and OpenDocument text, spreadsheets, and presentations.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/markdown/">Markdown</a>
         <a href="/effect-office/api/epub/">Epub</a>
@@ -136,12 +136,29 @@ const program = Effect.gen(function*() {
       </div>
     </div>
 
-    <div class="eo-card" style="--eo-card-accent: #a78bfa;">
-      <div class="eo-card-title">
-        <span>Mail, calendar, contacts &amp; convert</span>
-        <span class="eo-card-ext">.eml · .mbox · .ics · .vcf</span>
+    <div class="eo-card" style="--eo-card-bg: var(--eo-card-pdf);">
+      <div class="eo-card-header">
+        <div class="eo-card-title">PDF</div>
+        <div class="eo-card-ext">PDF 1.4 · 1.5+ /XRef</div>
       </div>
-      <p class="eo-card-desc">Multipart MIME &amp; RFC 2047 emails, streaming <code>Mbox</code> channels, RFC 5545/6350 calendars &amp; vCards, Pandoc-style <code>Convert</code>, and byte-level <code>Detect</code>.</p>
+      <p class="eo-card-desc">Auto-paginated <code>Pdf.flow</code> with repeated table headers, TTF/OTF font subsetting, <code>/ToUnicode</code> text extraction, and lossless page merging.</p>
+      <div class="eo-card-links">
+        <a href="/effect-office/api/pdf/">Pdf</a>
+        <a href="/effect-office/guides/pdf-and-fonts/">
+          <span>Guide</span>
+          <svg class="eo-btn-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="eo-card" style="--eo-card-bg: var(--eo-card-mail);">
+      <div class="eo-card-header">
+        <div class="eo-card-title">Mail, calendar, contacts &amp; convert</div>
+        <div class="eo-card-ext">.eml · .mbox · .ics · .vcf</div>
+      </div>
+      <p class="eo-card-desc">Multipart MIME and RFC 2047 email, streaming <code>Mbox</code>, RFC 5545 calendars, vCard 2.1–4.0, semantic <code>Convert</code>, and <code>Detect</code>.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/eml/">Eml</a>
         <a href="/effect-office/api/mime/">Mime</a>
@@ -161,11 +178,11 @@ const program = Effect.gen(function*() {
     <span class="home-pillar-body">Unmodified OOXML parts, PDF streams, <code>VTIMEZONE</code> blocks, and MIME headers round-trip byte-for-byte.</span>
   </a>
   <a class="home-pillar" href="/effect-office/guides/conversions/">
-    <span class="home-pillar-title">Pandoc-style conversions</span>
-    <span class="home-pillar-body">Convert Markdown, HTML, Word, EPUB, OpenDocument, PowerPoint, Excel, and CSV through one semantic IR.</span>
+    <span class="home-pillar-title">Cross-format conversion</span>
+    <span class="home-pillar-body">Convert Markdown, HTML, Word, EPUB, OpenDocument, PowerPoint, Excel, and CSV through one IR.</span>
   </a>
   <a class="home-pillar" href="/effect-office/guides/mail-and-calendar/">
-    <span class="home-pillar-title">Streaming &amp; Schema native</span>
-    <span class="home-pillar-body">Validate spreadsheet rows and frontmatter with Effect <code>Schema</code> and stream <code>.mbox</code> archives through <code>Channel</code>.</span>
+    <span class="home-pillar-title">Schema &amp; streaming</span>
+    <span class="home-pillar-body">Validate spreadsheet rows and frontmatter with <code>Schema</code>; stream <code>.mbox</code> archives through <code>Channel</code>.</span>
   </a>
 </section>
