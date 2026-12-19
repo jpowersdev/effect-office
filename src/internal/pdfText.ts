@@ -240,15 +240,16 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
 
 export const extractExistingPageText = (
   objects: ReadonlyMap<number, PdfValue>,
-  pageId: number
+  pageId: number,
+  inheritedResources?: PdfValue
 ): Effect.Effect<string, OfficeError> =>
   Effect.gen(function*() {
     const pageDict = objects.get(pageId)
     if (!isDict(pageDict)) return ""
 
-    // Load ToUnicode maps for fonts declared on the page's /Resources
+    // Load ToUnicode maps for fonts declared on the page's own or inherited /Resources
     const cmaps = new Map<string, ToUnicodeMap>()
-    const resources = resolve(objects, pageDict.entries.get("Resources"))
+    const resources = resolve(objects, pageDict.entries.get("Resources") ?? inheritedResources)
     const fonts = isDict(resources) ? resolve(objects, resources.entries.get("Font")) : undefined
     if (isDict(fonts)) {
       for (const [fontName, fontVal] of fonts.entries) {
@@ -262,13 +263,14 @@ export const extractExistingPageText = (
       }
     }
 
-    // Collect and decompress /Contents streams
-    const contentsVal = pageDict.entries.get("Contents")
+    // Collect and decompress /Contents streams (resolving indirect arrays too)
+    const contentsRaw = pageDict.entries.get("Contents")
+    const contentsVal = resolve(objects, contentsRaw)
     const streamRefs: ReadonlyArray<PdfValue> = isArray(contentsVal)
       ? contentsVal.items
-      : contentsVal === undefined
+      : contentsRaw === undefined
       ? []
-      : [contentsVal]
+      : [contentsRaw]
 
     const chunks: Array<Uint8Array> = []
     for (const ref of streamRefs) {

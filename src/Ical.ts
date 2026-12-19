@@ -911,12 +911,14 @@ const expandRRuleTimestamps = (
   rule: RRule,
   rangeStartMs: number,
   rangeEndMs: number,
-  tzid?: string
+  tzid?: string,
+  durationMs = 0
 ): ReadonlyArray<number> => {
   if (rule.count === 0) return []
   const interval = Math.max(1, rule.interval ?? 1)
   const untilMs = rule.until === undefined ? Number.POSITIVE_INFINITY : DateTime.toEpochMillis(rule.until)
   const hardEnd = Math.min(rangeEndMs, untilMs)
+  const effectiveRangeStartMs = rangeStartMs - Math.max(0, durationMs)
   const hasCount = rule.count !== undefined
   const maxCount = rule.count ?? 10_000
   const sp = localParts(startMs, tzid)
@@ -932,7 +934,7 @@ const expandRRuleTimestamps = (
   const pushCandidate = (ms: number): boolean => {
     if (ms < startMs) return true
     if (ms > hardEnd) return false
-    if (!hasCount && ms < rangeStartMs - 86_400_000) return true
+    if (!hasCount && ms < effectiveRangeStartMs - 86_400_000) return true
     results.push(ms)
     return results.length < maxCount
   }
@@ -949,8 +951,8 @@ const expandRRuleTimestamps = (
     const startWallUtc = makeUtcMs(startY, startM, startD, 0, 0, 0)
     const stepMs = interval * 86_400_000
     let startStep = 0
-    if (!hasCount && rangeStartMs > startMs + stepMs) {
-      startStep = Math.max(0, Math.floor((rangeStartMs - startMs) / stepMs) - 2)
+    if (!hasCount && effectiveRangeStartMs > startMs + stepMs) {
+      startStep = Math.max(0, Math.floor((effectiveRangeStartMs - startMs) / stepMs) - 2)
     }
     for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
       const d = utcParts(startWallUtc + (startStep + step) * stepMs)
@@ -976,8 +978,8 @@ const expandRRuleTimestamps = (
     )
     const weekStepMs = interval * 7 * 86_400_000
     let startWeek = 0
-    if (!hasCount && rangeStartMs > startMs + weekStepMs) {
-      startWeek = Math.max(0, Math.floor((rangeStartMs - startMs) / weekStepMs) - 2)
+    if (!hasCount && effectiveRangeStartMs > startMs + weekStepMs) {
+      startWeek = Math.max(0, Math.floor((effectiveRangeStartMs - startMs) / weekStepMs) - 2)
     }
     for (let w = 0; w < maxSteps && results.length < maxCount; w++) {
       const weekBase = week0WallUtc + (startWeek + w) * weekStepMs
@@ -1002,8 +1004,8 @@ const expandRRuleTimestamps = (
   } else if (rule.freq === "MONTHLY") {
     const startTotalMonths = startY * 12 + (startM - 1)
     let startStep = 0
-    if (!hasCount && rangeStartMs > startMs) {
-      const rp = localParts(rangeStartMs, tzid)
+    if (!hasCount && effectiveRangeStartMs > startMs) {
+      const rp = localParts(effectiveRangeStartMs, tzid)
       const rangeTotalMonths = rp.year * 12 + (rp.month - 1)
       startStep = Math.max(0, Math.floor((rangeTotalMonths - startTotalMonths) / interval) - 1)
     }
@@ -1039,8 +1041,8 @@ const expandRRuleTimestamps = (
   } else {
     // YEARLY
     let startStep = 0
-    if (!hasCount && rangeStartMs > startMs) {
-      const rp = localParts(rangeStartMs, tzid)
+    if (!hasCount && effectiveRangeStartMs > startMs) {
+      const rp = localParts(effectiveRangeStartMs, tzid)
       startStep = Math.max(0, Math.floor((rp.year - startY) / interval) - 1)
     }
     for (let step = 0; step < maxSteps && results.length < maxCount; step++) {
@@ -1056,6 +1058,8 @@ const expandRRuleTimestamps = (
       } else {
         const months = rule.byMonth !== undefined && rule.byMonth.length > 0
           ? Arr.sort(Arr.dedupe(rule.byMonth), Num.Order)
+          : rule.byMonthDay !== undefined && rule.byMonthDay.length > 0
+          ? Arr.makeBy(12, Num.increment)
           : [startM]
         for (const m1 of months) {
           let candidateDays: ReadonlyArray<number>
@@ -1137,7 +1141,9 @@ export const expand: {
     const rdates = readDateList(ev.component, "RDATE")
     const rule = ev.rrule === undefined ? undefined : parseRRule(ev.rrule)
     const timestamps = new Set<number>(
-      rule !== undefined ? expandRRuleTimestamps(startMs, rule, rangeStartMs, rangeEndMs, ev.tzid) : [startMs]
+      rule !== undefined
+        ? expandRRuleTimestamps(startMs, rule, rangeStartMs, rangeEndMs, ev.tzid, durationMs ?? 0)
+        : [startMs]
     )
     for (const r of rdates) timestamps.add(r)
     const isRecurring = rule !== undefined || rdates.length > 0

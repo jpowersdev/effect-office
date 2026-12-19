@@ -961,7 +961,7 @@ export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string
       if (item._tag === "Page") {
         out.push(extractBlockPageText(item))
       } else {
-        const pageText = yield* extractExistingPageText(item.objects, item.pageId)
+        const pageText = yield* extractExistingPageText(item.objects, item.pageId, item.inheritedResources)
         out.push(pageText)
       }
     }
@@ -1124,7 +1124,7 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
   if (!isArray(fieldsVal)) return []
 
   const out: Array<FormField> = []
-  const walk = (fieldRef: PdfValue, prefix: string, inheritedFt: string | undefined) => {
+  const walk = (fieldRef: PdfValue, prefix: string, inheritedFt: string | undefined, inheritedFf: number) => {
     const dict = resolveObj(objects, fieldRef)
     if (!isDict(dict)) return
     const tVal = dict.entries.get("T")
@@ -1132,6 +1132,8 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
     const fullName = prefix.length === 0 ? localName : localName.length === 0 ? prefix : `${prefix}.${localName}`
     const ftVal = dict.entries.get("FT")
     const ft = isName(ftVal) ? ftVal.value : inheritedFt
+    const ffVal = dict.entries.get("Ff")
+    const ff = typeof ffVal === "number" ? ffVal : inheritedFf
     const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
     if (isArray(kidsVal) && kidsVal.items.length > 0) {
       const hasChildField = Arr.some(kidsVal.items, (k) => {
@@ -1139,14 +1141,12 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
         return isDict(kd) && kd.entries.has("T")
       })
       if (hasChildField) {
-        for (const kid of kidsVal.items) walk(kid, fullName, ft)
+        for (const kid of kidsVal.items) walk(kid, fullName, ft, ff)
         return
       }
     }
     if (fullName.length === 0) return
     const vVal = resolveObj(objects, dict.entries.get("V"))
-    const ffVal = dict.entries.get("Ff")
-    const ff = typeof ffVal === "number" ? ffVal : 0
     const type: FormField["type"] = ft === "Tx"
       ? "text"
       : ft === "Ch"
@@ -1177,7 +1177,7 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
       : undefined
     out.push({ name: fullName, type, value, ...(options === undefined ? {} : { options }) })
   }
-  for (const fieldRef of fieldsVal.items) walk(fieldRef, "", undefined)
+  for (const fieldRef of fieldsVal.items) walk(fieldRef, "", undefined, 0)
   return out
 }
 
@@ -1343,43 +1343,83 @@ export const fillForm: {
 
       if (hasNewVal) {
         const entries = new Map(dict.entries)
+        const apStateNames = (wDict: PdfDict): ReadonlySet<string> => {
+          const ap = resolveObj(objects, wDict.entries.get("AP"))
+          const n = isDict(ap) ? resolveObj(objects, ap.entries.get("N")) : undefined
+          return isDict(n) ? new Set(n.entries.keys()) : new Set()
+        }
+        const updateSeparateWidgets = (
+          updateFn: (wDict: PdfDict) => PdfDict
+        ): void => {
+          if (!isArray(kidsVal)) return
+          let hasInline = false
+          const nextKids: Array<PdfValue> = []
+          for (const k of kidsVal.items) {
+            const kd = resolveObj(objects, k)
+            if (!isDict(kd)) {
+              nextKids.push(k)
+              continue
+            }
+            const updatedW = updateFn(kd)
+            if (isRef(k)) {
+              objects.set(k.id, updatedW)
+              nextKids.push(k)
+            } else {
+              hasInline = true
+              nextKids.push(updatedW)
+            }
+          }
+          if (hasInline) entries.set("Kids", pdfArray(nextKids))
+        }
         if (isRadio) {
-          const targetName = typeof resolvedVal === "string" ? resolvedVal : resolvedVal === true ? "Yes" : "Off"
+          const targetName = typeof resolvedVal === "string" && resolvedVal.length > 0
+            ? resolvedVal
+            : resolvedVal === true
+            ? detectOnState(widgets[0]!.dict)
+            : "Off"
           entries.set("V", pdfName(targetName))
           if (separateWidgets.length === 0) {
             entries.set("AS", pdfName(targetName))
           } else {
-            for (const w of separateWidgets) {
-              const onState = detectOnState(w.dict)
-              const wEntries = new Map(w.dict.entries)
-              wEntries.set("AS", pdfName(onState === targetName ? onState : "Off"))
-              if (w.id !== undefined) objects.set(w.id, { _tag: "Dict", entries: wEntries })
-            }
+            updateSeparateWidgets((wDict) => {
+              const onState = detectOnState(wDict)
+              const wEntries = new Map(wDict.entries)
+              wEntries.set("AS", pdfName(targetName !== "Off" && onState === targetName ? onState : "Off"))
+              return { _tag: "Dict", entries: wEntries }
+            })
           }
         } else if ((ft === "Btn" && !isPushButton) || typeof resolvedVal === "boolean") {
-          const checked = resolvedVal === true || (typeof resolvedVal === "string" && resolvedVal !== "Off")
+          const checked = resolvedVal === true ||
+            (typeof resolvedVal === "string" && resolvedVal.length > 0 && resolvedVal !== "Off")
           const onState = detectOnState(widgets[0]!.dict)
-          const stateName = checked ? (typeof resolvedVal === "string" ? resolvedVal : onState) : "Off"
+          const apKeys = apStateNames(widgets[0]!.dict)
+          const stateName = !checked
+            ? "Off"
+            : typeof resolvedVal === "string" && (apKeys.size === 0 || apKeys.has(resolvedVal))
+            ? resolvedVal
+            : onState
           entries.set("V", pdfName(stateName))
           if (separateWidgets.length === 0) {
             entries.set("AS", pdfName(stateName))
           } else {
-            for (const w of separateWidgets) {
-              const wOn = detectOnState(w.dict)
-              const wEntries = new Map(w.dict.entries)
-              wEntries.set("AS", pdfName(checked ? wOn : "Off"))
-              if (w.id !== undefined) objects.set(w.id, { _tag: "Dict", entries: wEntries })
-            }
+            updateSeparateWidgets((wDict) => {
+              const wOn = detectOnState(wDict)
+              const wKeys = apStateNames(wDict)
+              const wState = !checked ? "Off" : wKeys.size === 0 || wKeys.has(stateName) ? stateName : wOn
+              const wEntries = new Map(wDict.entries)
+              wEntries.set("AS", pdfName(wState))
+              return { _tag: "Dict", entries: wEntries }
+            })
           }
         } else {
           entries.set("V", pdfString(String(resolvedVal)))
           entries.delete("AP")
-          for (const w of separateWidgets) {
-            if (w.id !== undefined) {
-              const wEntries = new Map(w.dict.entries)
+          if (separateWidgets.length > 0) {
+            updateSeparateWidgets((wDict) => {
+              const wEntries = new Map(wDict.entries)
               wEntries.delete("AP")
-              objects.set(w.id, { _tag: "Dict", entries: wEntries })
-            }
+              return { _tag: "Dict", entries: wEntries }
+            })
           }
         }
         updatedFieldDict = { _tag: "Dict", entries }
@@ -1482,7 +1522,7 @@ export const extractImages: (self: Document) => Effect.Effect<ReadonlyArray<Extr
     if (item._tag !== "Existing") continue
     const pageObj = item.objects.get(item.pageId)
     if (!isDict(pageObj)) continue
-    const resources = resolveObj(item.objects, pageObj.entries.get("Resources"))
+    const resources = resolveObj(item.objects, pageObj.entries.get("Resources") ?? item.inheritedResources)
     const xObjects = isDict(resources) ? resolveObj(item.objects, resources.entries.get("XObject")) : undefined
     if (!isDict(xObjects)) continue
     for (const [name, refVal] of xObjects.entries) {
@@ -1593,12 +1633,19 @@ export const flatMap: {
   const nextItems: Array<PageItem> = []
   const oldToNew = new Map<number, number>()
   for (const node of pages(self)) {
-    for (const replacement of f(node)) {
+    const replacements = f(node)
+    const firstNextIndex = nextItems.length
+    let mappedViaNode = false
+    for (const replacement of replacements) {
       const nextIndex = nextItems.length
-      if (replacement._tag === "PageNode" && !oldToNew.has(replacement.index)) {
-        oldToNew.set(replacement.index, nextIndex)
+      if (replacement._tag === "PageNode") {
+        if (!oldToNew.has(replacement.index)) oldToNew.set(replacement.index, nextIndex)
+        if (replacement.index === node.index) mappedViaNode = true
       }
       nextItems.push(replacement._tag === "PageNode" ? replacement.item : replacement)
+    }
+    if (replacements.length > 0 && !mappedViaNode && !oldToNew.has(node.index)) {
+      oldToNew.set(node.index, firstNextIndex)
     }
   }
   const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, oldToNew)
@@ -2704,10 +2751,11 @@ const importExistingPage = (
           const overlayCompressed = yield* deflateZlib(utf8Encode(Arr.join(stampOps, "\n")))
           const overlayId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], overlayCompressed))
           const prevContents = entries.get("Contents")
+          const resolvedContents = resolveObj(state.objects, prevContents)
           const prevList: Array<PdfValue> = prevContents === undefined
             ? []
-            : isArray(prevContents)
-            ? [...prevContents.items]
+            : isArray(resolvedContents)
+            ? [...resolvedContents.items]
             : [prevContents]
           entries.set("Contents", pdfArray([pdfRef(qId), ...prevList, pdfRef(QId), pdfRef(overlayId)]))
 
@@ -2859,24 +2907,31 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       const acroRef = isDict(srcCatalog) ? srcCatalog.entries.get("AcroForm") : undefined
       if (acroRef !== undefined) {
         const idMap = sharedMaps.get(self.sourceObjects) ?? new Map<number, number>()
-        const startIds = isRef(acroRef) ? [acroRef.id] : []
-        if (startIds.length > 0) {
-          const reachable = collectReachable(self.sourceObjects, startIds)
-          const toCopy: Array<number> = []
-          for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
-            if (!idMap.has(oldId)) {
-              idMap.set(oldId, state.nextId++)
-              toCopy.push(oldId)
-            }
-          }
-          for (const oldId of toCopy) {
-            const raw = self.sourceObjects.get(oldId)
-            if (raw !== undefined) state.objects.set(idMap.get(oldId)!, remapRefs(raw, idMap))
-          }
-          acroFormVal = remapRefs(acroRef, idMap)
+        let reachable: ReadonlySet<number>
+        if (isRef(acroRef)) {
+          reachable = collectReachable(self.sourceObjects, [acroRef.id])
         } else {
-          acroFormVal = remapRefs(acroRef, idMap)
+          const tmpObjects = new Map(self.sourceObjects)
+          tmpObjects.set(-1, acroRef)
+          const all = collectReachable(tmpObjects, [-1])
+          const filtered = new Set<number>()
+          for (const id of all) {
+            if (id !== -1) filtered.add(id)
+          }
+          reachable = filtered
         }
+        const toCopy: Array<number> = []
+        for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
+          if (!idMap.has(oldId)) {
+            idMap.set(oldId, state.nextId++)
+            toCopy.push(oldId)
+          }
+        }
+        for (const oldId of toCopy) {
+          const raw = self.sourceObjects.get(oldId)
+          if (raw !== undefined) state.objects.set(idMap.get(oldId)!, remapRefs(raw, idMap))
+        }
+        acroFormVal = remapRefs(acroRef, idMap)
       }
     }
 

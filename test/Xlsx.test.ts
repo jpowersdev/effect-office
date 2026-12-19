@@ -5,7 +5,7 @@ import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { descendants } from "../src/internal/xml.ts"
+import { descendants, el } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Xlsx from "../src/Xlsx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -323,4 +323,74 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       )
       assert.throws(() => Xlsx.removeSheet(Xlsx.empty.pipe(Xlsx.addSheet("Only", [["x"]])), "Only"))
     }))
+
+  it("protects function names, defined names, Unicode/external sheet refs, whole col/row refs, CF/DV formulas, and removeSheet cleanup", () => {
+    const wb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Calc", [
+        [10, Xlsx.formula("LOG10(A1)+A1_rate+数据!A2+[1]Calc!A2+SUM(A:A)+SUM(2:3)")],
+        [20, null]
+      ]),
+      Xlsx.addSheet("数据", [[1], [2]]),
+      Xlsx.addConditionalFormat("Calc", {
+        range: "A2:A10",
+        type: "expression",
+        formula: "B2>0",
+        style: { fill: "FEF08A" }
+      }),
+      Xlsx.addDataValidation("Calc", {
+        range: "A2:A10",
+        type: "list",
+        values: "=B2:B5"
+      }),
+      Xlsx.insertRows("Calc", 1, 1)
+    )
+    assert.strictEqual(
+      wb.pipe(Xlsx.cell("Calc", "B2"), Option.getOrThrow).formula,
+      "LOG10(A2)+A1_rate+数据!A2+[1]Calc!A2+SUM(A:A)+SUM(3:4)"
+    )
+    // Conditional formatting and data validation formulas shift alongside their ranges
+    const calcSheetPath = Opc.related(wb.package, wb.main, "worksheet")[0]!
+    const calcXml = Opc.getXml(wb.package, calcSheetPath)!
+    const calcXmlText = JSON.stringify(calcXml)
+    assert.include(calcXmlText, "A3:A11")
+    assert.include(calcXmlText, "B3>0")
+    assert.include(calcXmlText, "=B3:B6")
+
+    // Whole-column ref shifts on insertColumns, and Unicode sheet insert/rename updates Calc
+    const shiftedCols = Xlsx.insertColumns(wb, "Calc", "A", 1)
+    assert.strictEqual(
+      shiftedCols.pipe(Xlsx.cell("Calc", "C2"), Option.getOrThrow).formula,
+      "LOG10(B2)+A1_rate+数据!A2+[1]Calc!A2+SUM(B:B)+SUM(3:4)"
+    )
+    const shiftedCjk = shiftedCols.pipe(
+      Xlsx.insertRows("数据", 1, 1),
+      Xlsx.renameSheet("数据", "Data")
+    )
+    assert.strictEqual(
+      shiftedCjk.pipe(Xlsx.cell("Calc", "C2"), Option.getOrThrow).formula,
+      "LOG10(B2)+A1_rate+Data!A3+[1]Calc!A2+SUM(B:B)+SUM(3:4)"
+    )
+
+    // removeSheet cleans up localSheetId definedNames and shifts higher localSheetIds
+    const mainXml = Opc.getXml(shiftedCjk.package, shiftedCjk.main)!
+    const withDn = {
+      ...shiftedCjk,
+      package: Opc.setXml(shiftedCjk.package, shiftedCjk.main, {
+        ...mainXml,
+        children: [
+          ...mainXml.children,
+          el("definedNames", {}, [
+            el("definedName", { name: "_xlnm.Print_Area", localSheetId: "0" }, ["Calc!$A$1:$C$5"]),
+            el("definedName", { name: "_xlnm.Print_Area", localSheetId: "1" }, ["Data!$A$1:$B$5"])
+          ])
+        ]
+      })
+    }
+    const afterRemove = Xlsx.removeSheet(withDn, "Calc")
+    const afterMainText = JSON.stringify(Opc.getXml(afterRemove.package, afterRemove.main))
+    assert.notInclude(afterMainText, "Calc!$A$1:$C$5")
+    assert.include(afterMainText, "Data!$A$1:$B$5")
+    assert.include(afterMainText, "\"localSheetId\":\"0\"")
+    assert.notInclude(afterMainText, "\"localSheetId\":\"1\"")
+  })
 })

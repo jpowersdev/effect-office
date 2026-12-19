@@ -7,6 +7,7 @@ import * as Convert from "../src/Convert.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
+import { el } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Odt from "../src/Odt.ts"
@@ -439,6 +440,40 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
       theme: { fontFamily: "\"Inter\", sans-serif" }
     })
     assert.include(quotedTheme, "&quot;Inter&quot;")
+
+    // Executable URL schemes in reference links / images are stripped in HTML output while safe URLs stay
+    const unsafeMd = Markdown.decodeString(
+      "See [click][x], [ok][y], ![bad](data:text/html,<script>alert(1)</script>), and ![dot](" +
+        tinyPngDataUrl +
+        ").\n\n[x]: javascript:void(0)\n[y]: https://effect.website\n"
+    )
+    const safeHtml = Convert.markdownToHtml(unsafeMd)
+    assert.notInclude(safeHtml, "javascript:")
+    assert.notInclude(safeHtml, "data:text/html")
+    assert.include(safeHtml, "<a>click</a>")
+    assert.include(safeHtml, "<a href=\"https://effect.website\">ok</a>")
+    assert.include(safeHtml, `src="${tinyPngDataUrl}"`)
+
+    // LibreOffice-style nested text:list > text:list-item > text:p inside ODP slides survives conversion
+    const loOdpBytes = yield* Odp.empty.pipe(
+      Odp.append([Odp.slide({ title: "LO Deck", body: ["Direct"] })]),
+      Odp.encode
+    )
+    const loDeck = yield* Odp.decode(loOdpBytes)
+    const loContentPart = loDeck.pkg.parts.get("content.xml")!
+    const loXml = loContentPart.xml!
+    const patchLoList = (node: typeof loXml): typeof loXml =>
+      node.name === "draw:text-box" && JSON.stringify(node).includes("Direct")
+        ? {
+          ...node,
+          children: [el("text:list", {}, [el("text:list-item", {}, [el("text:p", {}, ["Nested LO Bullet"])])])]
+        }
+        : { ...node, children: node.children.map((c) => typeof c === "string" ? c : patchLoList(c)) }
+    const patchedParts = new Map(loDeck.pkg.parts)
+    patchedParts.set("content.xml", { ...loContentPart, xml: patchLoList(loXml) })
+    const loDeckPatched: Odp.Presentation = { ...loDeck, pkg: { ...loDeck.pkg, parts: patchedParts } }
+    assert.include(loDeckPatched.pipe(Convert.odpToMarkdown, Markdown.encodeString), "Nested LO Bullet")
+    assert.include(Convert.odpToHtml(loDeckPatched), "Nested LO Bullet")
 
     const odtDoc = Odt.empty.pipe(Odt.append([Odt.heading(1, "ODT PDF"), Odt.paragraph("Hello PDF")]))
     const odtPdf = yield* odtDoc.pipe(Convert.odtToPdf, Pdf.encode)

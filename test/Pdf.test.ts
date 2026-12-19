@@ -703,3 +703,134 @@ it.effect("Pdf.stamp preserves existing page /GS1 ExtGState resources without co
     assert.include(raw, "/ca 0.25")
     assert.include(raw, "/EoGS")
   }))
+
+it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arrays on stamp, inherits /Ff and /Resources, and keeps outlines on replacement pages", () =>
+  Effect.gen(function*() {
+    // 1. Separate widget (/Parent -> field) + inherited /Ff 32768 (radio) + checkbox /AP /N /On + indirect /Contents array + inherited /Resources on /Pages
+    const streamBytes = new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (Inherited Res Text) Tj ET")
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(60)]])],
+      [
+        2,
+        pdfDict([
+          ["Type", pdfName("Pages")],
+          ["Kids", pdfArray([pdfRef(3)])],
+          ["Count", 1],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])]
+        ])
+      ],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Contents", pdfRef(50)],
+          ["Annots", pdfArray([pdfRef(71), pdfRef(72), pdfRef(73)])]
+        ])
+      ],
+      [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [5, pdfStream([], streamBytes)],
+      [50, pdfArray([pdfRef(5)])],
+      [60, pdfDict([["Fields", pdfArray([pdfRef(70), pdfRef(73)])]])],
+      // Parent radio container with /FT /Btn /Ff 32768 and named child field inheriting /FT and /Ff
+      [
+        70,
+        pdfDict([
+          ["FT", pdfName("Btn")],
+          ["Ff", 32768],
+          ["T", pdfString("ColorGroup")],
+          ["Kids", pdfArray([pdfRef(74)])]
+        ])
+      ],
+      [
+        74,
+        pdfDict([
+          ["T", pdfString("Choice")],
+          ["V", pdfName("Blue")],
+          ["Parent", pdfRef(70)],
+          ["Kids", pdfArray([pdfRef(71), pdfRef(72)])]
+        ])
+      ],
+      [
+        71,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Rect", pdfArray([72, 650, 90, 668])],
+          ["Parent", pdfRef(74)],
+          ["AS", pdfName("Blue")],
+          ["AP", pdfDict([["N", pdfDict([["Blue", pdfRef(5)], ["Off", pdfRef(5)]])]])]
+        ])
+      ],
+      [
+        72,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Rect", pdfArray([100, 650, 118, 668])],
+          ["Parent", pdfRef(74)],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["Red", pdfRef(5)], ["Off", pdfRef(5)]])]])]
+        ])
+      ],
+      [
+        73,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Btn")],
+          ["T", pdfString("Agree")],
+          ["Rect", pdfArray([72, 600, 90, 618])],
+          ["V", pdfName("Off")],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["On", pdfRef(5)], ["Off", pdfRef(5)]])]])]
+        ])
+      ]
+    ])
+    const bytes = writePdf(objs, 1)
+    const doc = yield* Pdf.decode(bytes)
+
+    // Inherited /Resources & indirect /Contents array work in Pdf.text
+    const extracted = yield* Pdf.text(doc)
+    assert.strictEqual(Str.trim(extracted), "Inherited Res Text")
+
+    // formFields inherits /Ff 32768 from parent radio group
+    const fields = Pdf.formFields(doc)
+    const radio = Arr.findFirst(fields, (f) => f.name === "ColorGroup.Choice")
+    assert.isTrue(Option.isSome(radio))
+    if (Option.isSome(radio)) {
+      assert.strictEqual(radio.value.type, "radio")
+      assert.strictEqual(radio.value.value, "Blue")
+    }
+
+    // fillForm maps "Yes" to the checkbox's actual /AP /N on-state ("On") and stamps cleanly without nested /Contents arrays
+    const updatedBytes = yield* doc.pipe(
+      Pdf.fillForm({ "ColorGroup.Choice": "Red", Agree: "Yes" }),
+      Pdf.stamp({ text: "STAMP", x: 100, y: 500, size: 14 }),
+      Pdf.encode
+    )
+    const redecoded = yield* Pdf.decode(updatedBytes)
+    const updatedRaw = new TextDecoder("latin1").decode(updatedBytes)
+    // No dangling /Parent 74 0 R or /Parent 70 0 R left over
+    assert.notInclude(updatedRaw, "/Parent 74 0 R")
+    assert.notInclude(updatedRaw, "/Parent 70 0 R")
+    // Checkbox received /On rather than bogus /Yes
+    assert.include(updatedRaw, "/V /On")
+    assert.notInclude(updatedRaw, "/V /Yes")
+    // Indirect /Contents array was unpacked (not nested) so original + stamp text both extract cleanly
+    const reText = yield* Pdf.text(redecoded)
+    assert.include(reText, "Inherited Res Text")
+    assert.include(reText, "STAMP")
+
+    // 2. Pdf.flatMap preserves outlines when replacing a PageNode with a new Pdf.page(...)
+    const withOutline = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Page 1")]), Pdf.page([Pdf.paragraph("Page 2")])]),
+      Pdf.setOutline([{ title: "Second", page: 1 }])
+    )
+    const replaced = Pdf.flatMap(
+      withOutline,
+      (n) => n.index === 1 ? [Pdf.page([Pdf.paragraph("Rebuilt Page 2")])] : [n]
+    )
+    assert.deepStrictEqual(Pdf.outline(replaced), [{ title: "Second", page: 1 }])
+  }))

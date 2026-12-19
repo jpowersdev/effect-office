@@ -279,4 +279,54 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
       Arr.map(Arr.filter(jan2026, (o) => o.uid === "last-wd@example.com"), (o) => DateTime.formatIsoDateUtc(o.start)),
       ["2026-01-30", "2026-02-27"]
     )
+
+    // Unbounded multi-day recurrence overlapping range start is preserved; YEARLY BYMONTHDAY enumerates all 12 months
+    const multiDayCal = Ical.empty.pipe(
+      Ical.append([
+        Ical.event({
+          uid: "multiday@example.com",
+          summary: "Long Weekend",
+          start: DateTime.makeUnsafe("2024-03-01T09:00:00Z"),
+          end: DateTime.makeUnsafe("2024-03-04T17:00:00Z"),
+          rrule: { freq: "WEEKLY" }
+        }),
+        Ical.event({
+          uid: "yr-mday@example.com",
+          summary: "First of Month",
+          start: DateTime.makeUnsafe("2024-01-01T10:00:00Z"),
+          rrule: "FREQ=YEARLY;BYMONTHDAY=1;COUNT=3"
+        }),
+        Ical.event({
+          uid: "fri13@example.com",
+          summary: "Friday the 13th",
+          start: DateTime.makeUnsafe("2024-01-01T10:00:00Z"),
+          rrule: "FREQ=YEARLY;BYDAY=FR;BYMONTHDAY=13"
+        })
+      ])
+    )
+    const mondayOverlap = Ical.expand(
+      multiDayCal,
+      DateTime.makeUnsafe("2024-03-04T00:00:00Z"),
+      DateTime.makeUnsafe("2024-03-04T23:59:59Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(
+        Arr.filter(mondayOverlap, (o) => o.uid === "multiday@example.com"),
+        (o) => DateTime.formatIsoDateUtc(o.start)
+      ),
+      ["2024-03-01"]
+    )
+    const year2024 = Ical.expand(
+      multiDayCal,
+      DateTime.makeUnsafe("2024-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("2024-12-31T23:59:59Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(Arr.filter(year2024, (o) => o.uid === "yr-mday@example.com"), (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2024-01-01", "2024-02-01", "2024-03-01"]
+    )
+    assert.deepStrictEqual(
+      Arr.map(Arr.filter(year2024, (o) => o.uid === "fri13@example.com"), (o) => DateTime.formatIsoDateUtc(o.start)),
+      ["2024-09-13", "2024-12-13"]
+    )
   }))

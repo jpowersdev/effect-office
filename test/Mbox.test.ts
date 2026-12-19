@@ -153,4 +153,21 @@ it.effect("supports mboxcl2 Content-Length framing and byte-offset random-access
     const reencoded = yield* Mbox.encode([staleEmail, m2], { mode: "mboxcl2" })
     const redecoded = yield* Stream.runCollect(Mbox.decode(reencoded, { mode: "mboxcl2" }))
     assert.strictEqual(redecoded.length, 2)
+
+    // Raw 8-bit ISO-8859-1 bodies and empty intermediate stream chunks survive decode and decodeStream
+    const hdr = new TextEncoder().encode(
+      "From a@example.com Fri May  1 10:00:00 2026\nFrom: a@example.com\nSubject: Café\nContent-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: 8bit\n\n"
+    )
+    const body = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]) // "café\n" in ISO-8859-1
+    const raw8 = new Uint8Array(hdr.length + body.length)
+    raw8.set(hdr, 0)
+    raw8.set(body, hdr.length)
+    const decoded8 = yield* Stream.runCollect(Mbox.decode(raw8))
+    assert.strictEqual(Eml.subject(decoded8[0]!.email), "Café")
+    assert.strictEqual(Eml.text(decoded8[0]!.email), "café")
+
+    const splitWithEmpty = Stream.make(raw8.subarray(0, 50), new Uint8Array(0), raw8.subarray(50))
+    const streamed8 = yield* splitWithEmpty.pipe(Mbox.decodeStream, Stream.runCollect)
+    assert.strictEqual(streamed8.length, 1)
+    assert.strictEqual(Eml.text(streamed8[0]!.email), "café")
   }))

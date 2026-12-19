@@ -491,28 +491,79 @@ export const addSheet: {
 })
 
 const formatOdsSheetRef = (name: string): string =>
-  /^[A-Za-z0-9_]+$/.test(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
+  /^[\p{L}\p{N}_]+$/u.test(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
 
-const rewriteOdsSheetRefs = (text: string, oldName: string, newName: string): string => {
+const rewriteOdsAddressRef = (text: string, oldName: string, newName: string): string => {
   const oldLower = Str.toLowerCase(oldName)
   const replacement = formatOdsSheetRef(newName)
-  const re = /(\$?)(?:'((?:[^']|'')+)'|([A-Za-z0-9_]+))\./g
+  const re = /(^|[: ;])(\$?)(?:'((?:[^']|'')+)'|([\p{L}\p{N}_]+))\./gu
   let out = ""
   let last = 0
   for (let m = re.exec(text); m !== null; m = re.exec(text)) {
     out += Str.slice(last, m.index)(text)
-    const [whole, dollar, quoted, bare] = m
+    const [whole, lead, dollar, quoted, bare] = m
     const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
-    out += Str.toLowerCase(candidate) === oldLower ? `${dollar ?? ""}${replacement}.` : whole
+    out += Str.toLowerCase(candidate) === oldLower ? `${lead ?? ""}${dollar ?? ""}${replacement}.` : whole
     last = m.index + whole.length
   }
   return out + Str.slice(last)(text)
 }
 
+const rewriteOdsFormulaRefs = (formula: string, oldName: string, newName: string): string => {
+  let out = ""
+  let i = 0
+  while (i < formula.length) {
+    const ch = formula[i]!
+    if (ch === "\"") {
+      let j = i + 1
+      while (j < formula.length) {
+        if (formula[j] === "\"") {
+          if (formula[j + 1] === "\"") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      out += Str.slice(i, j)(formula)
+      i = j
+      continue
+    }
+    if (ch === "[") {
+      let j = i + 1
+      let inSingle = false
+      while (j < formula.length) {
+        const c = formula[j]!
+        if (c === "'") {
+          if (inSingle && formula[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          inSingle = !inSingle
+        } else if (c === "]" && !inSingle) {
+          break
+        }
+        j++
+      }
+      if (j < formula.length && formula[j] === "]") {
+        const inner = Str.slice(i + 1, j)(formula)
+        out += `[${rewriteOdsAddressRef(inner, oldName, newName)}]`
+        i = j + 1
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
 const rewriteOdsFormulasInElement = (elem: Xml.Element, oldName: string, newName: string): Xml.Element => {
   const formulaAttr = elem.attributes["table:formula"]
   const nextAttrs = formulaAttr !== undefined
-    ? { ...elem.attributes, "table:formula": rewriteOdsSheetRefs(formulaAttr, oldName, newName) }
+    ? { ...elem.attributes, "table:formula": rewriteOdsFormulaRefs(formulaAttr, oldName, newName) }
     : elem.attributes
   const nextChildren = Arr.map(
     elem.children,
@@ -557,18 +608,34 @@ export const renameSheet: {
             return withChildren(
               node,
               Arr.map(node.children, (nr) => {
-                if (typeof nr === "string" || nr.name !== "table:named-range") return nr
-                const rangeAttr = nr.attributes["table:cell-range-address"]
-                const baseAttr = nr.attributes["table:base-cell-address"]
-                return el("table:named-range", {
-                  ...nr.attributes,
-                  ...(rangeAttr === undefined
-                    ? {}
-                    : { "table:cell-range-address": rewriteOdsSheetRefs(rangeAttr, oldName, newName) }),
-                  ...(baseAttr === undefined
-                    ? {}
-                    : { "table:base-cell-address": rewriteOdsSheetRefs(baseAttr, oldName, newName) })
-                }, nr.children)
+                if (typeof nr === "string") return nr
+                if (nr.name === "table:named-range") {
+                  const rangeAttr = nr.attributes["table:cell-range-address"]
+                  const baseAttr = nr.attributes["table:base-cell-address"]
+                  return el("table:named-range", {
+                    ...nr.attributes,
+                    ...(rangeAttr === undefined
+                      ? {}
+                      : { "table:cell-range-address": rewriteOdsAddressRef(rangeAttr, oldName, newName) }),
+                    ...(baseAttr === undefined
+                      ? {}
+                      : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+                  }, nr.children)
+                }
+                if (nr.name === "table:named-expression") {
+                  const exprAttr = nr.attributes["table:expression"]
+                  const baseAttr = nr.attributes["table:base-cell-address"]
+                  return el("table:named-expression", {
+                    ...nr.attributes,
+                    ...(exprAttr === undefined
+                      ? {}
+                      : { "table:expression": rewriteOdsFormulaRefs(exprAttr, oldName, newName) }),
+                    ...(baseAttr === undefined
+                      ? {}
+                      : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+                  }, nr.children)
+                }
+                return nr
               })
             )
           }
@@ -596,12 +663,13 @@ export const setColumnWidths: {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
   let pkg = self.pkg
-  const colEls = Arr.map(widthsCm, (w, idx) => {
-    const styleName = `co_s${sheetIdx.value + 1}_${idx + 1}`
+  const colEls = Arr.map(widthsCm, (w) => {
+    const rounded = w.toFixed(2)
+    const styleName = `co_w${Str.replaceAll(".", "_")(rounded)}`
     pkg = upsertAutomaticStyle(
       pkg,
       el("style:style", { "style:name": styleName, "style:family": "table-column" }, [
-        el("style:table-column-properties", { "style:column-width": `${w.toFixed(2)}cm` })
+        el("style:table-column-properties", { "style:column-width": `${rounded}cm` })
       ])
     )
     return el("table:table-column", { "table:style-name": styleName })

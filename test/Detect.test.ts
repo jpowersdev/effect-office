@@ -79,4 +79,24 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
     if (Option.isSome(detectedEpubFallback)) {
       assert.strictEqual(detectedEpubFallback.value.format, "epub")
     }
+
+    // CFBF v4 (4096-byte sectors) with directory sector past the 64 KiB fallback window
+    const v4Sector = 20
+    const v4Size = (v4Sector + 2) * 4096
+    const v4 = new Uint8Array(v4Size)
+    v4.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0)
+    const v4View = new DataView(v4.buffer)
+    v4View.setUint16(0x1e, 12, true) // sectorShift = 12 => 4096-byte sectors
+    v4View.setUint32(0x30, v4Sector, true)
+    const dirOffset = (v4Sector + 1) * 4096
+    const label = "WordDocument"
+    for (let i = 0; i < label.length; i++) {
+      v4[dirOffset + i * 2] = label.charCodeAt(i)
+      v4[dirOffset + i * 2 + 1] = 0
+    }
+    const detectedV4 = yield* Detect.detect(v4)
+    assert.isTrue(Option.isSome(detectedV4))
+    if (Option.isSome(detectedV4)) {
+      assert.strictEqual(detectedV4.value.format, "doc")
+    }
   }))

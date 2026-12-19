@@ -77,3 +77,30 @@ it("decodes non-UTF-8 charsets in RFC 2047 words and RFC 2231 extended & continu
   )
   assert.strictEqual(Mime.getParam(cont, "filename"), "日本語.txt")
 })
+
+it.effect("preserves raw UTF-8 headers while round-tripping 8-bit non-UTF-8 leaf bodies losslessly", () =>
+  Effect.gen(function*() {
+    const headerBytes = new TextEncoder().encode(
+      "Subject: Café ☕\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+    )
+    const latin1Body = new Uint8Array([0x63, 0x61, 0x66, 0xe9]) // "café" in ISO-8859-1
+    const raw = new Uint8Array(headerBytes.length + latin1Body.length)
+    raw.set(headerBytes, 0)
+    raw.set(latin1Body, headerBytes.length)
+
+    const decoded = yield* Mime.decode(raw)
+    assert.strictEqual(decoded._tag, "Leaf")
+    assert.strictEqual(Mime.getHeader(decoded.headers, "Subject"), "Café ☕")
+    if (decoded._tag === "Leaf") {
+      assert.strictEqual(Mime.decodeText(decoded.body, "iso-8859-1"), "café")
+    }
+
+    // Round-tripping through Mime.encode preserves both UTF-8 headers and raw 8-bit body bytes
+    const reencoded = yield* Mime.encode(decoded)
+    const redecoded = yield* Mime.decode(reencoded)
+    assert.strictEqual(redecoded._tag, "Leaf")
+    assert.strictEqual(Mime.getHeader(redecoded.headers, "Subject"), "Café ☕")
+    if (redecoded._tag === "Leaf") {
+      assert.strictEqual(Mime.decodeText(redecoded.body, "iso-8859-1"), "café")
+    }
+  }))

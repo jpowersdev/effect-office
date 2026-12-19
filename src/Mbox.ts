@@ -92,8 +92,6 @@ const extractEnvelopeSender = (email: Eml.Email): string => {
   return trimmed.length > 0 && !Str.includes(" ")(trimmed) ? trimmed : "MAILER-DAEMON"
 }
 
-const isFromSeparator = (line: string): boolean => Str.startsWith("From ")(line)
-
 const parseFromLine = (line: string): { readonly envelopeFrom: string; readonly envelopeDate: string } => {
   const rest = Str.slice(5)(line)
   const match = /^(\S+)\s+(.*)$/.exec(rest)
@@ -108,25 +106,44 @@ const escapeMboxLine = (line: string, mode: MboxMode): string => {
   return /^>*From /.test(line) ? `>${line}` : line
 }
 
-const unescapeMboxLine = (line: string, mode: MboxMode): string => {
+const hasFromPrefixAt = (bytes: Uint8Array, pos: number): boolean =>
+  pos + 5 <= bytes.length &&
+  bytes[pos] === 0x46 && // F
+  bytes[pos + 1] === 0x72 && // r
+  bytes[pos + 2] === 0x6f && // o
+  bytes[pos + 3] === 0x6d && // m
+  bytes[pos + 4] === 0x20 // ' '
+
+const unescapeMboxLineBytes = (line: Uint8Array, mode: MboxMode): Uint8Array => {
   if (mode === "mboxcl2") return line
-  if (mode === "mboxo" || mode === "mboxcl") return Str.startsWith(">From ")(line) ? Str.slice(1)(line) : line
-  return /^>+From /.test(line) ? Str.slice(1)(line) : line
+  if (mode === "mboxo" || mode === "mboxcl") {
+    return line.length >= 6 && line[0] === 0x3e && hasFromPrefixAt(line, 1) ? line.subarray(1) : line
+  }
+  let quotes = 0
+  while (quotes < line.length && line[quotes] === 0x3e) quotes++
+  return quotes > 0 && hasFromPrefixAt(line, quotes) ? line.subarray(1) : line
 }
 
 interface RawRecord {
   readonly envelopeFrom: string
   readonly envelopeDate: string
-  readonly lines: ReadonlyArray<string>
+  readonly lines: ReadonlyArray<Uint8Array>
 }
+
+const crlfBytes = new Uint8Array([0x0d, 0x0a])
 
 const decodeRecord = (record: RawRecord, mode: MboxMode): Effect.Effect<Entry, OfficeError> => {
   let lines = record.lines
-  while (lines.length > 0 && lines[lines.length - 1] === "") {
+  while (lines.length > 0 && lines[lines.length - 1]!.length === 0) {
     lines = Arr.dropRight(lines, 1)
   }
-  const rawMessage = Arr.join(Arr.map(lines, (l) => unescapeMboxLine(l, mode)), "\r\n")
-  return Eml.decodeString(rawMessage).pipe(
+  const chunks: Array<Uint8Array> = []
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) chunks.push(crlfBytes)
+    chunks.push(unescapeMboxLineBytes(lines[i]!, mode))
+  }
+  const rawMessage = Bytes.concat(chunks)
+  return Eml.decode(rawMessage).pipe(
     Effect.map((email): Entry => ({
       _tag: "Entry",
       envelopeFrom: record.envelopeFrom,
@@ -134,6 +151,23 @@ const decodeRecord = (record: RawRecord, mode: MboxMode): Effect.Effect<Entry, O
       email
     }))
   )
+}
+
+const splitByteLines = (bytes: Uint8Array): ReadonlyArray<Uint8Array> => {
+  const out: Array<Uint8Array> = []
+  let start = 0
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x0a) {
+      const end = i > start && bytes[i - 1] === 0x0d ? i - 1 : i
+      out.push(bytes.subarray(start, end))
+      start = i + 1
+    }
+  }
+  if (start <= bytes.length) {
+    const end = bytes.length > start && bytes[bytes.length - 1] === 0x0d ? bytes.length - 1 : bytes.length
+    out.push(bytes.subarray(start, end))
+  }
+  return out
 }
 
 const parseContentLengthHeader = (headerBlock: string): number | undefined => {
@@ -151,23 +185,21 @@ const splitRecordsFromBytes = (bytes: Uint8Array, mode: MboxMode): ReadonlyArray
       let firstNl = 0
       while (firstNl < slice.length && slice[firstNl] !== 0x0a) firstNl++
       const bodyBytes = firstNl < slice.length ? slice.subarray(firstNl + 1) : new Uint8Array(0)
-      const bodyText = normalizeNewlines(utf8Decode(bodyBytes))
       return {
         envelopeFrom: entry.envelopeFrom,
         envelopeDate: entry.envelopeDate,
-        lines: Str.split("\n")(bodyText)
+        lines: splitByteLines(bodyBytes)
       }
     })
   }
-  const normalized = normalizeNewlines(utf8Decode(bytes))
-  const lines = Str.split("\n")(normalized)
+  const lines = splitByteLines(bytes)
   const records: Array<RawRecord> = []
-  let current: { envelopeFrom: string; envelopeDate: string; lines: Array<string> } | undefined
+  let current: { envelopeFrom: string; envelopeDate: string; lines: Array<Uint8Array> } | undefined
 
   for (const line of lines) {
-    if (isFromSeparator(line)) {
+    if (hasFromPrefixAt(line, 0)) {
       if (current !== undefined) records.push(current)
-      const parsed = parseFromLine(line)
+      const parsed = parseFromLine(utf8Decode(line))
       current = { envelopeFrom: parsed.envelopeFrom, envelopeDate: parsed.envelopeDate, lines: [] }
       continue
     }
@@ -298,30 +330,36 @@ export const decode = (bytes: Uint8Array, options?: MboxOptions): Stream.Stream<
 }
 
 interface RawByteLine {
-  readonly line: string
+  readonly bytes: Uint8Array
   readonly byteLength: number
   readonly eof?: boolean | undefined
 }
+
+type StreamChunkEvent =
+  | { readonly _tag: "Chunk"; readonly bytes: Uint8Array }
+  | { readonly _tag: "End" }
 
 const splitRawByteLines = <E, R>(
   chunks: Stream.Stream<Uint8Array, E, R>
 ): Stream.Stream<RawByteLine, E, R> =>
   chunks.pipe(
-    Stream.concat(Stream.make(new Uint8Array(0))),
+    Stream.map((bytes): StreamChunkEvent => ({ _tag: "Chunk", bytes })),
+    Stream.concat(Stream.make({ _tag: "End" } as StreamChunkEvent)),
     Stream.mapAccum(
-      () => ({ buf: new Uint8Array(0), done: false }),
-      (state, chunk): readonly [{ buf: Uint8Array; done: boolean }, ReadonlyArray<RawByteLine>] => {
-        if (chunk.length === 0) {
+      () => new Uint8Array(0),
+      (buf, event): readonly [Uint8Array, ReadonlyArray<RawByteLine>] => {
+        if (event._tag === "End") {
           const out: Array<RawByteLine> = []
-          if (state.buf.length > 0) {
-            const raw = state.buf
-            const trimmedEnd = raw.length > 0 && raw[raw.length - 1] === 0x0d ? raw.length - 1 : raw.length
-            out.push({ line: utf8Decode(raw.subarray(0, trimmedEnd)), byteLength: raw.length })
+          if (buf.length > 0) {
+            const trimmedEnd = buf[buf.length - 1] === 0x0d ? buf.length - 1 : buf.length
+            out.push({ bytes: buf.subarray(0, trimmedEnd), byteLength: buf.length })
           }
-          out.push({ line: "", byteLength: 0, eof: true })
-          return [{ buf: new Uint8Array(0), done: true }, out]
+          out.push({ bytes: new Uint8Array(0), byteLength: 0, eof: true })
+          return [new Uint8Array(0), out]
         }
-        const combined = state.buf.length === 0 ? chunk : Bytes.concat([state.buf, chunk])
+        const chunk = event.bytes
+        if (chunk.length === 0) return [buf, []]
+        const combined = buf.length === 0 ? chunk : Bytes.concat([buf, chunk])
         const out: Array<RawByteLine> = []
         let start = 0
         for (let i = 0; i < combined.length; i++) {
@@ -329,13 +367,13 @@ const splitRawByteLines = <E, R>(
             const endWithLf = i + 1
             const trimmedEnd = i > start && combined[i - 1] === 0x0d ? i - 1 : i
             out.push({
-              line: utf8Decode(combined.subarray(start, trimmedEnd)),
+              bytes: combined.subarray(start, trimmedEnd),
               byteLength: endWithLf - start
             })
             start = endWithLf
           }
         }
-        return [{ buf: start < combined.length ? combined.subarray(start) : new Uint8Array(0), done: false }, out]
+        return [start < combined.length ? combined.subarray(start) : new Uint8Array(0), out]
       }
     )
   )
@@ -357,7 +395,7 @@ export const decodeStream = <E, R>(
   interface StreamState {
     readonly envelopeFrom: string
     readonly envelopeDate: string
-    readonly lines: Array<string>
+    readonly lines: Array<Uint8Array>
     inHeaders: boolean
     contentLength: number | undefined
     remainingBytes: number
@@ -369,10 +407,10 @@ export const decodeStream = <E, R>(
         if (item.eof === true) {
           return [undefined, current === undefined ? [] : [current]]
         }
-        const line = item.line
+        const lineBytes = item.bytes
         const canSplit = current === undefined || !useContentLength || current.remainingBytes <= 0
-        if (canSplit && isFromSeparator(line)) {
-          const parsed = parseFromLine(line)
+        if (canSplit && hasFromPrefixAt(lineBytes, 0)) {
+          const parsed = parseFromLine(utf8Decode(lineBytes))
           const next: StreamState = {
             envelopeFrom: parsed.envelopeFrom,
             envelopeDate: parsed.envelopeDate,
@@ -384,14 +422,14 @@ export const decodeStream = <E, R>(
           return [next, current === undefined ? [] : [current]]
         }
         if (current !== undefined) {
-          current.lines.push(line)
+          current.lines.push(lineBytes)
           if (useContentLength) {
             if (current.inHeaders) {
-              if (line.length === 0) {
+              if (lineBytes.length === 0) {
                 current.inHeaders = false
                 current.remainingBytes = current.contentLength ?? 0
               } else {
-                const cl = parseContentLengthHeader(line)
+                const cl = parseContentLengthHeader(utf8Decode(lineBytes))
                 if (cl !== undefined) current.contentLength = cl
               }
             } else if (current.remainingBytes > 0) {

@@ -186,7 +186,7 @@ const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
     const firstDirSector = view.getUint32(0x30, true)
     if ((sectorShift === 9 || sectorShift === 12) && firstDirSector < 0xfffffff0) {
       const sectorSize = 1 << sectorShift
-      const dirStart = 512 + firstDirSector * sectorSize
+      const dirStart = (firstDirSector + 1) * sectorSize
       if (dirStart < bytes.length) {
         const found = classifyOle2Slice(bytes, dirStart, dirStart + sectorSize * 16)
         if (Option.isSome(found)) return found

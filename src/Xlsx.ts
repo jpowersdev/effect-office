@@ -1197,14 +1197,14 @@ export const setMetadata: {
 )
 
 const formatSheetPrefix = (name: string): string =>
-  /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) && !/^[A-Z]{1,3}\d+$/i.test(name)
+  /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !/^[A-Z]{1,3}\d+$/i.test(name)
     ? name
     : `'${Str.replaceAll("'", "''")(name)}'`
 
 const rewriteFormulaSheetName = (formulaText: string, oldName: string, newName: string): string => {
   const replacement = formatSheetPrefix(newName)
   return mapFormulaNonStrings(formulaText, (seg) => {
-    const re = /(?<!\w)(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_.]*))!/g
+    const re = /(?<![\p{L}\p{N}_.\]])(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!/gu
     let out = ""
     let last = 0
     for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
@@ -1295,19 +1295,51 @@ export const removeSheet: {
   (self: Workbook, name: string): Workbook
 } = dual(2, (self: Workbook, name: string): Workbook => {
   const { path } = getSheet(self, name)
-  if (sheetNames(self).length <= 1) {
+  const names = sheetNames(self)
+  if (names.length <= 1) {
     throw OfficeError.make({
       reason: Unsupported.make({ message: "Cannot remove the only remaining sheet in a workbook" })
     })
   }
+  const removedIdx = Option.getOrElse(Arr.findFirstIndex(names, isNamed(name)), () => -1)
+  const remainingCount = names.length - 1
   const pkg = Opc.unlink(self.package, self.main, [path])
-  const main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
+  let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
     const parent = sheets ?? el("sheets")
     return withChildren(
       parent,
       Arr.filter(elements(parent), (s) => !(s.name === "sheet" && isNamed(name)(s.attributes.name ?? "")))
     )
   })
+  // Clean up localSheetId scoped definedNames after removing a sheet
+  const dn = child(main, "definedNames")
+  if (dn !== undefined && removedIdx >= 0) {
+    const updatedNames = Arr.flatMap(elements(dn), (entry) => {
+      if (entry.name !== "definedName") return [entry]
+      const rawLocal = entry.attributes.localSheetId
+      if (rawLocal === undefined) return [entry]
+      const localIdx = Number(rawLocal)
+      if (!Number.isInteger(localIdx)) return [entry]
+      if (localIdx === removedIdx) return []
+      if (localIdx > removedIdx) return [withAttributes(entry, { localSheetId: String(localIdx - 1) })]
+      return [entry]
+    })
+    main = updatedNames.length === 0
+      ? withChildren(main, Arr.filter(elements(main), (n) => n.name !== "definedNames"))
+      : updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
+  }
+  // Adjust workbookView activeTab so it stays in bounds
+  const bv = child(main, "bookViews")
+  if (bv !== undefined && removedIdx >= 0) {
+    const updatedViews = Arr.map(elements(bv), (v) => {
+      if (v.name !== "workbookView" || v.attributes.activeTab === undefined) return v
+      const tab = Number(v.attributes.activeTab)
+      if (!Number.isInteger(tab)) return v
+      const nextTab = tab > removedIdx ? tab - 1 : Math.min(tab, remainingCount - 1)
+      return withAttributes(v, { activeTab: String(Math.max(0, nextTab)) })
+    })
+    main = updateChild(main, "bookViews", [], () => withChildren(bv, updatedViews))
+  }
   return make(Opc.setXml(pkg, self.main, main), self.main)
 })
 
@@ -1837,50 +1869,95 @@ const shiftFormulaSegment = (
   colDelta: number
 ): string => {
   const re =
-    /(?<!\w)(?:('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?(\$?)([A-Z]{1,3})(\$?)([1-9]\d*)(?::(\$?)([A-Z]{1,3})(\$?)([1-9]\d*))?(?!\s*\()/g
+    /(?<![\p{L}\p{N}_.!'[\]])(?:('(?:[^']|'')+'|(?:\[[^\]]+\])?[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Z]{1,3})(\$?)([1-9]\d*)(?::(\$?)([A-Z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})|(\$?)([1-9]\d*):(\$?)([1-9]\d*))(?![\p{L}\p{N}_.(])/gu
   let out = ""
   let last = 0
   for (let m = re.exec(seg); m !== null; m = re.exec(seg)) {
     out += Str.slice(last, m.index)(seg)
-    const [whole, sheetRaw, col1Abs, col1Str, row1Abs, row1Str, col2Abs, col2Str, row2Abs, row2Str] = m
-    const matchesTarget = sheetRaw === undefined
-      ? sameSheet
-      : isNamed(targetSheet)(
-        Str.startsWith("'")(sheetRaw) && Str.endsWith("'")(sheetRaw)
-          ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheetRaw))
-          : sheetRaw
-      )
+    const [
+      whole,
+      sheetRaw,
+      col1Abs,
+      col1Str,
+      row1Abs,
+      row1Str,
+      col2Abs,
+      col2Str,
+      row2Abs,
+      row2Str,
+      wc1Abs,
+      wc1Str,
+      wc2Abs,
+      wc2Str,
+      wr1Abs,
+      wr1Str,
+      wr2Abs,
+      wr2Str
+    ] = m
+    const matchesTarget = (() => {
+      if (sheetRaw === undefined) return sameSheet
+      if (Str.startsWith("[")(sheetRaw)) return false
+      const unquoted = Str.startsWith("'")(sheetRaw) && Str.endsWith("'")(sheetRaw)
+        ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheetRaw))
+        : sheetRaw
+      if (Str.includes("[")(unquoted) || Str.includes("]")(unquoted)) return false
+      return isNamed(targetSheet)(unquoted)
+    })()
     if (!matchesTarget) {
       out += whole
       last = m.index + whole.length
       continue
     }
     const prefix = sheetRaw === undefined ? "" : `${sheetRaw}!`
-    const col1 = parseColumn(col1Str!)
-    const row1 = Number(row1Str!)
-    if (col2Str !== undefined && row2Str !== undefined) {
-      const col2 = parseColumn(col2Str)
-      const row2 = Number(row2Str)
-      const cols = shiftAxisRange(Math.min(col1, col2), Math.max(col1, col2), colFrom, colDelta)
-      const rows = shiftAxisRange(Math.min(row1, row2), Math.max(row1, row2), rowFrom, rowDelta)
-      if (cols === undefined || rows === undefined) {
+    if (wc1Str !== undefined && wc2Str !== undefined) {
+      // Whole-column range, e.g. A:A or $A:$C
+      const c1 = parseColumn(wc1Str)
+      const c2 = parseColumn(wc2Str)
+      const cols = shiftAxisRange(Math.min(c1, c2), Math.max(c1, c2), colFrom, colDelta)
+      if (cols === undefined) {
         out += "#REF!"
       } else {
-        const [nc1, nc2] = col1 <= col2 ? [cols[0], cols[1]] : [cols[1], cols[0]]
-        const [nr1, nr2] = row1 <= row2 ? [rows[0], rows[1]] : [rows[1], rows[0]]
-        out += `${prefix}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}:${col2Abs}${columnName(nc2)}${row2Abs}${nr2}`
+        const [nc1, nc2] = c1 <= c2 ? [cols[0], cols[1]] : [cols[1], cols[0]]
+        out += `${prefix}${wc1Abs}${columnName(nc1)}:${wc2Abs}${columnName(nc2)}`
+      }
+    } else if (wr1Str !== undefined && wr2Str !== undefined) {
+      // Whole-row range, e.g. 1:1 or $2:$5
+      const r1 = Number(wr1Str)
+      const r2 = Number(wr2Str)
+      const rows = shiftAxisRange(Math.min(r1, r2), Math.max(r1, r2), rowFrom, rowDelta)
+      if (rows === undefined) {
+        out += "#REF!"
+      } else {
+        const [nr1, nr2] = r1 <= r2 ? [rows[0], rows[1]] : [rows[1], rows[0]]
+        out += `${prefix}${wr1Abs}${nr1}:${wr2Abs}${nr2}`
       }
     } else {
-      const colDeleted = colDelta < 0 && col1 >= colFrom && col1 < colFrom - colDelta
-      const rowDeleted = rowDelta < 0 && row1 >= rowFrom && row1 < rowFrom - rowDelta
-      if (colDeleted || rowDeleted) {
-        out += "#REF!"
+      const col1 = parseColumn(col1Str!)
+      const row1 = Number(row1Str!)
+      if (col2Str !== undefined && row2Str !== undefined) {
+        const col2 = parseColumn(col2Str)
+        const row2 = Number(row2Str)
+        const cols = shiftAxisRange(Math.min(col1, col2), Math.max(col1, col2), colFrom, colDelta)
+        const rows = shiftAxisRange(Math.min(row1, row2), Math.max(row1, row2), rowFrom, rowDelta)
+        if (cols === undefined || rows === undefined) {
+          out += "#REF!"
+        } else {
+          const [nc1, nc2] = col1 <= col2 ? [cols[0], cols[1]] : [cols[1], cols[0]]
+          const [nr1, nr2] = row1 <= row2 ? [rows[0], rows[1]] : [rows[1], rows[0]]
+          out += `${prefix}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}:${col2Abs}${columnName(nc2)}${row2Abs}${nr2}`
+        }
       } else {
-        const nextCol = colDelta !== 0 && col1 >= colFrom ? col1 + colDelta : col1
-        const nextRow = rowDelta !== 0 && row1 >= rowFrom ? row1 + rowDelta : row1
-        if (nextCol < 1 || nextRow < 1) out += "#REF!"
-        else if (nextCol === col1 && nextRow === row1) out += whole
-        else out += `${prefix}${col1Abs}${columnName(nextCol)}${row1Abs}${nextRow}`
+        const colDeleted = colDelta < 0 && col1 >= colFrom && col1 < colFrom - colDelta
+        const rowDeleted = rowDelta < 0 && row1 >= rowFrom && row1 < rowFrom - rowDelta
+        if (colDeleted || rowDeleted) {
+          out += "#REF!"
+        } else {
+          const nextCol = colDelta !== 0 && col1 >= colFrom ? col1 + colDelta : col1
+          const nextRow = rowDelta !== 0 && row1 >= rowFrom ? row1 + rowDelta : row1
+          if (nextCol < 1 || nextRow < 1) out += "#REF!"
+          else if (nextCol === col1 && nextRow === row1) out += whole
+          else out += `${prefix}${col1Abs}${columnName(nextCol)}${row1Abs}${nextRow}`
+        }
       }
     }
     last = m.index + whole.length
@@ -1983,7 +2060,15 @@ const shiftSheetGrid = (
       if (f !== undefined) {
         touchedFormula = true
         const shifted = shiftFormulaRefs(ownText(f), sheet, true, rowFrom, rowDelta, colFrom, colDelta)
-        cellEl = updateChild(cellEl, "f", ["v"], () => withChildren(f, [shifted]))
+        const nextFRef = f.attributes.ref === undefined
+          ? undefined
+          : shiftRange(f.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+        const nextF = f.attributes.ref === undefined
+          ? withChildren(f, [shifted])
+          : nextFRef === undefined
+          ? el("f", Record.filter(f.attributes, (_v, k) => k !== "ref"), [shifted])
+          : withChildren(withAttributes(f, { ref: nextFRef }), [shifted])
+        cellEl = updateChild(cellEl, "f", ["v"], () => nextF)
       }
       nextCells.push(cellEl)
     }
@@ -2028,7 +2113,12 @@ const shiftSheetGrid = (
   if (dvs !== undefined) {
     const shiftedDvs = Arr.flatMap(childrenNamed(dvs, "dataValidation"), (dv) => {
       const s = shiftSqref(dv.attributes.sqref ?? "", rowFrom, rowDelta, colFrom, colDelta)
-      return s === undefined ? [] : [withAttributes(dv, { sqref: s })]
+      if (s === undefined) return []
+      const mappedChildren = Arr.map(elements(dv), (ch) =>
+        ch.name === "formula1" || ch.name === "formula2"
+          ? withChildren(ch, [shiftFormulaRefs(ownText(ch), sheet, true, rowFrom, rowDelta, colFrom, colDelta)])
+          : ch)
+      return [withChildren(withAttributes(dv, { sqref: s }), mappedChildren)]
     })
     next = shiftedDvs.length === 0
       ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "dataValidations"))
@@ -2039,7 +2129,16 @@ const shiftSheetGrid = (
     const mapped = Arr.flatMap(elements(next), (n) => {
       if (n.name !== "conditionalFormatting") return [n]
       const s = shiftSqref(n.attributes.sqref ?? "", rowFrom, rowDelta, colFrom, colDelta)
-      return s === undefined ? [] : [withAttributes(n, { sqref: s })]
+      if (s === undefined) return []
+      const rules = Arr.map(elements(n), (rule) => {
+        if (rule.name !== "cfRule") return rule
+        const ruleChildren = Arr.map(elements(rule), (rc) =>
+          rc.name === "formula"
+            ? withChildren(rc, [shiftFormulaRefs(ownText(rc), sheet, true, rowFrom, rowDelta, colFrom, colDelta)])
+            : rc)
+        return withChildren(rule, ruleChildren)
+      })
+      return [withChildren(withAttributes(n, { sqref: s }), rules)]
     })
     next = withChildren(next, mapped)
   }
@@ -2064,8 +2163,47 @@ const shiftSheetGrid = (
     }
   }
 
+  // Shift worksheet table parts (xl/tables/*.xml) attached to this sheet
+  for (const tablePath of Opc.related(pkg, path, "table")) {
+    const tableXml = Opc.getXml(pkg, tablePath)
+    if (tableXml === undefined || tableXml.attributes.ref === undefined) continue
+    const nextTableRef = shiftRange(tableXml.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+    if (nextTableRef === undefined) continue
+    let nextTable = withAttributes(tableXml, { ref: nextTableRef })
+    const tAf = child(nextTable, "autoFilter")
+    if (tAf?.attributes.ref !== undefined) {
+      const nextAfRef = shiftRange(tAf.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+      nextTable = nextAfRef === undefined
+        ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "autoFilter"))
+        : updateChild(nextTable, "autoFilter", [], () => withAttributes(tAf, { ref: nextAfRef }))
+    }
+    pkg = Opc.setXml(pkg, tablePath, nextTable)
+  }
+
+  // Shift workbook definedNames referencing `sheet`
+  const allSheetNames = sheetNames(self)
+  const editedIdx = Option.getOrElse(Arr.findFirstIndex(allSheetNames, isNamed(sheet)), () => -1)
+  const mainXml = root(make(pkg, self.main))
+  const dn = child(mainXml, "definedNames")
+  if (dn !== undefined) {
+    let dnChanged = false
+    const shiftedDn = Arr.map(elements(dn), (entry) => {
+      if (entry.name !== "definedName") return entry
+      const orig = ownText(entry)
+      const localId = entry.attributes.localSheetId
+      const isLocalToSheet = localId !== undefined && Number(localId) === editedIdx
+      const shifted = shiftFormulaRefs(orig, sheet, isLocalToSheet, rowFrom, rowDelta, colFrom, colDelta)
+      if (shifted === orig) return entry
+      dnChanged = true
+      return withChildren(entry, [shifted])
+    })
+    if (dnChanged) {
+      pkg = Opc.setXml(pkg, self.main, updateChild(mainXml, "definedNames", [], () => withChildren(dn, shiftedDn)))
+    }
+  }
+
   // Shift cross-sheet formula references on all other sheets targeting `sheet`
-  for (const otherName of sheetNames(self)) {
+  for (const otherName of allSheetNames) {
     if (isNamed(sheet)(otherName)) continue
     const other = getSheet(self, otherName)
     let otherChanged = false
@@ -2098,9 +2236,11 @@ const shiftSheetGrid = (
 
 /**
  * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
- * formula references (including `$`-anchored and cross-sheet refs), merge
- * ranges, auto-filters, hyperlinks, comments, validations, and conditional
- * formatting down.
+ * formula references (including `$`-anchored, whole-row/column, and cross-sheet
+ * refs), `<f ref>`, merge ranges, auto-filters, hyperlinks, comments,
+ * validations and conditional formatting (ranges and formulas), workbook
+ * defined names, and attached worksheet tables down. Note that `<cols>` widths,
+ * drawing anchors, and shared-formula expansion are not rewritten.
  *
  * @stability experimental
  * @category editing

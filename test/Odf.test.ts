@@ -254,6 +254,50 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.deepStrictEqual(Ods.namedRanges(resized), [
       { name: "AllSales", range: "$Revenue.$A$1:$A$1", baseCell: "$Revenue.$A$1" }
     ])
+
+    // renameSheet leaves string literals and ERROR.TYPE untouched, handles Unicode sheet names and named-expression,
+    // and setColumnWidths avoids style collisions after removeSheet + addSheet
+    const odsEdge = Ods.empty.pipe(
+      Ods.addSheet("Error", [[1], [Ods.formula("CONCATENATE(\"Error.A1\";[Error.A1])+ERROR.TYPE([.A2])", 0)]]),
+      Ods.addSheet("Übersicht", [[2]]),
+      Ods.addSheet("Calc", [[Ods.formula("SUM([$Übersicht.A1:.$A$1])", 2)]]),
+      Ods.setColumnWidths("Error", [4]),
+      Ods.setColumnWidths("Übersicht", [9]),
+      Ods.renameSheet("Error", "Errs"),
+      Ods.renameSheet("Übersicht", "Summary"),
+      Ods.removeSheet("Errs"),
+      Ods.addSheet("Fresh", [[3]]),
+      Ods.setColumnWidths("Fresh", [2])
+    )
+    assert.strictEqual(Ods.formulas(odsEdge, "Calc")[0]?.formula, "SUM([$Summary.A1:.$A$1])")
+    const odsEdgeXml = odsEdge.pkg.parts.get("content.xml")!.xml!
+    const colWidthsByStyle = new Map(
+      descendants(odsEdgeXml, "style:style")
+        .filter((s) => s.attributes["style:family"] === "table-column")
+        .map((s) => [
+          s.attributes["style:name"],
+          descendants(s, "style:table-column-properties")[0]?.attributes["style:column-width"]
+        ])
+    )
+    const tables = descendants(odsEdgeXml, "table:table")
+    const summaryStyle = descendants(
+      tables.find((t) => t.attributes["table:name"] === "Summary")!,
+      "table:table-column"
+    )[0]
+      ?.attributes["table:style-name"]
+    const freshStyle = descendants(tables.find((t) => t.attributes["table:name"] === "Fresh")!, "table:table-column")[0]
+      ?.attributes["table:style-name"]
+    assert.strictEqual(colWidthsByStyle.get(summaryStyle), "9.00cm")
+    assert.strictEqual(colWidthsByStyle.get(freshStyle), "2.00cm")
+
+    const odsFormulaRename = Ods.empty.pipe(
+      Ods.addSheet("Error", [[1], [Ods.formula("CONCATENATE(\"Error.A1\";[Error.A1])+ERROR.TYPE([.A2])", 0)]]),
+      Ods.renameSheet("Error", "Errs")
+    )
+    assert.strictEqual(
+      Ods.formulas(odsFormulaRename, "Errs")[0]?.formula,
+      "CONCATENATE(\"Error.A1\";[Errs.A1])+ERROR.TYPE([.A2])"
+    )
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

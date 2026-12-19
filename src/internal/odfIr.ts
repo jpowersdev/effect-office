@@ -6,7 +6,7 @@ import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText } from "./odf.ts"
-import { childrenNamed, elements } from "./xml.ts"
+import { childrenNamed, descendants, elements } from "./xml.ts"
 
 const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
   const style = Str.toLowerCase(listEl.attributes["text:style-name"] ?? "")
@@ -156,6 +156,19 @@ const readOdfTable = (tbl: Xml.Element): IrBlock | undefined => {
   }
 }
 
+const collectSlideFrames = (container: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const out: Array<Xml.Element> = []
+  for (const child of elements(container)) {
+    if (child.name === "presentation:notes") continue
+    if (child.name === "draw:frame") {
+      out.push(child)
+    } else if (child.name === "draw:g") {
+      for (const nested of collectSlideFrames(child)) out.push(nested)
+    }
+  }
+  return out
+}
+
 export const readOdp = (deck: Odp.Presentation): IrDocument => {
   const slides = Odp.nodes(deck)
   const blocks: Array<IrBlock> = []
@@ -167,7 +180,7 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
     }
     const bodyLines: Array<string> = []
     const slideTables: Array<IrBlock> = []
-    for (const frame of childrenNamed(s.element, "draw:frame")) {
+    for (const frame of collectSlideFrames(s.element)) {
       if (frame.attributes["presentation:class"] === "title") continue
       const tbls = childrenNamed(frame, "table:table")
       if (tbls.length > 0) {
@@ -178,7 +191,7 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
         continue
       }
       for (const box of childrenNamed(frame, "draw:text-box")) {
-        for (const p of childrenNamed(box, "text:p")) {
+        for (const p of descendants(box, "text:p")) {
           const line = collectOdfText(p)
           if (line.length > 0) bodyLines.push(line)
         }

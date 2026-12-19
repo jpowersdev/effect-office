@@ -843,7 +843,7 @@ export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): Pd
   }
 }
 
-/** Collects all indirect object ids reachable from `startIds` (excluding `/Parent` links). */
+/** Collects all indirect object ids reachable from `startIds` (excluding `/Page` and `/Pages` `/Parent` links). */
 export const collectReachable = (
   objects: ReadonlyMap<number, PdfValue>,
   startIds: ReadonlyArray<number>
@@ -861,12 +861,15 @@ export const collectReachable = (
       case "Array":
         for (const item of value.items) visit(item)
         break
-      case "Dict":
+      case "Dict": {
+        const typeVal = value.entries.get("Type")
+        const isPageTree = isName(typeVal) && (typeVal.value === "Page" || typeVal.value === "Pages")
         for (const [key, item] of value.entries) {
-          if (key === "Parent") continue
+          if (key === "Parent" && isPageTree) continue
           visit(item)
         }
         break
+      }
       case "Stream":
         visit(value.dict)
         break

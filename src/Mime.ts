@@ -9,6 +9,7 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
 import { pipe } from "effect/Function"
@@ -466,7 +467,8 @@ const splitMultipart = (body: string, boundary: string): ReadonlyArray<string> =
 
 const parseEntityResult = (raw: string, binaryMode = false): Result.Result<Entity, OfficeError> => {
   const [headerBlock, bodyText] = splitHeaderAndBody(raw)
-  const parsedHeaders = parseHeadersBlock(headerBlock)
+  const decodedHeaderBlock = binaryMode ? utf8Decode(binaryStringToBytes(headerBlock)) : headerBlock
+  const parsedHeaders = parseHeadersBlock(decodedHeaderBlock)
   if (Result.isFailure(parsedHeaders)) return Result.fail(parsedHeaders.failure)
   const headers = parsedHeaders.success
   const contentType = parseParams(getHeader(headers, "Content-Type") ?? "text/plain; charset=utf-8")
@@ -557,11 +559,32 @@ export const encodeString = (entity: Entity): string => {
   return `${formatHeaders(entity.headers)}\r\n\r\n${encodedBody}`
 }
 
+const encodeBytes = (entity: Entity): Uint8Array => {
+  if (entity._tag === "Multipart") {
+    const parts: Array<Uint8Array> = [utf8Encode(`${formatHeaders(entity.headers)}\r\n\r\n`)]
+    for (let i = 0; i < entity.parts.length; i++) {
+      if (i > 0) parts.push(utf8Encode("\r\n"))
+      parts.push(utf8Encode(`--${entity.boundary}\r\n`))
+      parts.push(encodeBytes(entity.parts[i]!))
+    }
+    parts.push(utf8Encode(`\r\n--${entity.boundary}--\r\n`))
+    return Bytes.concat(parts)
+  }
+  const transfer = Str.toLowerCase(Str.trim(getHeader(entity.headers, "Content-Transfer-Encoding") ?? "7bit"))
+  const encodedBody = transfer === "base64"
+    ? utf8Encode(wrapBase64(Base64.encode(entity.body)))
+    : transfer === "quoted-printable"
+    ? utf8Encode(encodeQuotedPrintable(entity.body))
+    : entity.body
+  return Bytes.concat([utf8Encode(`${formatHeaders(entity.headers)}\r\n\r\n`), encodedBody])
+}
+
 /**
- * Serializes a MIME entity tree to UTF-8 bytes.
+ * Serializes a MIME entity tree to raw bytes, preserving UTF-8 headers and
+ * exact 8-bit leaf payloads.
  *
  * @stability experimental
  * @category encoding
  * @since 0.1.0
  */
-export const encode = (entity: Entity): Effect.Effect<Uint8Array> => Effect.sync(() => utf8Encode(encodeString(entity)))
+export const encode = (entity: Entity): Effect.Effect<Uint8Array> => Effect.sync(() => encodeBytes(entity))

@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
@@ -1098,6 +1099,22 @@ export const setFirstFooter: {
   (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks, "first")
 )
 
+const sectPrTrailingAfterTitlePg = new Set([
+  "w:textDirection",
+  "w:bidi",
+  "w:rtlGutter",
+  "w:docGrid",
+  "w:printerSettings",
+  "w:sectPrChange"
+])
+
+const ensureTitlePg = (children: ReadonlyArray<Xml.Element>): ReadonlyArray<Xml.Element> => {
+  if (Arr.some(children, (node) => node.name === "w:titlePg")) return children
+  const insertAt = Arr.findFirstIndex(children, (node) => sectPrTrailingAfterTitlePg.has(node.name))
+  if (Option.isNone(insertAt)) return [...children, el("w:titlePg")]
+  return [...Arr.take(children, insertAt.value), el("w:titlePg"), ...Arr.drop(children, insertAt.value)]
+}
+
 const setHeaderOrFooter = (
   self: Document,
   kind: "header" | "footer",
@@ -1129,7 +1146,7 @@ const setHeaderOrFooter = (
       const { body, content, end } = bodyOf(nextDoc)
       const sectPr = end[0]
       if (sectPr !== undefined && !Arr.some(elements(sectPr), (node) => node.name === "w:titlePg")) {
-        const nextSectPr = withChildren(sectPr, [...elements(sectPr), el("w:titlePg")])
+        const nextSectPr = withChildren(sectPr, ensureTitlePg(elements(sectPr)))
         const nextRoot = mapChildren(
           root(nextDoc),
           (node) => node === body ? withChildren(body, [...content, nextSectPr]) : node
@@ -1165,8 +1182,7 @@ const setHeaderOrFooter = (
     otherRefs,
     (node) => node.name !== "w:headerReference" && node.name !== "w:footerReference"
   )
-  const hasTitlePg = Arr.some(rest, (node) => node.name === "w:titlePg")
-  const finalRest = variant === "first" && !hasTitlePg ? [...rest, el("w:titlePg")] : rest
+  const finalRest = variant === "first" ? ensureTitlePg(rest) : rest
   const nextSectPr = withChildren(sectPr, [...existingRefs, refEl, ...finalRest])
   const nextRoot = mapChildren(
     root(docWithPart),

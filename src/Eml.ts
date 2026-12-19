@@ -625,7 +625,8 @@ export const replaceText: {
 export const decodeString = (raw: string): Effect.Effect<Email, OfficeError> => Effect.map(Mime.decodeString(raw), wrap)
 
 /**
- * Reads an email message from UTF-8 bytes.
+ * Reads an email message from raw RFC 5322 / MIME bytes, decoding UTF-8
+ * headers while preserving raw 8-bit leaf payloads for charset decoding.
  *
  * @stability experimental
  * @category decoding
@@ -643,7 +644,7 @@ export const decode = (bytes: Uint8Array): Effect.Effect<Email, OfficeError> => 
 export const encodeString = (self: Email): string => Mime.encodeString(self.entity)
 
 /**
- * Serializes an email message to UTF-8 bytes.
+ * Serializes an email message to raw RFC 5322 / MIME bytes.
  *
  * @stability experimental
  * @category encoding

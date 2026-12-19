@@ -102,6 +102,29 @@ const makeEmailStyles = (theme?: HtmlTheme): ResolvedStyles => {
 
 const styleAttr = (styled: boolean, css: string): string => styled ? ` style="${escapeHtml(css)}"` : ""
 
+const safeLinkSchemes = new Set(["http", "https", "mailto", "tel"])
+
+const sanitizeHtmlUrl = (url: string, allowDataImage: boolean): string | undefined => {
+  // Strip ASCII control characters and whitespace when inspecting the scheme
+  // eslint-disable-next-line no-control-regex
+  const cleaned = Str.trim(Str.replace(/[\x00-\x1f\x7f]+/g, "")(url))
+  if (cleaned.length === 0) return ""
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(cleaned)
+  if (schemeMatch === null) {
+    // Reject protocol-relative? No, relative paths/fragments/protocol-relative have no scheme
+    // Check if there's a colon before the first '/', '?', or '#' with non-standard chars
+    const firstSep = Option.getOrElse(Str.search(/[/?#]/)(cleaned), () => -1)
+    const beforeSep = firstSep < 0 ? cleaned : Str.slice(0, firstSep)(cleaned)
+    return Str.includes(":")(beforeSep) ? undefined : url
+  }
+  const scheme = Str.toLowerCase(schemeMatch[1]!)
+  if (safeLinkSchemes.has(scheme)) return url
+  if (allowDataImage && scheme === "data" && /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon);/i.test(cleaned)) {
+    return url
+  }
+  return undefined
+}
+
 const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles: ResolvedStyles): string =>
   Arr.join(
     Arr.map(inlines, (node): string => {
@@ -116,12 +139,16 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles
           return `<del>${renderInlines(node.children, styled, styles)}</del>`
         case "Code":
           return `<code${styleAttr(styled, styles.code)}>${escapeHtml(node.code)}</code>`
-        case "Link":
-          return `<a href="${escapeHtml(node.url)}"${styleAttr(styled, styles.a)}>${
-            renderInlines(node.children, styled, styles)
-          }</a>`
-        case "Image":
-          return `<img src="${escapeHtml(node.url)}" alt="${escapeHtml(node.alt)}"${styleAttr(styled, styles.img)}>`
+        case "Link": {
+          const safeHref = sanitizeHtmlUrl(node.url, false)
+          const hrefAttr = safeHref === undefined ? "" : ` href="${escapeHtml(safeHref)}"`
+          return `<a${hrefAttr}${styleAttr(styled, styles.a)}>${renderInlines(node.children, styled, styles)}</a>`
+        }
+        case "Image": {
+          const safeSrc = sanitizeHtmlUrl(node.url, true)
+          const srcAttr = safeSrc === undefined ? "" : ` src="${escapeHtml(safeSrc)}"`
+          return `<img${srcAttr} alt="${escapeHtml(node.alt)}"${styleAttr(styled, styles.img)}>`
+        }
         case "HardBreak":
           return "<br>"
       }
