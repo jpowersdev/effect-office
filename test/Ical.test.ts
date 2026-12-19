@@ -608,4 +608,27 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
     const quotedEv = Ical.events(reopenedQuotedParam)[0]!
     assert.deepStrictEqual(Ical.organizer(quotedEv), { email: "pat@example.com", name: "Pat 6\" Smith" })
     assert.strictEqual(Ical.attendeeDetails(quotedEv)[0]?.name, "Bob \"Bobby")
+
+    // Years 0000-0099 preserve exact year during RRULE expansion (not remapped to 1900-1999 by Date.UTC)
+    const earlyCal = yield* Ical.decodeString([
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Test//EN",
+      "BEGIN:VEVENT",
+      "UID:year99@example.com",
+      "DTSTART:00990101T090000Z",
+      "RRULE:FREQ=DAILY;COUNT=2",
+      "SUMMARY:Year 99",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].join("\r\n"))
+    const earlyOccs = Ical.expand(
+      earlyCal,
+      DateTime.makeUnsafe("0099-01-01T00:00:00Z"),
+      DateTime.makeUnsafe("0099-01-03T00:00:00Z")
+    )
+    assert.deepStrictEqual(
+      Arr.map(earlyOccs, (o) => DateTime.formatIso(o.start)),
+      ["0099-01-01T09:00:00.000Z", "0099-01-02T09:00:00.000Z"]
+    )
   }))

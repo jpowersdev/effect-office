@@ -742,15 +742,20 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
       "<ol><li><table><tr><th>h</th></tr><tr><td>v</td></tr></table></li><li>last</li></ol>"
     )
     const tblInLiNodes = Docx.nodes(tblInLiDocx)
-    assert.strictEqual(tblInLiNodes[0]?.kind, "Table")
-    assert.include(tblInLiNodes[0]!.text, "h")
-    assert.include(tblInLiNodes[0]!.text, "v")
-    assert.strictEqual(tblInLiNodes[1]?.text, "last")
+    assert.strictEqual(tblInLiNodes[0]?.kind, "Paragraph")
+    assert.strictEqual(tblInLiNodes[0]!.text, "")
+    assert.strictEqual(tblInLiNodes[1]?.kind, "Table")
+    assert.include(tblInLiNodes[1]!.text, "h")
+    assert.include(tblInLiNodes[1]!.text, "v")
+    assert.strictEqual(tblInLiNodes[2]?.text, "last")
     const tblInLiNumXml = Opc.getXml(tblInLiDocx.package, "word/numbering.xml")!
     assert.deepStrictEqual(
       Arr.map(descendants(tblInLiNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
-      ["2"]
+      ["1", "2"]
     )
+    const tblInLiHtml = Convert.docxToHtml(tblInLiDocx)
+    assert.include(tblInLiHtml, "<ol>\n<li></li>\n</ol>\n<table>")
+    assert.include(tblInLiHtml, "<ol start=\"2\">\n<li>last</li>\n</ol>")
 
     // Mixed nested lists preserve nested bullet vs ordered marker types across HTML <-> DOCX round-trip
     const mixedNestedDocx = Convert.htmlToDocx("<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>")

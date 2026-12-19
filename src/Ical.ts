@@ -362,6 +362,12 @@ const maxDateMs = 8_640_000_000_000_000
 const isValidEpochMs = (ms: number): boolean =>
   Number.isFinite(ms) && Num.between(ms, { minimum: -maxDateMs, maximum: maxDateMs })
 
+const makeUtcMs = (y: number, m1: number, d: number, hh: number, mm: number, ss: number): number =>
+  Option.match(DateTime.make({ year: y, month: m1, day: d, hour: hh, minute: mm, second: ss }), {
+    onNone: () => Number.NaN,
+    onSome: DateTime.toEpochMillis
+  })
+
 const wallClockToUtcMs = (
   y: number,
   m1: number,
@@ -371,7 +377,7 @@ const wallClockToUtcMs = (
   ss: number,
   tzid?: string
 ): number => {
-  const wallUtcMs = Date.UTC(y, m1 - 1, d, hh, mm, ss)
+  const wallUtcMs = makeUtcMs(y, m1, d, hh, mm, ss)
   if (tzid === undefined) return wallUtcMs
   const zoned = DateTime.makeZoned(wallUtcMs, { timeZone: tzid, adjustForTimeZone: true })
   return Option.isSome(zoned) ? DateTime.toEpochMillis(zoned.value) : wallUtcMs
@@ -386,7 +392,7 @@ const wallClockToUtcMsStrict = (
   ss: number,
   tzid?: string
 ): number | undefined => {
-  const wallUtcMs = Date.UTC(y, m1 - 1, d, hh, mm, ss)
+  const wallUtcMs = makeUtcMs(y, m1, d, hh, mm, ss)
   if (!isValidEpochMs(wallUtcMs)) return undefined
   if (tzid === undefined) return wallUtcMs
   const zoned = DateTime.makeZoned(wallUtcMs, { timeZone: tzid, adjustForTimeZone: true })
@@ -832,9 +838,6 @@ const parseByDaySpec = (spec: string): { readonly ord: number | undefined; reado
   return { ord, day: weekdayIndex[m[2] as Weekday] }
 }
 
-const makeUtcMs = (y: number, m1: number, d: number, hh: number, mm: number, ss: number): number =>
-  Date.UTC(y, m1 - 1, d, hh, mm, ss)
-
 const utcParts = (ms: number) => DateTime.toPartsUtc(DateTime.makeUnsafe(ms))
 
 const weekdayOfUtc = (year: number, month1: number, day: number): number | undefined => {
@@ -1234,7 +1237,7 @@ const computeEndMs = (occStartMs: number, dur: EventDuration | undefined, tzid?:
     return occStartMs + dur.days * 86_400_000 + dur.timeMs
   }
   const p = localParts(occStartMs, tzid)
-  const wallUtcMs = Date.UTC(p.year, p.month - 1, p.day + dur.days, p.hour, p.minute, p.second)
+  const wallUtcMs = makeUtcMs(p.year, p.month, p.day + dur.days, p.hour, p.minute, p.second)
   if (Number.isNaN(wallUtcMs)) return Number.POSITIVE_INFINITY
   const zoned = DateTime.makeZoned(wallUtcMs, { timeZone: tzid, adjustForTimeZone: true })
   const baseMs = Option.isSome(zoned) ? DateTime.toEpochMillis(zoned.value) : wallUtcMs

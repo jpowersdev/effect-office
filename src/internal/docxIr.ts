@@ -767,41 +767,22 @@ const renderDocxBlocks = (
             continue
           }
           let idx = 0
-          if (isInlineableFirst(itemBlocks[0]!)) {
-            const content = inlineContentOf(itemBlocks[0]!)
-            idx = 1
-            const nested: Array<Docx.List> = []
-            while (idx < itemBlocks.length) {
-              const cur = itemBlocks[idx]!
-              if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
-                nested.push(toNestedList(cur))
-                idx++
-              } else {
-                break
-              }
+          const hasHead = isInlineableFirst(itemBlocks[0]!)
+          const content: Docx.Content = hasHead ? inlineContentOf(itemBlocks[0]!) : []
+          if (hasHead) idx = 1
+          const nested: Array<Docx.List> = []
+          while (idx < itemBlocks.length) {
+            const cur = itemBlocks[idx]!
+            if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
+              nested.push(toNestedList(cur))
+              idx++
+            } else {
+              break
             }
-            pending.push(nested.length > 0 ? { content, items: nested } : content)
-            bumpStart()
-            flushPending()
-          } else if (itemBlocks[0]!._tag === "List") {
-            const nested: Array<Docx.List> = []
-            while (idx < itemBlocks.length) {
-              const cur = itemBlocks[idx]!
-              if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
-                nested.push(toNestedList(cur))
-                idx++
-              } else {
-                break
-              }
-            }
-            pending.push(nested.length > 0 ? { content: [], items: nested } : [])
-            bumpStart()
-            flushPending()
-          } else {
-            flushPending()
-            bumpStart()
-            chunkStart = nextStart
           }
+          pending.push(nested.length > 0 ? { content, items: nested } : content)
+          bumpStart()
+          flushPending()
           const childLevel = Math.min(8, listLevel + 1)
           for (; idx < itemBlocks.length; idx++) {
             for (const extra of renderDocxBlocks([itemBlocks[idx]!], state, childLevel)) out.push(extra)
