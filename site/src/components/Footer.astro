@@ -8,10 +8,12 @@ const isSplash = Astro.locals.starlightRoute.entry.data.template === "splash"
 
 <footer class:list={["site-footer", { "site-footer-splash": isSplash }]}>
   <span class="site-footer-meta">
-    <code>@jpowersdev/effect-office</code> · MIT License
+    <img class="site-footer-icon" src="/effect-office/favicon.svg" alt="" width="18" height="18" aria-hidden="true" />
+    <span><code>@jpowersdev/effect-office</code> · MIT License</span>
   </span>
   <nav class="site-footer-links" aria-label="Footer">
-    <a href="/effect-office/getting-started/">Guides</a>
+    <a href="/effect-office/getting-started/">Getting started</a>
+    <a href="/effect-office/guides/office-documents/">Guides</a>
     <a href="/effect-office/api/">API</a>
     <a href="https://github.com/jpowersdev/effect-office">GitHub</a>
     <a href="https://www.npmjs.com/package/@jpowersdev/effect-office">npm</a>
@@ -47,6 +49,16 @@ const isSplash = Astro.locals.starlightRoute.entry.data.template === "splash"
       0 0 0 100vmax var(--sl-color-bg-nav),
       0 -1px 0 100vmax var(--sl-color-hairline-light);
     clip-path: inset(-1px -100vmax -100vmax -100vmax);
+  }
+  .site-footer-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .site-footer-icon {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex-shrink: 0;
   }
   .site-footer-meta code {
     background: transparent;
