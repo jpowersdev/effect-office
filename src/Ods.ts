@@ -368,6 +368,7 @@ export const formulas: {
   if (found === undefined) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
+  const maxRowBlockEntries = 10000
   const out: Array<FormulaEntry> = []
   let rowNum = 1
   for (const tr of childrenNamed(found, "table:table-row")) {
@@ -383,7 +384,7 @@ export const formulas: {
         const f = tc.attributes["table:formula"]
         if (f !== undefined && f.length > 0) {
           const expr = stripOpenFormula(f)
-          const colEmit = Math.min(colRepeat, 1024)
+          const colEmit = Math.min(colRepeat, 1024, maxRowBlockEntries - rowFormulas.length)
           for (let c = 0; c < colEmit; c++) {
             rowFormulas.push({ col: colNum + c, formula: expr })
           }
@@ -392,7 +393,7 @@ export const formulas: {
       colNum += colRepeat
     }
     if (rowFormulas.length > 0) {
-      const maxRowsForBlock = Math.max(1, Math.floor(10000 / rowFormulas.length))
+      const maxRowsForBlock = Math.max(1, Math.floor(maxRowBlockEntries / rowFormulas.length))
       const rowEmit = Math.min(rowRepeat, 1024, maxRowsForBlock)
       for (let r = 0; r < rowEmit; r++) {
         for (const entry of rowFormulas) {

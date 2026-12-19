@@ -1089,6 +1089,87 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const deepErr = yield* Effect.flip(Pdf.decode(new TextEncoder().encode(deepPdfStr)))
     assert.strictEqual(deepErr.reason._tag, "Unsupported")
 
+    // 4h. Malformed array `[)` terminates, 75-level acyclic /Pages and 200-level /First outlines decode iteratively,
+    // Unicode form values round-trip via UTF-16BE BOM, and updating a choice field clears stale /I
+    const badArrPdf =
+      "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Bad [) >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000066 00000 n \n0000000123 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n194\n%%EOF"
+    const badArrDoc = yield* Pdf.decode(new TextEncoder().encode(badArrPdf))
+    assert.strictEqual(Pdf.pages(badArrDoc).length, 1)
+
+    const deepPagesObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["Outlines", pdfRef(1000)]])]
+    ])
+    for (let lvl = 2; lvl <= 76; lvl++) {
+      deepPagesObjs.set(
+        lvl,
+        pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(lvl + 1)])], ["Count", 1]])
+      )
+    }
+    deepPagesObjs.set(
+      77,
+      pdfDict([["Type", pdfName("Page")], ["Parent", pdfRef(76)], ["MediaBox", pdfArray([0, 0, 200, 200])]])
+    )
+    deepPagesObjs.set(1000, pdfDict([["Type", pdfName("Outlines")], ["First", pdfRef(1001)], ["Last", pdfRef(1001)]]))
+    for (let o = 1001; o <= 1200; o++) {
+      deepPagesObjs.set(
+        o,
+        pdfDict([
+          ["Title", pdfString(`Level ${o - 1000}`)],
+          ["Dest", pdfArray([pdfRef(77), pdfName("Fit")])],
+          ...(o < 1200 ? [["First", pdfRef(o + 1)] as const, ["Last", pdfRef(o + 1)] as const] : [])
+        ])
+      )
+    }
+    const deepTreeDoc = yield* Pdf.decode(writePdf(deepPagesObjs, 1))
+    assert.strictEqual(Pdf.pages(deepTreeDoc).length, 1)
+    assert.strictEqual(Pdf.outline(deepTreeDoc)[0]?.title, "Level 1")
+
+    const unicodeFormObjs = new Map<number, PdfValue>([
+      ...choiceObjs,
+      [
+        12,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Ch")],
+          ["Ff", 1 << 21],
+          ["T", pdfString("Regions")],
+          ["Rect", pdfArray([10, 60, 200, 80])],
+          ["V", pdfArray([pdfString("US"), pdfString("CA")])],
+          ["I", pdfArray([0, 1])],
+          [
+            "Opt",
+            pdfArray([
+              pdfArray([pdfString("US"), pdfString("United States")]),
+              pdfArray([pdfString("CA"), pdfString("Canada")])
+            ])
+          ]
+        ])
+      ],
+      [
+        13,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Note")],
+          ["Rect", pdfArray([10, 20, 200, 40])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11), pdfRef(12), pdfRef(13)])]])]
+    ])
+    const unicodeFormDoc = yield* Pdf.decode(writePdf(unicodeFormObjs, 1))
+    const unicodeFilledBytes = yield* unicodeFormDoc.pipe(
+      Pdf.fillForm({ Note: "東京 €", Regions: "CA" }),
+      Pdf.encode
+    )
+    const unicodeFilledRaw = new TextDecoder("latin1").decode(unicodeFilledBytes)
+    assert.notInclude(unicodeFilledRaw, "/I [0 1]")
+    const unicodeReopened = yield* Pdf.decode(unicodeFilledBytes)
+    const noteField = unicodeReopened.pipe(Pdf.formFields, Arr.findFirst((f) => f.name === "Note"))
+    assert.isTrue(Option.isSome(noteField))
+    if (Option.isSome(noteField)) assert.strictEqual(noteField.value.value, "東京 €")
+
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],

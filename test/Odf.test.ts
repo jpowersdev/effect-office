@@ -403,6 +403,34 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
       { row: 2, col: 1, formula: "1+1" },
       { row: 2, col: 2, formula: "1+1" }
     ])
+
+    const hugeRowXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"Huge\"><table:table-row>",
+      ...Arr.makeBy(
+        10,
+        () =>
+          "<table:table-cell table:number-columns-repeated=\"1024\" table:formula=\"of:=1+1\" office:value-type=\"float\" office:value=\"2\"><text:p>2</text:p></table:table-cell>"
+      ),
+      "</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const hugeRowWb = yield* Ods.empty.pipe(
+      Ods.addSheet("Huge", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(hugeRowXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    assert.strictEqual(Ods.formulas(hugeRowWb, "Huge").length, 10000)
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

@@ -43,6 +43,7 @@ import {
   pdfRef,
   pdfStream,
   pdfString,
+  pdfTextString,
   type PdfValue,
   remapRefs,
   writePdf
@@ -1507,7 +1508,8 @@ export const fillForm: {
             })
           }
         } else {
-          entries.set("V", pdfString(String(resolvedVal)))
+          entries.set("V", pdfTextString(String(resolvedVal)))
+          if (ft === "Ch") entries.delete("I")
           entries.delete("AP")
           if (separateWidgets.length > 0) {
             updateSeparateWidgets((wDict) => {
@@ -1806,31 +1808,45 @@ const readOutlines = (
   const outlinesDict = isDict(catalog) ? resolveObj(objects, catalog.entries.get("Outlines")) : undefined
   if (!isDict(outlinesDict)) return []
   const visited = new Set<number>()
-  const walkSiblings = (firstRef: PdfValue | undefined): ReadonlyArray<OutlineItem> => {
-    const out: Array<OutlineItem> = []
-    let cur = firstRef
-    while (isRef(cur) && !visited.has(cur.id)) {
-      visited.add(cur.id)
-      const node = objects.get(cur.id)
-      if (!isDict(node)) break
-      const titleVal = node.entries.get("Title")
-      const title = isString(titleVal) ? decodePdfString(titleVal) : ""
-      let pageIdx = 0
-      const dest = resolveObj(objects, node.entries.get("Dest"))
-      if (isArray(dest) && isRef(dest.items[0])) {
-        pageIdx = pageIdToIndex.get(dest.items[0].id) ?? 0
-      } else {
-        const action = resolveObj(objects, node.entries.get("A"))
-        const d = isDict(action) ? resolveObj(objects, action.entries.get("D")) : undefined
-        if (isArray(d) && isRef(d.items[0])) pageIdx = pageIdToIndex.get(d.items[0].id) ?? 0
-      }
-      const children = walkSiblings(node.entries.get("First"))
-      out.push({ title, page: pageIdx, ...(children.length === 0 ? {} : { children }) })
-      cur = node.entries.get("Next")
+  const rootItems: Array<OutlineItem> = []
+  const stack: Array<{ nextRef: PdfValue | undefined; readonly target: Array<OutlineItem> }> = [
+    { nextRef: outlinesDict.entries.get("First"), target: rootItems }
+  ]
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+    const cur = frame.nextRef
+    if (!isRef(cur) || visited.has(cur.id)) {
+      stack.pop()
+      continue
     }
-    return out
+    visited.add(cur.id)
+    const node = objects.get(cur.id)
+    if (!isDict(node)) {
+      stack.pop()
+      continue
+    }
+    frame.nextRef = node.entries.get("Next")
+    const titleVal = node.entries.get("Title")
+    const title = isString(titleVal) ? decodePdfString(titleVal) : ""
+    let pageIdx = 0
+    const dest = resolveObj(objects, node.entries.get("Dest"))
+    if (isArray(dest) && isRef(dest.items[0])) {
+      pageIdx = pageIdToIndex.get(dest.items[0].id) ?? 0
+    } else {
+      const action = resolveObj(objects, node.entries.get("A"))
+      const d = isDict(action) ? resolveObj(objects, action.entries.get("D")) : undefined
+      if (isArray(d) && isRef(d.items[0])) pageIdx = pageIdToIndex.get(d.items[0].id) ?? 0
+    }
+    const firstChild = node.entries.get("First")
+    if (isRef(firstChild) && !visited.has(firstChild.id) && isDict(objects.get(firstChild.id))) {
+      const childArr: Array<OutlineItem> = []
+      frame.target.push({ title, page: pageIdx, children: childArr })
+      stack.push({ nextRef: firstChild, target: childArr })
+    } else {
+      frame.target.push({ title, page: pageIdx })
+    }
   }
-  return walkSiblings(outlinesDict.entries.get("First"))
+  return rootItems
 }
 
 /**
@@ -1857,17 +1873,18 @@ export const decode: (
     const collected: Array<ExistingPageData> = []
     const pageIdToIndex = new Map<number, number>()
     const visitedPages = new Set<number>()
-    const walk = (
-      id: number,
-      inheritedBox: readonly [number, number],
-      inheritedRotation: number,
-      inheritedResources: PdfValue | undefined,
-      depth = 0
-    ): void => {
-      if (depth > 64 || visitedPages.has(id)) return
+    const pageStack: Array<{
+      readonly id: number
+      readonly inheritedBox: readonly [number, number]
+      readonly inheritedRotation: number
+      readonly inheritedResources: PdfValue | undefined
+    }> = [{ id: pagesRef.id, inheritedBox: [612, 792], inheritedRotation: 0, inheritedResources: undefined }]
+    while (pageStack.length > 0) {
+      const { id, inheritedBox, inheritedResources, inheritedRotation } = pageStack.pop()!
+      if (visitedPages.has(id)) continue
       visitedPages.add(id)
       const obj = parsed.objects.get(id)
-      if (!isDict(obj)) return
+      if (!isDict(obj)) continue
       const type = obj.entries.get("Type")
       const box = boxDimensions(obj.entries.get("MediaBox")) ?? inheritedBox
       const rotVal = obj.entries.get("Rotate")
@@ -1876,8 +1893,16 @@ export const decode: (
       if (isName(type) && type.value === "Pages") {
         const kids = obj.entries.get("Kids")
         if (isArray(kids)) {
-          for (const kid of kids.items) {
-            if (isRef(kid)) walk(kid.id, box, rotation, resources, depth + 1)
+          for (let i = kids.items.length - 1; i >= 0; i--) {
+            const kid = kids.items[i]
+            if (isRef(kid)) {
+              pageStack.push({
+                id: kid.id,
+                inheritedBox: box,
+                inheritedRotation: rotation,
+                inheritedResources: resources
+              })
+            }
           }
         }
       } else if (isName(type) && type.value === "Page") {
@@ -1894,7 +1919,6 @@ export const decode: (
         })
       }
     }
-    walk(pagesRef.id, [612, 792], 0, undefined)
 
     const info = parsed.infoId === undefined ? undefined : parsed.objects.get(parsed.infoId)
     const readInfo = (key: string): string | undefined => {
@@ -2911,7 +2935,7 @@ const buildOutlines = (
         : undefined
       totalCount += 1 + (sub?.count ?? 0)
       const entries: Array<readonly [string, PdfValue]> = [
-        ["Title", pdfString(item.title)],
+        ["Title", pdfTextString(item.title)],
         ["Parent", pdfRef(parentId)],
         ["Dest", pdfArray([pdfRef(targetPage), pdfName("Fit")])],
         ...(i > 0 ? [["Prev", pdfRef(ids[i - 1]!)] as const] : []),
@@ -3335,9 +3359,9 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       ])
     )
     const infoEntries: Array<readonly [string, PdfValue]> = [["Producer", pdfString("effect-office")]]
-    if (self.metadata.title !== undefined) infoEntries.push(["Title", pdfString(self.metadata.title)])
-    if (self.metadata.author !== undefined) infoEntries.push(["Author", pdfString(self.metadata.author)])
-    if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfString(self.metadata.subject)])
+    if (self.metadata.title !== undefined) infoEntries.push(["Title", pdfTextString(self.metadata.title)])
+    if (self.metadata.author !== undefined) infoEntries.push(["Author", pdfTextString(self.metadata.author)])
+    if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfTextString(self.metadata.subject)])
     const infoId = alloc(state, pdfDict(infoEntries))
     return writePdf(state.objects, 1, infoId)
   }

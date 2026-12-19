@@ -59,6 +59,24 @@ export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | 
 
 export const pdfName = (value: string): PdfName => ({ _tag: "Name", value })
 export const pdfString = (value: string, hex = false): PdfString => ({ _tag: "String", value, hex })
+
+export const pdfTextString = (value: string): PdfString => {
+  let ascii = true
+  for (let i = 0; i < value.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(value), () => 0)
+    if (code > 0x7f) {
+      ascii = false
+      break
+    }
+  }
+  if (ascii) return pdfString(value)
+  let hex = "FEFF"
+  for (let i = 0; i < value.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(value), () => 0)
+    hex += Str.padStart(4, "0")(Str.toUpperCase(code.toString(16)))
+  }
+  return pdfString(hex, true)
+}
 export const pdfRef = (id: number, gen = 0): PdfRef => ({ _tag: "Ref", id, gen })
 export const pdfArray = (items: ReadonlyArray<PdfValue>): PdfArray => ({ _tag: "Array", items })
 export const pdfDict = (entries: ReadonlyArray<readonly [string, PdfValue]>): PdfDict => ({
@@ -313,15 +331,22 @@ class Scanner {
       const items: Array<PdfValue> = []
       while (this.pos < this.bytes.length) {
         this.skipSpace()
+        if (this.pos >= this.bytes.length) break
         if (this.bytes[this.pos] === 0x5d) {
           this.pos++
           break
         }
+        const before = this.pos
         items.push(this.readValue(depth + 1))
+        if (this.pos <= before) this.pos = before + 1
       }
       return pdfArray(items)
     }
     const word = this.readWord()
+    if (word.length === 0) {
+      if (this.pos < this.bytes.length) this.pos++
+      return null
+    }
     if (word === "true") return true
     if (word === "false") return false
     if (word === "null") return null
@@ -370,14 +395,17 @@ class Scanner {
     const entries = new Map<string, PdfValue>()
     while (this.pos < this.bytes.length) {
       this.skipSpace()
+      if (this.pos >= this.bytes.length) break
       if (this.bytes[this.pos] === 0x3e && this.bytes[this.pos + 1] === 0x3e) {
         this.pos += 2
         break
       }
+      const before = this.pos
       const key = this.readValue(depth + 1)
       if (!isName(key)) break
       const val = this.readValue(depth + 1)
       entries.set(key.value, val)
+      if (this.pos <= before) this.pos = before + 1
     }
     return { _tag: "Dict", entries }
   }
