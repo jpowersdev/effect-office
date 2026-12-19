@@ -7,7 +7,26 @@ import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { computeEncryptionKey, decryptBytes, type PdfEncryptionInfo, verifyUserPassword } from "./pdfCrypto.ts"
 import { utf8Decode } from "./text.ts"
+
+const pdfStringToBytes = (s: PdfString): Uint8Array => {
+  if (s.hex === true) {
+    const clean = Str.replaceAll(/\s+/g, "")(s.value)
+    const padded = clean.length % 2 === 1 ? `${clean}0` : clean
+    const decoded = Hex.decode(padded)
+    return Result.isSuccess(decoded) ? decoded.success : new Uint8Array(0)
+  }
+  const out = new Uint8Array(s.value.length)
+  for (let i = 0; i < s.value.length; i++) out[i] = Option.getOrElse(Str.charCodeAt(i)(s.value), () => 0) & 0xff
+  return out
+}
+
+const bytesToLatin1 = (bytes: Uint8Array): string => {
+  let out = ""
+  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]!)
+  return out
+}
 
 export interface PdfName {
   readonly _tag: "Name"
@@ -466,7 +485,7 @@ const unfilterPngRows = (raw: Uint8Array, rowBytes: number, bpp: number): Uint8A
   return out
 }
 
-const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
+export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
   Effect.gen(function*() {
     const filter = stream.dict.entries.get("Filter")
     const filters: ReadonlyArray<string> = isName(filter)
@@ -579,8 +598,11 @@ const scanIndirectObjects = (
   return { offsets, trailer }
 }
 
-/** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, and `/ObjStm` object streams. */
-export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeError> =>
+/** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, `/ObjStm` object streams, and optional standard password decryption. */
+export const parsePdf = (
+  bytes: Uint8Array,
+  options?: { readonly password?: string | undefined }
+): Effect.Effect<ParsedPdf, OfficeError> =>
   Effect.gen(function*() {
     if (bytes.length < 8 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
       return yield* unsupported("Input is not a PDF file")
@@ -659,7 +681,10 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
       for (const [id, pos] of scanned.offsets) offsets.set(id, pos)
     }
 
-    if (trailer.entries.has("Encrypt")) return yield* unsupported("Encrypted PDFs are not supported")
+    const encryptEntry = trailer.entries.get("Encrypt")
+    if (encryptEntry !== undefined && options?.password === undefined) {
+      return yield* unsupported("Encrypted PDFs require a password")
+    }
     const rootRef = trailer.entries.get("Root")
     if (!isRef(rootRef)) return yield* unsupported("PDF trailer is missing /Root")
     const infoRef = trailer.entries.get("Info")
@@ -682,6 +707,99 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
           offsets.set(id, pos)
           objects.set(id, parseObjectAt(bytes, pos, resolveLength))
         }
+      }
+    }
+
+    if (encryptEntry !== undefined && options?.password !== undefined) {
+      const encryptObjId = isRef(encryptEntry) ? encryptEntry.id : -1
+      const encDict = isRef(encryptEntry) ? objects.get(encryptEntry.id) : encryptEntry
+      if (!isDict(encDict)) return yield* unsupported("Invalid PDF /Encrypt dictionary")
+      const filter = encDict.entries.get("Filter")
+      if (!isName(filter) || filter.value !== "Standard") {
+        return yield* unsupported("Only PDF Standard security handler is supported")
+      }
+      const vVal = encDict.entries.get("V")
+      const rVal = encDict.entries.get("R")
+      const oVal = encDict.entries.get("O")
+      const uVal = encDict.entries.get("U")
+      const pVal = encDict.entries.get("P")
+      const lenVal = encDict.entries.get("Length")
+      if (
+        typeof vVal !== "number" ||
+        typeof rVal !== "number" ||
+        !isString(oVal) ||
+        !isString(uVal) ||
+        typeof pVal !== "number" ||
+        (vVal !== 1 && vVal !== 2 && vVal !== 4)
+      ) {
+        return yield* unsupported("Unsupported PDF encryption version")
+      }
+      const idArr = trailer.entries.get("ID")
+      const fileId = isArray(idArr) && isString(idArr.items[0])
+        ? pdfStringToBytes(idArr.items[0])
+        : new Uint8Array(0)
+      const keyLengthBits = typeof lenVal === "number" ? lenVal : vVal === 1 ? 40 : 128
+      const encMetaVal = encDict.entries.get("EncryptMetadata")
+      const encryptMetadata = encMetaVal !== false
+      const cfVal = encDict.entries.get("CF")
+      const stmFVal = encDict.entries.get("StmF")
+      let aes = false
+      if (vVal === 4 && isDict(cfVal) && isName(stmFVal)) {
+        const stdCf = cfVal.entries.get(stmFVal.value)
+        const cfm = isDict(stdCf) ? stdCf.entries.get("CFM") : undefined
+        if (isName(cfm) && cfm.value === "AESV2") aes = true
+      }
+      const info: PdfEncryptionInfo = {
+        v: vVal,
+        r: rVal,
+        keyLengthBytes: Math.floor(keyLengthBits / 8),
+        o: pdfStringToBytes(oVal),
+        u: pdfStringToBytes(uVal),
+        p: pVal,
+        fileId,
+        encryptMetadata,
+        aes
+      }
+      const fileKey = computeEncryptionKey(info, options.password)
+      if (!verifyUserPassword(info, fileKey)) {
+        return yield* unsupported("Invalid PDF password")
+      }
+      const decryptValue = (objId: number, value: PdfValue): Effect.Effect<PdfValue, OfficeError> =>
+        Effect.gen(function*() {
+          if (value === null || typeof value !== "object") return value
+          switch (value._tag) {
+            case "Name":
+            case "Ref":
+              return value
+            case "String": {
+              const plain = yield* decryptBytes(fileKey, objId, 0, pdfStringToBytes(value), aes)
+              return pdfString(bytesToLatin1(plain))
+            }
+            case "Array": {
+              const items = yield* Effect.forEach(value.items, (item) => decryptValue(objId, item), { concurrency: 1 })
+              return { _tag: "Array", items }
+            }
+            case "Dict": {
+              const entries = new Map<string, PdfValue>()
+              for (const [k, v] of value.entries) {
+                const decrypted = yield* decryptValue(objId, v)
+                entries.set(k, decrypted)
+              }
+              return { _tag: "Dict", entries }
+            }
+            case "Stream": {
+              const dictType = value.dict.entries.get("Type")
+              if (isName(dictType) && dictType.value === "XRef") return value
+              const nextDict = (yield* decryptValue(objId, value.dict)) as PdfDict
+              const plain = yield* decryptBytes(fileKey, objId, 0, value.data, aes)
+              return { _tag: "Stream", dict: nextDict, data: plain }
+            }
+          }
+        })
+      for (const [id, val] of objects.entries()) {
+        if (id === encryptObjId) continue
+        const decrypted = yield* decryptValue(id, val)
+        objects.set(id, decrypted)
       }
     }
 

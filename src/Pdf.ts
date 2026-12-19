@@ -24,11 +24,13 @@ import {
   collectReachable,
   decodePdfString,
   decodePngForPdf,
+  decodeStreamData,
   deflateZlib,
   isArray,
   isDict,
   isName,
   isRef,
+  isStream,
   isString,
   parsePdf,
   pdfArray,
@@ -85,6 +87,8 @@ export interface ParagraphOptions {
   readonly lineHeight?: number | undefined
   readonly fill?: string | undefined
   readonly leftBorder?: string | undefined
+  /** Optional clickable URL (or `"#page:N"` internal 1-based page target). */
+  readonly link?: string | undefined
 }
 
 /**
@@ -114,6 +118,23 @@ export interface List {
 }
 
 /**
+ * A styled or column-spanning PDF table cell.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TableCell {
+  readonly _tag: "TableCell"
+  readonly text: string
+  readonly colSpan?: number | undefined
+  readonly fill?: string | undefined
+  readonly color?: string | undefined
+  readonly bold?: boolean | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+}
+
+/**
  * A table block.
  *
  * @stability experimental
@@ -122,7 +143,7 @@ export interface List {
  */
 export interface Table {
   readonly _tag: "Table"
-  readonly rows: ReadonlyArray<ReadonlyArray<string>>
+  readonly rows: ReadonlyArray<ReadonlyArray<string | TableCell>>
   readonly header?: boolean | undefined
   readonly headerFill?: string | undefined
   readonly headerColor?: string | undefined
@@ -163,13 +184,184 @@ export interface Rule {
 }
 
 /**
+ * A single vector drawing primitive inside a `Drawing` block or `Stamp`.
+ * Coordinates are local to the drawing box (origin at bottom-left, in points).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type DrawOp =
+  | {
+    readonly op: "rect"
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly radius?: number | undefined
+    readonly fill?: string | undefined
+    readonly stroke?: string | undefined
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "circle"
+    readonly cx: number
+    readonly cy: number
+    readonly r: number
+    readonly fill?: string | undefined
+    readonly stroke?: string | undefined
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "line"
+    readonly x1: number
+    readonly y1: number
+    readonly x2: number
+    readonly y2: number
+    readonly stroke: string
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "path"
+    readonly segments: ReadonlyArray<
+      | { readonly cmd: "M" | "L"; readonly x: number; readonly y: number }
+      | {
+        readonly cmd: "C"
+        readonly x1: number
+        readonly y1: number
+        readonly x2: number
+        readonly y2: number
+        readonly x: number
+        readonly y: number
+      }
+      | { readonly cmd: "Z" }
+    >
+    readonly fill?: string | undefined
+    readonly stroke?: string | undefined
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "text"
+    readonly text: string
+    readonly x: number
+    readonly y: number
+    readonly size?: number | undefined
+    readonly font?: "sans" | "mono" | "serif" | undefined
+    readonly bold?: boolean | undefined
+    readonly italic?: boolean | undefined
+    readonly color?: string | undefined
+    readonly rotate?: number | undefined
+    readonly opacity?: number | undefined
+  }
+
+/**
+ * A vector canvas block rendered at the current flow cursor.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Drawing {
+  readonly _tag: "Drawing"
+  readonly width: number
+  readonly height: number
+  readonly ops: ReadonlyArray<DrawOp>
+  readonly align?: "left" | "center" | "right" | undefined
+  readonly spaceAfter?: number | undefined
+}
+
+/**
+ * A clickable link annotation rectangle on a page (PDF coordinates, origin bottom-left).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface LinkAnnotation {
+  readonly rect: readonly [number, number, number, number]
+  readonly url: string
+}
+
+/**
+ * A bookmark entry in the PDF document outline (`/Outlines`).
+ * `page` is a 0-based page index.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface OutlineItem {
+  readonly title: string
+  readonly page: number
+  readonly children?: ReadonlyArray<OutlineItem> | undefined
+}
+
+/**
+ * Overlay stamp/watermark specification for `Pdf.stamp`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface StampOptions {
+  readonly text?: string | undefined
+  readonly x?: number | undefined
+  readonly y?: number | undefined
+  readonly size?: number | undefined
+  readonly color?: string | undefined
+  readonly rotate?: number | undefined
+  readonly opacity?: number | undefined
+  readonly ops?: ReadonlyArray<DrawOp> | undefined
+  /** 0-based page indices to stamp (defaults to all pages). */
+  readonly pages?: ReadonlyArray<number> | undefined
+}
+
+/**
+ * An AcroForm field extracted from a decoded PDF.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FormField {
+  readonly name: string
+  readonly type: "text" | "checkbox" | "choice" | "button"
+  readonly value: string | boolean | undefined
+  readonly options?: ReadonlyArray<string> | undefined
+}
+
+/**
+ * An embedded image extracted from a decoded PDF page.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ExtractedImage {
+  readonly page: number
+  readonly name: string
+  readonly width: number
+  readonly height: number
+  readonly format: "jpeg" | "raw-rgb" | "raw-gray"
+  readonly bytes: Uint8Array
+}
+
+/**
  * Content block for a generated PDF page.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Block = Paragraph | List | Table | Image | Rule
+export type Block = Paragraph | List | Table | Image | Rule | Drawing
 
 /**
  * A new PDF page described by blocks. Dimensions and margin are in points
@@ -186,6 +378,10 @@ export interface Page {
   readonly margin: number
   readonly blocks: ReadonlyArray<Block>
   readonly footer?: string | undefined
+  readonly rotation?: number | undefined
+  readonly cropBox?: readonly [number, number, number, number] | undefined
+  readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
+  readonly stamps?: ReadonlyArray<StampOptions> | undefined
 }
 
 /**
@@ -199,6 +395,8 @@ export interface FlowOptions {
   readonly width?: number | undefined
   readonly height?: number | undefined
   readonly margin?: number | undefined
+  readonly columns?: number | undefined
+  readonly columnGap?: number | undefined
   readonly footer?: string | ((page: number, total: number) => string) | undefined
 }
 
@@ -209,6 +407,8 @@ interface ExistingPageData {
   readonly width: number
   readonly height: number
   readonly rotation: number
+  readonly cropBox?: readonly [number, number, number, number] | undefined
+  readonly stamps?: ReadonlyArray<StampOptions> | undefined
 }
 
 type PageItem = Page | ExistingPageData
@@ -242,17 +442,26 @@ export interface Document extends Pipeable.Pipeable {
   readonly items: ReadonlyArray<PageItem>
   readonly metadata: Metadata
   readonly fonts: ReadonlyMap<string, Uint8Array>
+  readonly outlines: ReadonlyArray<OutlineItem>
+  readonly sourceObjects?: ReadonlyMap<number, PdfValue> | undefined
+  readonly sourceRootId?: number | undefined
 }
 
 const make = (
   items: ReadonlyArray<PageItem>,
   metadata: Metadata = {},
-  fonts: ReadonlyMap<string, Uint8Array> = new Map()
+  fonts: ReadonlyMap<string, Uint8Array> = new Map(),
+  outlines: ReadonlyArray<OutlineItem> = [],
+  sourceObjects?: ReadonlyMap<number, PdfValue>,
+  sourceRootId?: number
 ): Document => ({
   _tag: "Document",
   items,
   metadata,
   fonts,
+  outlines,
+  ...(sourceObjects === undefined ? {} : { sourceObjects }),
+  ...(sourceRootId === undefined ? {} : { sourceRootId }),
   pipe() {
     return Pipeable.pipeArguments(this, arguments)
   }
@@ -281,6 +490,9 @@ export const page = (
     readonly height?: number | undefined
     readonly margin?: number | undefined
     readonly footer?: string | undefined
+    readonly rotation?: number | undefined
+    readonly cropBox?: readonly [number, number, number, number] | undefined
+    readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
   }
 ): Page => ({
   _tag: "Page",
@@ -288,7 +500,43 @@ export const page = (
   height: options?.height ?? 792,
   margin: options?.margin ?? 54,
   blocks,
-  ...(options?.footer === undefined ? {} : { footer: options.footer })
+  ...(options?.footer === undefined ? {} : { footer: options.footer }),
+  ...(options?.rotation === undefined ? {} : { rotation: options.rotation }),
+  ...(options?.cropBox === undefined ? {} : { cropBox: options.cropBox }),
+  ...(options?.annotations === undefined ? {} : { annotations: options.annotations })
+})
+
+/**
+ * Creates a styled or spanning table cell (`colSpan`, `fill`, `color`, `bold`, `align`).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  text: string,
+  options?: Omit<TableCell, "_tag" | "text">
+): TableCell => ({ _tag: "TableCell", text, ...options })
+
+/**
+ * Creates a vector drawing block rendered at the current flow cursor.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const drawing = (
+  width: number,
+  height: number,
+  ops: ReadonlyArray<DrawOp>,
+  options?: { readonly align?: "left" | "center" | "right" | undefined; readonly spaceAfter?: number | undefined }
+): Drawing => ({
+  _tag: "Drawing",
+  width,
+  height,
+  ops,
+  ...(options?.align === undefined ? {} : { align: options.align }),
+  ...(options?.spaceAfter === undefined ? {} : { spaceAfter: options.spaceAfter })
 })
 
 /**
@@ -301,6 +549,19 @@ export const page = (
  */
 export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): ReadonlyArray<Page> =>
   flowWithFonts(blocks, options, new Map())
+
+const cellTextOf = (c: string | TableCell | undefined): string =>
+  c === undefined ? "" : typeof c === "string" ? c : c.text
+
+const cellColSpan = (c: string | TableCell | undefined): number =>
+  c === undefined || typeof c === "string" ? 1 : Math.max(1, Math.round(c.colSpan ?? 1))
+
+const tableColumnCount = (block: Table): number =>
+  Math.max(
+    1,
+    block.widths?.length ?? 0,
+    ...Arr.map(block.rows, (r) => Arr.reduce(r, 0, (sum, c) => sum + cellColSpan(c)))
+  )
 
 const flowWithFonts = (
   blocks: ReadonlyArray<Block>,
@@ -427,16 +688,25 @@ const flowWithFonts = (
         break
       }
       case "Table": {
-        const cols = Math.max(1, block.widths?.length ?? 0, ...Arr.map(block.rows, (r) => r.length))
+        const cols = tableColumnCount(block)
         const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
         const size = 9.2
         const lineHeight = size * 1.3
         const padX = 6
         const padY = 5
-        const rowHeight = (row: ReadonlyArray<string>, isHeader: boolean): number => {
-          const font: FontKey = isHeader ? "F2" : "F1"
-          const wrapped = Arr.map(widths, (w, c) => wrapText(row[c] ?? "", font, size, Math.max(20, w - padX * 2)))
-          const maxLines = Math.max(1, ...Arr.map(wrapped, (l) => l.length))
+        const rowHeight = (row: ReadonlyArray<string | TableCell>, isHeader: boolean): number => {
+          let col = 0
+          let maxLines = 1
+          for (const raw of row) {
+            if (col >= cols) break
+            const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+            const w = Num.sumAll(widths.slice(col, col + span))
+            const bold = isHeader || (typeof raw !== "string" && raw.bold === true)
+            const font: FontKey = bold ? "F2" : "F1"
+            const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
+            maxLines = Math.max(maxLines, lines.length)
+            col += span
+          }
           return maxLines * lineHeight + padY * 2
         }
 
@@ -454,7 +724,7 @@ const flowWithFonts = (
           break
         }
 
-        let chunkRows: Array<ReadonlyArray<string>> = []
+        let chunkRows: Array<ReadonlyArray<string | TableCell>> = []
         const startChunk = () => {
           chunkRows = headerRow === undefined ? [] : [headerRow]
           if (headerRow !== undefined) y -= headerH
@@ -501,6 +771,13 @@ const flowWithFonts = (
         if (y - spaceBefore - 2 < bottomLimit && current.length > 0) flushPage()
         current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
         y -= spaceBefore + spaceAfter
+        break
+      }
+      case "Drawing": {
+        const spaceAfter = block.spaceAfter ?? 10
+        if (y - block.height < bottomLimit && current.length > 0) flushPage()
+        current.push(block)
+        y -= block.height + spaceAfter
         break
       }
     }
@@ -584,7 +861,7 @@ export const numbered = (items: ReadonlyArray<string>): List => ({ _tag: "List",
  * @since 0.1.0
  */
 export const table = (
-  rows: ReadonlyArray<ReadonlyArray<string>>,
+  rows: ReadonlyArray<ReadonlyArray<string | TableCell>>,
   options?: Omit<Table, "_tag" | "rows">
 ): Table => ({ _tag: "Table", rows, ...options })
 
@@ -641,7 +918,12 @@ const extractBlockPageText = (pageSpec: Page): string => {
         break
       }
       case "Table":
-        for (const row of block.rows) lines.push(Arr.join(row, "\t"))
+        for (const row of block.rows) lines.push(Arr.join(Arr.map(row, cellTextOf), "\t"))
+        break
+      case "Drawing":
+        for (const op of block.ops) {
+          if (op.op === "text" && op.text.length > 0) lines.push(op.text)
+        }
         break
       case "Image":
       case "Rule":
@@ -703,7 +985,15 @@ export const setMetadata: {
   (self: Document, metadata: Metadata): Document
 } = /*#__PURE__*/ dual(
   2,
-  (self: Document, metadata: Metadata): Document => make(self.items, { ...self.metadata, ...metadata }, self.fonts)
+  (self: Document, metadata: Metadata): Document =>
+    make(
+      self.items,
+      { ...self.metadata, ...metadata },
+      self.fonts,
+      self.outlines,
+      self.sourceObjects,
+      self.sourceRootId
+    )
 )
 
 /**
@@ -721,8 +1011,352 @@ export const registerFont: {
 } = /*#__PURE__*/ dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
   const nextFonts = new Map(self.fonts)
   nextFonts.set(name, bytes)
-  return make(self.items, self.metadata, nextFonts)
+  return make(self.items, self.metadata, nextFonts, self.outlines, self.sourceObjects, self.sourceRootId)
 })
+
+/**
+ * Returns the document's outline bookmarks (`/Outlines`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const outline = (self: Document): ReadonlyArray<OutlineItem> => self.outlines
+
+/**
+ * Sets the document outline bookmarks (`/Outlines`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setOutline: {
+  (items: ReadonlyArray<OutlineItem>): (self: Document) => Document
+  (self: Document, items: ReadonlyArray<OutlineItem>): Document
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Document, items: ReadonlyArray<OutlineItem>): Document =>
+    make(self.items, self.metadata, self.fonts, items, self.sourceObjects, self.sourceRootId)
+)
+
+/**
+ * Returns a copy of a `PageNode` rotated to `degrees` (`0`, `90`, `180`, or `270`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const rotate: {
+  (degrees: 0 | 90 | 180 | 270): (node: PageNode) => PageNode
+  (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode
+} = /*#__PURE__*/ dual(2, (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode => ({
+  ...node,
+  rotation: degrees,
+  item: { ...node.item, rotation: degrees }
+}))
+
+/**
+ * Sets the `/CropBox` (`[x, y, width, height]` in points) on a `PageNode`.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setCropBox: {
+  (box: readonly [number, number, number, number]): (node: PageNode) => PageNode
+  (node: PageNode, box: readonly [number, number, number, number]): PageNode
+} = /*#__PURE__*/ dual(2, (node: PageNode, box: readonly [number, number, number, number]): PageNode => ({
+  ...node,
+  item: { ...node.item, cropBox: box }
+}))
+
+/**
+ * Stamps text watermarks or vector drawings onto existing or newly generated pages
+ * without rewriting their original content streams.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const stamp: {
+  (options: StampOptions): (self: Document) => Document
+  (self: Document, options: StampOptions): Document
+} = /*#__PURE__*/ dual(2, (self: Document, options: StampOptions): Document => {
+  const targetPages = options.pages === undefined ? undefined : new Set(options.pages)
+  const items = Arr.map(self.items, (item, index): PageItem => {
+    if (targetPages !== undefined && !targetPages.has(index)) return item
+    const nextStamps = [...(item.stamps ?? []), options]
+    return { ...item, stamps: nextStamps }
+  })
+  return make(items, self.metadata, self.fonts, self.outlines, self.sourceObjects, self.sourceRootId)
+})
+
+const resolveObj = (objects: ReadonlyMap<number, PdfValue>, val: PdfValue | undefined): PdfValue | undefined =>
+  isRef(val) ? objects.get(val.id) : val
+
+/**
+ * Lists AcroForm fields (`/AcroForm /Fields`) from a decoded PDF.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const formFields = (self: Document): ReadonlyArray<FormField> => {
+  if (self.sourceObjects === undefined || self.sourceRootId === undefined) return []
+  const objects = self.sourceObjects
+  const catalog = objects.get(self.sourceRootId)
+  const acroForm = isDict(catalog) ? resolveObj(objects, catalog.entries.get("AcroForm")) : undefined
+  const fieldsVal = isDict(acroForm) ? resolveObj(objects, acroForm.entries.get("Fields")) : undefined
+  if (!isArray(fieldsVal)) return []
+
+  const out: Array<FormField> = []
+  const walk = (fieldRef: PdfValue, prefix: string, inheritedFt: string | undefined) => {
+    const dict = resolveObj(objects, fieldRef)
+    if (!isDict(dict)) return
+    const tVal = dict.entries.get("T")
+    const localName = isString(tVal) ? decodePdfString(tVal) : ""
+    const fullName = prefix.length === 0 ? localName : localName.length === 0 ? prefix : `${prefix}.${localName}`
+    const ftVal = dict.entries.get("FT")
+    const ft = isName(ftVal) ? ftVal.value : inheritedFt
+    const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
+    if (isArray(kidsVal) && kidsVal.items.length > 0) {
+      const hasChildField = Arr.some(kidsVal.items, (k) => {
+        const kd = resolveObj(objects, k)
+        return isDict(kd) && kd.entries.has("T")
+      })
+      if (hasChildField) {
+        for (const kid of kidsVal.items) walk(kid, fullName, ft)
+        return
+      }
+    }
+    if (fullName.length === 0) return
+    const vVal = resolveObj(objects, dict.entries.get("V"))
+    const type: FormField["type"] = ft === "Tx"
+      ? "text"
+      : ft === "Ch"
+      ? "choice"
+      : ft === "Btn"
+      ? "checkbox"
+      : "button"
+    let value: string | boolean | undefined
+    if (type === "checkbox") {
+      if (isName(vVal)) value = vVal.value !== "Off"
+      else value = false
+    } else if (isString(vVal)) {
+      value = decodePdfString(vVal)
+    } else if (isName(vVal)) {
+      value = vVal.value
+    }
+    const optVal = resolveObj(objects, dict.entries.get("Opt"))
+    const options = isArray(optVal)
+      ? Arr.flatMap(optVal.items, (o) => {
+        if (isString(o)) return [decodePdfString(o)]
+        if (isArray(o) && isString(o.items[0])) return [decodePdfString(o.items[0])]
+        return []
+      })
+      : undefined
+    out.push({ name: fullName, type, value, ...(options === undefined ? {} : { options }) })
+  }
+  for (const fieldRef of fieldsVal.items) walk(fieldRef, "", undefined)
+  return out
+}
+
+/**
+ * Fills AcroForm text and checkbox fields on a decoded PDF, updating `/V` (and
+ * `/AS` on checkboxes). Pass `{ flatten: true }` to stamp filled values directly
+ * onto page content streams and remove interactive widget annotations.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const fillForm: {
+  (
+    values: { readonly [field: string]: string | boolean },
+    options?: { readonly flatten?: boolean | undefined }
+  ): (self: Document) => Document
+  (
+    self: Document,
+    values: { readonly [field: string]: string | boolean },
+    options?: { readonly flatten?: boolean | undefined }
+  ): Document
+} = /*#__PURE__*/ dual(
+  (args) => "_tag" in args[0] && args[0]._tag === "Document",
+  (
+    self: Document,
+    values: { readonly [field: string]: string | boolean },
+    options?: { readonly flatten?: boolean | undefined }
+  ): Document => {
+    if (self.sourceObjects === undefined || self.sourceRootId === undefined) return self
+    const objects = new Map(self.sourceObjects)
+    const catalog = objects.get(self.sourceRootId)
+    const acroRef = isDict(catalog) ? catalog.entries.get("AcroForm") : undefined
+    const acroForm = resolveObj(objects, acroRef)
+    const fieldsVal = isDict(acroForm) ? resolveObj(objects, acroForm.entries.get("Fields")) : undefined
+    if (!isArray(fieldsVal)) return self
+
+    const flatten = options?.flatten === true
+    const flattenedWidgets = new Set<number>()
+    const flattenStampsByPage = new Map<number, Array<DrawOp>>()
+
+    const pageIdToIndex = new Map<number, number>()
+    Arr.forEach(self.items, (item, idx) => {
+      if (item._tag === "Existing") pageIdToIndex.set(item.pageId, idx)
+    })
+
+    const updateField = (refVal: PdfValue, prefix: string, inheritedFt: string | undefined) => {
+      const objId = isRef(refVal) ? refVal.id : undefined
+      const dict = resolveObj(objects, refVal)
+      if (!isDict(dict)) return
+      const tVal = dict.entries.get("T")
+      const localName = isString(tVal) ? decodePdfString(tVal) : ""
+      const fullName = prefix.length === 0 ? localName : localName.length === 0 ? prefix : `${prefix}.${localName}`
+      const ftVal = dict.entries.get("FT")
+      const ft = isName(ftVal) ? ftVal.value : inheritedFt
+      const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
+      if (isArray(kidsVal) && kidsVal.items.length > 0) {
+        const hasChildField = Arr.some(kidsVal.items, (k) => {
+          const kd = resolveObj(objects, k)
+          return isDict(kd) && kd.entries.has("T")
+        })
+        if (hasChildField) {
+          for (const kid of kidsVal.items) updateField(kid, fullName, ft)
+          return
+        }
+      }
+      if (!(fullName in values)) return
+      const newVal = values[fullName]
+      if (newVal === undefined) return
+      const entries = new Map(dict.entries)
+      if (ft === "Btn" || typeof newVal === "boolean") {
+        const onName = newVal === true ? "Yes" : "Off"
+        entries.set("V", pdfName(onName))
+        entries.set("AS", pdfName(onName))
+      } else {
+        entries.set("V", pdfString(String(newVal)))
+        entries.delete("AP")
+      }
+      if (objId !== undefined) {
+        objects.set(objId, { _tag: "Dict", entries })
+        if (flatten) {
+          flattenedWidgets.add(objId)
+          const rect = dict.entries.get("Rect")
+          const pRef = dict.entries.get("P")
+          let pageIdx = isRef(pRef) ? pageIdToIndex.get(pRef.id) : undefined
+          if (pageIdx === undefined) {
+            // Find page referencing this widget in /Annots
+            for (const [pid, idx] of pageIdToIndex) {
+              const pObj = objects.get(pid)
+              const annots = isDict(pObj) ? resolveObj(objects, pObj.entries.get("Annots")) : undefined
+              if (isArray(annots) && Arr.some(annots.items, (a) => isRef(a) && a.id === objId)) {
+                pageIdx = idx
+                break
+              }
+            }
+          }
+          if (pageIdx !== undefined && isArray(rect) && rect.items.length >= 4) {
+            const [x0, y0, , y1] = rect.items
+            if (typeof x0 === "number" && typeof y0 === "number" && typeof y1 === "number") {
+              const display = typeof newVal === "boolean" ? (newVal ? "X" : "") : String(newVal)
+              if (display.length > 0) {
+                const ops = flattenStampsByPage.get(pageIdx) ?? []
+                const fontSize = Num.clamp((y1 - y0) * 0.65, { minimum: 8, maximum: 14 })
+                ops.push({
+                  op: "text",
+                  text: display,
+                  x: x0 + 2,
+                  y: y0 + (y1 - y0 - fontSize) / 2 + 2,
+                  size: fontSize,
+                  color: "0F172A"
+                })
+                flattenStampsByPage.set(pageIdx, ops)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for (const f of fieldsVal.items) updateField(f, "", undefined)
+
+    if (isDict(acroForm)) {
+      const nextAcro = new Map(acroForm.entries)
+      nextAcro.set("NeedAppearances", true)
+      if (flatten) nextAcro.set("Fields", pdfArray([]))
+      if (isRef(acroRef)) objects.set(acroRef.id, { _tag: "Dict", entries: nextAcro })
+    }
+
+    if (flatten && flattenedWidgets.size > 0) {
+      for (const pid of pageIdToIndex.keys()) {
+        const pObj = objects.get(pid)
+        if (!isDict(pObj)) continue
+        const annots = resolveObj(objects, pObj.entries.get("Annots"))
+        if (!isArray(annots)) continue
+        const kept = Arr.filter(annots.items, (a) => !(isRef(a) && flattenedWidgets.has(a.id)))
+        const nextEntries = new Map(pObj.entries)
+        if (kept.length === 0) nextEntries.delete("Annots")
+        else nextEntries.set("Annots", pdfArray(kept))
+        objects.set(pid, { _tag: "Dict", entries: nextEntries })
+      }
+    }
+
+    const nextItems = Arr.map(self.items, (item, idx): PageItem => {
+      if (item._tag !== "Existing") return item
+      const extraOps = flattenStampsByPage.get(idx)
+      return {
+        ...item,
+        objects,
+        ...(extraOps === undefined ? {} : { stamps: [...(item.stamps ?? []), { ops: extraOps }] })
+      }
+    })
+    return make(nextItems, self.metadata, self.fonts, self.outlines, objects, self.sourceRootId)
+  }
+)
+
+/**
+ * Extracts embedded images (`/XObject` `/Subtype /Image`) from decoded PDF pages.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const extractImages: (self: Document) => Effect.Effect<ReadonlyArray<ExtractedImage>, OfficeError> =
+  /*#__PURE__*/ Effect.fn("Pdf.extractImages")(function*(self: Document) {
+    const out: Array<ExtractedImage> = []
+    for (let pageIndex = 0; pageIndex < self.items.length; pageIndex++) {
+      const item = self.items[pageIndex]!
+      if (item._tag !== "Existing") continue
+      const pageObj = item.objects.get(item.pageId)
+      if (!isDict(pageObj)) continue
+      const resources = resolveObj(item.objects, pageObj.entries.get("Resources"))
+      const xObjects = isDict(resources) ? resolveObj(item.objects, resources.entries.get("XObject")) : undefined
+      if (!isDict(xObjects)) continue
+      for (const [name, refVal] of xObjects.entries) {
+        const obj = resolveObj(item.objects, refVal)
+        if (!isStream(obj)) continue
+        const subtype = obj.dict.entries.get("Subtype")
+        if (!isName(subtype) || subtype.value !== "Image") continue
+        const width = obj.dict.entries.get("Width")
+        const height = obj.dict.entries.get("Height")
+        if (typeof width !== "number" || typeof height !== "number") continue
+        const filter = obj.dict.entries.get("Filter")
+        const filterName = isName(filter)
+          ? filter.value
+          : isArray(filter) && isName(filter.items[0])
+          ? filter.items[0].value
+          : undefined
+        if (filterName === "DCTDecode") {
+          out.push({ page: pageIndex, name, width, height, format: "jpeg", bytes: obj.data })
+        } else {
+          const decoded = yield* decodeStreamData(obj)
+          const cs = obj.dict.entries.get("ColorSpace")
+          const format: ExtractedImage["format"] = isName(cs) && cs.value === "DeviceGray" ? "raw-gray" : "raw-rgb"
+          out.push({ page: pageIndex, name, width, height, format, bytes: decoded })
+        }
+      }
+    }
+    return out
+  })
 
 /**
  * Appends pages to the end of a PDF document.
@@ -741,7 +1375,10 @@ export const append: {
       ...Arr.map(items, (item) => item._tag === "PageNode" ? item.item : item)
     ],
     self.metadata,
-    self.fonts
+    self.fonts,
+    self.outlines,
+    self.sourceObjects,
+    self.sourceRootId
   ))
 
 /**
@@ -786,7 +1423,10 @@ export const flatMap: {
   make(
     Arr.flatMap(pages(self), (node) => Arr.map(f(node), (item) => item._tag === "PageNode" ? item.item : item)),
     self.metadata,
-    self.fonts
+    self.fonts,
+    self.outlines,
+    self.sourceObjects,
+    self.sourceRootId
   ))
 
 /**
@@ -798,13 +1438,23 @@ export const flatMap: {
  */
 export const merge = (documents: ReadonlyArray<Document>): Document => {
   const mergedFonts = new Map<string, Uint8Array>()
+  const mergedOutlines: Array<OutlineItem> = []
+  let pageOffset = 0
+  const shiftOutline = (item: OutlineItem, offset: number): OutlineItem => ({
+    title: item.title,
+    page: item.page + offset,
+    ...(item.children === undefined ? {} : { children: Arr.map(item.children, (c) => shiftOutline(c, offset)) })
+  })
   for (const doc of documents) {
     for (const [k, v] of doc.fonts) mergedFonts.set(k, v)
+    for (const o of doc.outlines) mergedOutlines.push(shiftOutline(o, pageOffset))
+    pageOffset += doc.items.length
   }
   return make(
     Arr.flatMap(documents, (doc) => doc.items),
     documents[0]?.metadata ?? {},
-    mergedFonts
+    mergedFonts,
+    mergedOutlines
   )
 }
 
@@ -819,19 +1469,57 @@ const boxDimensions = (box: PdfValue | undefined): readonly [number, number] | u
   return [Math.abs(x1 - x0), Math.abs(y1 - y0)]
 }
 
+const readOutlines = (
+  objects: ReadonlyMap<number, PdfValue>,
+  rootId: number,
+  pageIdToIndex: ReadonlyMap<number, number>
+): ReadonlyArray<OutlineItem> => {
+  const catalog = objects.get(rootId)
+  const outlinesDict = isDict(catalog) ? resolveObj(objects, catalog.entries.get("Outlines")) : undefined
+  if (!isDict(outlinesDict)) return []
+  const visited = new Set<number>()
+  const walkSiblings = (firstRef: PdfValue | undefined): ReadonlyArray<OutlineItem> => {
+    const out: Array<OutlineItem> = []
+    let cur = firstRef
+    while (isRef(cur) && !visited.has(cur.id)) {
+      visited.add(cur.id)
+      const node = objects.get(cur.id)
+      if (!isDict(node)) break
+      const titleVal = node.entries.get("Title")
+      const title = isString(titleVal) ? decodePdfString(titleVal) : ""
+      let pageIdx = 0
+      const dest = resolveObj(objects, node.entries.get("Dest"))
+      if (isArray(dest) && isRef(dest.items[0])) {
+        pageIdx = pageIdToIndex.get(dest.items[0].id) ?? 0
+      } else {
+        const action = resolveObj(objects, node.entries.get("A"))
+        const d = isDict(action) ? resolveObj(objects, action.entries.get("D")) : undefined
+        if (isArray(d) && isRef(d.items[0])) pageIdx = pageIdToIndex.get(d.items[0].id) ?? 0
+      }
+      const children = walkSiblings(node.entries.get("First"))
+      out.push({ title, page: pageIdx, ...(children.length === 0 ? {} : { children }) })
+      cur = node.entries.get("Next")
+    }
+    return out
+  }
+  return walkSiblings(outlinesDict.entries.get("First"))
+}
+
 /**
  * Reads an existing PDF document so its pages can be inspected, reordered,
- * duplicated, removed, or merged.
+ * duplicated, removed, stamped, form-filled, or merged. Pass `{ password }`
+ * to decrypt standard RC4-40/RC4-128/AES-128 password-protected PDFs.
  *
  * @stability experimental
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = /*#__PURE__*/ Effect.fn(
-  "Pdf.decode"
-)(
-  function*(bytes: Uint8Array) {
-    const parsed = yield* parsePdf(bytes)
+export const decode: (
+  bytes: Uint8Array,
+  options?: { readonly password?: string | undefined }
+) => Effect.Effect<Document, OfficeError> = /*#__PURE__*/ Effect.fn("Pdf.decode")(
+  function*(bytes: Uint8Array, options?: { readonly password?: string | undefined }) {
+    const parsed = yield* parsePdf(bytes, options)
     const root = parsed.objects.get(parsed.rootId)
     const pagesRef = isDict(root) ? root.entries.get("Pages") : undefined
     if (!isRef(pagesRef)) {
@@ -839,6 +1527,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
     }
 
     const collected: Array<ExistingPageData> = []
+    const pageIdToIndex = new Map<number, number>()
     const walk = (id: number, inheritedBox: readonly [number, number]): void => {
       const obj = parsed.objects.get(id)
       if (!isDict(obj)) return
@@ -853,6 +1542,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
         }
       } else if (isName(type) && type.value === "Page") {
         const rot = obj.entries.get("Rotate")
+        pageIdToIndex.set(id, collected.length)
         collected.push({
           _tag: "Existing",
           objects: parsed.objects,
@@ -875,7 +1565,8 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
       ...(readInfo("Author") === undefined ? {} : { author: readInfo("Author") }),
       ...(readInfo("Subject") === undefined ? {} : { subject: readInfo("Subject") })
     }
-    return make(collected, metadata)
+    const outlines = readOutlines(parsed.objects, parsed.rootId, pageIdToIndex)
+    return make(collected, metadata, new Map(), outlines, parsed.objects, parsed.rootId)
   }
 )
 
@@ -1000,6 +1691,204 @@ interface EncoderState {
   readonly fontIds: Map<FontKey, number>
   readonly customFonts: Map<string, CustomFontState>
   readonly imageCache: Array<{ readonly bytes: Uint8Array; readonly id: number }>
+  readonly extGStates: Map<string, { readonly name: string; readonly id: number }>
+  readonly pendingInternalLinks: Array<{ readonly annotId: number; readonly targetPage: number }>
+}
+
+const ensureOpacity = (state: EncoderState, opacity: number, usedGs: Map<string, number>): string => {
+  const clamped = Num.clamp(opacity, { minimum: 0, maximum: 1 })
+  const key = clamped.toFixed(3)
+  let entry = state.extGStates.get(key)
+  if (entry === undefined) {
+    const name = `GS${state.extGStates.size + 1}`
+    const id = alloc(
+      state,
+      pdfDict([
+        ["Type", pdfName("ExtGState")],
+        ["ca", Number(key)],
+        ["CA", Number(key)]
+      ])
+    )
+    entry = { name, id }
+    state.extGStates.set(key, entry)
+  }
+  usedGs.set(entry.name, entry.id)
+  return entry.name
+}
+
+const renderDrawOp = (
+  state: EncoderState,
+  drawOp: DrawOp,
+  originX: number,
+  originY: number,
+  usedFonts: Set<FontKey>,
+  usedGs: Map<string, number>
+): string => {
+  const parts: Array<string> = ["q"]
+  if (drawOp.opacity !== undefined && drawOp.opacity < 1) {
+    parts.push(`/${ensureOpacity(state, drawOp.opacity, usedGs)} gs`)
+  }
+  const paintOp = (fill: string | undefined, stroke: string | undefined): string =>
+    fill !== undefined && stroke !== undefined ? "B" : fill !== undefined ? "f" : stroke !== undefined ? "S" : "n"
+  switch (drawOp.op) {
+    case "rect": {
+      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
+      if (drawOp.stroke !== undefined) {
+        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+        }
+      }
+      const x = originX + drawOp.x
+      const y = originY + drawOp.y
+      const w = drawOp.width
+      const h = drawOp.height
+      const rad = drawOp.radius === undefined
+        ? 0
+        : Num.clamp(drawOp.radius, { minimum: 0, maximum: Math.min(w, h) / 2 })
+      if (rad <= 0) {
+        parts.push(`${num(x)} ${num(y)} ${num(w)} ${num(h)} re ${paintOp(drawOp.fill, drawOp.stroke)}`)
+      } else {
+        const k = rad * 0.55228475
+        parts.push(
+          `${num(x + rad)} ${num(y)} m`,
+          `${num(x + w - rad)} ${num(y)} l`,
+          `${num(x + w - rad + k)} ${num(y)} ${num(x + w)} ${num(y + rad - k)} ${num(x + w)} ${num(y + rad)} c`,
+          `${num(x + w)} ${num(y + h - rad)} l`,
+          `${num(x + w)} ${num(y + h - rad + k)} ${num(x + w - rad + k)} ${num(y + h)} ${num(x + w - rad)} ${
+            num(y + h)
+          } c`,
+          `${num(x + rad)} ${num(y + h)} l`,
+          `${num(x + rad - k)} ${num(y + h)} ${num(x)} ${num(y + h - rad + k)} ${num(x)} ${num(y + h - rad)} c`,
+          `${num(x)} ${num(y + rad)} l`,
+          `${num(x)} ${num(y + rad - k)} ${num(x + rad - k)} ${num(y)} ${num(x + rad)} ${num(y)} c`,
+          `h ${paintOp(drawOp.fill, drawOp.stroke)}`
+        )
+      }
+      break
+    }
+    case "circle": {
+      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
+      if (drawOp.stroke !== undefined) {
+        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+        }
+      }
+      const cx = originX + drawOp.cx
+      const cy = originY + drawOp.cy
+      const r = drawOp.r
+      const k = r * 0.55228475
+      parts.push(
+        `${num(cx + r)} ${num(cy)} m`,
+        `${num(cx + r)} ${num(cy + k)} ${num(cx + k)} ${num(cy + r)} ${num(cx)} ${num(cy + r)} c`,
+        `${num(cx - k)} ${num(cy + r)} ${num(cx - r)} ${num(cy + k)} ${num(cx - r)} ${num(cy)} c`,
+        `${num(cx - r)} ${num(cy - k)} ${num(cx - k)} ${num(cy - r)} ${num(cx)} ${num(cy - r)} c`,
+        `${num(cx + k)} ${num(cy - r)} ${num(cx + r)} ${num(cy - k)} ${num(cx + r)} ${num(cy)} c`,
+        `h ${paintOp(drawOp.fill, drawOp.stroke)}`
+      )
+      break
+    }
+    case "line": {
+      parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+      if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+        parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+      }
+      parts.push(
+        `${num(originX + drawOp.x1)} ${num(originY + drawOp.y1)} m ${num(originX + drawOp.x2)} ${
+          num(originY + drawOp.y2)
+        } l S`
+      )
+      break
+    }
+    case "path": {
+      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
+      if (drawOp.stroke !== undefined) {
+        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+        }
+      }
+      for (const seg of drawOp.segments) {
+        if (seg.cmd === "M") parts.push(`${num(originX + seg.x)} ${num(originY + seg.y)} m`)
+        else if (seg.cmd === "L") parts.push(`${num(originX + seg.x)} ${num(originY + seg.y)} l`)
+        else if (seg.cmd === "C") {
+          parts.push(
+            `${num(originX + seg.x1)} ${num(originY + seg.y1)} ${num(originX + seg.x2)} ${num(originY + seg.y2)} ${
+              num(originX + seg.x)
+            } ${num(originY + seg.y)} c`
+          )
+        } else {
+          parts.push("h")
+        }
+      }
+      parts.push(paintOp(drawOp.fill, drawOp.stroke))
+      break
+    }
+    case "text": {
+      const font = pickFont({ font: drawOp.font, bold: drawOp.bold, italic: drawOp.italic })
+      usedFonts.add(font)
+      const size = drawOp.size ?? 10
+      const color = drawOp.color ?? "0F172A"
+      const x = originX + drawOp.x
+      const y = originY + drawOp.y
+      const rad = ((drawOp.rotate ?? 0) * Math.PI) / 180
+      const cos = Math.cos(rad)
+      const sin = Math.sin(rad)
+      parts.push(
+        `BT /${font} ${num(size)} Tf ${hexToRgb(color)} rg ${cos.toFixed(4)} ${sin.toFixed(4)} ${(-sin).toFixed(4)} ${
+          cos.toFixed(4)
+        } ${num(x)} ${num(y)} Tm (${toWinAnsi(drawOp.text)}) Tj ET`
+      )
+      break
+    }
+  }
+  parts.push("Q")
+  return Arr.join(parts, " ")
+}
+
+const renderStamps = (
+  state: EncoderState,
+  stamps: ReadonlyArray<StampOptions>,
+  pageWidth: number,
+  pageHeight: number,
+  usedFonts: Set<FontKey>,
+  usedGs: Map<string, number>
+): ReadonlyArray<string> => {
+  const out: Array<string> = []
+  for (const s of stamps) {
+    if (s.text !== undefined && s.text.length > 0) {
+      const size = s.size ?? 42
+      const x = s.x ?? pageWidth * 0.22
+      const y = s.y ?? pageHeight * 0.42
+      out.push(
+        renderDrawOp(
+          state,
+          {
+            op: "text",
+            text: s.text,
+            x,
+            y,
+            size,
+            bold: true,
+            color: s.color ?? "64748B",
+            rotate: s.rotate ?? 0,
+            opacity: s.opacity ?? 0.3
+          },
+          0,
+          0,
+          usedFonts,
+          usedGs
+        )
+      )
+    }
+    if (s.ops !== undefined) {
+      for (const op of s.ops) {
+        out.push(renderDrawOp(state, op, 0, 0, usedFonts, usedGs))
+      }
+    }
+  }
+  return out
 }
 
 const alloc = (state: EncoderState, value: PdfValue): number => {
@@ -1226,6 +2115,8 @@ const renderNewPage = (
     const usedFonts = new Set<FontKey>()
     const usedCustomFonts = new Set<string>()
     const usedImages: Array<readonly [string, number]> = []
+    const usedGs = new Map<string, number>()
+    const linkAnnots: Array<LinkAnnotation> = [...(pageSpec.annotations ?? [])]
     const contentWidth = pageSpec.width - pageSpec.margin * 2
     let y = pageSpec.height - pageSpec.margin
 
@@ -1277,6 +2168,12 @@ const renderNewPage = (
             : wrapText(block.text, font, size, contentWidth - padX * 2)
           const boxHeight = lines.length * lineHeight + padY * 2
           const boxBottom = y - boxHeight
+          if (block.link !== undefined) {
+            linkAnnots.push({
+              rect: [pageSpec.margin, boxBottom, pageSpec.margin + contentWidth, y],
+              url: block.link
+            })
+          }
           if (block.fill !== undefined) {
             drawRect(pageSpec.margin, boxBottom, contentWidth, boxHeight, block.fill)
           }
@@ -1324,7 +2221,7 @@ const renderNewPage = (
           break
         }
         case "Table": {
-          const cols = Math.max(1, block.widths?.length ?? 0, ...Arr.map(block.rows, (r) => r.length))
+          const cols = tableColumnCount(block)
           const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
           const totalWidth = Num.sumAll(widths)
           const borderColor = block.borderColor ?? "CBD5E1"
@@ -1334,30 +2231,64 @@ const renderNewPage = (
           const padY = 5
           for (const [rowIndex, row] of block.rows.entries()) {
             const isHeader = block.header === true && rowIndex === 0
-            const font: FontKey = isHeader ? "F2" : "F1"
-            const textColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
-            const wrapped = Arr.map(widths, (w, c) => wrapText(row[c] ?? "", font, size, Math.max(20, w - padX * 2)))
-            const maxLines = Math.max(1, ...Arr.map(wrapped, (l) => l.length))
-            const rowHeight = maxLines * lineHeight + padY * 2
-            const rowBottom = y - rowHeight
-            const fill = isHeader
+            const defaultFont: FontKey = isHeader ? "F2" : "F1"
+            const defaultColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
+            const rowFill = isHeader
               ? block.headerFill ?? "0F172A"
               : block.stripeFill !== undefined && (block.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
               ? block.stripeFill
               : undefined
-            if (fill !== undefined) drawRect(pageSpec.margin, rowBottom, totalWidth, rowHeight, fill)
-            let x = pageSpec.margin
-            for (let c = 0; c < cols; c++) {
-              const colW = widths[c]!
+
+            const cellInfos: Array<{
+              readonly x: number
+              readonly w: number
+              readonly lines: ReadonlyArray<string>
+              readonly font: FontKey
+              readonly color: string
+              readonly fill: string | undefined
+              readonly align: "left" | "center" | "right"
+            }> = []
+            let col = 0
+            let cx = pageSpec.margin
+            for (let idx = 0; col < cols; idx++) {
+              const raw = row[idx]
+              const tc = raw !== undefined && typeof raw !== "string" ? raw : undefined
+              const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+              const w = Num.sumAll(widths.slice(col, col + span))
+              const font: FontKey = tc?.bold === true ? "F2" : defaultFont
+              const color = tc?.color ?? defaultColor
+              const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
+              cellInfos.push({
+                x: cx,
+                w,
+                lines,
+                font,
+                color,
+                fill: tc?.fill ?? rowFill,
+                align: tc?.align ?? "left"
+              })
+              cx += w
+              col += span
+            }
+            const maxLines = Math.max(1, ...Arr.map(cellInfos, (ci) => ci.lines.length))
+            const rowHeight = maxLines * lineHeight + padY * 2
+            const rowBottom = y - rowHeight
+            for (const ci of cellInfos) {
+              if (ci.fill !== undefined) drawRect(ci.x, rowBottom, ci.w, rowHeight, ci.fill)
               let lineY = y - padY - size * 0.85
-              for (const cellLine of wrapped[c]!) {
-                drawTextLine(cellLine, x + padX, lineY, font, size, textColor)
+              for (const cellLine of ci.lines) {
+                const lw = measureText(cellLine, ci.font, size)
+                const tx = ci.align === "center"
+                  ? ci.x + (ci.w - lw) / 2
+                  : ci.align === "right"
+                  ? ci.x + ci.w - padX - lw
+                  : ci.x + padX
+                drawTextLine(cellLine, tx, lineY, ci.font, size, ci.color)
                 lineY -= lineHeight
               }
-              drawLine(x, y, x, rowBottom, borderColor)
-              x += colW
+              drawLine(ci.x, y, ci.x, rowBottom, borderColor)
             }
-            drawLine(x, y, x, rowBottom, borderColor)
+            drawLine(pageSpec.margin + totalWidth, y, pageSpec.margin + totalWidth, rowBottom, borderColor)
             drawLine(pageSpec.margin, y, pageSpec.margin + totalWidth, y, borderColor)
             drawLine(pageSpec.margin, rowBottom, pageSpec.margin + totalWidth, rowBottom, borderColor)
             y = rowBottom
@@ -1390,6 +2321,19 @@ const renderNewPage = (
           y -= block.spaceAfter ?? 10
           break
         }
+        case "Drawing": {
+          const x = block.align === "center"
+            ? pageSpec.margin + (contentWidth - block.width) / 2
+            : block.align === "right"
+            ? pageSpec.margin + contentWidth - block.width
+            : pageSpec.margin
+          const bottomY = y - block.height
+          for (const op of block.ops) {
+            ops.push(renderDrawOp(state, op, x, bottomY, usedFonts, usedGs))
+          }
+          y = bottomY - (block.spaceAfter ?? 10)
+          break
+        }
       }
     }
 
@@ -1401,9 +2345,46 @@ const renderNewPage = (
       drawTextLine(pageSpec.footer, footerX, footerY, "F1", footerSize, "64748B")
     }
 
+    if (pageSpec.stamps !== undefined && pageSpec.stamps.length > 0) {
+      for (const sOp of renderStamps(state, pageSpec.stamps, pageSpec.width, pageSpec.height, usedFonts, usedGs)) {
+        ops.push(sOp)
+      }
+    }
+
     const contentRaw = utf8Encode(Arr.join(ops, "\n"))
     const contentCompressed = yield* deflateZlib(contentRaw)
     const contentId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], contentCompressed))
+
+    const annotIds: Array<number> = []
+    for (const annot of linkAnnots) {
+      const pageMatch = /^#page:(\d+)$/.exec(annot.url)
+      if (pageMatch !== null) {
+        const annotId = alloc(
+          state,
+          pdfDict([
+            ["Type", pdfName("Annot")],
+            ["Subtype", pdfName("Link")],
+            ["Rect", pdfArray([...annot.rect])],
+            ["Border", pdfArray([0, 0, 0])]
+          ])
+        )
+        state.pendingInternalLinks.push({ annotId, targetPage: Math.max(0, Number(pageMatch[1]) - 1) })
+        annotIds.push(annotId)
+      } else {
+        annotIds.push(
+          alloc(
+            state,
+            pdfDict([
+              ["Type", pdfName("Annot")],
+              ["Subtype", pdfName("Link")],
+              ["Rect", pdfArray([...annot.rect])],
+              ["Border", pdfArray([0, 0, 0])],
+              ["A", pdfDict([["Type", pdfName("Action")], ["S", pdfName("URI")], ["URI", pdfString(annot.url)]])]
+            ])
+          )
+        )
+      }
+    }
 
     const fontDictEntries: Array<readonly [string, PdfValue]> = Arr.map(
       Arr.fromIterable(usedFonts).sort(),
@@ -1419,40 +2400,156 @@ const renderNewPage = (
     if (usedImages.length > 0) {
       resourceEntries.push(["XObject", pdfDict(Arr.map(usedImages, ([n, id]) => [n, pdfRef(id)] as const))])
     }
+    if (usedGs.size > 0) {
+      resourceEntries.push(["ExtGState", pdfDict(Arr.map([...usedGs], ([n, id]) => [n, pdfRef(id)] as const))])
+    }
 
-    return alloc(
-      state,
-      pdfDict([
-        ["Type", pdfName("Page")],
-        ["Parent", pdfRef(pagesId)],
-        ["MediaBox", pdfArray([0, 0, pageSpec.width, pageSpec.height])],
-        ["Resources", pdfDict(resourceEntries)],
-        ["Contents", pdfRef(contentId)]
-      ])
-    )
+    const pageEntries: Array<readonly [string, PdfValue]> = [
+      ["Type", pdfName("Page")],
+      ["Parent", pdfRef(pagesId)],
+      ["MediaBox", pdfArray([0, 0, pageSpec.width, pageSpec.height])],
+      ...(pageSpec.cropBox === undefined ? [] : [["CropBox", pdfArray([...pageSpec.cropBox])] as const]),
+      ...(pageSpec.rotation === undefined || pageSpec.rotation === 0 ? [] : [["Rotate", pageSpec.rotation] as const]),
+      ["Resources", pdfDict(resourceEntries)],
+      ["Contents", pdfRef(contentId)],
+      ...(annotIds.length === 0 ? [] : [["Annots", pdfArray(Arr.map(annotIds, (id) => pdfRef(id)))] as const])
+    ]
+    return alloc(state, pdfDict(pageEntries))
   })
 
-const importExistingPage = (state: EncoderState, existing: ExistingPageData, pagesId: number): number => {
-  const reachable = collectReachable(existing.objects, [existing.pageId])
-  const idMap = new Map<number, number>()
-  for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
-    idMap.set(oldId, state.nextId++)
-  }
-  for (const [oldId, newId] of idMap) {
-    const raw = existing.objects.get(oldId)
-    if (raw === undefined) continue
-    let remapped = remapRefs(raw, idMap)
-    if (oldId === existing.pageId && isDict(remapped)) {
-      const entries = new Map(remapped.entries)
+const importExistingPage = (
+  state: EncoderState,
+  existing: ExistingPageData,
+  pagesId: number,
+  sharedIdMap?: Map<number, number>
+): Effect.Effect<number, OfficeError> =>
+  Effect.gen(function*() {
+    const reachable = collectReachable(existing.objects, [existing.pageId])
+    const idMap = sharedIdMap ?? new Map<number, number>()
+    const toCopy: Array<number> = []
+    for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
+      if (!idMap.has(oldId)) {
+        idMap.set(oldId, state.nextId++)
+        toCopy.push(oldId)
+      }
+    }
+    for (const oldId of toCopy) {
+      const newId = idMap.get(oldId)!
+      const raw = existing.objects.get(oldId)
+      if (raw === undefined) continue
+      const remapped = remapRefs(raw, idMap)
+      state.objects.set(newId, remapped)
+    }
+
+    const newPageId = idMap.get(existing.pageId)!
+    const pageObj = state.objects.get(newPageId)
+    if (isDict(pageObj)) {
+      const entries = new Map(pageObj.entries)
       entries.set("Parent", pdfRef(pagesId))
       if (!entries.has("MediaBox")) {
         entries.set("MediaBox", pdfArray([0, 0, existing.width, existing.height]))
       }
-      remapped = { _tag: "Dict", entries }
+      if (existing.rotation !== 0) {
+        entries.set("Rotate", existing.rotation)
+      } else {
+        entries.delete("Rotate")
+      }
+      if (existing.cropBox !== undefined) {
+        entries.set("CropBox", pdfArray([...existing.cropBox]))
+      }
+      if (existing.stamps !== undefined && existing.stamps.length > 0) {
+        const stampFonts = new Set<FontKey>()
+        const stampGs = new Map<string, number>()
+        const stampOps = renderStamps(state, existing.stamps, existing.width, existing.height, stampFonts, stampGs)
+        if (stampOps.length > 0) {
+          const qId = alloc(state, pdfStream([], utf8Encode("q\n")))
+          const QId = alloc(state, pdfStream([], utf8Encode("\nQ\n")))
+          const overlayCompressed = yield* deflateZlib(utf8Encode(Arr.join(stampOps, "\n")))
+          const overlayId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], overlayCompressed))
+          const prevContents = entries.get("Contents")
+          const prevList: Array<PdfValue> = prevContents === undefined
+            ? []
+            : isArray(prevContents)
+            ? [...prevContents.items]
+            : [prevContents]
+          entries.set("Contents", pdfArray([pdfRef(qId), ...prevList, pdfRef(QId), pdfRef(overlayId)]))
+
+          const existingRes = resolveObj(state.objects, entries.get("Resources"))
+          const resEntries = new Map<string, PdfValue>(isDict(existingRes) ? existingRes.entries : [])
+          if (stampFonts.size > 0) {
+            const existingFont = resolveObj(state.objects, resEntries.get("Font"))
+            const fontMap = new Map<string, PdfValue>(isDict(existingFont) ? existingFont.entries : [])
+            for (const fk of stampFonts) {
+              if (!fontMap.has(fk)) fontMap.set(fk, pdfRef(ensureFont(state, fk)))
+            }
+            resEntries.set("Font", { _tag: "Dict", entries: fontMap })
+          }
+          if (stampGs.size > 0) {
+            const existingGs = resolveObj(state.objects, resEntries.get("ExtGState"))
+            const gsMap = new Map<string, PdfValue>(isDict(existingGs) ? existingGs.entries : [])
+            for (const [n, id] of stampGs) gsMap.set(n, pdfRef(id))
+            resEntries.set("ExtGState", { _tag: "Dict", entries: gsMap })
+          }
+          entries.set("Resources", { _tag: "Dict", entries: resEntries })
+        }
+      }
+      state.objects.set(newPageId, { _tag: "Dict", entries })
     }
-    state.objects.set(newId, remapped)
+    return newPageId
+  })
+
+const buildOutlines = (
+  state: EncoderState,
+  items: ReadonlyArray<OutlineItem>,
+  pageIds: ReadonlyArray<number>
+): number | undefined => {
+  if (items.length === 0 || pageIds.length === 0) return undefined
+  const rootId = state.nextId++
+
+  const buildLevel = (
+    nodes: ReadonlyArray<OutlineItem>,
+    parentId: number
+  ): { readonly first: number; readonly last: number; readonly count: number } => {
+    const ids = Arr.map(nodes, () => state.nextId++)
+    let totalCount = 0
+    for (let i = 0; i < nodes.length; i++) {
+      const item = nodes[i]!
+      const id = ids[i]!
+      const targetPage = pageIds[Num.clamp(item.page, { minimum: 0, maximum: pageIds.length - 1 })]!
+      const sub = item.children !== undefined && item.children.length > 0
+        ? buildLevel(item.children, id)
+        : undefined
+      totalCount += 1 + (sub?.count ?? 0)
+      const entries: Array<readonly [string, PdfValue]> = [
+        ["Title", pdfString(item.title)],
+        ["Parent", pdfRef(parentId)],
+        ["Dest", pdfArray([pdfRef(targetPage), pdfName("Fit")])],
+        ...(i > 0 ? [["Prev", pdfRef(ids[i - 1]!)] as const] : []),
+        ...(i + 1 < nodes.length ? [["Next", pdfRef(ids[i + 1]!)] as const] : []),
+        ...(sub === undefined
+          ? []
+          : [
+            ["First", pdfRef(sub.first)] as const,
+            ["Last", pdfRef(sub.last)] as const,
+            ["Count", sub.count] as const
+          ])
+      ]
+      state.objects.set(id, pdfDict(entries))
+    }
+    return { first: ids[0]!, last: ids[ids.length - 1]!, count: totalCount }
   }
-  return idMap.get(existing.pageId)!
+
+  const top = buildLevel(items, rootId)
+  state.objects.set(
+    rootId,
+    pdfDict([
+      ["Type", pdfName("Outlines")],
+      ["First", pdfRef(top.first)],
+      ["Last", pdfRef(top.last)],
+      ["Count", top.count]
+    ])
+  )
+  return rootId
 }
 
 /**
@@ -1469,7 +2566,9 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       objects: new Map(),
       fontIds: new Map(),
       customFonts: new Map(),
-      imageCache: []
+      imageCache: [],
+      extGStates: new Map(),
+      pendingInternalLinks: []
     }
     let customFontIndex = 1
     for (const [name, fontBytes] of self.fonts) {
@@ -1484,12 +2583,35 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     }
     const pagesId = 2
     const pageIds: Array<number> = []
+    // Share an idMap across pages from the same source document so AcroForm widget refs stay unified
+    const sharedMaps = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
+    const pageUseCount = new Map<string, number>()
     for (const item of self.items) {
       if (item._tag === "Existing") {
-        pageIds.push(importExistingPage(state, item, pagesId))
+        const key = `${item.pageId}`
+        const seenCount = pageUseCount.get(key) ?? 0
+        pageUseCount.set(key, seenCount + 1)
+        const shared = seenCount === 0
+          ? (sharedMaps.get(item.objects) ?? (() => {
+            const m = new Map<number, number>()
+            sharedMaps.set(item.objects, m)
+            return m
+          })())
+          : undefined
+        const importedId = yield* importExistingPage(state, item, pagesId, shared)
+        pageIds.push(importedId)
       } else {
         const renderedId = yield* renderNewPage(state, item, pagesId)
         pageIds.push(renderedId)
+      }
+    }
+    for (const pending of state.pendingInternalLinks) {
+      const annot = state.objects.get(pending.annotId)
+      if (isDict(annot) && pageIds.length > 0) {
+        const target = pageIds[Num.clamp(pending.targetPage, { minimum: 0, maximum: pageIds.length - 1 })]!
+        const entries = new Map(annot.entries)
+        entries.set("Dest", pdfArray([pdfRef(target), pdfName("Fit")]))
+        state.objects.set(pending.annotId, { _tag: "Dict", entries })
       }
     }
     for (const custom of state.customFonts.values()) {
@@ -1497,13 +2619,43 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
         yield* finalizeCustomFont(state, custom)
       }
     }
-    state.objects.set(
-      1,
-      pdfDict([
-        ["Type", pdfName("Catalog")],
-        ["Pages", pdfRef(pagesId)]
-      ])
-    )
+
+    const outlinesId = buildOutlines(state, self.outlines, pageIds)
+
+    let acroFormVal: PdfValue | undefined
+    if (self.sourceObjects !== undefined && self.sourceRootId !== undefined) {
+      const srcCatalog = self.sourceObjects.get(self.sourceRootId)
+      const acroRef = isDict(srcCatalog) ? srcCatalog.entries.get("AcroForm") : undefined
+      if (acroRef !== undefined) {
+        const idMap = sharedMaps.get(self.sourceObjects) ?? new Map<number, number>()
+        const startIds = isRef(acroRef) ? [acroRef.id] : []
+        if (startIds.length > 0) {
+          const reachable = collectReachable(self.sourceObjects, startIds)
+          const toCopy: Array<number> = []
+          for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
+            if (!idMap.has(oldId)) {
+              idMap.set(oldId, state.nextId++)
+              toCopy.push(oldId)
+            }
+          }
+          for (const oldId of toCopy) {
+            const raw = self.sourceObjects.get(oldId)
+            if (raw !== undefined) state.objects.set(idMap.get(oldId)!, remapRefs(raw, idMap))
+          }
+          acroFormVal = remapRefs(acroRef, idMap)
+        } else {
+          acroFormVal = remapRefs(acroRef, idMap)
+        }
+      }
+    }
+
+    const catalogEntries: Array<readonly [string, PdfValue]> = [
+      ["Type", pdfName("Catalog")],
+      ["Pages", pdfRef(pagesId)],
+      ...(outlinesId === undefined ? [] : [["Outlines", pdfRef(outlinesId)] as const]),
+      ...(acroFormVal === undefined ? [] : [["AcroForm", acroFormVal] as const])
+    ]
+    state.objects.set(1, pdfDict(catalogEntries))
     state.objects.set(
       pagesId,
       pdfDict([

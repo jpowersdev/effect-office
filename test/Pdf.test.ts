@@ -5,12 +5,15 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import * as fs from "node:fs"
+import { computeEncryptionKey, computeObjectKey, computeUserEntry, rc4 } from "../src/internal/pdfCrypto.ts"
 import {
   deflateZlib,
+  pdfArray,
   pdfDict,
   pdfName,
   pdfRef,
   pdfStream,
+  pdfString,
   type PdfValue,
   writePdf
 } from "../src/internal/pdfObjects.ts"
@@ -355,4 +358,278 @@ it.effect("rejects non-PDF bytes", () =>
   Effect.gen(function*() {
     const error = yield* Effect.flip(Pdf.decode(new TextEncoder().encode("not a pdf")))
     assert.strictEqual(error.reason._tag, "Unsupported")
+  }))
+
+it.effect("renders vector drawings, opacity, table colSpan, link annotations, and outline bookmarks", () =>
+  Effect.gen(function*() {
+    const doc = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.title("Vector & Links"),
+          Pdf.paragraph("Visit Effect", { link: "https://effect.website", color: "185ABD" }),
+          Pdf.paragraph("Jump to page 2", { link: "#page:2" }),
+          Pdf.table(
+            [
+              [Pdf.cell("Wide Banner", { colSpan: 2, align: "center", fill: "185ABD", color: "FFFFFF", bold: true })],
+              ["Left", Pdf.cell("Right", { align: "right" })]
+            ],
+            { widths: [180, 180] }
+          ),
+          Pdf.drawing(200, 90, [
+            {
+              op: "rect",
+              x: 5,
+              y: 5,
+              width: 80,
+              height: 40,
+              radius: 6,
+              fill: "DBEAFE",
+              stroke: "185ABD",
+              opacity: 0.7
+            },
+            { op: "circle", cx: 140, cy: 45, r: 25, fill: "107C41", stroke: "0F172A", dash: [4, 2] },
+            { op: "line", x1: 0, y1: 0, x2: 200, y2: 0, stroke: "CBD5E1", lineWidth: 1.5 },
+            {
+              op: "path",
+              segments: [
+                { cmd: "M", x: 10, y: 60 },
+                { cmd: "L", x: 40, y: 85 },
+                { cmd: "L", x: 70, y: 60 },
+                { cmd: "Z" }
+              ],
+              fill: "C43E1C"
+            },
+            { op: "text", text: "Diagram", x: 10, y: 70, size: 9, bold: true, rotate: 15 }
+          ])
+        ]),
+        Pdf.page([Pdf.heading(1, "Appendix"), Pdf.paragraph("Second page content.")])
+      ]),
+      Pdf.setOutline([
+        {
+          title: "Overview",
+          page: 0,
+          children: [{ title: "Appendix", page: 1 }]
+        }
+      ])
+    )
+    const bytes = yield* Pdf.encode(doc)
+    const raw = new TextDecoder("latin1").decode(bytes)
+    assert.include(raw, "/ExtGState")
+    assert.include(raw, "/URI (https://effect.website)")
+    assert.include(raw, "/Outlines")
+
+    const reopened = yield* Pdf.decode(bytes)
+    assert.deepStrictEqual(Pdf.outline(reopened), [
+      { title: "Overview", page: 0, children: [{ title: "Appendix", page: 1 }] }
+    ])
+    const extracted = yield* Pdf.text(reopened)
+    assert.include(extracted, "Wide Banner")
+    assert.include(extracted, "Diagram")
+  }))
+
+it.effect("rotates, crops, and stamps watermarks onto existing decoded PDF pages", () =>
+  Effect.gen(function*() {
+    const baseBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Original invoice body")])]),
+      Pdf.encode
+    )
+    const reopened = yield* Pdf.decode(baseBytes)
+    const edited = reopened.pipe(
+      Pdf.flatMap((p) => [Pdf.setCropBox(Pdf.rotate(p, 90), [18, 18, 576, 756])]),
+      Pdf.stamp({ text: "CONFIDENTIAL", rotate: 35, opacity: 0.25, color: "B91C1C" })
+    )
+    const saved = yield* Pdf.encode(edited)
+    const finalDoc = yield* Pdf.decode(saved)
+    assert.strictEqual(Pdf.pages(finalDoc)[0]?.rotation, 90)
+    const txt = yield* Pdf.text(finalDoc)
+    assert.include(txt, "Original invoice body")
+    assert.include(txt, "CONFIDENTIAL")
+  }))
+
+it.effect("inspects, fills, and flattens AcroForm text and checkbox fields", () =>
+  Effect.gen(function*() {
+    // Minimal PDF with AcroForm text field ("customer.name") and checkbox ("agree")
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(6)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([])],
+          ["Contents", pdfRef(4)],
+          ["Annots", pdfArray([pdfRef(8), pdfRef(9)])]
+        ])
+      ],
+      [4, pdfStream([], new TextEncoder().encode(""))],
+      [6, pdfDict([["Fields", pdfArray([pdfRef(7), pdfRef(9)])]])],
+      [7, pdfDict([["T", pdfString("customer")], ["Kids", pdfArray([pdfRef(8)])]])],
+      [
+        8,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("name")],
+          ["V", pdfString("")],
+          ["Rect", pdfArray([72, 700, 300, 720])],
+          ["P", pdfRef(3)]
+        ])
+      ],
+      [
+        9,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Btn")],
+          ["T", pdfString("agree")],
+          ["V", pdfName("Off")],
+          ["AS", pdfName("Off")],
+          ["Rect", pdfArray([72, 660, 88, 676])],
+          ["P", pdfRef(3)]
+        ])
+      ]
+    ])
+    const formPdf = yield* Pdf.decode(writePdf(objs, 1))
+    assert.deepStrictEqual(Pdf.formFields(formPdf), [
+      { name: "customer.name", type: "text", value: "" },
+      { name: "agree", type: "checkbox", value: false }
+    ])
+
+    const filledBytes = yield* formPdf.pipe(
+      Pdf.fillForm({ "customer.name": "Ada Lovelace", agree: true }),
+      Pdf.encode
+    )
+    const filledDoc = yield* Pdf.decode(filledBytes)
+    assert.deepStrictEqual(Pdf.formFields(filledDoc), [
+      { name: "customer.name", type: "text", value: "Ada Lovelace" },
+      { name: "agree", type: "checkbox", value: true }
+    ])
+
+    const flattenedBytes = yield* formPdf.pipe(
+      Pdf.fillForm({ "customer.name": "Ada Lovelace", agree: true }, { flatten: true }),
+      Pdf.encode
+    )
+    const flattenedDoc = yield* Pdf.decode(flattenedBytes)
+    assert.deepStrictEqual(Pdf.formFields(flattenedDoc), [])
+    const flatText = yield* Pdf.text(flattenedDoc)
+    assert.include(flatText, "Ada Lovelace")
+  }))
+
+it.effect("extracts embedded JPEG and PNG images from decoded PDFs", () =>
+  Effect.gen(function*() {
+    // Minimal 1x1 JPEG header + EOI
+    const fakeJpeg = new Uint8Array([
+      0xff,
+      0xd8,
+      0xff,
+      0xc0,
+      0x00,
+      0x11,
+      0x08,
+      0x00,
+      0x02,
+      0x00,
+      0x03,
+      0x03,
+      0x01,
+      0x11,
+      0x00,
+      0x02,
+      0x11,
+      0x01,
+      0x03,
+      0x11,
+      0x01,
+      0xff,
+      0xd9
+    ])
+    const pdfBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.image(fakeJpeg, { width: 60 })])]),
+      Pdf.encode
+    )
+    const decoded = yield* Pdf.decode(pdfBytes)
+    const imgs = yield* Pdf.extractImages(decoded)
+    assert.strictEqual(imgs.length, 1)
+    assert.strictEqual(imgs[0]?.format, "jpeg")
+    assert.strictEqual(imgs[0]?.width, 3)
+    assert.strictEqual(imgs[0]?.height, 2)
+    assert.deepStrictEqual(imgs[0]?.bytes, fakeJpeg)
+  }))
+
+it.effect("decrypts standard RC4-128 password-protected PDFs and rejects wrong/missing passwords", () =>
+  Effect.gen(function*() {
+    const fileId = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    const ownerEntry = new Uint8Array(32).fill(0x41)
+    const perms = -4
+    const baseInfo = {
+      v: 2,
+      r: 3,
+      keyLengthBytes: 16,
+      o: ownerEntry,
+      p: perms,
+      fileId,
+      encryptMetadata: true,
+      aes: false
+    }
+    const fileKey = computeEncryptionKey({ ...baseInfo, u: new Uint8Array(32) }, "secret")
+    const userEntry = computeUserEntry(baseInfo, fileKey)
+    const bytesToLatin1 = (b: Uint8Array) => Arr.join(Arr.map(Arr.fromIterable(b), (c) => String.fromCharCode(c)), "")
+
+    const plainStream = new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (Top Secret Text) Tj ET")
+    const encStream = rc4(computeObjectKey(fileKey, 5, 0, false), plainStream)
+    const encTitle = rc4(computeObjectKey(fileKey, 6, 0, false), new TextEncoder().encode("Vault"))
+
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])],
+          ["Contents", pdfRef(5)]
+        ])
+      ],
+      [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [5, pdfStream([], encStream)],
+      [6, pdfDict([["Title", pdfString(bytesToLatin1(encTitle))]])],
+      [
+        7,
+        pdfDict([
+          ["Filter", pdfName("Standard")],
+          ["V", 2],
+          ["R", 3],
+          ["Length", 128],
+          ["P", perms],
+          ["O", pdfString(bytesToLatin1(ownerEntry))],
+          ["U", pdfString(bytesToLatin1(userEntry))]
+        ])
+      ]
+    ])
+    // Write PDF and patch trailer with /Encrypt 7 0 R and /ID without disturbing binary stream bytes
+    const rawBytes = writePdf(objs, 1, 6)
+    const idHex = Arr.join(Arr.map(Arr.fromIterable(fileId), (b) => b.toString(16).padStart(2, "0")), "")
+    let rawStr = ""
+    for (let i = 0; i < rawBytes.length; i++) rawStr += String.fromCharCode(rawBytes[i]!)
+    const patched = Str.replace(
+      "/Root 1 0 R",
+      `/Root 1 0 R /Encrypt 7 0 R /ID [<${idHex}> <${idHex}>]`
+    )(rawStr)
+    const encBytes = new Uint8Array(patched.length)
+    for (let i = 0; i < patched.length; i++) encBytes[i] = Option.getOrElse(Str.charCodeAt(i)(patched), () => 0)
+
+    const noPass = yield* Effect.flip(Pdf.decode(encBytes))
+    assert.strictEqual(noPass.reason._tag, "Unsupported")
+    const badPass = yield* Effect.flip(Pdf.decode(encBytes, { password: "wrong" }))
+    assert.strictEqual(badPass.reason._tag, "Unsupported")
+
+    const decrypted = yield* Pdf.decode(encBytes, { password: "secret" })
+    assert.strictEqual(decrypted.metadata.title, "Vault")
+    const extracted = yield* Pdf.text(decrypted)
+    assert.strictEqual(Str.trim(extracted), "Top Secret Text")
   }))
