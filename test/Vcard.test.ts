@@ -135,4 +135,19 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     const barePhoto = Vcard.contacts(v21)[0]?.photo
     assert.isDefined(barePhoto)
     assert.isTrue(barePhoto !== undefined && "bytes" in barePhoto && barePhoto.mediaType === "image/png")
+
+    // PREF preservation across vCard 2.1, 3.0, and 4.0 normalization
+    const prefV21 = yield* Vcard.decodeString(
+      "BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Pref User\r\nTEL;WORK;PREF:1234\r\nEND:VCARD\r\n"
+    )
+    const prefAsV3 = prefV21.pipe(Vcard.normalizeVersion("3.0"), Vcard.encodeString)
+    assert.include(prefAsV3, "TEL;TYPE=work,pref:1234")
+    const prefAsV4 = prefV21.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(prefAsV4, "TEL;TYPE=work;PREF=1:1234")
+    const decodedV3 = yield* Vcard.decodeString(prefAsV3)
+    const prefV3ToV4 = decodedV3.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
+    assert.include(prefV3ToV4, "TEL;TYPE=work;PREF=1:1234")
+    const decodedV4 = yield* Vcard.decodeString(prefAsV4)
+    const prefV4ToV3 = decodedV4.pipe(Vcard.normalizeVersion("3.0"), Vcard.encodeString)
+    assert.include(prefV4ToV3, "TEL;TYPE=work,pref:1234")
   }))

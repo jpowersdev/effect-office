@@ -659,6 +659,19 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
     )
     assert.strictEqual(renamedSpaced.pipe(Xlsx.cell("Calc", "A11"), Option.getOrThrow).formula, "SUM(A1:'New Name'!B2)")
 
+    // Out-of-grid 3-letter+digit sheet names (e.g. YTD1, where YTD > XFD) are valid bare sheet prefixes
+    const ytdWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("YTD1", [[10]]),
+      Xlsx.addSheet("Last", [[20]]),
+      Xlsx.addSheet("Calc", [[]]),
+      Xlsx.setCells("Calc", { A1: Xlsx.formula("SUM(YTD1:Last!A1)") })
+    )
+    const renamedYtd = Xlsx.renameSheet(ytdWb, "YTD1", "New Data")
+    assert.strictEqual(
+      renamedYtd.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula,
+      "SUM('New Data:Last'!A1)"
+    )
+
     // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
     const extWb = Xlsx.empty.pipe(Xlsx.addSheet("Check", [["h"], ["v1"], ["v2"]]))
     const extSheetPath = Opc.related(extWb.package, extWb.main, "worksheet")[0]!

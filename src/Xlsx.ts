@@ -1196,8 +1196,35 @@ export const setMetadata: {
   (self: Workbook, patch: Metadata): Workbook => make(writeCoreMetadata(self.package, patch), self.main)
 )
 
+const maxExcelColumn = 16384
+const maxExcelRow = 1048576
+
+const tryParseExcelColumn = (letters: string): number | undefined => {
+  const upper = Str.toUpperCase(letters)
+  let n = 0
+  for (let i = 0; i < upper.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(upper), () => 0)
+    if (!Num.between(code, { minimum: 65, maximum: 90 })) return undefined
+    n = n * 26 + (code - 64)
+  }
+  return Num.between(n, { minimum: 1, maximum: maxExcelColumn }) ? n : undefined
+}
+
+const tryParseExcelRow = (digits: string): number | undefined => {
+  const n = Number(digits)
+  return Number.isInteger(n) && n >= 1 && n <= maxExcelRow ? n : undefined
+}
+
+const isCellReferenceLike = (name: string): boolean => {
+  const m = /^([A-Za-z]{1,3})([1-9]\d*)$/.exec(name)
+  if (m !== null) {
+    return tryParseExcelColumn(m[1]!) !== undefined && tryParseExcelRow(m[2]!) !== undefined
+  }
+  return /^(?:R\d*C\d*|R|C|TRUE|FALSE)$/i.test(name)
+}
+
 const isBareSheetPrefix = (name: string): boolean =>
-  /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !/^[A-Z]{1,3}\d+$/i.test(name)
+  /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !isCellReferenceLike(name)
 
 const formatSheetPrefix = (name: string): string =>
   isBareSheetPrefix(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
@@ -2012,25 +2039,6 @@ export const setPrintSetup: {
   }
   return make(Opc.setXml(self.package, path, next), self.main)
 })
-
-const maxExcelColumn = 16384
-const maxExcelRow = 1048576
-
-const tryParseExcelColumn = (letters: string): number | undefined => {
-  const upper = Str.toUpperCase(letters)
-  let n = 0
-  for (let i = 0; i < upper.length; i++) {
-    const code = Option.getOrElse(Str.charCodeAt(i)(upper), () => 0)
-    if (!Num.between(code, { minimum: 65, maximum: 90 })) return undefined
-    n = n * 26 + (code - 64)
-  }
-  return Num.between(n, { minimum: 1, maximum: maxExcelColumn }) ? n : undefined
-}
-
-const tryParseExcelRow = (digits: string): number | undefined => {
-  const n = Number(digits)
-  return Number.isInteger(n) && n >= 1 && n <= maxExcelRow ? n : undefined
-}
 
 const mapFormulaNonStrings = (
   formulaText: string,

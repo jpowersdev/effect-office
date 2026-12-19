@@ -490,20 +490,50 @@ const normalizeCardVersion = (card: Component, target: "3.0" | "4.0"): Component
         continue
       }
     }
-    // Convert vCard 2.1 bare type parameters (e.g. TEL;WORK;VOICE:...) into TYPE=...
+    // Convert vCard 2.1 bare type/PREF flags and v3/v4 PREF forms into target syntax
     const bareTypes: Array<string> = []
     const keptParams: Array<readonly [string, ReadonlyArray<string>]> = []
+    let hasPrefFlag = false
+    let explicitPrefValue: ReadonlyArray<string> | undefined = undefined
     for (const [k, vals] of item.params) {
+      const key = Str.toUpperCase(k)
       if (vals.length === 0) {
-        if (k !== "PREF" && k !== "BASE64") bareTypes.push(Str.toLowerCase(k))
-      } else if (k === "TYPE") {
-        for (const v of vals) bareTypes.push(Str.toLowerCase(v))
+        if (key === "PREF") {
+          hasPrefFlag = true
+        } else if (key !== "BASE64") {
+          bareTypes.push(Str.toLowerCase(key))
+        }
+      } else if (key === "TYPE") {
+        for (const v of vals) {
+          const lower = Str.toLowerCase(v)
+          if (lower === "pref") {
+            hasPrefFlag = true
+          } else {
+            bareTypes.push(lower)
+          }
+        }
+      } else if (key === "PREF") {
+        explicitPrefValue = vals
       } else {
         keptParams.push([k, vals])
       }
     }
-    if (bareTypes.length > 0) {
-      keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+    if (target === "3.0") {
+      if (hasPrefFlag || explicitPrefValue !== undefined) {
+        bareTypes.push("pref")
+      }
+      if (bareTypes.length > 0) {
+        keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+      }
+    } else {
+      if (bareTypes.length > 0) {
+        keptParams.push(["TYPE", Arr.dedupe(bareTypes)])
+      }
+      if (explicitPrefValue !== undefined) {
+        keptParams.push(["PREF", explicitPrefValue])
+      } else if (hasPrefFlag) {
+        keptParams.push(["PREF", ["1"]])
+      }
     }
     normalizedLines.push({ ...item, params: keptParams })
   }

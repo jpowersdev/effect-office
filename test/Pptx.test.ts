@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
-import { descendants } from "../src/internal/xml.ts"
+import { descendants, el, ownText } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -265,5 +265,55 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       assert.isTrue(tcs.some((c) => c.attributes.gridSpan === "2"))
       assert.isTrue(tcs.some((c) => c.attributes.hMerge === "1"))
       assert.isTrue(tcs.some((c) => c.attributes.vMerge === "1"))
+
+      // Footer-only notes slide returns undefined from Pptx.notes and preserves footer when Pptx.setNotes appends a body placeholder
+      const footerSlide = Pptx.nodes(reopened)[0]!
+      const footerNotesXml = el("p:notes", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", {}, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [
+              el("p:cNvPr", { id: "1", name: "" }),
+              el("p:cNvGrpSpPr"),
+              el("p:nvPr")
+            ]),
+            el("p:grpSpPr", {}, [el("a:xfrm")]),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "3", name: "Footer Placeholder 1" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "ftr", idx: "10" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [
+                el("a:bodyPr"),
+                el("a:lstStyle"),
+                el("a:p", {}, [el("a:r", {}, [el("a:t", {}, ["Confidential Footer"])])])
+              ])
+            ])
+          ])
+        ])
+      ])
+      const pkgWithFooterNotes = Opc.relate(
+        Opc.addPart(reopened.package, footerSlide.path, {
+          path: "ppt/notesSlides/notesSlide1.xml",
+          type: "notesSlide",
+          contentType: "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
+          xml: footerNotesXml
+        }),
+        "ppt/notesSlides/notesSlide1.xml",
+        "slide",
+        footerSlide.path
+      )
+      const deckWithFooterOnly: Pptx.Presentation = { ...reopened, package: pkgWithFooterNotes }
+      assert.isUndefined(Pptx.notes(deckWithFooterOnly, footerSlide))
+      const withSpeakerNotes = Pptx.setNotes(deckWithFooterOnly, footerSlide, "Talk track")
+      assert.strictEqual(Pptx.notes(withSpeakerNotes, footerSlide), "Talk track")
+      const updatedNotesXml = Opc.getXml(withSpeakerNotes.package, "ppt/notesSlides/notesSlide1.xml")!
+      const allNotesTexts = descendants(updatedNotesXml, "a:t").map(ownText)
+      assert.include(allNotesTexts, "Confidential Footer")
+      assert.include(allNotesTexts, "Talk track")
     }))
 })

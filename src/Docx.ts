@@ -888,6 +888,27 @@ export const tableRows = (node: Node): ReadonlyArray<ReadonlyArray<string>> =>
       (tr) => Arr.map(rowCellElements(tr), textOf)
     )
 
+const replaceTableCellText = (tcNode: Xml.Element, value: string): Xml.Element => {
+  const tcPr = child(tcNode, "w:tcPr")
+  const firstP = child(tcNode, "w:p")
+  const pPr = firstP === undefined ? undefined : child(firstP, "w:pPr")
+  const firstR = firstP === undefined ? undefined : child(firstP, "w:r")
+  const rPr = firstR === undefined ? undefined : child(firstR, "w:rPr")
+  const runChildren = [
+    ...(rPr === undefined ? [] : [rPr]),
+    ...pipe(
+      Str.split(/(\n|\t)/)(value),
+      Arr.filter(Str.isNonEmpty),
+      Arr.map((part) => part === "\n" ? el("w:br") : part === "\t" ? el("w:tab") : textElement(part))
+    )
+  ]
+  const newP = el("w:p", {}, [
+    ...(pPr === undefined ? [] : [pPr]),
+    el("w:r", {}, runChildren)
+  ])
+  return withChildren(tcNode, [...(tcPr === undefined ? [] : [tcPr]), newP])
+}
+
 /**
  * Replaces the text of a single cell (`row`, `col`, 0-based) inside an existing
  * decoded `Table` `Node`, keeping table borders, widths, and all other cells verbatim.
@@ -901,36 +922,26 @@ export const setTableCell: {
   (self: Node, row: number, col: number, text: string): Node
 } = dual(4, (self: Node, row: number, col: number, value: string): Node => {
   if (self.kind !== "Table") return self
-  let rowIndex = -1
-  const nextElement = mapChildren(self.element, (childNode) => {
-    if (typeof childNode === "string" || childNode.name !== "w:tr") return childNode
-    rowIndex++
-    if (rowIndex !== row) return childNode
-    let colIndex = -1
-    return mapChildren(childNode, (tcNode) => {
-      if (typeof tcNode === "string" || tcNode.name !== "w:tc") return tcNode
-      colIndex++
-      if (colIndex !== col) return tcNode
-      const tcPr = child(tcNode, "w:tcPr")
-      const firstP = child(tcNode, "w:p")
-      const pPr = firstP === undefined ? undefined : child(firstP, "w:pPr")
-      const firstR = firstP === undefined ? undefined : child(firstP, "w:r")
-      const rPr = firstR === undefined ? undefined : child(firstR, "w:rPr")
-      const runChildren = [
-        ...(rPr === undefined ? [] : [rPr]),
-        ...pipe(
-          Str.split(/(\n|\t)/)(value),
-          Arr.filter(Str.isNonEmpty),
-          Arr.map((part) => part === "\n" ? el("w:br") : part === "\t" ? el("w:tab") : textElement(part))
-        )
-      ]
-      const newP = el("w:p", {}, [
-        ...(pPr === undefined ? [] : [pPr]),
-        el("w:r", {}, runChildren)
-      ])
-      return withChildren(tcNode, [...(tcPr === undefined ? [] : [tcPr]), newP])
+  const editCellInRow = (node: Xml.Element, state: { colIndex: number }): Xml.Element =>
+    mapChildren(node, (ch) => {
+      if (ch.name === "w:tc") {
+        state.colIndex++
+        return state.colIndex === col ? replaceTableCellText(ch, value) : ch
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tr" || ch.name === "w:del") return ch
+      return editCellInRow(ch, state)
     })
-  })
+  let rowIndex = -1
+  const editRowInTable = (node: Xml.Element): Xml.Element =>
+    mapChildren(node, (ch) => {
+      if (ch.name === "w:tr") {
+        rowIndex++
+        return rowIndex === row ? editCellInRow(ch, { colIndex: -1 }) : ch
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tc" || ch.name === "w:del") return ch
+      return editRowInTable(ch)
+    })
+  const nextElement = editRowInTable(self.element)
   return { ...self, text: textOf(nextElement), element: nextElement }
 })
 

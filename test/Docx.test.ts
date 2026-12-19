@@ -495,6 +495,32 @@ it.layer(NodeServices.layer)("Docx", (it) => {
       assert.isFalse(fullText.includes("deleted-secret"))
       assert.isFalse(fullText.includes("deleted-direct-row"))
       assert.isFalse(fullText.includes("gone"))
+
+      // setTableCell traverses wrapped rows and wrapped cells identically to tableRows
+      const wrappedTbl = el("w:tbl", {}, [
+        el("w:sdt", {}, [
+          el("w:sdtContent", {}, [
+            el("w:tr", {}, [
+              mkCell("r0c0"),
+              el("w:sdt", {}, [el("w:sdtContent", {}, [mkCell("r0c1")])])
+            ])
+          ])
+        ]),
+        el("w:tr", {}, [mkCell("r1c0"), mkCell("r1c1")])
+      ])
+      const wrappedNode: Docx.Node = {
+        _tag: "Node",
+        kind: "Table",
+        style: undefined,
+        text: "",
+        element: wrappedTbl
+      }
+      assert.deepStrictEqual(Docx.tableRows(wrappedNode), [["r0c0", "r0c1"], ["r1c0", "r1c1"]])
+      const editedRow0 = Docx.setTableCell(wrappedNode, 0, 1, "EDIT0")
+      assert.deepStrictEqual(Docx.tableRows(editedRow0), [["r0c0", "EDIT0"], ["r1c0", "r1c1"]])
+      assert.strictEqual(descendants(editedRow0.element, "w:sdt").length, 2)
+      const editedRow1 = Docx.setTableCell(editedRow0, 1, 0, "EDIT1")
+      assert.deepStrictEqual(Docx.tableRows(editedRow1), [["r0c0", "EDIT0"], ["EDIT1", "r1c1"]])
     }))
 
   it.effect("supports floating anchored images and core document metadata", () =>

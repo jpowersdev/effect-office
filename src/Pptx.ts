@@ -518,6 +518,30 @@ export const setMetadata: {
   (self: Presentation, meta: Metadata): Presentation => make(writeCoreMetadata(self.package, meta), self.main)
 )
 
+const notesBodyShape = (id: string, text: string): Xml.Element =>
+  el("p:sp", {}, [
+    el("p:nvSpPr", {}, [
+      el("p:cNvPr", { id, name: "Notes Placeholder 1" }),
+      el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+      el("p:nvPr", {}, [el("p:ph", { type: "body", idx: "1" })])
+    ]),
+    el("p:spPr"),
+    el("p:txBody", {}, [
+      el("a:bodyPr"),
+      el("a:lstStyle"),
+      ...Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+    ])
+  ])
+
+const nextShapeId = (xml: Xml.Element): number => {
+  let maxId = 1
+  for (const cNvPr of descendants(xml, "p:cNvPr")) {
+    const n = Number(cNvPr.attributes.id)
+    if (Number.isInteger(n) && n > maxId) maxId = n
+  }
+  return maxId + 1
+}
+
 const notesSlideXml = (text: string): Xml.Element =>
   el("p:notes", Theme.xmlns, [
     el("p:cSld", {}, [
@@ -535,19 +559,7 @@ const notesSlideXml = (text: string): Xml.Element =>
             el("a:chExt", { cx: "0", cy: "0" })
           ])
         ]),
-        el("p:sp", {}, [
-          el("p:nvSpPr", {}, [
-            el("p:cNvPr", { id: "2", name: "Notes Placeholder 1" }),
-            el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
-            el("p:nvPr", {}, [el("p:ph", { type: "body", idx: "1" })])
-          ]),
-          el("p:spPr"),
-          el("p:txBody", {}, [
-            el("a:bodyPr"),
-            el("a:lstStyle"),
-            ...Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
-          ])
-        ])
+        notesBodyShape("2", text)
       ])
     ]),
     el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
@@ -571,7 +583,19 @@ const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element
       })
     })
   })
-  return updated ? mapped : notesSlideXml(text)
+  if (updated) return mapped
+  // Preserve existing shapes (footers, headers, slide thumbnails) by appending a body placeholder
+  let appended = false
+  const bodyShape = notesBodyShape(String(nextShapeId(existingXml)), text)
+  const withAppended = mapChildren(existingXml, (node) => {
+    if (node.name !== "p:cSld") return node
+    return mapChildren(node, (cSldChild) => {
+      if (cSldChild.name !== "p:spTree") return cSldChild
+      appended = true
+      return withChildren(cSldChild, [...cSldChild.children, bodyShape])
+    })
+  })
+  return appended ? withAppended : notesSlideXml(text)
 }
 
 const attachNotesPart = (pkg: Opc.Package, slidePath: string, text: string): Opc.Package => {
@@ -611,7 +635,7 @@ export const notes: {
   const xml = Opc.getXml(self.package, notesPath)
   if (xml === undefined) return undefined
   const body = Arr.filter(shapesOf(xml), isBody)[0]
-  return textOf(body ?? xml)
+  return body === undefined ? undefined : textOf(body)
 })
 
 /**
