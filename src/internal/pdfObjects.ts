@@ -6,6 +6,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { computeEncryptionKey, decryptBytes, type PdfEncryptionInfo, verifyUserPassword } from "./pdfCrypto.ts"
@@ -288,7 +289,10 @@ class Scanner {
     return out
   }
 
-  readValue(): PdfValue {
+  readValue(depth = 0): PdfValue {
+    if (depth > 128) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: "PDF object nesting exceeds maximum depth" }) })
+    }
     this.skipSpace()
     if (this.pos >= this.bytes.length) return null
     const b = this.bytes[this.pos]!
@@ -301,7 +305,7 @@ class Scanner {
       return this.readLiteralString()
     }
     if (b === 0x3c) {
-      if (this.bytes[this.pos + 1] === 0x3c) return this.readDict()
+      if (this.bytes[this.pos + 1] === 0x3c) return this.readDict(depth + 1)
       return this.readHexString()
     }
     if (b === 0x5b) {
@@ -313,7 +317,7 @@ class Scanner {
           this.pos++
           break
         }
-        items.push(this.readValue())
+        items.push(this.readValue(depth + 1))
       }
       return pdfArray(items)
     }
@@ -358,7 +362,10 @@ class Scanner {
     return pdfString(out, true)
   }
 
-  readDict(): PdfDict {
+  readDict(depth = 0): PdfDict {
+    if (depth > 128) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: "PDF object nesting exceeds maximum depth" }) })
+    }
     this.pos += 2
     const entries = new Map<string, PdfValue>()
     while (this.pos < this.bytes.length) {
@@ -367,9 +374,9 @@ class Scanner {
         this.pos += 2
         break
       }
-      const key = this.readValue()
+      const key = this.readValue(depth + 1)
       if (!isName(key)) break
-      const val = this.readValue()
+      const val = this.readValue(depth + 1)
       entries.set(key.value, val)
     }
     return { _tag: "Dict", entries }
@@ -819,7 +826,7 @@ export const parsePdf = (
       rootId: rootRef.id,
       ...(isRef(infoRef) ? { infoId: infoRef.id } : {})
     }
-  })
+  }).pipe(Effect.catchDefect((e) => Schema.is(OfficeError)(e) ? Effect.fail(e) : Effect.die(e)))
 
 /** Remaps every indirect reference inside a `PdfValue` using `map`. */
 export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): PdfValue => {

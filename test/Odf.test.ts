@@ -369,6 +369,40 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
       Ods.formulas(odsFormulaRename, "Errs")[0]?.formula,
       "CONCATENATE(\"Error.A1\";[Errs.A1])+ERROR.TYPE([.A2])"
     )
+
+    // Ods.formulas expands repeated formula cells across repeated rows and columns with bounded output
+    const repXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"Rep\">",
+      "<table:table-row table:number-rows-repeated=\"2\">",
+      "<table:table-cell table:number-columns-repeated=\"2\" table:formula=\"of:=1+1\" office:value-type=\"float\" office:value=\"2\"><text:p>2</text:p></table:table-cell>",
+      "</table:table-row>",
+      "</table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const repWb = yield* Ods.empty.pipe(
+      Ods.addSheet("Rep", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(repXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    assert.deepStrictEqual(Ods.formulas(repWb, "Rep"), [
+      { row: 1, col: 1, formula: "1+1" },
+      { row: 1, col: 2, formula: "1+1" },
+      { row: 2, col: 1, formula: "1+1" },
+      { row: 2, col: 2, formula: "1+1" }
+    ])
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

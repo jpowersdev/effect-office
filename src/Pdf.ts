@@ -1178,6 +1178,14 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
       value = decodePdfString(vVal)
     } else if (isName(vVal)) {
       value = vVal.value
+    } else if (isArray(vVal)) {
+      const items = Arr.flatMap(vVal.items, (item) => {
+        const resolved = resolveObj(objects, item)
+        if (isString(resolved)) return [decodePdfString(resolved)]
+        if (isName(resolved)) return [resolved.value]
+        return []
+      })
+      if (items.length > 0) value = Arr.join(items, ", ")
     }
     const optVal = resolveObj(objects, dict.entries.get("Opt"))
     const options = isArray(optVal)
@@ -1439,12 +1447,21 @@ export const fillForm: {
         return { fieldState, widgetStates }
       }
 
+      let resolvedMultiVals: ReadonlyArray<string> | undefined = undefined
       if (!hasNewVal) {
         const existingV = resolveObj(objects, dict.entries.get("V"))
         if (isString(existingV)) {
           resolvedVal = decodePdfString(existingV)
         } else if (isName(existingV)) {
           resolvedVal = existingV.value
+        } else if (isArray(existingV)) {
+          const items = Arr.flatMap(existingV.items, (item) => {
+            const resolved = resolveObj(objects, item)
+            if (isString(resolved)) return [decodePdfString(resolved)]
+            if (isName(resolved)) return [resolved.value]
+            return []
+          })
+          if (items.length > 0) resolvedMultiVals = items
         }
       }
 
@@ -1505,14 +1522,34 @@ export const fillForm: {
       }
 
       if (flatten) {
+        const choiceDisplayMap = new Map<string, string>()
+        if (ft === "Ch") {
+          const optVal = resolveObj(objects, dict.entries.get("Opt"))
+          if (isArray(optVal)) {
+            for (const rawOpt of optVal.items) {
+              const o = resolveObj(objects, rawOpt)
+              if (isArray(o) && o.items.length >= 2) {
+                const exp = resolveObj(objects, o.items[0])
+                const disp = resolveObj(objects, o.items[1])
+                if (isString(exp) && isString(disp)) {
+                  choiceDisplayMap.set(decodePdfString(exp), decodePdfString(disp))
+                }
+              }
+            }
+          }
+        }
+        const formatChoiceValue = (v: string): string => choiceDisplayMap.get(v) ?? v
         let anyStamped = false
         for (let i = 0; i < widgets.length; i++) {
           const w = widgets[i]!
           let display = ""
           if (buttonStates !== undefined) {
             display = (buttonStates.widgetStates[i] ?? "Off") !== "Off" ? "X" : ""
+          } else if (resolvedMultiVals !== undefined) {
+            display = Arr.join(Arr.map(resolvedMultiVals, formatChoiceValue), ", ")
           } else if (resolvedVal !== undefined) {
-            display = String(resolvedVal)
+            const text = String(resolvedVal)
+            display = ft === "Ch" ? formatChoiceValue(text) : text
           }
           if (stampWidget(w.dict, w.id, display)) anyStamped = true
         }
@@ -1819,12 +1856,16 @@ export const decode: (
 
     const collected: Array<ExistingPageData> = []
     const pageIdToIndex = new Map<number, number>()
+    const visitedPages = new Set<number>()
     const walk = (
       id: number,
       inheritedBox: readonly [number, number],
       inheritedRotation: number,
-      inheritedResources: PdfValue | undefined
+      inheritedResources: PdfValue | undefined,
+      depth = 0
     ): void => {
+      if (depth > 64 || visitedPages.has(id)) return
+      visitedPages.add(id)
       const obj = parsed.objects.get(id)
       if (!isDict(obj)) return
       const type = obj.entries.get("Type")
@@ -1836,7 +1877,7 @@ export const decode: (
         const kids = obj.entries.get("Kids")
         if (isArray(kids)) {
           for (const kid of kids.items) {
-            if (isRef(kid)) walk(kid.id, box, rotation, resources)
+            if (isRef(kid)) walk(kid.id, box, rotation, resources, depth + 1)
           }
         }
       } else if (isName(type) && type.value === "Page") {
@@ -3069,7 +3110,8 @@ const pruneAcroFormFields = (
   }
   const visitedPrune = new Set<number>()
   const pruneNode = (refVal: PdfValue, depth = 0): PdfValue | undefined => {
-    if (depth > 64 || isDroppedWidget(refVal)) return undefined
+    if (isDroppedWidget(refVal)) return undefined
+    if (depth > 64) return refVal
     if (isRef(refVal)) {
       if (visitedPrune.has(refVal.id)) return undefined
       visitedPrune.add(refVal.id)

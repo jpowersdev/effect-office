@@ -371,18 +371,34 @@ export const formulas: {
   const out: Array<FormulaEntry> = []
   let rowNum = 1
   for (const tr of childrenNamed(found, "table:table-row")) {
-    const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
+    const rowFormulas: Array<{ readonly col: number; readonly formula: string }> = []
     let colNum = 1
     for (const tc of elements(tr)) {
       if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
-      const colRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
       if (tc.name === "table:table-cell") {
         const f = tc.attributes["table:formula"]
         if (f !== undefined && f.length > 0) {
-          out.push({ row: rowNum, col: colNum, formula: stripOpenFormula(f) })
+          const expr = stripOpenFormula(f)
+          const colEmit = Math.min(colRepeat, 1024)
+          for (let c = 0; c < colEmit; c++) {
+            rowFormulas.push({ col: colNum + c, formula: expr })
+          }
         }
       }
       colNum += colRepeat
+    }
+    if (rowFormulas.length > 0) {
+      const maxRowsForBlock = Math.max(1, Math.floor(10000 / rowFormulas.length))
+      const rowEmit = Math.min(rowRepeat, 1024, maxRowsForBlock)
+      for (let r = 0; r < rowEmit; r++) {
+        for (const entry of rowFormulas) {
+          out.push({ row: rowNum + r, col: entry.col, formula: entry.formula })
+        }
+      }
     }
     rowNum += rowRepeat
   }

@@ -1010,6 +1010,85 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const cyclicFilled = cyclicDoc.pipe(Pdf.fillForm({ Loop: "Safe" }))
     assert.strictEqual(Pdf.pages(cyclicFilled).length, 1)
 
+    // 4f. Flattening choice fields renders /Opt display labels and preserves array-valued multi-select /V
+    const choiceObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 400, 200])],
+          ["Annots", pdfArray([pdfRef(11), pdfRef(12)])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11), pdfRef(12)])]])],
+      [
+        11,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Ch")],
+          ["T", pdfString("Country")],
+          ["Rect", pdfArray([10, 100, 200, 120])],
+          [
+            "Opt",
+            pdfArray([
+              pdfArray([pdfString("US"), pdfString("United States")]),
+              pdfArray([pdfString("CA"), pdfString("Canada")])
+            ])
+          ]
+        ])
+      ],
+      [
+        12,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Ch")],
+          ["Ff", 1 << 21],
+          ["T", pdfString("Regions")],
+          ["Rect", pdfArray([10, 60, 200, 80])],
+          ["V", pdfArray([pdfString("US"), pdfString("CA")])],
+          [
+            "Opt",
+            pdfArray([
+              pdfArray([pdfString("US"), pdfString("United States")]),
+              pdfArray([pdfString("CA"), pdfString("Canada")])
+            ])
+          ]
+        ])
+      ]
+    ])
+    const choiceDoc = yield* Pdf.decode(writePdf(choiceObjs, 1))
+    const choiceFlattened = yield* choiceDoc.pipe(
+      Pdf.fillForm({ Country: "US" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    const choiceText = (yield* Pdf.extractText(choiceFlattened)).join("\n")
+    assert.include(choiceText, "United States")
+    assert.include(choiceText, "United States, Canada")
+    assert.notInclude(choiceText, "US")
+
+    // 4g. Cyclic /Pages trees and deeply nested objects terminate cleanly instead of overflowing stack/memory
+    const cyclicPagesObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3), pdfRef(2)])], ["Count", 1]])],
+      [3, pdfDict([["Type", pdfName("Page")], ["Parent", pdfRef(2)], ["MediaBox", pdfArray([0, 0, 200, 200])]])]
+    ])
+    const cyclicPagesDoc = yield* Pdf.decode(writePdf(cyclicPagesObjs, 1))
+    assert.strictEqual(Pdf.pages(cyclicPagesDoc).length, 1)
+
+    const deepDictBody = `${"<< /A ".repeat(200)}null${" >>".repeat(200)}`
+    const deepPdfStr =
+      `%PDF-1.4\n1 0 obj\n${deepDictBody}\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n${
+        9 + `1 0 obj\n${deepDictBody}\nendobj\n`.length
+      }\n%%EOF`
+    const deepErr = yield* Effect.flip(Pdf.decode(new TextEncoder().encode(deepPdfStr)))
+    assert.strictEqual(deepErr.reason._tag, "Unsupported")
+
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],
