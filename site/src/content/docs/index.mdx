@@ -3,30 +3,65 @@ title: "effect-office"
 description: "Create, read, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, EPUB, OpenDocument, iCalendar, vCard, and email files with Effect."
 template: splash
 editUrl: false
-hero:
-  title: Office, PDF, and document files with Effect
-  tagline: Create, edit, and convert Word, Excel, PowerPoint, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files with zero dependencies beyond Effect.
-  actions:
-    - text: Get started
-      link: /effect-office/getting-started/
-      icon: right-arrow
-    - text: API reference
-      link: /effect-office/api/
-      variant: minimal
-    - text: GitHub
-      link: https://github.com/jpowersdev/effect-office
-      icon: external
-      variant: minimal
 ---
 
-<section class="home-block home-code">
+<section class="eo-hero not-content">
+  <div class="eo-hero-copy">
+    <div class="eo-pkg-pill">
+      <span class="eo-dots" aria-hidden="true">
+        <span class="eo-dot" style="background: #2b7cd3;"></span>
+        <span class="eo-dot" style="background: #21a366;"></span>
+        <span class="eo-dot" style="background: #d24726;"></span>
+      </span>
+      <span>@jpowersdev/effect-office</span>
+    </div>
+
+    <h1 class="eo-hero-title">effect<span class="eo-hero-title-muted">-office</span></h1>
+
+    <p class="eo-hero-tagline">Create, read, edit, and convert Office, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files with Effect — zero runtime dependencies beyond <code>effect</code>.</p>
+
+    <div class="eo-format-pills">
+      <a class="eo-format-pill" href="/effect-office/api/docx/"><span class="eo-dot" style="background: #2b7cd3;"></span>.docx</a>
+      <a class="eo-format-pill" href="/effect-office/api/xlsx/"><span class="eo-dot" style="background: #21a366;"></span>.xlsx</a>
+      <a class="eo-format-pill" href="/effect-office/api/pptx/"><span class="eo-dot" style="background: #d24726;"></span>.pptx</a>
+      <a class="eo-format-pill" href="/effect-office/api/pdf/"><span class="eo-dot" style="background: #ef4444;"></span>.pdf</a>
+      <a class="eo-format-pill" href="/effect-office/api/markdown/"><span class="eo-dot" style="background: var(--eo-md);"></span>.md</a>
+      <a class="eo-format-pill" href="/effect-office/api/epub/"><span class="eo-dot" style="background: #84cc16;"></span>.epub</a>
+      <a class="eo-format-pill" href="/effect-office/api/odt/"><span class="eo-dot" style="background: #38bdf8;"></span>.odt</a>
+      <a class="eo-format-pill" href="/effect-office/api/ods/"><span class="eo-dot" style="background: #10b981;"></span>.ods</a>
+      <a class="eo-format-pill" href="/effect-office/api/ical/"><span class="eo-dot" style="background: #f59e0b;"></span>.ics</a>
+      <a class="eo-format-pill" href="/effect-office/api/vcard/"><span class="eo-dot" style="background: #2dd4bf;"></span>.vcf</a>
+      <a class="eo-format-pill" href="/effect-office/api/eml/"><span class="eo-dot" style="background: #a78bfa;"></span>.eml</a>
+      <a class="eo-format-pill" href="/effect-office/api/mbox/"><span class="eo-dot" style="background: #c084fc;"></span>.mbox</a>
+    </div>
+
+    <div class="eo-hero-actions">
+      <a class="eo-btn eo-btn-primary" href="/effect-office/getting-started/">Get started →</a>
+      <a class="eo-btn eo-btn-secondary" href="/effect-office/api/">API reference</a>
+      <a class="eo-btn eo-btn-secondary" href="https://github.com/jpowersdev/effect-office">GitHub ↗</a>
+    </div>
+  </div>
+
+  <div class="eo-hero-art">
+    <img src="/effect-office/favicon.svg" alt="effect-office stacked document logo" />
+  </div>
+</section>
+
+<section class="home-block">
   <div class="home-block-header">
     <h2>Pure edits, effectful bytes</h2>
-    <p>
-      Every format follows the same pattern: decode bytes with <code>Effect</code>, edit immutable
-      values with pipeable functions, and encode back without disturbing untouched parts of the file.
-    </p>
+    <p>Every format follows the same pattern: decode bytes with <code>Effect</code>, transform immutable values with pipeable functions, and encode back without disturbing untouched parts.</p>
   </div>
+
+  <div class="eo-code-window">
+    <div class="eo-code-bar">
+      <span class="eo-dots" aria-hidden="true">
+        <span class="eo-dot" style="background: #2b7cd3;"></span>
+        <span class="eo-dot" style="background: #21a366;"></span>
+        <span class="eo-dot" style="background: #d24726;"></span>
+      </span>
+      <span>report.ts</span>
+    </div>
 
 ```ts
 import { Convert, Docx, Markdown, Pdf } from "@jpowersdev/effect-office"
@@ -46,32 +81,81 @@ const program = Effect.gen(function*() {
 })
 ```
 
+  </div>
+
   <div class="home-code-footer">
-    Zero native binaries or runtime dependencies beyond <code>effect</code> — see <a href="/effect-office/getting-started/">Getting started</a> for install and examples.
+    Zero native binaries or runtime dependencies beyond <code>effect</code> — see <a href="/effect-office/getting-started/">Getting started</a> for install and runnable examples.
   </div>
 </section>
 
 <section class="home-block">
   <div class="home-block-header">
     <h2>19 modules, one consistent model</h2>
-    <p>
-      Built directly on Effect 4's built-in <code>Zip</code>, <code>Xml</code>, <code>Csv</code>,
-      <code>Yaml</code>, <code>Toml</code>, <code>Base64</code>, <code>Hex</code>, <code>Schema</code>,
-      and <code>Stream</code> modules.
-    </p>
+    <p>Built directly on Effect 4's built-in <code>Zip</code>, <code>Xml</code>, <code>Csv</code>, <code>Yaml</code>, <code>Toml</code>, <code>Base64</code>, <code>Hex</code>, <code>Schema</code>, and <code>Stream</code> modules.</p>
   </div>
 
-| Category | Modules | Formats |
-| --- | --- | --- |
-| **Office (OOXML)** | [`Docx`](/effect-office/api/docx/), [`Xlsx`](/effect-office/api/xlsx/), [`Pptx`](/effect-office/api/pptx/), [`Opc`](/effect-office/api/opc/) | `.docx`, `.dotx`, `.docm`, `.xlsx`, `.xltx`, `.xlsm`, `.pptx`, `.potx`, `.pptm` |
-| **PDF** | [`Pdf`](/effect-office/api/pdf/) | `.pdf` (1.4 & 1.5+ `/XRef`/`/ObjStm`, TTF/OTF font subsetting, text extraction) |
-| **Publishing & OpenDocument** | [`Markdown`](/effect-office/api/markdown/), [`Epub`](/effect-office/api/epub/), [`Odt`](/effect-office/api/odt/), [`Ods`](/effect-office/api/ods/), [`Odp`](/effect-office/api/odp/) | `.md`, `.epub` (EPUB 3), `.odt`, `.ods`, `.odp` |
-| **Mail, Calendar & Contacts** | [`Eml`](/effect-office/api/eml/), [`Mime`](/effect-office/api/mime/), [`Mbox`](/effect-office/api/mbox/), [`Ical`](/effect-office/api/ical/), [`Vcard`](/effect-office/api/vcard/) | `.eml`, MIME trees, streaming `.mbox`, `.ics`, `.vcf` |
-| **Conversion & Detection** | [`Convert`](/effect-office/api/convert/), [`Detect`](/effect-office/api/detect/) | Cross-format semantic conversions & format sniffing from raw bytes |
+  <div class="eo-grid not-content">
+    <div class="eo-card" style="--eo-card-accent: #2b7cd3;">
+      <div class="eo-card-title">
+        <span>Microsoft Office (OOXML)</span>
+        <span class="eo-card-ext">.docx · .xlsx · .pptx</span>
+      </div>
+      <p class="eo-card-desc">Templates, macros, headers &amp; footers, split-run placeholder replacement, styled tables, <code>Schema</code>-validated spreadsheet rows, CSV/TSV interop, and slide layouts.</p>
+      <div class="eo-card-links">
+        <a href="/effect-office/api/docx/">Docx</a>
+        <a href="/effect-office/api/xlsx/">Xlsx</a>
+        <a href="/effect-office/api/pptx/">Pptx</a>
+        <a href="/effect-office/api/opc/">Opc</a>
+      </div>
+    </div>
 
+    <div class="eo-card" style="--eo-card-accent: #d24726;">
+      <div class="eo-card-title">
+        <span>PDF generation &amp; editing</span>
+        <span class="eo-card-ext">PDF 1.4 · 1.5+ /XRef</span>
+      </div>
+      <p class="eo-card-desc">Auto-paginated <code>Pdf.flow</code> with repeated table headers, custom TTF/OTF font subsetting, <code>extractText</code> with <code>/ToUnicode</code> CMaps, and lossless page merging.</p>
+      <div class="eo-card-links">
+        <a href="/effect-office/api/pdf/">Pdf</a>
+        <a href="/effect-office/guides/pdf-and-fonts/">Guide →</a>
+      </div>
+    </div>
+
+    <div class="eo-card" style="--eo-card-accent: #21a366;">
+      <div class="eo-card-title">
+        <span>Publishing &amp; OpenDocument</span>
+        <span class="eo-card-ext">.md · .epub · .odt · .ods · .odp</span>
+      </div>
+      <p class="eo-card-desc">CommonMark/GFM with YAML &amp; TOML frontmatter, EPUB 3 e-books with uncompressed <code>mimetype</code>, and full OpenDocument text, spreadsheets, and presentations.</p>
+      <div class="eo-card-links">
+        <a href="/effect-office/api/markdown/">Markdown</a>
+        <a href="/effect-office/api/epub/">Epub</a>
+        <a href="/effect-office/api/odt/">Odt</a>
+        <a href="/effect-office/api/ods/">Ods</a>
+        <a href="/effect-office/api/odp/">Odp</a>
+      </div>
+    </div>
+
+    <div class="eo-card" style="--eo-card-accent: #a78bfa;">
+      <div class="eo-card-title">
+        <span>Mail, calendar, contacts &amp; convert</span>
+        <span class="eo-card-ext">.eml · .mbox · .ics · .vcf</span>
+      </div>
+      <p class="eo-card-desc">Multipart MIME &amp; RFC 2047 emails, streaming <code>Mbox</code> channels, RFC 5545/6350 calendars &amp; vCards, Pandoc-style <code>Convert</code>, and byte-level <code>Detect</code>.</p>
+      <div class="eo-card-links">
+        <a href="/effect-office/api/eml/">Eml</a>
+        <a href="/effect-office/api/mime/">Mime</a>
+        <a href="/effect-office/api/mbox/">Mbox</a>
+        <a href="/effect-office/api/ical/">Ical</a>
+        <a href="/effect-office/api/vcard/">Vcard</a>
+        <a href="/effect-office/api/convert/">Convert</a>
+        <a href="/effect-office/api/detect/">Detect</a>
+      </div>
+    </div>
+  </div>
 </section>
 
-<section class="home-block home-pillars">
+<section class="home-block home-pillars not-content">
   <a class="home-pillar" href="/effect-office/guides/office-documents/">
     <span class="home-pillar-title">Verbatim preservation</span>
     <span class="home-pillar-body">Unmodified OOXML parts, PDF streams, <code>VTIMEZONE</code> blocks, and MIME headers round-trip byte-for-byte.</span>

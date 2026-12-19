@@ -42,6 +42,12 @@ export default defineConfig({
         }
       ],
       customCss: ["./src/styles/theme.css"],
+      expressiveCode: {
+        themes: ["github-dark-default", "github-light-default"],
+        styleOverrides: {
+          borderRadius: "0.625rem"
+        }
+      },
       components: { Footer: "./src/components/Footer.astro" },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/jpowersdev/effect-office" }],
       editLink: { baseUrl: "https://github.com/jpowersdev/effect-office/edit/main/site/" },

@@ -31,21 +31,21 @@ const isSplash = Astro.locals.starlightRoute.entry.data.template === "splash"
     font-size: 0.8125rem;
     color: var(--sl-color-gray-3);
   }
-  :global(:root:has(.hero) main),
-  :global(:root:has(.hero) .content-panel:last-of-type) {
+  :global(:root:has(.eo-hero) main),
+  :global(:root:has(.eo-hero) .content-panel:last-of-type) {
     padding-bottom: 0;
   }
   .site-footer-splash {
-    max-width: 54rem;
+    max-width: 62rem;
     margin-inline: auto;
     margin-top: 3rem;
-    padding-block: 2.5rem;
-    padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
+    padding-block: 2.25rem;
+    padding-bottom: calc(2.25rem + env(safe-area-inset-bottom, 0px));
     border-top: none;
     background: var(--sl-color-bg-nav);
     box-shadow:
       0 0 0 100vmax var(--sl-color-bg-nav),
-      0 -1px 0 100vmax var(--sl-color-hairline-shade);
+      0 -1px 0 100vmax var(--sl-color-hairline-light);
     clip-path: inset(-1px -100vmax -100vmax -100vmax);
   }
   .site-footer-meta code {
