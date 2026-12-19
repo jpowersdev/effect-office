@@ -194,9 +194,11 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): s
         }\n</blockquote>`
     case "List": {
       const tag = block.ordered ? "ol" : "ul"
-      const startAttr = block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start !== 1
-        ? ` start="${block.start}"`
-        : ""
+      const startAttr =
+        block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start >= 0 &&
+          block.start <= 2_147_483_647 && block.start !== 1
+          ? ` start="${block.start}"`
+          : ""
       if (block.items.length === 0) return `<${tag}${startAttr}${styleAttr(styled, styles.list)}></${tag}>`
       return `<${tag}${startAttr}${styleAttr(styled, styles.list)}>\n${
         Arr.join(Arr.map(block.items, (item, idx) => renderListItem(item, styled, styles, block.checked?.[idx])), "\n")
@@ -745,21 +747,21 @@ const extractBlocks = (
             checkbox === undefined ? li.children : Arr.filter(li.children, (n) => n !== checkbox),
             meta
           )
-          if (blocksOfItem.length > 0) {
-            items.push(blocksOfItem)
-            if (checkbox !== undefined) {
-              hasTask = true
-              checked.push("checked" in checkbox.attrs)
-            } else {
-              checked.push(undefined)
-            }
+          items.push(blocksOfItem.length > 0 ? blocksOfItem : [{ _tag: "Paragraph", children: [] }])
+          if (checkbox !== undefined) {
+            hasTask = true
+            checked.push("checked" in checkbox.attrs)
+          } else {
+            checked.push(undefined)
           }
         }
         if (items.length > 0) {
           let start: number | undefined = undefined
           if (node.name === "ol" && node.attrs.start !== undefined) {
             const parsed = Option.getOrUndefined(Num.parse(Str.trim(node.attrs.start)))
-            if (parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 && parsed !== 1) {
+            if (
+              parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 && parsed <= 2_147_483_647 && parsed !== 1
+            ) {
               start = parsed
             }
           }

@@ -409,6 +409,7 @@ export interface List {
   readonly items: ReadonlyArray<ListItem>
   readonly style: string
   readonly start?: number | undefined
+  readonly level?: number | undefined
 }
 
 /**
@@ -670,7 +671,14 @@ export const heading = (level: 1 | 2 | 3 | 4 | 5 | 6, content: Content, options?
  */
 export const bullets = (items: ReadonlyArray<ListItem>, options?: {
   readonly style?: string | undefined
-}): List => ({ _tag: "List", kind: "bullet", items, style: options?.style ?? "List Paragraph" })
+  readonly level?: number | undefined
+}): List => ({
+  _tag: "List",
+  kind: "bullet",
+  items,
+  style: options?.style ?? "List Paragraph",
+  ...(options?.level === undefined ? {} : { level: options.level })
+})
 
 /**
  * Creates a numbered list starting at 1 (supports nested sub-items).
@@ -682,12 +690,14 @@ export const bullets = (items: ReadonlyArray<ListItem>, options?: {
 export const numbered = (items: ReadonlyArray<ListItem>, options?: {
   readonly style?: string | undefined
   readonly start?: number | undefined
+  readonly level?: number | undefined
 }): List => ({
   _tag: "List",
   kind: "number",
   items,
   style: options?.style ?? "List Paragraph",
-  ...(options?.start === undefined ? {} : { start: options.start })
+  ...(options?.start === undefined ? {} : { start: options.start }),
+  ...(options?.level === undefined ? {} : { level: options.level })
 })
 
 /**
@@ -1700,6 +1710,9 @@ const renderAll = (context: Context, blocks: ReadonlyArray<Block | Node>): Reado
 const isNestedList = (item: ListItem | List): item is List =>
   Predicate.isObject(item) && !Arr.isArray(item) && "_tag" in item && item._tag === "List"
 
+const clampListLevel = (level: number | undefined, fallback: number): number =>
+  level !== undefined && Number.isInteger(level) ? Num.clamp(level, { minimum: 0, maximum: 8 }) : fallback
+
 const renderListItems = (
   context: Context,
   items: ReadonlyArray<ListItem | List>,
@@ -1709,7 +1722,7 @@ const renderListItems = (
 ): ReadonlyArray<Xml.Element> =>
   Arr.flatMap(items, (item): ReadonlyArray<Xml.Element> => {
     if (isNestedList(item)) {
-      const subLevel = Math.min(8, level)
+      const subLevel = clampListLevel(item.level, Num.clamp(level, { minimum: 0, maximum: 8 }))
       const subList = addList(context, item.kind, item.start, subLevel)
       return renderListItems(context, item.items, subList, item.style, subLevel)
     }
@@ -1730,8 +1743,9 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
     case "Paragraph":
       return [paragraphElement(context, block.content, block)]
     case "List": {
-      const list = addList(context, block.kind, block.start, 0)
-      return renderListItems(context, block.items, list, block.style, 0)
+      const baseLevel = clampListLevel(block.level, 0)
+      const list = addList(context, block.kind, block.start, baseLevel)
+      return renderListItems(context, block.items, list, block.style, baseLevel)
     }
     case "Table":
       return [tableElement(context, block)]
@@ -2483,9 +2497,11 @@ const abstractListLevels = (kind: List["kind"]): ReadonlyArray<Xml.Element> =>
       el("w:pPr", {}, [el("w:ind", { "w:left": String(720 * (lvl + 1)), "w:hanging": "360" })])
     ]))
 
+const maxListStart = 2_147_483_647
+
 /** Adds a list with an id of its own, which is what restarts numbering at `start` (default 1). */
 const addList = (context: Context, kind: List["kind"], start = 1, level = 0): number => {
-  const startVal = Number.isInteger(start) && start >= 0 ? start : 1
+  const startVal = Number.isInteger(start) && start >= 0 && start <= maxListStart ? start : 1
   const ilvl = Num.clamp(level, { minimum: 0, maximum: 8 })
   let id = 1
   context.doc = updatePart(context.doc, "numbering", el("w:numbering", w), (xml) => {

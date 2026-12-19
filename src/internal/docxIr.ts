@@ -71,10 +71,14 @@ interface NumberingLevelInfo {
   readonly start?: number | undefined
 }
 
+const maxListStart = 2_147_483_647
+
 const parseNonNegativeInt = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined
   const parsed = Option.getOrUndefined(Num.parse(raw))
-  return parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined
+  return parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 && parsed <= maxListStart
+    ? parsed
+    : undefined
 }
 
 const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<number, NumberingLevelInfo>> => {
@@ -527,17 +531,10 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
     const hasBottomBorder = child(child(pPr, "w:pBdr"), "w:bottom") !== undefined
     const hasContent = inlines.length > 0
 
-    if (!hasContent) {
-      flushAll()
-      if (hasBottomBorder) blocks.push({ _tag: "Rule" })
-      continue
-    }
-
     if (kind._tag === "List") {
       flushCode()
       flushQuote()
       const trimmed = trimInlines(inlines)
-      if (trimmed.length === 0) continue
       if (
         listBuf.length > 0 &&
         kind.level === 0 &&
@@ -560,7 +557,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
           }
           const current = perLevel.get(kind.level) ?? (kind.start ?? 1)
           itemStart = current
-          perLevel.set(kind.level, current + 1)
+          perLevel.set(kind.level, current < maxListStart ? current + 1 : maxListStart)
         }
       }
       listBuf.push({
@@ -570,6 +567,12 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
         ...(itemStart === undefined ? {} : { start: itemStart }),
         inlines: trimmed
       })
+      continue
+    }
+
+    if (!hasContent) {
+      flushAll()
+      if (hasBottomBorder) blocks.push({ _tag: "Rule" })
       continue
     }
 
@@ -656,7 +659,8 @@ const toDocxInlines = (
 
 const renderDocxBlocks = (
   blocks: ReadonlyArray<IrBlock>,
-  state: { usedTitle: boolean }
+  state: { usedTitle: boolean },
+  listLevel = 0
 ): ReadonlyArray<Docx.Block> =>
   Arr.flatMap(blocks, (block): ReadonlyArray<Docx.Block> => {
     switch (block._tag) {
@@ -727,26 +731,34 @@ const renderDocxBlocks = (
         const out: Array<Docx.Block> = []
         let pending: Array<Docx.ListItem> = []
         const initialStart =
-          block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start >= 0
+          block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start >= 0 &&
+            block.start <= maxListStart
             ? block.start
             : 1
         let nextStart = initialStart
         let chunkStart = initialStart
+        const levelOpt = listLevel === 0 ? {} : { level: listLevel }
         const flushPending = (): void => {
           if (pending.length === 0) return
           out.push(
             block.ordered
-              ? Docx.numbered(pending, chunkStart === 1 ? undefined : { start: chunkStart })
-              : Docx.bullets(pending)
+              ? Docx.numbered(pending, {
+                ...(chunkStart === 1 ? {} : { start: chunkStart }),
+                ...levelOpt
+              })
+              : Docx.bullets(pending, listLevel === 0 ? undefined : levelOpt)
           )
           pending = []
           chunkStart = nextStart
+        }
+        const bumpStart = (): void => {
+          if (nextStart < maxListStart) nextStart++
         }
         for (const itemBlocks of block.items) {
           if (itemBlocks.length === 0) continue
           if (isSimpleEntry(itemBlocks)) {
             pending.push(toSimpleListItem(itemBlocks))
-            nextStart++
+            bumpStart()
             continue
           }
           let idx = 0
@@ -764,15 +776,16 @@ const renderDocxBlocks = (
               }
             }
             pending.push(nested.length > 0 ? { content, items: nested } : content)
-            nextStart++
+            bumpStart()
             flushPending()
           } else {
             flushPending()
-            nextStart++
+            bumpStart()
             chunkStart = nextStart
           }
+          const childLevel = Math.min(8, listLevel + 1)
           for (; idx < itemBlocks.length; idx++) {
-            for (const extra of renderDocxBlocks([itemBlocks[idx]!], state)) out.push(extra)
+            for (const extra of renderDocxBlocks([itemBlocks[idx]!], state, childLevel)) out.push(extra)
           }
         }
         flushPending()

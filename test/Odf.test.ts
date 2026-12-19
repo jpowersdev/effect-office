@@ -1063,6 +1063,63 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.strictEqual(renamedRange.attributes["table:base-cell-address"], "$'Data Sheet'.$A$1")
     assert.strictEqual(renamedExpr.attributes["table:expression"], "of:=[$'Data Sheet'.$A$1]+1")
     assert.strictEqual(renamedExpr.attributes["table:base-cell-address"], "$'Data Sheet'.$A$1")
+
+    // Ods.renameSheet also updates print-ranges, content-validations, calcext conditional formats, and database-ranges
+    const extraRefsXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet>",
+      "<table:content-validations>",
+      "<table:content-validation table:name=\"val1\" table:condition=\"of:cell-content-is-in-list([$S.$A$1:$S.$A$5])\" table:base-cell-address=\"$S.$A$1\"/>",
+      "</table:content-validations>",
+      "<table:table table:name=\"S\" table:print-ranges=\"$S.$A$1:.$C$5\">",
+      "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>",
+      "<calcext:conditional-formats>",
+      "<calcext:conditional-format calcext:target-range-address=\"$S.$A$1:.$C$5\">",
+      "<calcext:condition calcext:apply-style-name=\"Good\" calcext:value=\"formula-is($S.$A$1>0)\" calcext:base-cell-address=\"$S.$A$1\"/>",
+      "</calcext:conditional-format>",
+      "</calcext:conditional-formats>",
+      "</table:table>",
+      "<table:database-ranges>",
+      "<table:database-range table:name=\"db1\" table:target-range-address=\"$S.$A$1:$S.$B$5\"/>",
+      "</table:database-ranges>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const extraRefsWb = yield* Ods.empty.pipe(
+      Ods.addSheet("S", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(extraRefsXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const extraRenamedXml = Ods.renameSheet(extraRefsWb, "S", "O'Brien 2").pkg.parts.get("content.xml")!.xml!
+    assert.strictEqual(
+      descendants(extraRenamedXml, "table:table")[0]!.attributes["table:print-ranges"],
+      "$'O''Brien 2'.$A$1:.$C$5"
+    )
+    const renamedVal = descendants(extraRenamedXml, "table:content-validation")[0]!
+    assert.strictEqual(
+      renamedVal.attributes["table:condition"],
+      "of:cell-content-is-in-list([$'O''Brien 2'.$A$1:$'O''Brien 2'.$A$5])"
+    )
+    assert.strictEqual(renamedVal.attributes["table:base-cell-address"], "$'O''Brien 2'.$A$1")
+    const renamedCf = descendants(extraRenamedXml, "calcext:conditional-format")[0]!
+    assert.strictEqual(renamedCf.attributes["calcext:target-range-address"], "$'O''Brien 2'.$A$1:.$C$5")
+    const renamedCond = descendants(extraRenamedXml, "calcext:condition")[0]!
+    assert.strictEqual(renamedCond.attributes["calcext:value"], "formula-is($'O''Brien 2'.$A$1>0)")
+    assert.strictEqual(renamedCond.attributes["calcext:base-cell-address"], "$'O''Brien 2'.$A$1")
+    const renamedDb = descendants(extraRenamedXml, "table:database-range")[0]!
+    assert.strictEqual(renamedDb.attributes["table:target-range-address"], "$'O''Brien 2'.$A$1:$'O''Brien 2'.$B$5")
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

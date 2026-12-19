@@ -764,13 +764,92 @@ const rewriteOdsFormulaRefs = (formula: string, oldName: string, newName: string
   return out
 }
 
+const rewriteUnbracketedOdsRefs = (segment: string, oldName: string, newName: string): string => {
+  const oldLower = Str.toLowerCase(oldName)
+  const replacement = formatOdsSheetRef(newName)
+  const re = /(^|[^'\p{L}\p{N}_])(\$?)(?:'((?:[^']|'')+)'|([\p{L}\p{N}_]+))\.(?=\$?[A-Za-z]+\$?\d+(?![\p{L}\p{N}_]))/gu
+  let out = ""
+  let last = 0
+  for (let m = re.exec(segment); m !== null; m = re.exec(segment)) {
+    out += Str.slice(last, m.index)(segment)
+    const [whole, lead, dollar, quoted, bare] = m
+    const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+    out += Str.toLowerCase(candidate) === oldLower ? `${lead ?? ""}${dollar ?? ""}${replacement}.` : whole
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(segment)
+}
+
+const rewriteOdsConditionValue = (value: string, oldName: string, newName: string): string => {
+  let out = ""
+  let plainStart = 0
+  let i = 0
+  const flushPlain = (end: number): void => {
+    if (end > plainStart) out += rewriteUnbracketedOdsRefs(Str.slice(plainStart, end)(value), oldName, newName)
+  }
+  while (i < value.length) {
+    const ch = value[i]!
+    if (ch === "\"") {
+      flushPlain(i)
+      let j = i + 1
+      while (j < value.length) {
+        if (value[j] === "\"") {
+          if (value[j + 1] === "\"") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      out += Str.slice(i, j)(value)
+      i = j
+      plainStart = i
+      continue
+    }
+    if (ch === "[") {
+      let j = i + 1
+      let inSingle = false
+      while (j < value.length) {
+        const c = value[j]!
+        if (c === "'") {
+          if (inSingle && value[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          inSingle = !inSingle
+        } else if (c === "]" && !inSingle) {
+          break
+        }
+        j++
+      }
+      if (j < value.length && value[j] === "]") {
+        flushPlain(i)
+        out += `[${rewriteOdsAddressRef(Str.slice(i + 1, j)(value), oldName, newName)}]`
+        i = j + 1
+        plainStart = i
+        continue
+      }
+    }
+    i++
+  }
+  flushPlain(value.length)
+  return out
+}
+
 const rewriteOdsFormulasInElement = (elem: Xml.Element, oldName: string, newName: string): Xml.Element => {
   let nextAttrs = elem.attributes
   const formulaAttr = elem.attributes["table:formula"]
   if (formulaAttr !== undefined) {
     nextAttrs = { ...nextAttrs, "table:formula": rewriteOdsFormulaRefs(formulaAttr, oldName, newName) }
   }
-  if (elem.name === "table:named-range") {
+  if (elem.name === "table:table") {
+    const printRanges = elem.attributes["table:print-ranges"]
+    if (printRanges !== undefined) {
+      nextAttrs = { ...nextAttrs, "table:print-ranges": rewriteOdsAddressRef(printRanges, oldName, newName) }
+    }
+  } else if (elem.name === "table:named-range") {
     const rangeAttr = elem.attributes["table:cell-range-address"]
     const baseAttr = elem.attributes["table:base-cell-address"]
     if (rangeAttr !== undefined || baseAttr !== undefined) {
@@ -796,6 +875,47 @@ const rewriteOdsFormulasInElement = (elem: Xml.Element, oldName: string, newName
         ...(baseAttr === undefined
           ? {}
           : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  } else if (elem.name === "table:content-validation") {
+    const condAttr = elem.attributes["table:condition"]
+    const baseAttr = elem.attributes["table:base-cell-address"]
+    if (condAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(condAttr === undefined
+          ? {}
+          : { "table:condition": rewriteOdsConditionValue(condAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  } else if (elem.name === "table:database-range") {
+    const targetAttr = elem.attributes["table:target-range-address"]
+    if (targetAttr !== undefined) {
+      nextAttrs = { ...nextAttrs, "table:target-range-address": rewriteOdsAddressRef(targetAttr, oldName, newName) }
+    }
+  } else if (elem.name === "calcext:conditional-format") {
+    const targetAttr = elem.attributes["calcext:target-range-address"]
+    if (targetAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        "calcext:target-range-address": rewriteOdsAddressRef(targetAttr, oldName, newName)
+      }
+    }
+  } else if (elem.name === "calcext:condition") {
+    const valAttr = elem.attributes["calcext:value"]
+    const baseAttr = elem.attributes["calcext:base-cell-address"]
+    if (valAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(valAttr === undefined
+          ? {}
+          : { "calcext:value": rewriteOdsConditionValue(valAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "calcext:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
       }
     }
   }
@@ -838,10 +958,7 @@ export const renameSheet: {
               : node
             return rewriteOdsFormulasInElement(renamed, oldName, newName)
           }
-          if (node.name === "table:named-expressions") {
-            return rewriteOdsFormulasInElement(node, oldName, newName)
-          }
-          return node
+          return rewriteOdsFormulasInElement(node, oldName, newName)
         })
       ))
   )

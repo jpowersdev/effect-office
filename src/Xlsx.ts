@@ -1737,7 +1737,8 @@ export const renameSheet: {
  * Removes a sheet and unlinks its worksheet part. Rewrites references to the
  * removed sheet across surviving formulas, validations, conditional formatting,
  * hyperlinks, table formulas, and defined names to `#REF!`, and invalidates the
- * calculation chain. Throws if it is the only remaining sheet in the workbook.
+ * calculation chain. Throws if it is the only remaining sheet or the last
+ * visible sheet in the workbook.
  *
  * @stability experimental
  * @category editing
@@ -1752,6 +1753,19 @@ export const removeSheet: {
   if (names.length <= 1) {
     throw OfficeError.make({
       reason: Unsupported.make({ message: "Cannot remove the only remaining sheet in a workbook" })
+    })
+  }
+  const sheetsEl = child(root(self), "sheets")
+  const sheetNodes = sheetsEl === undefined ? [] : childrenNamed(sheetsEl, "sheet")
+  const isVisibleSheet = (s: Xml.Element): boolean => {
+    const state = s.attributes.state
+    return state === undefined || state === "visible"
+  }
+  const survivingSheets = Arr.filter(sheetNodes, (s) => !isNamed(name)(s.attributes.name ?? ""))
+  const firstVisibleIdx = Option.getOrElse(Arr.findFirstIndex(survivingSheets, isVisibleSheet), () => -1)
+  if (firstVisibleIdx < 0) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: "Cannot remove the last visible sheet in a workbook" })
     })
   }
   const removedIdx = Option.getOrElse(Arr.findFirstIndex(names, isNamed(name)), () => -1)
@@ -1792,15 +1806,18 @@ export const removeSheet: {
       ? withChildren(main, Arr.filter(elements(main), (n) => n.name !== "definedNames"))
       : updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
   }
-  // Adjust workbookView activeTab so it stays in bounds
+  // Adjust workbookView activeTab so it stays in bounds and points to a visible sheet
   const bv = child(main, "bookViews")
   if (bv !== undefined && removedIdx >= 0) {
     const updatedViews = Arr.map(elements(bv), (v) => {
       if (v.name !== "workbookView" || v.attributes.activeTab === undefined) return v
       const tab = Number(v.attributes.activeTab)
       if (!Number.isInteger(tab)) return v
-      const nextTab = tab > removedIdx ? tab - 1 : Math.min(tab, remainingCount - 1)
-      return withAttributes(v, { activeTab: String(Math.max(0, nextTab)) })
+      const candidate = Math.max(0, tab > removedIdx ? tab - 1 : Math.min(tab, remainingCount - 1))
+      const nextTab = survivingSheets[candidate] !== undefined && isVisibleSheet(survivingSheets[candidate]!)
+        ? candidate
+        : firstVisibleIdx
+      return withAttributes(v, { activeTab: String(nextTab) })
     })
     main = updateChild(main, "bookViews", [], () => withChildren(bv, updatedViews))
   }

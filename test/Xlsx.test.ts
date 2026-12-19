@@ -1302,5 +1302,31 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
           values: Arr.makeBy(60, (i) => `item${i}`)
         })
       )
+
+      // removeSheet rejects removing the last visible sheet when other sheets are hidden or veryHidden
+      const visHiddenBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("Visible", [[1]]),
+        Xlsx.addSheet("Hidden", [[2]]),
+        Xlsx.addSheet("VeryHidden", [[3]])
+      )
+      const wbRoot = Opc.getXml(visHiddenBase.package, visHiddenBase.main)!
+      const markHidden = (node: typeof wbRoot): typeof wbRoot =>
+        node.name === "sheet" && (node.attributes.name === "Hidden" || node.attributes.name === "VeryHidden")
+          ? {
+            ...node,
+            attributes: {
+              ...node.attributes,
+              state: node.attributes.name === "Hidden" ? "hidden" : "veryHidden"
+            }
+          }
+          : { ...node, children: node.children.map((c) => typeof c === "string" ? c : markHidden(c)) }
+      const visHiddenWb: Xlsx.Workbook = {
+        ...visHiddenBase,
+        package: Opc.setXml(visHiddenBase.package, visHiddenBase.main, markHidden(wbRoot))
+      }
+      assert.throws(() => Xlsx.removeSheet(visHiddenWb, "Visible"))
+      // Removing a hidden sheet still succeeds because a visible sheet remains
+      const afterRemoveHidden = Xlsx.removeSheet(visHiddenWb, "Hidden")
+      assert.deepStrictEqual(Xlsx.sheetNames(afterRemoveHidden), ["Visible", "VeryHidden"])
     }))
 })

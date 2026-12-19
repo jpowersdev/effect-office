@@ -773,4 +773,36 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     assert.strictEqual(Convert.docxToHtml(startRoundTrip), splitListsHtml)
     // Rich ordered list continuation also preserves resumed start="2" on HTML read-back
     assert.include(Convert.docxToHtml(richOlDocx), "<ol start=\"2\">\n<li>C</li>\n</ol>")
+
+    // Empty numbered items survive HTML <-> DOCX conversion without shifting subsequent item numbers
+    const emptyItemDocx = Docx.empty.pipe(Docx.append([Docx.numbered(["", "B"], { start: 7 })]))
+    const emptyItemHtml = Convert.docxToHtml(emptyItemDocx)
+    assert.strictEqual(emptyItemHtml, "<ol start=\"7\">\n<li></li>\n<li>B</li>\n</ol>")
+    assert.strictEqual(Convert.docxToHtml(Convert.htmlToDocx(emptyItemHtml)), emptyItemHtml)
+
+    // Nested lists containing multi-paragraph items preserve their nesting level in DOCX
+    const richNestedDocx = Convert.htmlToDocx("<ol><li>A<ul><li><p>B</p><p>C</p></li></ul></li><li>D</li></ol>")
+    const richNestedDocXml = Opc.getXml(richNestedDocx.package, richNestedDocx.main)!
+    assert.deepStrictEqual(
+      Arr.map(descendants(richNestedDocXml, "w:ilvl"), (el) => el.attributes["w:val"]),
+      ["0", "1", "0"]
+    )
+    assert.deepStrictEqual(richNestedDocx.pipe(Docx.nodes, Arr.map((n) => n.text)), ["A", "B", "C", "D"])
+
+    // Oversized list start values fall back to 1 rather than emitting scientific notation or >32-bit ST_DecimalNumber
+    const hugeStartDocx = Convert.htmlToDocx("<ol start=\"99999999999999999999999\"><li>A</li></ol>")
+    const hugeStartNumXml = Opc.getXml(hugeStartDocx.package, "word/numbering.xml")!
+    assert.deepStrictEqual(
+      Arr.map(descendants(hugeStartNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
+      ["1"]
+    )
+    assert.strictEqual(Convert.docxToHtml(hugeStartDocx), "<ol>\n<li>A</li>\n</ol>")
+    const bigDirectDocx = Docx.empty.pipe(Docx.append([Docx.numbered(["A"], { start: 3_000_000_000 })]))
+    assert.deepStrictEqual(
+      Arr.map(
+        descendants(Opc.getXml(bigDirectDocx.package, "word/numbering.xml")!, "w:startOverride"),
+        (s) => s.attributes["w:val"]
+      ),
+      ["1"]
+    )
   }))
