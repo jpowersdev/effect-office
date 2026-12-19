@@ -31,6 +31,7 @@ import {
   readOdfMetadata,
   replaceOdfText,
   setStylesXml,
+  tableRowElements,
   writeOdfMetadata
 } from "./internal/odf.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren, withChildren } from "./internal/xml.ts"
@@ -508,10 +509,7 @@ const renderBlockWithPkg = (
 
 const nodeText = (elem: Xml.Element): string => {
   if (elem.name === "table:table") {
-    const allRows = [
-      ...Arr.flatMap(childrenNamed(elem, "table:table-header-rows"), (h) => childrenNamed(h, "table:table-row")),
-      ...childrenNamed(elem, "table:table-row")
-    ]
+    const allRows = tableRowElements(elem)
     return Arr.join(
       Arr.map(
         allRows,

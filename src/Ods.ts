@@ -23,13 +23,14 @@ import {
   collectOdfText,
   decodeOdf,
   encodeOdf,
+  ensureAutomaticStyle,
   getBody,
   makeOdfPackage,
   mapBody,
   type OdfMetadata,
   type OdfPackage,
   readOdfMetadata,
-  upsertAutomaticStyle,
+  tableRowElements,
   writeOdfMetadata
 } from "./internal/odf.ts"
 import { child, childrenNamed, el, elements, withChildren } from "./internal/xml.ts"
@@ -253,7 +254,6 @@ const readCell = (cell: Xml.Element): CellValue => {
   return text.length === 0 && type === undefined ? null : text
 }
 
-const rowContainerTags = new Set(["table:table-header-rows", "table:table-rows", "table:table-row-group"])
 const colContainerTags = new Set(["table:table-header-columns", "table:table-columns", "table:table-column-group"])
 const preColumnTags = new Set([
   "table:title",
@@ -262,25 +262,10 @@ const preColumnTags = new Set([
   "office:dde-source",
   "table:scenario",
   "office:forms",
-  "table:shapes"
+  "table:shapes",
+  "table:table-protection",
+  "loext:table-protection"
 ])
-
-const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element> => {
-  const out: Array<Xml.Element> = []
-  const kids = elements(table)
-  const stack: Array<Xml.Element> = []
-  for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!)
-  while (stack.length > 0) {
-    const cur = stack.pop()!
-    if (cur.name === "table:table-row") {
-      out.push(cur)
-    } else if (rowContainerTags.has(cur.name)) {
-      const inner = elements(cur)
-      for (let i = inner.length - 1; i >= 0; i--) stack.push(inner[i]!)
-    }
-  }
-  return out
-}
 
 /**
  * Reads all rows of a named sheet as arrays of `CellValue`.
@@ -301,24 +286,60 @@ export const rows: {
   if (found === undefined) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
+  const maxExpandedRows = 100_000
+  const maxExpandedCells = 500_000
+  const emptyRow: ReadonlyArray<CellValue> = []
   const result: Array<ReadonlyArray<CellValue>> = []
+  let pendingEmptyRows = 0
+  let totalEmittedCells = 0
   for (const tr of tableRowElements(found)) {
-    const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const cells: Array<CellValue> = []
+    let pendingEmptyCols = 0
     for (const tc of elements(tr)) {
       if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
-      const colRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
       const val = tc.name === "table:covered-table-cell" ? null : readCell(tc)
-      if (val === null && colRepeat > 64) continue
-      const count = Math.min(colRepeat, 1024)
-      for (let i = 0; i < count; i++) cells.push(val)
+      if (val === null) {
+        pendingEmptyCols = Math.min(pendingEmptyCols + colRepeat, maxExpandedCells + 1)
+        continue
+      }
+      if (cells.length + pendingEmptyCols + colRepeat > maxExpandedCells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+          })
+        })
+      }
+      for (let i = 0; i < pendingEmptyCols; i++) cells.push(null)
+      pendingEmptyCols = 0
+      for (let i = 0; i < colRepeat; i++) cells.push(val)
     }
-    while (cells.length > 0 && cells[cells.length - 1] === null) cells.pop()
-    if (cells.length === 0 && rowRepeat > 64) continue
-    const repeat = cells.length === 0 ? Math.min(rowRepeat, 64) : Math.min(rowRepeat, 1024)
-    for (let r = 0; r < repeat; r++) result.push(cells)
+    if (cells.length === 0) {
+      pendingEmptyRows = Math.min(pendingEmptyRows + rowRepeat, maxExpandedRows + 1)
+      continue
+    }
+    if (result.length + pendingEmptyRows + rowRepeat > maxExpandedRows) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `Sheet "${sheet}" exceeds the maximum expanded row limit (${maxExpandedRows})`
+        })
+      })
+    }
+    if (rowRepeat > Math.floor((maxExpandedCells - totalEmittedCells) / cells.length)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+        })
+      })
+    }
+    totalEmittedCells += cells.length * rowRepeat
+    for (let r = 0; r < pendingEmptyRows; r++) result.push(emptyRow)
+    pendingEmptyRows = 0
+    for (let r = 0; r < rowRepeat; r++) result.push(cells)
   }
-  while (result.length > 0 && result[result.length - 1]!.length === 0) result.pop()
   return result
 })
 
@@ -397,14 +418,14 @@ export const formulas: {
   if (found === undefined) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
-  const maxRepeatExpansion = 10000
+  const maxRepeatExpansion = 100_000
+  let repeatBudget = maxRepeatExpansion
   const out: Array<FormulaEntry> = []
   let rowNum = 1
   for (const tr of tableRowElements(found)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const rowFormulas: Array<{ readonly col: number; readonly formula: string }> = []
-    let repeatBudget = maxRepeatExpansion
     let colNum = 1
     for (const tc of elements(tr)) {
       if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
@@ -414,10 +435,17 @@ export const formulas: {
         const f = tc.attributes["table:formula"]
         if (f !== undefined && f.length > 0) {
           const expr = stripOpenFormula(f)
-          // Always preserve explicitly authored formula cells; share one repeat budget across columns and rows
+          // Always preserve explicitly authored formula cells; enforce a sheet-wide repeat budget across columns and rows
           rowFormulas.push({ col: colNum, formula: expr })
-          if (colRepeat > 1 && repeatBudget > 0) {
-            const extraCols = Math.min(colRepeat - 1, 1023, repeatBudget)
+          if (colRepeat > 1) {
+            const extraCols = colRepeat - 1
+            if (extraCols > repeatBudget) {
+              throw OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Sheet "${sheet}" exceeds the maximum repeated formula limit (${maxRepeatExpansion})`
+                })
+              })
+            }
             repeatBudget -= extraCols
             for (let c = 1; c <= extraCols; c++) {
               rowFormulas.push({ col: colNum + c, formula: expr })
@@ -431,9 +459,16 @@ export const formulas: {
       for (const entry of rowFormulas) {
         out.push({ row: rowNum, col: entry.col, formula: entry.formula })
       }
-      if (rowRepeat > 1 && repeatBudget > 0) {
-        const maxExtraRows = Math.floor(repeatBudget / rowFormulas.length)
-        const extraRows = Math.min(rowRepeat - 1, 1023, maxExtraRows)
+      if (rowRepeat > 1) {
+        const extraRows = rowRepeat - 1
+        if (extraRows > Math.floor(repeatBudget / rowFormulas.length)) {
+          throw OfficeError.make({
+            reason: Unsupported.make({
+              message: `Sheet "${sheet}" exceeds the maximum repeated formula limit (${maxRepeatExpansion})`
+            })
+          })
+        }
+        repeatBudget -= extraRows * rowFormulas.length
         for (let r = 1; r <= extraRows; r++) {
           for (const entry of rowFormulas) {
             out.push({ row: rowNum + r, col: entry.col, formula: entry.formula })
@@ -773,13 +808,11 @@ export const setColumnWidths: {
         reason: Unsupported.make({ message: `Column width must round to at least 0.01 cm, got ${w}` })
       })
     }
-    const styleName = `co_w${Str.replaceAll(".", "_")(rounded)}`
-    pkg = upsertAutomaticStyle(
-      pkg,
-      el("style:style", { "style:name": styleName, "style:family": "table-column" }, [
-        el("style:table-column-properties", { "style:column-width": `${rounded}cm` })
-      ])
-    )
+    const preferred = `co_w${Str.replaceAll(".", "_")(rounded)}`
+    const [nextPkg, styleName] = ensureAutomaticStyle(pkg, preferred, "table-column", [
+      el("style:table-column-properties", { "style:column-width": `${rounded}cm` })
+    ])
+    pkg = nextPkg
     return styleName
   })
   return make(

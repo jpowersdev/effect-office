@@ -514,4 +514,48 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     assert.include(nestedOdtHtml, "<title>Nested ODT</title>")
     assert.include(nestedOdtHtml, "<p>Parent</p>")
     assert.include(nestedOdtHtml, "<ul>\n<li>Child A</li>")
+
+    // ODT and ODP grouped table rows (table:table-row-group) survive text extraction and conversion
+    const groupedOdtBase = Odt.empty.pipe(Odt.append([Odt.table([["H"], ["Body"]], { header: true })]))
+    const groupedOdtPart = groupedOdtBase.pkg.parts.get("content.xml")!
+    const groupedOdtXml = groupedOdtPart.xml!
+    const wrapRowInGroup = (node: typeof groupedOdtXml): typeof groupedOdtXml =>
+      node.name === "table:table"
+        ? {
+          ...node,
+          children: node.children.map((c) =>
+            typeof c !== "string" && c.name === "table:table-row" ? el("table:table-row-group", {}, [c]) : c
+          )
+        }
+        : { ...node, children: node.children.map((c) => typeof c === "string" ? c : wrapRowInGroup(c)) }
+    const groupedOdt: Odt.Document = {
+      ...groupedOdtBase,
+      pkg: {
+        ...groupedOdtBase.pkg,
+        parts: new Map([...groupedOdtBase.pkg.parts, ["content.xml", {
+          ...groupedOdtPart,
+          xml: wrapRowInGroup(groupedOdtXml)
+        }]])
+      }
+    }
+    assert.include(Odt.nodes(groupedOdt)[0]!.text, "Body")
+    assert.include(groupedOdt.pipe(Convert.odtToMarkdown, Markdown.encodeString), "Body")
+    assert.include(Convert.odtToHtml(groupedOdt), "<td>Body</td>")
+
+    const groupedOdpBase = Odp.empty.pipe(
+      Odp.append([Odp.slide({ shapes: [Odp.table({ x: 1, y: 1, width: 10, height: 4 }, [["H"], ["SlideBody"]])] })])
+    )
+    const groupedOdpPart = groupedOdpBase.pkg.parts.get("content.xml")!
+    const groupedOdpXml = groupedOdpPart.xml!
+    const groupedOdp: Odp.Presentation = {
+      ...groupedOdpBase,
+      pkg: {
+        ...groupedOdpBase.pkg,
+        parts: new Map([...groupedOdpBase.pkg.parts, ["content.xml", {
+          ...groupedOdpPart,
+          xml: wrapRowInGroup(groupedOdpXml)
+        }]])
+      }
+    }
+    assert.include(groupedOdp.pipe(Convert.odpToMarkdown, Markdown.encodeString), "SlideBody")
   }))

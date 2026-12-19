@@ -1836,18 +1836,51 @@ export const mergeCells: {
   }
   const a = parseAddress(parts[0]!)
   const b = parseAddress(parts[1]!)
-  const normalized = `${formatAddress(Math.min(a.column, b.column), Math.min(a.row, b.row))}:${
-    formatAddress(Math.max(a.column, b.column), Math.max(a.row, b.row))
-  }`
+  const minCol = Math.min(a.column, b.column)
+  const maxCol = Math.max(a.column, b.column)
+  const minRow = Math.min(a.row, b.row)
+  const maxRow = Math.max(a.row, b.row)
+  const normalized = `${formatAddress(minCol, minRow)}:${formatAddress(maxCol, maxRow)}`
   const { path, xml } = getSheet(self, sheet)
   const existing = mergedCells(self, sheet)
-  if (Arr.contains(existing, normalized)) return self
+  for (const ref of existing) {
+    if (ref === normalized) return self
+    const refParts = Str.split(":")(ref)
+    if (refParts.length === 1 || refParts.length === 2) {
+      const e1 = parseAddress(refParts[0]!)
+      const e2 = refParts.length === 2 ? parseAddress(refParts[1]!) : e1
+      const eMinCol = Math.min(e1.column, e2.column)
+      const eMaxCol = Math.max(e1.column, e2.column)
+      const eMinRow = Math.min(e1.row, e2.row)
+      const eMaxRow = Math.max(e1.row, e2.row)
+      if (eMinCol === minCol && eMaxCol === maxCol && eMinRow === minRow && eMaxRow === maxRow) {
+        return self
+      }
+      if (minCol <= eMaxCol && maxCol >= eMinCol && minRow <= eMaxRow && maxRow >= eMinRow) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: `Merge range "${normalized}" overlaps existing merged region "${ref}"` })
+        })
+      }
+    }
+  }
   const next = insertSheetChild(
     xml,
     list("mergeCells", ...Arr.map([...existing, normalized], (ref) => el("mergeCell", { ref })))
   )
   return make(Opc.setXml(self.package, path, next), self.main)
 })
+
+const validateFreezeSplit = (value: number | undefined, label: string, max: number): number => {
+  if (value === undefined) return 0
+  if (!Number.isInteger(value) || value < 0 || value > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Freeze pane ${label} must be an integer between 0 and ${max}, got ${value}`
+      })
+    })
+  }
+  return value
+}
 
 /**
  * Freezes the top `rows` and/or leftmost `columns` of a sheet.
@@ -1872,8 +1905,8 @@ export const freezePanes: {
     sheet: string,
     options: { readonly rows?: number | undefined; readonly columns?: number | undefined }
   ): Workbook => {
-    const r = Math.max(0, Math.round(options.rows ?? 0))
-    const c = Math.max(0, Math.round(options.columns ?? 0))
+    const r = validateFreezeSplit(options.rows, "rows", 1_048_575)
+    const c = validateFreezeSplit(options.columns, "columns", 16_383)
     const { path, xml } = getSheet(self, sheet)
     const existingViews = child(xml, "sheetViews")
     const existingView = existingViews === undefined ? undefined : childrenNamed(existingViews, "sheetView")[0]

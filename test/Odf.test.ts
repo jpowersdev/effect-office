@@ -430,7 +430,7 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
       ),
       Effect.flatMap(Ods.decode)
     )
-    assert.strictEqual(Ods.formulas(hugeRowWb, "Huge").length, 10010)
+    assert.strictEqual(Ods.formulas(hugeRowWb, "Huge").length, 10240)
 
     // Individually authored formulas beyond 10,000 are never truncated
     const explicitManyXml = [
@@ -535,8 +535,8 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     const grpFormulas = Ods.formulas(grpWb, "Grp")
     assert.deepStrictEqual(grpFormulas[0], { row: 1, col: 1, formula: "10" })
     assert.deepStrictEqual(grpFormulas[1], { row: 2, col: 1, formula: "20" })
-    // Combined col + row repeat budget caps the 9×1024×2 block to 9216 entries (<= 10000 copies)
-    assert.strictEqual(grpFormulas.length, 2 + 9 * 1024)
+    // Sheet-wide repeat budget preserves the full 9×1024×2 block (18,432 entries <= 100,000) without dropping row 2
+    assert.strictEqual(grpFormulas.length, 2 + 9 * 1024 * 2)
 
     const grpColsUpdated = Ods.setColumnWidths(grpWb, "Grp", [4])
     const grpTable = descendants(grpColsUpdated.pkg.parts.get("content.xml")!.xml!, "table:table")[0]!
@@ -548,6 +548,78 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     assert.strictEqual(innerCols[1]?.attributes["table:number-columns-repeated"], "2")
     assert.throws(() => Ods.setColumnWidths(grpWb, "Grp", [0.001]))
     assert.throws(() => Ods.setColumnWidths(grpWb, "Grp", [1e21]))
+
+    // Sparse interior empty runs keep exact coordinates matching formulas(), while trailing padding is discarded
+    const sparseXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:automatic-styles>",
+      "<style:style style:name=\"co_w4_00\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"9.00cm\"/></style:style>",
+      "</office:automatic-styles>",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"A\"><table:table-column table:style-name=\"co_w4_00\"/><table:table-row><table:table-cell office:value-type=\"string\"><text:p>keep</text:p></table:table-cell></table:table-row></table:table>",
+      "<table:table table:name=\"B\">",
+      "<table:table-protection/>",
+      "<table:table-row-group><table:table-row><table:table-cell table:number-columns-repeated=\"65\"/><table:table-cell table:formula=\"of:=42\" office:value-type=\"float\" office:value=\"42\"><text:p>42</text:p></table:table-cell><table:table-cell table:number-columns-repeated=\"16384\"/></table:table-row></table:table-row-group>",
+      "<table:table-row table:number-rows-repeated=\"70\"><table:table-cell table:number-columns-repeated=\"10\"/></table:table-row>",
+      "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>Later</text:p></table:table-cell></table:table-row>",
+      "<table:table-row table:number-rows-repeated=\"1048576\"><table:table-cell table:number-columns-repeated=\"16384\"/></table:table-row>",
+      "</table:table>",
+      "<table:table table:name=\"Bomb\">",
+      ...Arr.makeBy(
+        200,
+        () =>
+          "<table:table-row table:number-rows-repeated=\"1024\"><table:table-cell table:formula=\"of:=1\" table:number-columns-repeated=\"10\"/></table:table-row>"
+      ),
+      "</table:table>",
+      "<table:table table:name=\"SparseBomb\">",
+      "<table:table-row><table:table-cell table:number-columns-repeated=\"1000000\"/><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>",
+      "</table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const sparseWb = yield* Ods.empty.pipe(
+      Ods.addSheet("A", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(sparseXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const sparseRows = Ods.rows(sparseWb, "B")
+    assert.strictEqual(sparseRows.length, 72)
+    assert.strictEqual(sparseRows[0]?.length, 66)
+    assert.strictEqual(sparseRows[0]?.[65], 42)
+    assert.deepStrictEqual(sparseRows[71], ["Later"])
+    assert.deepStrictEqual(Ods.formulas(sparseWb, "B"), [{ row: 1, col: 66, formula: "42" }])
+    // Sheet-wide formula repeat limit and sparse cell limit fail fast with Unsupported instead of OOMing
+    assert.throws(() => Ods.formulas(sparseWb, "Bomb"))
+    assert.throws(() => Ods.rows(sparseWb, "SparseBomb"))
+
+    // setColumnWidths avoids clobbering unrelated automatic style names and places columns after table-protection
+    const noClobberWb = Ods.setColumnWidths(sparseWb, "B", [4])
+    const noClobberXml = noClobberWb.pkg.parts.get("content.xml")!.xml!
+    const allStyles = descendants(noClobberXml, "style:style")
+    const styleA = allStyles.find((s) => s.attributes["style:name"] === "co_w4_00")!
+    const styleB = allStyles.find((s) => s.attributes["style:name"] === "co_w4_00_1")!
+    assert.strictEqual(
+      descendants(styleA, "style:table-column-properties")[0]?.attributes["style:column-width"],
+      "9.00cm"
+    )
+    assert.strictEqual(
+      descendants(styleB, "style:table-column-properties")[0]?.attributes["style:column-width"],
+      "4.00cm"
+    )
+    const tableB = descendants(noClobberXml, "table:table").find((t) => t.attributes["table:name"] === "B")!
+    const tableBChildNames = tableB.children.filter((c): c is typeof tableB => typeof c !== "string").map((c) => c.name)
+    assert.strictEqual(tableBChildNames[0], "table:table-protection")
+    assert.strictEqual(tableBChildNames[1], "table:table-column")
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

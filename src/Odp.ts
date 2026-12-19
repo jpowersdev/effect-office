@@ -12,11 +12,11 @@ import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
 import {
-  addAutomaticStyle,
   addOdfMedia,
   collectOdfText,
   decodeOdf,
   encodeOdf,
+  ensureAutomaticStyle,
   getBody,
   makeOdfPackage,
   mapBody,
@@ -262,13 +262,13 @@ const renderSlideWithPkg = (
       let styleAttr: { readonly [k: string]: string } = {}
       if (s.fill !== undefined) {
         const hex = Str.startsWith("#")(s.fill) ? s.fill : `#${s.fill}`
-        const styleName = `gr_${Str.replaceAll("#", "")(hex)}`
-        nextPkg = addAutomaticStyle(
+        const [updatedPkg, styleName] = ensureAutomaticStyle(
           nextPkg,
-          el("style:style", { "style:name": styleName, "style:family": "graphic" }, [
-            el("style:graphic-properties", { "draw:fill": "solid", "draw:fill-color": hex })
-          ])
+          `gr_${Str.replaceAll("#", "")(hex)}`,
+          "graphic",
+          [el("style:graphic-properties", { "draw:fill": "solid", "draw:fill-color": hex })]
         )
+        nextPkg = updatedPkg
         styleAttr = { "draw:style-name": styleName }
       }
       frames.push(

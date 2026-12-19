@@ -37,12 +37,24 @@ const columnNumber = (letters: string): number => {
 }
 
 export const columnName = (column: number): string => {
+  if (!Number.isInteger(column) || column < 1) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Column index must be a positive integer, got ${column}` })
+    })
+  }
   let name = ""
   for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) name = alphabet[(n - 1) % 26]! + name
   return name
 }
 
-export const formatAddress = (column: number, row: number): string => `${columnName(column)}${row}`
+export const formatAddress = (column: number, row: number): string => {
+  if (!Number.isInteger(row) || row < 1) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Row index must be a positive integer, got ${row}` })
+    })
+  }
+  return `${columnName(column)}${row}`
+}
 
 // Days from Excel's epoch to 1970-01-01, and between its two epochs
 const unixEpoch = 25_569

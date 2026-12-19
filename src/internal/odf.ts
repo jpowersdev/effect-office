@@ -3,6 +3,7 @@ import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
+import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Decode, utf8Encode } from "./text.ts"
@@ -151,22 +152,99 @@ export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPacka
   return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
 }
 
-export const upsertAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPackage => {
+const attributesEqual = (
+  a: { readonly [name: string]: string },
+  b: { readonly [name: string]: string }
+): boolean => {
+  const keysA = Rec.keys(a)
+  const keysB = Rec.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const k of keysA) {
+    if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
+const xmlNodesEqual = (a: string | Xml.Element, b: string | Xml.Element): boolean => {
+  if (typeof a === "string" || typeof b === "string") return a === b
+  if (a.name !== b.name || a.children.length !== b.children.length) return false
+  if (!attributesEqual(a.attributes, b.attributes)) return false
+  for (let i = 0; i < a.children.length; i++) {
+    if (!xmlNodesEqual(a.children[i]!, b.children[i]!)) return false
+  }
+  return true
+}
+
+const styleMatches = (
+  existing: Xml.Element,
+  family: string,
+  children: ReadonlyArray<Xml.Element>
+): boolean => {
+  if (existing.name !== "style:style") return false
+  const restAttrs = Rec.filter(existing.attributes, (_v, k) => k !== "style:name")
+  if (!attributesEqual(restAttrs, { "style:family": family })) return false
+  if (Arr.some(existing.children, (c) => typeof c === "string" && Str.trim(c).length > 0)) return false
+  const existingKids = elements(existing)
+  if (existingKids.length !== children.length) return false
+  for (let i = 0; i < children.length; i++) {
+    if (!xmlNodesEqual(existingKids[i]!, children[i]!)) return false
+  }
+  return true
+}
+
+export const ensureAutomaticStyle = (
+  pkg: OdfPackage,
+  preferredName: string,
+  family: string,
+  children: ReadonlyArray<Xml.Element>
+): readonly [OdfPackage, string] => {
   const content = getContentXml(pkg)
-  const name = style.attributes["style:name"]
   const auto = child(content, "office:automatic-styles")
+  const existingByName = new Map<string, Xml.Element>()
   if (auto !== undefined) {
-    const kept = Arr.filter(
-      auto.children,
-      (c) => typeof c === "string" || c.attributes["style:name"] !== name
-    )
+    for (const e of elements(auto)) {
+      const styleName = e.attributes["style:name"]
+      if (styleName !== undefined) existingByName.set(styleName, e)
+    }
+  }
+  let candidate = preferredName
+  let suffix = 1
+  while (existingByName.has(candidate)) {
+    const existing = existingByName.get(candidate)!
+    if (styleMatches(existing, family, children)) return [pkg, candidate] as const
+    candidate = `${preferredName}_${suffix++}`
+  }
+  const style = el("style:style", { "style:name": candidate, "style:family": family }, children)
+  if (auto !== undefined) {
     const updated = mapChildren(content, (node) =>
       node.name === "office:automatic-styles"
-        ? withChildren(node, [...kept, style])
+        ? withChildren(node, [...node.children, style])
         : node)
-    return setContentXml(pkg, updated)
+    return [setContentXml(pkg, updated), candidate] as const
   }
-  return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
+  return [
+    setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children])),
+    candidate
+  ] as const
+}
+
+const rowContainerTags = new Set(["table:table-header-rows", "table:table-rows", "table:table-row-group"])
+
+export const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const out: Array<Xml.Element> = []
+  const kids = elements(table)
+  const stack: Array<Xml.Element> = []
+  for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!)
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    if (cur.name === "table:table-row") {
+      out.push(cur)
+    } else if (rowContainerTags.has(cur.name)) {
+      const inner = elements(cur)
+      for (let i = inner.length - 1; i >= 0; i--) stack.push(inner[i]!)
+    }
+  }
+  return out
 }
 
 export const addOdfMedia = (

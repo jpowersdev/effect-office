@@ -1036,5 +1036,30 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       // Non-finite structural edit counts throw cleanly instead of hanging
       assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))
       assert.throws(() => Xlsx.insertRows(totWb, "Tot", 1, Number.NaN))
+
+      // freezePanes validates finite integer bounds and never hangs on Infinity/NaN
+      const paneWb = Xlsx.empty.pipe(Xlsx.addSheet("Panes", [[1]]))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { columns: Number.POSITIVE_INFINITY }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { rows: Number.NaN, columns: 1 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { rows: -1 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { columns: 1.5 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { rows: 1_048_576 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { columns: 16_384 }))
+      const maxFrozen = Xlsx.freezePanes(paneWb, "Panes", { rows: 1_048_575, columns: 16_383 })
+      const maxFrozenPane = descendants(
+        Opc.getXml(maxFrozen.package, Opc.related(maxFrozen.package, maxFrozen.main, "worksheet")[0]!)!,
+        "pane"
+      )[0]!
+      assert.strictEqual(maxFrozenPane.attributes.topLeftCell, "XFD1048576")
+
+      // mergeCells preserves exact-duplicate idempotence and rejects overlapping rectangles
+      const mergeBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("MergeCheck", [[1]]),
+        Xlsx.mergeCells("MergeCheck", "A1:B2"),
+        Xlsx.mergeCells("MergeCheck", "B2:A1"),
+        Xlsx.mergeCells("MergeCheck", "C1:D2")
+      )
+      assert.deepStrictEqual(Xlsx.mergedCells(mergeBase, "MergeCheck"), ["A1:B2", "C1:D2"])
+      assert.throws(() => Xlsx.mergeCells(mergeBase, "MergeCheck", "B2:C3"))
     }))
 })

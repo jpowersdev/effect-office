@@ -5,7 +5,7 @@ import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
-import { collectOdfText } from "./odf.ts"
+import { collectOdfText, tableRowElements } from "./odf.ts"
 import { childrenNamed, descendants, elements } from "./xml.ts"
 
 const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
@@ -127,10 +127,7 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
 }
 
 const readOdfTable = (tbl: Xml.Element): IrBlock | undefined => {
-  const rowEls = [
-    ...Arr.flatMap(childrenNamed(tbl, "table:table-header-rows"), (h) => childrenNamed(h, "table:table-row")),
-    ...childrenNamed(tbl, "table:table-row")
-  ]
+  const rowEls = tableRowElements(tbl)
   const rows = Arr.map(rowEls, (row) => {
     const rowCells: Array<ReadonlyArray<{ readonly _tag: "Text"; readonly text: string }>> = []
     for (const c of elements(row)) {
