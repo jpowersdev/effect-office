@@ -186,6 +186,8 @@ const addRelationship = (
   return [setXml(pkg, relsPath(owner), withChildren(rels, [...rels.children, added])), id]
 }
 
+const relType = (type: string): string => Str.includes("://")(type) ? type : `${officeRels}/${type}`
+
 /**
  * Links one part to another that is already in the package.
  *
@@ -194,7 +196,7 @@ const addRelationship = (
  * @since 0.1.0
  */
 export const relate = (pkg: Package, owner: string, type: string, path: string): Package =>
-  addRelationship(pkg, owner, { Type: `${officeRels}/${type}`, Target: `/${encodeURI(path)}` })[0]
+  addRelationship(pkg, owner, { Type: relType(type), Target: `/${encodeURI(path)}` })[0]
 
 /**
  * Links a part to a URL outside the package, and returns the id of the link.
@@ -215,7 +217,7 @@ export const relateExternal = (
 ): readonly [Package, string] => {
   const rels = getXml(pkg, relsPath(owner))
   const attributes = {
-    Type: `${officeRels}/${type}`,
+    Type: relType(type),
     // Office reports a file as damaged when a target has a space
     Target: Str.replaceAll(" ", "%20")(url),
     TargetMode: "External"

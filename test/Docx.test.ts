@@ -263,4 +263,227 @@ it.layer(NodeServices.layer)("Docx", (it) => {
       const error = yield* Effect.flip(Docx.decode(bytes))
       assert.strictEqual(error.reason._tag, "Unsupported")
     }))
+
+  it.effect("configures page setup, section breaks, and first-page headers/footers", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.setPageSetup({
+          size: "a4",
+          orientation: "landscape",
+          margins: { top: 54, right: 36, bottom: 54, left: 36 },
+          columns: { count: 2, space: 24 },
+          differentFirstPage: true
+        }),
+        Docx.setFirstHeader([Docx.paragraph("Cover Header")]),
+        Docx.setFirstFooter([Docx.paragraph("Cover Footer")]),
+        Docx.setHeader([Docx.paragraph("Running Header")]),
+        Docx.append([
+          Docx.title("Cover"),
+          Docx.sectionBreak({ size: "letter", orientation: "portrait" }),
+          Docx.paragraph("Landscape two-column body")
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      const setup = Docx.pageSetup(reopened)
+      assert.strictEqual(setup.orientation, "landscape")
+      assert.strictEqual(setup.columns?.count, 2)
+      assert.strictEqual(setup.columns?.space, 24)
+      assert.strictEqual(setup.differentFirstPage, true)
+      assert.strictEqual(setup.margins?.top, 54)
+      assert.strictEqual(setup.margins?.left, 36)
+      assert.isTrue((setup.size as { width: number; height: number }).width > 800)
+      const sectPrs = descendants(Opc.getXml(reopened.package, reopened.main)!, "w:sectPr")
+      assert.strictEqual(sectPrs.length, 2)
+    }))
+
+  it.effect("renders colSpan/rowSpan tables and edits individual decoded table cells", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.append([
+          Docx.table(
+            [
+              [Docx.cell("Quarter Summary", {
+                colSpan: 3,
+                align: "center",
+                fill: "0F172A",
+                color: "FFFFFF",
+                bold: true
+              })],
+              [
+                Docx.cell("North", { rowSpan: 2, vAlign: "center", fill: "F1F5F9" }),
+                "Q3",
+                Docx.cell("$100k", { align: "right", border: { color: "CBD5E1", width: 1 } })
+              ],
+              ["Q4", Docx.cell("$140k", { align: "right" })]
+            ],
+            { widths: [120, 100, 120] }
+          )
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      const tbl = Docx.nodes(reopened)[0]!
+      assert.strictEqual(tbl.kind, "Table")
+      assert.strictEqual(descendants(tbl.element, "w:gridSpan")[0]?.attributes["w:val"], "3")
+      const vMerges = descendants(tbl.element, "w:vMerge")
+      assert.strictEqual(vMerges.length, 2)
+      assert.strictEqual(vMerges[0]?.attributes["w:val"], "restart")
+      assert.strictEqual(vMerges[1]?.attributes["w:val"], undefined)
+      assert.deepStrictEqual(Docx.tableRows(tbl), [
+        ["Quarter Summary"],
+        ["North", "Q3", "$100k"],
+        ["", "Q4", "$140k"]
+      ])
+
+      const updated = reopened.pipe(
+        Docx.flatMap((n) => n.kind === "Table" ? [Docx.setTableCell(n, 2, 2, "$155k")] : [n])
+      )
+      const reopened2 = yield* updated.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      assert.strictEqual(Docx.tableRows(Docx.nodes(reopened2)[0]!)[2]?.[2], "$155k")
+      assert.strictEqual(Docx.tableRows(Docx.nodes(reopened2)[0]!)[1]?.[2], "$100k")
+    }))
+
+  it.effect("renders nested lists, headings 4-6, strikethrough/highlight, tab stops, and fields", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.append([
+          Docx.heading(4, "Section 4"),
+          Docx.heading(6, "Section 6"),
+          Docx.paragraph(
+            [
+              Docx.text("Deprecated", { strike: true, highlight: "yellow" }),
+              "\t",
+              Docx.field("date"),
+              " ",
+              Docx.field("title"),
+              " ",
+              Docx.field("author"),
+              " ",
+              Docx.field("toc")
+            ],
+            {
+              indent: { firstLine: 18 },
+              tabs: [{ position: 360, align: "right", leader: "dot" }],
+              topBorder: { color: "185ABD", width: 1 }
+            }
+          ),
+          Docx.bullets([
+            {
+              content: "Level 0",
+              items: [
+                { content: "Level 1", items: ["Level 2"] }
+              ]
+            }
+          ]),
+          Docx.numbered([
+            { content: "Step 1", items: ["Substep a", "Substep b"] }
+          ])
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      const xml = Opc.getXml(reopened.package, reopened.main)!
+      const ilvls = Arr.map(descendants(xml, "w:ilvl"), (el) => el.attributes["w:val"])
+      assert.deepStrictEqual(ilvls, ["0", "1", "2", "0", "1", "1"])
+      assert.strictEqual(descendants(xml, "w:strike").length, 1)
+      assert.strictEqual(descendants(xml, "w:highlight")[0]?.attributes["w:val"], "yellow")
+      assert.strictEqual(descendants(xml, "w:tabs").length, 1)
+      assert.strictEqual(descendants(xml, "w:fldSimple").length, 4)
+    }))
+
+  it.effect("adds and reads footnotes, comments, and tracked changes with acceptTrackedChanges", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.append([
+          Docx.paragraph([
+            "Main claim",
+            Docx.footnote("Source: internal benchmark 2026."),
+            " and ",
+            Docx.comment("reviewed clause", "Looks good to legal.", { author: "Ada", date: "2026-05-01T12:00:00Z" }),
+            " with ",
+            Docx.deleted("old", { author: "Grace" }),
+            Docx.inserted("new", { author: "Grace", date: "2026-05-02T09:00:00Z" }),
+            " terms."
+          ])
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      assert.deepStrictEqual(Docx.footnotes(reopened), [{ id: 1, text: "Source: internal benchmark 2026." }])
+      assert.deepStrictEqual(Docx.comments(reopened), [{
+        id: 0,
+        author: "Ada",
+        date: "2026-05-01T12:00:00Z",
+        text: "Looks good to legal."
+      }])
+      const changes = Docx.trackedChanges(reopened)
+      assert.strictEqual(changes.length, 2)
+      assert.deepStrictEqual(Arr.map(changes, (c) => [c.kind, c.text]), [
+        ["insert", "new"],
+        ["delete", "old"]
+      ])
+
+      const accepted = Docx.acceptTrackedChanges(reopened)
+      assert.deepStrictEqual(Docx.trackedChanges(accepted), [])
+      assert.strictEqual(Docx.nodes(accepted)[0]?.text, "Main claim and reviewed clause with new terms.")
+    }))
+
+  it.effect("supports floating anchored images and core document metadata", () =>
+    Effect.gen(function*() {
+      const png = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0,
+        0,
+        0,
+        13,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        8,
+        2,
+        0,
+        0,
+        0
+      ])
+      const doc = Docx.empty.pipe(
+        Docx.setMetadata({
+          title: "Q4 Board Deck",
+          author: "Ada Lovelace",
+          subject: "Finance",
+          keywords: "q4, board",
+          description: "Quarterly financial summary"
+        }),
+        Docx.append([
+          Docx.image(png, {
+            width: 96,
+            alt: "Floating logo",
+            floating: { horizontal: "right", vertical: "top", wrap: "square" }
+          })
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      assert.deepStrictEqual(Docx.metadata(reopened), {
+        title: "Q4 Board Deck",
+        author: "Ada Lovelace",
+        subject: "Finance",
+        keywords: "q4, board",
+        description: "Quarterly financial summary"
+      })
+      const xml = Opc.getXml(reopened.package, reopened.main)!
+      assert.strictEqual(descendants(xml, "wp:anchor").length, 1)
+      assert.strictEqual(descendants(xml, "wp:wrapSquare").length, 1)
+    }))
 })
