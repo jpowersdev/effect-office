@@ -1812,13 +1812,16 @@ const remapOutlines = (
   return rootOut
 }
 
-const mapInternalPageUrl = (url: string, mapZeroBased: (pageIdx: number) => number | undefined): string => {
+const mapInternalPageUrl = (
+  url: string,
+  mapZeroBased: (pageIdx: number) => number | undefined
+): string | undefined => {
   const m = /^#page:(\d+)$/.exec(url)
   if (m === null) return url
   const pageNum = Number(m[1]!)
   if (!Number.isInteger(pageNum) || pageNum < 1) return url
   const nextIdx = mapZeroBased(pageNum - 1)
-  return nextIdx === undefined ? url : `#page:${nextIdx + 1}`
+  return nextIdx === undefined ? undefined : `#page:${nextIdx + 1}`
 }
 
 const mapPageItemLinks = (
@@ -1826,13 +1829,22 @@ const mapPageItemLinks = (
   mapZeroBased: (pageIdx: number) => number | undefined
 ): PageItem => {
   if (item._tag !== "Page") return item
-  const nextBlocks = Arr.map(item.blocks, (b) =>
-    b._tag === "Paragraph" && b.link !== undefined
-      ? { ...b, link: mapInternalPageUrl(b.link, mapZeroBased) }
-      : b)
+  const nextBlocks = Arr.map(item.blocks, (b): Block => {
+    if (b._tag !== "Paragraph" || b.link === undefined) return b
+    const mapped = mapInternalPageUrl(b.link, mapZeroBased)
+    if (mapped === b.link) return b
+    if (mapped === undefined) {
+      const { link: _dropped, ...rest } = b
+      return rest
+    }
+    return { ...b, link: mapped }
+  })
   const nextAnnots = item.annotations === undefined
     ? undefined
-    : Arr.map(item.annotations, (a) => ({ ...a, url: mapInternalPageUrl(a.url, mapZeroBased) }))
+    : Arr.flatMap(item.annotations, (a) => {
+      const mapped = mapInternalPageUrl(a.url, mapZeroBased)
+      return mapped === undefined ? [] : [{ ...a, url: mapped }]
+    })
   return {
     ...item,
     blocks: nextBlocks,
@@ -2684,7 +2696,19 @@ const encodePdfUri = (url: string): string => {
   try {
     return new URL(url).href
   } catch {
-    return encodeURI(url)
+    // Percent-encode only non-ASCII UTF-8 bytes so relative URLs preserve existing %XX escapes and lone surrogates never throw
+    let out = ""
+    for (const ch of url) {
+      const cp = Option.getOrElse(Str.codePointAt(0)(ch), () => 0)
+      if (cp <= 0x7f) {
+        out += ch
+      } else {
+        for (const b of utf8Encode(ch)) {
+          out += `%${Str.padStart(2, "0")(Str.toUpperCase(b.toString(16)))}`
+        }
+      }
+    }
+    return out
   }
 }
 
@@ -3651,17 +3675,56 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
           const visitedFieldIds = new Set<number>()
           const updateSubtree = (rootFieldVal: PdfValue): PdfValue => {
             if (!needsFieldUpdate) return rootFieldVal
-            const updateOne = (val: PdfValue, isRoot: boolean): PdfValue => {
+            interface FieldFrame {
+              readonly val: PdfValue
+              readonly isRoot: boolean
+              readonly targetId: number | undefined
+              readonly dict: PdfDict
+              readonly kids: ReadonlyArray<PdfValue> | undefined
+              kidIndex: number
+              readonly nextKids: Array<PdfValue>
+              kidsChanged: boolean
+            }
+            const makeFrame = (val: PdfValue, isRoot: boolean): FieldFrame | undefined => {
               const targetId = isRef(val) ? val.id : undefined
               if (targetId !== undefined) {
-                if (visitedFieldIds.has(targetId)) return val
+                if (visitedFieldIds.has(targetId)) return undefined
                 visitedFieldIds.add(targetId)
               }
               const dict = resolveObj(state.objects, val)
-              if (!isDict(dict)) return val
-              let changed = false
-              const nextEntries = new Map(dict.entries)
-              const ownDa = resolveObj(state.objects, dict.entries.get("DA"))
+              if (!isDict(dict)) return undefined
+              const kidsVal = resolveObj(state.objects, dict.entries.get("Kids"))
+              return {
+                val,
+                isRoot,
+                targetId,
+                dict,
+                kids: isArray(kidsVal) ? kidsVal.items : undefined,
+                kidIndex: 0,
+                nextKids: [],
+                kidsChanged: false
+              }
+            }
+            const rootFrame = makeFrame(rootFieldVal, true)
+            if (rootFrame === undefined) return rootFieldVal
+            const stack: Array<FieldFrame> = [rootFrame]
+            let result: PdfValue = rootFieldVal
+            while (stack.length > 0) {
+              const frame = stack[stack.length - 1]!
+              if (frame.kids !== undefined && frame.kidIndex < frame.kids.length) {
+                const kid = frame.kids[frame.kidIndex++]!
+                const childFrame = makeFrame(kid, false)
+                if (childFrame === undefined) {
+                  frame.nextKids.push(kid)
+                } else {
+                  stack.push(childFrame)
+                }
+                continue
+              }
+              stack.pop()
+              let changed = frame.kidsChanged
+              const nextEntries = new Map(frame.dict.entries)
+              const ownDa = resolveObj(state.objects, frame.dict.entries.get("DA"))
               if (isString(ownDa) && fontRenameMap.size > 0) {
                 const origDa = decodePdfString(ownDa)
                 const nextDa = rewriteDaFonts(origDa, fontRenameMap)
@@ -3669,37 +3732,35 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
                   nextEntries.set("DA", pdfTextString(nextDa))
                   changed = true
                 }
-              } else if (isRoot && ownDa === undefined && formDaStr !== undefined) {
+              } else if (frame.isRoot && ownDa === undefined && formDaStr !== undefined) {
                 nextEntries.set("DA", pdfTextString(formDaStr))
                 changed = true
               }
-              if (isRoot && !dict.entries.has("Q") && formQVal !== undefined) {
+              if (frame.isRoot && !frame.dict.entries.has("Q") && formQVal !== undefined) {
                 nextEntries.set("Q", formQVal)
                 changed = true
               }
-              const kidsVal = resolveObj(state.objects, dict.entries.get("Kids"))
-              if (isArray(kidsVal)) {
-                let kidsChanged = false
-                const nextKids: Array<PdfValue> = []
-                for (const kid of kidsVal.items) {
-                  const updatedKid = updateOne(kid, false)
-                  if (updatedKid !== kid) kidsChanged = true
-                  nextKids.push(updatedKid)
-                }
-                if (kidsChanged) {
-                  nextEntries.set("Kids", pdfArray(nextKids))
-                  changed = true
+              if (frame.kidsChanged) {
+                nextEntries.set("Kids", pdfArray(frame.nextKids))
+              }
+              let updatedVal: PdfValue = frame.val
+              if (changed) {
+                const updatedDict: PdfDict = { _tag: "Dict", entries: nextEntries }
+                if (frame.targetId !== undefined) {
+                  state.objects.set(frame.targetId, updatedDict)
+                } else {
+                  updatedVal = updatedDict
                 }
               }
-              if (!changed) return val
-              const updatedDict: PdfDict = { _tag: "Dict", entries: nextEntries }
-              if (targetId !== undefined) {
-                state.objects.set(targetId, updatedDict)
-                return val
+              if (stack.length > 0) {
+                const parent = stack[stack.length - 1]!
+                if (updatedVal !== frame.val) parent.kidsChanged = true
+                parent.nextKids.push(updatedVal)
+              } else {
+                result = updatedVal
               }
-              return updatedDict
             }
-            return updateOne(rootFieldVal, true)
+            return result
           }
           for (const f of fArr.items) mergedFields.push(updateSubtree(f))
         }

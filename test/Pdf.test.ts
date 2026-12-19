@@ -1358,6 +1358,65 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const chainReencoded = yield* Pdf.encode(chainDoc)
     assert.isTrue(chainReencoded.length > 0)
 
+    // 4k. Removing a target page in flatMap drops dead #page:N links, relative Unicode/lone-surrogate URIs encode
+    // cleanly without double-encoding or throwing, and merging deep 12,000-level AcroForm /Kids is iterative
+    const threePageLinks = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("To P2", { link: "#page:2" }),
+          Pdf.paragraph("Rel", { link: "../é%20a" }),
+          Pdf.paragraph("Surr", { link: "/rel/\uD800" })
+        ]),
+        Pdf.page([Pdf.paragraph("Page 2")]),
+        Pdf.page([Pdf.paragraph("Page 3")])
+      ]),
+      Pdf.flatMap((p) => p.index === 1 ? [] : [p])
+    )
+    const prunedLinksBytes = yield* Pdf.encode(threePageLinks)
+    const prunedLinksRaw = new TextDecoder("latin1").decode(prunedLinksBytes)
+    assert.notInclude(prunedLinksRaw, "/Dest [")
+    assert.include(prunedLinksRaw, "/URI (../%C3%A9%20a)")
+    assert.include(prunedLinksRaw, "/URI (/rel/%EF%BF%BD)")
+
+    const deepKidsObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 200, 200])],
+          ["Annots", pdfArray([pdfRef(12011)])]
+        ])
+      ],
+      [
+        10,
+        pdfDict([
+          ["Fields", pdfArray([pdfRef(11)])],
+          ["DA", pdfString("/F1 9 Tf 0 g")],
+          ["DR", pdfDict([["Font", pdfDict([["F1", pdfRef(9)]])]])]
+        ])
+      ],
+      [9, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Courier")]])]
+    ])
+    for (let id = 11; id < 12011; id++) {
+      deepKidsObjs.set(id, pdfDict([["T", pdfString(`G${id}`)], ["Kids", pdfArray([pdfRef(id + 1)])]]))
+    }
+    deepKidsObjs.set(
+      12011,
+      pdfDict([
+        ["Type", pdfName("Annot")],
+        ["Subtype", pdfName("Widget")],
+        ["FT", pdfName("Tx")],
+        ["T", pdfString("Leaf")],
+        ["Rect", pdfArray([10, 10, 100, 30])]
+      ])
+    )
+    const deepKidsForm = yield* Pdf.decode(writePdf(deepKidsObjs, 1))
+    const mergedDeepKids = yield* Pdf.merge([formHelv, deepKidsForm]).pipe(Pdf.encode)
+    assert.isTrue(mergedDeepKids.length > 0)
+
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],

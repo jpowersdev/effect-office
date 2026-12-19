@@ -977,8 +977,12 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalRefErr")!), "#REF!")
       assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalOther")!), "Mid!$A$1")
       // Structural shifts also handle space-intersection references before '(' (both sheet-qualified and bare)
+      // and whitespace around range ':' operators
       const interShifted = refBase.pipe(
-        Xlsx.setCells("Data", { C1: Xlsx.formula("SUM(A1 (A1:A2))") }),
+        Xlsx.setCells("Data", {
+          C1: Xlsx.formula("SUM(A1 (A1:A2))"),
+          D1: Xlsx.formula("SUM(A1 : A3)")
+        }),
         Xlsx.insertRows("Data", 1, 1)
       )
       assert.strictEqual(
@@ -988,6 +992,18 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.strictEqual(
         interShifted.pipe(Xlsx.cell("Data", "C2"), Option.getOrThrow).formula,
         "SUM(A2 (A2:A3))"
+      )
+      assert.strictEqual(
+        interShifted.pipe(Xlsx.cell("Data", "D2"), Option.getOrThrow).formula,
+        "SUM(A2 : A4)"
+      )
+      const spacedRangeDel = refBase.pipe(
+        Xlsx.setCells("Data", { D2: Xlsx.formula("SUM(A1 : A3)") }),
+        Xlsx.deleteRows("Data", 1, 1)
+      )
+      assert.strictEqual(
+        spacedRangeDel.pipe(Xlsx.cell("Data", "D1"), Option.getOrThrow).formula,
+        "SUM(A1 : A2)"
       )
 
       // Partial setColumns updates preserve existing column width, customWidth, style, and visibility
