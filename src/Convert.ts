@@ -31,6 +31,7 @@ import type * as Markdown from "./Markdown.ts"
 import type * as Odp from "./Odp.ts"
 import type * as Ods from "./Ods.ts"
 import type * as Odt from "./Odt.ts"
+import type { OfficeError } from "./OfficeError.ts"
 import type * as Pdf from "./Pdf.ts"
 import type * as Pptx from "./Pptx.ts"
 import type * as Xlsx from "./Xlsx.ts"
@@ -596,17 +597,17 @@ export const odsSheetToHtml: {
 export const csvToMarkdown: {
   (options: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }): (
     csv: string
-  ) => Effect.Effect<Markdown.Document, Csv.CsvError>
+  ) => Effect.Effect<Markdown.Document, Csv.CsvError | OfficeError>
   (
     csv: string,
     options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
-  ): Effect.Effect<Markdown.Document, Csv.CsvError>
+  ): Effect.Effect<Markdown.Document, Csv.CsvError | OfficeError>
 } = dual(
   (args) => typeof args[0] === "string",
   (
     csv: string,
     options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
-  ): Effect.Effect<Markdown.Document, Csv.CsvError> => Effect.map(readCsv(csv, options), writeMarkdown)
+  ): Effect.Effect<Markdown.Document, Csv.CsvError | OfficeError> => Effect.map(readCsv(csv, options), writeMarkdown)
 )
 
 /**
@@ -628,14 +629,14 @@ export const csvToHtml: {
       readonly delimiter?: string | undefined
       readonly ignoreEmptyLines?: boolean | undefined
     }
-  ): (csv: string) => Effect.Effect<string, Csv.CsvError>
+  ): (csv: string) => Effect.Effect<string, Csv.CsvError | OfficeError>
   (
     csv: string,
     options?: HtmlOptions & {
       readonly delimiter?: string | undefined
       readonly ignoreEmptyLines?: boolean | undefined
     }
-  ): Effect.Effect<string, Csv.CsvError>
+  ): Effect.Effect<string, Csv.CsvError | OfficeError>
 } = dual(
   (args) => typeof args[0] === "string",
   (
@@ -644,7 +645,7 @@ export const csvToHtml: {
       readonly delimiter?: string | undefined
       readonly ignoreEmptyLines?: boolean | undefined
     }
-  ): Effect.Effect<string, Csv.CsvError> =>
+  ): Effect.Effect<string, Csv.CsvError | OfficeError> =>
     Effect.map(
       readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
       (ir) => writeHtml(ir, options)

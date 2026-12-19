@@ -703,6 +703,30 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     const patchedAuthorXml = patchedAuthorDoc.pkg.parts.get("meta.xml")!.xml!
     assert.strictEqual(descendants(patchedAuthorXml, "meta:initial-creator")[0]?.children[0], "Alice")
     assert.strictEqual(descendants(patchedAuthorXml, "dc:creator")[0]?.children[0], "Carol")
+
+    // appendRecords respects covered cells from trailing vertical merges and preserves blank header slots
+    const vMergeWb = Ods.empty.pipe(
+      Ods.addSheet("VMerge", [["id"], [Ods.cell(1, { rowSpan: 2 })], []])
+    )
+    const afterVMergeAppend = yield* Ods.appendRecords(vMergeWb, "VMerge", RowSchema, [{ id: 2 }])
+    assert.deepStrictEqual(Ods.rows(afterVMergeAppend, "VMerge"), [["id"], [1], [], [2]])
+    const vMergeRecords = yield* Ods.records(afterVMergeAppend, "VMerge", RowSchema)
+    assert.deepStrictEqual(vMergeRecords, [{ id: 1 }, { id: 2 }])
+    assert.strictEqual(
+      descendants(afterVMergeAppend.pkg.parts.get("content.xml")!.xml!, "table:covered-table-cell").length,
+      1
+    )
+
+    const GapSchema = Schema.Struct({ a: Schema.String, b: Schema.String })
+    const gapWb = Ods.empty.pipe(Ods.addSheet("Gap", [["a", null, "b"]]))
+    const afterGapAppend = yield* Ods.appendRecords(gapWb, "Gap", GapSchema, [{ a: "A", b: "B" }])
+    assert.deepStrictEqual(Ods.rows(afterGapAppend, "Gap"), [["a", null, "b"], ["A", null, "B"]])
+    const gapRecords = yield* Ods.records(afterGapAppend, "Gap", GapSchema)
+    assert.deepStrictEqual(gapRecords, [{ a: "A", b: "B" }])
+
+    // Excessive finite table spans fail fast with Unsupported
+    assert.throws(() => Ods.empty.pipe(Ods.addSheet("HugeSpan", [[Ods.cell("X", { colSpan: 1_000_000_000 })]])))
+    assert.throws(() => Odt.empty.pipe(Odt.append([Odt.table([[Odt.cell("X", { colSpan: 1_000_000_000 })]])])))
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

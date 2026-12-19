@@ -2,6 +2,8 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import { pipe } from "effect/Function"
+import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as fs from "node:fs"
 import * as Convert from "../src/Convert.ts"
 import * as Docx from "../src/Docx.ts"
@@ -12,6 +14,7 @@ import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
 import * as Odt from "../src/Odt.ts"
+import { OfficeError } from "../src/OfficeError.ts"
 import * as Pdf from "../src/Pdf.ts"
 import * as Pptx from "../src/Pptx.ts"
 import * as Xlsx from "../src/Xlsx.ts"
@@ -627,4 +630,33 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     assert.strictEqual(Ods.rows(sparseConvWb, "WideSparse").length, 100_000)
     assert.throws(() => Convert.odsSheetToHtml(sparseConvWb, "WideSparse"))
     assert.throws(() => Convert.odsSheetToMarkdown(sparseConvWb, "WideSparse"))
+
+    // Oversized CSV conversions fail in the typed error channel with OfficeError (not a defect)
+    const oversizedCsv = `${"x,".repeat(999)}x${"\nx".repeat(500)}`
+    const csvHtmlResult = yield* Effect.result(Convert.csvToHtml(oversizedCsv))
+    assert.isTrue(Result.isFailure(csvHtmlResult))
+    if (Result.isFailure(csvHtmlResult)) {
+      assert.isTrue(Schema.is(OfficeError)(csvHtmlResult.failure))
+    }
+    const csvMdResult = yield* Effect.result(Convert.csvToMarkdown(oversizedCsv))
+    assert.isTrue(Result.isFailure(csvMdResult))
+    if (Result.isFailure(csvMdResult)) {
+      assert.isTrue(Schema.is(OfficeError)(csvMdResult.failure))
+    }
+
+    // ODT expanded-text budget rejects 6,000-char cell repeated 100,000 times with Unsupported instead of RangeError
+    const bigTextOdtBase = Odt.empty.pipe(Odt.append([Odt.table([["H"], ["a".repeat(6000)]], { header: true })]))
+    const bigTextOdtPart = bigTextOdtBase.pkg.parts.get("content.xml")!
+    const bigTextOdt: Odt.Document = {
+      ...bigTextOdtBase,
+      pkg: {
+        ...bigTextOdtBase.pkg,
+        parts: new Map([...bigTextOdtBase.pkg.parts, ["content.xml", {
+          ...bigTextOdtPart,
+          xml: addRowRepeat(bigTextOdtPart.xml!, "100000")
+        }]])
+      }
+    }
+    assert.throws(() => Odt.nodes(bigTextOdt))
+    assert.throws(() => Convert.odtToHtml(bigTextOdt))
   }))

@@ -928,30 +928,44 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
     } else if (item._tag === "Table") {
       const tbl = item
       const isTableCell = (c: RichText.Content | TableCell): c is TableCell => Predicate.isTagged(c, "TableCell")
-      const parsePptxSpan = (n: number | undefined): number => {
+      const maxPptxColSpan = 1024
+      const maxPptxRowSpan = 100_000
+      const maxPptxCoveredCells = 500_000
+      const parsePptxSpan = (n: number | undefined, max: number): number => {
         if (n === undefined) return 1
-        if (!Number.isFinite(n)) {
+        if (!Number.isFinite(n) || n > max) {
           throw OfficeError.make({
-            reason: Unsupported.make({ message: `Table span must be a finite number, got ${n}` })
+            reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
           })
         }
         return Math.max(1, Math.trunc(n))
       }
       const occupied = new Set<string>()
       let cols = Math.max(1, tbl.columnWidths?.length ?? 0)
+      let coveredCount = 0
       for (let r = 0; r < tbl.rows.length; r++) {
         const row = tbl.rows[r]!
         let c = 0
         for (const entry of row) {
           while (occupied.has(`${r},${c}`)) c++
-          const rawCs = isTableCell(entry) ? parsePptxSpan(entry.colSpan) : 1
+          const rawCs = isTableCell(entry) ? parsePptxSpan(entry.colSpan, maxPptxColSpan) : 1
           let cs = 1
           while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
           const rs = isTableCell(entry)
-            ? Num.clamp(parsePptxSpan(entry.rowSpan), { minimum: 1, maximum: tbl.rows.length - r })
+            ? Num.clamp(parsePptxSpan(entry.rowSpan, maxPptxRowSpan), { minimum: 1, maximum: tbl.rows.length - r })
             : 1
+          const addedCovered = rs * cs - 1
+          if (addedCovered > maxPptxCoveredCells - coveredCount) {
+            throw OfficeError.make({
+              reason: Unsupported.make({
+                message: `Table spans exceed the maximum covered cell limit (${maxPptxCoveredCells})`
+              })
+            })
+          }
+          coveredCount += addedCovered
           for (let dr = 0; dr < rs; dr++) {
             for (let dc = 0; dc < cs; dc++) {
+              if (dr === 0 && dc === 0) continue
               occupied.add(`${r + dr},${c + dc}`)
             }
           }
@@ -992,10 +1006,10 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           const rawEntry = row[srcIndex++] ?? ""
           const cellObj = isTableCell(rawEntry) ? rawEntry : undefined
           const rawContent: RichText.Content = cellObj === undefined ? (rawEntry as RichText.Content) : cellObj.content
-          const maxCs = Num.clamp(parsePptxSpan(cellObj?.colSpan), { minimum: 1, maximum: cols - c })
+          const maxCs = Num.clamp(parsePptxSpan(cellObj?.colSpan, maxPptxColSpan), { minimum: 1, maximum: cols - c })
           let colSpan = 1
           while (colSpan < maxCs && !covered.has(`${rowIndex},${c + colSpan}`)) colSpan++
-          const rowSpan = Num.clamp(parsePptxSpan(cellObj?.rowSpan), {
+          const rowSpan = Num.clamp(parsePptxSpan(cellObj?.rowSpan, maxPptxRowSpan), {
             minimum: 1,
             maximum: tbl.rows.length - rowIndex
           })

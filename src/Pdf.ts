@@ -575,8 +575,15 @@ export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): Reado
 const cellTextOf = (c: string | TableCell | undefined): string =>
   c === undefined ? "" : typeof c === "string" ? c : c.text
 
-const cellColSpan = (c: string | TableCell | undefined): number =>
-  c === undefined || typeof c === "string" ? 1 : Math.max(1, Math.round(c.colSpan ?? 1))
+const cellColSpan = (c: string | TableCell | undefined): number => {
+  if (c === undefined || typeof c === "string" || c.colSpan === undefined) return 1
+  if (!Number.isFinite(c.colSpan) || c.colSpan > 1024) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table colSpan must be a finite number <= 1024, got ${c.colSpan}` })
+    })
+  }
+  return Math.max(1, Math.trunc(c.colSpan))
+}
 
 const tableColumnCount = (block: Table): number =>
   Math.max(

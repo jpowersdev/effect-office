@@ -382,5 +382,20 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
           ])
         )
       )
+      assert.throws(() =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "Huge",
+              shapes: [
+                Pptx.table(
+                  { x: 0.5, y: 1.5, width: 9, height: 2 },
+                  [[Pptx.cell("X", { colSpan: 1_000_000_000 })]]
+                )
+              ]
+            })
+          ])
+        )
+      )
     }))
 })

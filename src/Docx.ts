@@ -1878,10 +1878,16 @@ const cellBorderXml = (border: TableFormat["border"]): ReadonlyArray<Xml.Element
         }))
     ))
 
-const parseTableSpan = (n: number | undefined): number => {
+const maxTableColSpan = 1024
+const maxTableRowSpan = 100_000
+const maxTableCoveredCells = 500_000
+
+const parseTableSpan = (n: number | undefined, max: number): number => {
   if (n === undefined) return 1
-  if (!Number.isFinite(n)) {
-    throw OfficeError.make({ reason: Unsupported.make({ message: `Table span must be a finite number, got ${n}` }) })
+  if (!Number.isFinite(n) || n > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
+    })
   }
   return Math.max(1, Math.trunc(n))
 }
@@ -1898,19 +1904,30 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
   // Compute grid column count accounting for non-overlapping colSpan and vertical merge occupancy
   const occupied = new Set<string>()
   let maxCols = Math.max(1, table.widths?.length ?? 0)
+  let coveredCount = 0
   for (let r = 0; r < table.rows.length; r++) {
     const row = table.rows[r]!
     let col = 0
     for (const raw of row) {
       while (occupied.has(`${r},${col}`)) col++
-      const rawCs = isTableCell(raw) ? parseTableSpan(raw.colSpan) : 1
+      const rawCs = isTableCell(raw) ? parseTableSpan(raw.colSpan, maxTableColSpan) : 1
       let cs = 1
       while (cs < rawCs && !occupied.has(`${r},${col + cs}`)) cs++
       const rs = isTableCell(raw)
-        ? Num.clamp(parseTableSpan(raw.rowSpan), { minimum: 1, maximum: table.rows.length - r })
+        ? Num.clamp(parseTableSpan(raw.rowSpan, maxTableRowSpan), { minimum: 1, maximum: table.rows.length - r })
         : 1
+      const addedCovered = rs * cs - 1
+      if (addedCovered > maxTableCoveredCells - coveredCount) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Table spans exceed the maximum covered cell limit (${maxTableCoveredCells})`
+          })
+        })
+      }
+      coveredCount += addedCovered
       for (let dr = 0; dr < rs; dr++) {
         for (let dc = 0; dc < cs; dc++) {
+          if (dr === 0 && dc === 0) continue
           occupied.add(`${r + dr},${col + dc}`)
         }
       }
@@ -1959,10 +1976,13 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
       const raw = row[idx++]
       const tc: TableCell | undefined = raw !== undefined && isTableCell(raw) ? raw : undefined
       const content: Content = tc !== undefined ? tc.content : (raw !== undefined && !isTableCell(raw) ? raw : "")
-      const maxCs = Num.clamp(parseTableSpan(tc?.colSpan), { minimum: 1, maximum: maxCols - col })
+      const maxCs = Num.clamp(parseTableSpan(tc?.colSpan, maxTableColSpan), { minimum: 1, maximum: maxCols - col })
       let colSpan = 1
       while (colSpan < maxCs && !isColOccupiedByVSpan(rowVSpans, col + colSpan)) colSpan++
-      const rowSpan = Num.clamp(parseTableSpan(tc?.rowSpan), { minimum: 1, maximum: table.rows.length - index })
+      const rowSpan = Num.clamp(parseTableSpan(tc?.rowSpan, maxTableRowSpan), {
+        minimum: 1,
+        maximum: table.rows.length - index
+      })
       const fill = tc?.fill ?? rowFill
       const cellBase: TextStyle = {
         ...base,

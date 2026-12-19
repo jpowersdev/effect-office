@@ -490,10 +490,16 @@ export const formulas: {
   return out
 })
 
-const parseOdsSpan = (n: number | undefined): number => {
+const maxOdsColSpan = 1024
+const maxOdsRowSpan = 100_000
+const maxOdsCoveredCells = 500_000
+
+const parseOdsSpan = (n: number | undefined, max: number): number => {
   if (n === undefined) return 1
-  if (!Number.isFinite(n)) {
-    throw OfficeError.make({ reason: Unsupported.make({ message: `Table span must be a finite number, got ${n}` }) })
+  if (!Number.isFinite(n) || n > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
+    })
   }
   return Math.max(1, Math.trunc(n))
 }
@@ -504,19 +510,30 @@ const computeOdsGridCols = (
 ): number => {
   const occupied = new Set<string>()
   let maxCols = 1
+  let coveredCount = 0
   for (let r = 0; r < data.length; r++) {
     const row = data[r]!
     let c = 0
     for (const entry of row) {
       while (occupied.has(`${r},${c}`)) c++
-      const rawCs = isStyled(entry) ? parseOdsSpan(entry.colSpan) : 1
+      const rawCs = isStyled(entry) ? parseOdsSpan(entry.colSpan, maxOdsColSpan) : 1
       let cs = 1
       while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
       const rs = isStyled(entry)
-        ? Num.clamp(parseOdsSpan(entry.rowSpan), { minimum: 1, maximum: data.length - r })
+        ? Num.clamp(parseOdsSpan(entry.rowSpan, maxOdsRowSpan), { minimum: 1, maximum: data.length - r })
         : 1
+      const addedCovered = rs * cs - 1
+      if (addedCovered > maxOdsCoveredCells - coveredCount) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Table spans exceed the maximum covered cell limit (${maxOdsCoveredCells})`
+          })
+        })
+      }
+      coveredCount += addedCovered
       for (let dr = 0; dr < rs; dr++) {
         for (let dc = 0; dc < cs; dc++) {
+          if (dr === 0 && dc === 0) continue
           occupied.add(`${r + dr},${c + dc}`)
         }
       }
@@ -582,9 +599,9 @@ export const addSheet: {
         value = entry.value
         formulaStr = entry.formula
         style = entry.style
-        const maxCs = Num.clamp(parseOdsSpan(entry.colSpan), { minimum: 1, maximum: cols - c })
+        const maxCs = Num.clamp(parseOdsSpan(entry.colSpan, maxOdsColSpan), { minimum: 1, maximum: cols - c })
         while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
-        rowSpan = Num.clamp(parseOdsSpan(entry.rowSpan), { minimum: 1, maximum: data.length - rIdx })
+        rowSpan = Num.clamp(parseOdsSpan(entry.rowSpan, maxOdsRowSpan), { minimum: 1, maximum: data.length - rIdx })
       } else if (isFormula(entry)) {
         value = entry.value ?? null
         formulaStr = entry.formula
@@ -1067,6 +1084,7 @@ const parseOdfRepeat = (raw: string | undefined): number => {
 
 const isEmptyOdfRow = (tr: Xml.Element): boolean => {
   for (const tc of elements(tr)) {
+    if (tc.name === "table:covered-table-cell") return false
     if (tc.name !== "table:table-cell") continue
     const formula = tc.attributes["table:formula"]
     if (formula !== undefined && formula.length > 0) return false
@@ -1204,17 +1222,30 @@ export const appendRecords: {
         isOfficeError(cause) ? cause : OfficeError.make({ reason: NotFound.make({ message: String(cause) }) })
     })
     const headerRow = Arr.findFirst(existing, (r) => Arr.some(r, (v) => v !== null))
-    const columns = Option.isSome(headerRow)
-      ? Arr.filter(headerRow.value, (v): v is string => typeof v === "string" && Str.trim(v).length > 0)
+    const headerSlots: ReadonlyArray<string | undefined> = Option.isSome(headerRow)
+      ? Arr.map(headerRow.value, (v) => {
+        if (typeof v !== "string") return undefined
+        const trimmed = Str.trim(v)
+        return trimmed.length > 0 ? trimmed : undefined
+      })
       : fields
+    const columns = Arr.filter(headerSlots, (name): name is string => name !== undefined)
     const missing = Arr.filter(fields, (f) => !Arr.contains(columns, f))
     if (Arr.isReadonlyArrayNonEmpty(missing)) {
       const message = `${sheet} has no column named ${Arr.join(missing, " or ")}`
       return yield* OfficeError.make({ reason: NotFound.make({ message }) })
     }
+    let lastNamedCol = -1
+    for (let i = headerSlots.length - 1; i >= 0; i--) {
+      if (headerSlots[i] !== undefined) {
+        lastNamedCol = i
+        break
+      }
+    }
+    const activeSlots = headerSlots.slice(0, lastNamedCol + 1)
     const toAppend: Array<ReadonlyArray<CellValue>> = [
       ...(Option.isSome(headerRow) ? [] : [columns]),
-      ...Arr.map(encodedRows, (rec) => Arr.map(columns, (col) => rec[col] ?? null))
+      ...Arr.map(encodedRows, (rec) => Arr.map(activeSlots, (col) => col === undefined ? null : (rec[col] ?? null)))
     ]
     const newRowEls = Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
     const lower = Str.toLowerCase(sheet)

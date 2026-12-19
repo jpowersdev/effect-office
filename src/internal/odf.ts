@@ -307,17 +307,24 @@ export const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element>
 
 export const readOdfTableGrid = (
   table: Xml.Element,
-  options?: { readonly maxExpandedRows?: number; readonly maxExpandedCells?: number }
+  options?: {
+    readonly maxExpandedRows?: number
+    readonly maxExpandedCells?: number
+    readonly maxExpandedChars?: number
+  }
 ): ReadonlyArray<ReadonlyArray<string>> => {
   const maxExpandedRows = options?.maxExpandedRows ?? 100_000
   const maxExpandedCells = options?.maxExpandedCells ?? 500_000
+  const maxExpandedChars = options?.maxExpandedChars ?? 10_000_000
   const rows: Array<ReadonlyArray<string>> = []
   let expandedRows = 0
   let expandedCells = 0
+  let expandedChars = 0
   for (const tr of tableRowElements(table)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const rowCells: Array<string> = []
+    let rowChars = 0
     for (const c of elements(tr)) {
       if (c.name !== "table:table-cell" && c.name !== "table:covered-table-cell") continue
       const rawColRepeat = Option.getOrElse(Num.parse(c.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
@@ -330,8 +337,20 @@ export const readOdfTableGrid = (
           })
         })
       }
-      expandedCells += extraCols
       const text = c.name === "table:covered-table-cell" ? "" : collectOdfText(c)
+      const cellStride = text.length + 1
+      if (extraCols > 0) {
+        if (extraCols > Math.floor((maxExpandedChars - expandedChars) / cellStride)) {
+          throw OfficeError.make({
+            reason: Unsupported.make({
+              message: `ODF table exceeds the maximum expanded text limit (${maxExpandedChars} chars)`
+            })
+          })
+        }
+        expandedCells += extraCols
+        expandedChars += extraCols * cellStride
+      }
+      rowChars += colRepeat * cellStride
       for (let k = 0; k < colRepeat; k++) rowCells.push(text)
     }
     const extraRows = rowRepeat - 1
@@ -350,8 +369,17 @@ export const readOdfTableGrid = (
         })
       })
     }
+    const rowStride = Math.max(1, rowChars)
+    if (extraRows > Math.floor((maxExpandedChars - expandedChars) / rowStride)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `ODF table exceeds the maximum expanded text limit (${maxExpandedChars} chars)`
+        })
+      })
+    }
     expandedRows += extraRows
     expandedCells += extraRows * rowWidth
+    expandedChars += extraRows * rowStride
     for (let r = 0; r < rowRepeat; r++) rows.push(rowCells)
   }
   return rows
@@ -514,6 +542,8 @@ export const collectOdfText = (element: Xml.Element): string => {
       parts.push("\t")
     } else if (node.name === "text:line-break") {
       parts.push("\n")
+    } else if (node.name === "office:annotation") {
+      // Skip annotations/comments when extracting cell or paragraph text
     } else {
       parts.push(collectOdfText(node))
     }

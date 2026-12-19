@@ -2,6 +2,7 @@ import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
+import * as Schema from "effect/Schema"
 import * as Ods from "../Ods.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Xlsx from "../Xlsx.ts"
@@ -52,8 +53,15 @@ const tableFromStringGrid = (
 export const readCsv = (
   csv: string,
   options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
-): Effect.Effect<IrDocument, Csv.CsvError> =>
-  Effect.map(decodeCsvGrid(csv, options), (grid) => tableFromStringGrid(grid))
+): Effect.Effect<IrDocument, Csv.CsvError | OfficeError> =>
+  Effect.flatMap(decodeCsvGrid(csv, options), (grid) =>
+    Effect.try({
+      try: () => tableFromStringGrid(grid),
+      catch: (cause) =>
+        Schema.is(OfficeError)(cause)
+          ? cause
+          : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    }))
 
 const formatCell = (value: Xlsx.Value | null): string => {
   if (value === null) return ""
