@@ -4,8 +4,9 @@ import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
-import { collectOdfText, tableRowElements } from "./odf.ts"
+import { collectOdfText, readOdfTableGrid } from "./odf.ts"
 import { childrenNamed, descendants, elements } from "./xml.ts"
 
 const readOdtList = (listEl: Xml.Element): IrBlock | undefined => {
@@ -127,29 +128,26 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
 }
 
 const readOdfTable = (tbl: Xml.Element): IrBlock | undefined => {
-  const rowEls = tableRowElements(tbl)
-  const rows = Arr.map(rowEls, (row) => {
-    const rowCells: Array<ReadonlyArray<{ readonly _tag: "Text"; readonly text: string }>> = []
-    for (const c of elements(row)) {
-      const rep = Number(c.attributes["table:number-columns-repeated"] ?? "1")
-      const count = Number.isInteger(rep) && rep > 0 ? Math.min(rep, 64) : 1
-      if (c.name === "table:covered-table-cell") {
-        for (let k = 0; k < count; k++) rowCells.push([])
-      } else if (c.name === "table:table-cell") {
-        const text = Str.trim(collectOdfText(c))
-        const cellVal = text.length > 0 ? [{ _tag: "Text" as const, text }] : []
-        for (let k = 0; k < count; k++) rowCells.push(cellVal)
-      }
-    }
-    return rowCells
-  })
-  const first = rows[0]
+  const grid = readOdfTableGrid(tbl)
+  const first = grid[0]
   if (first === undefined || first.length === 0) return undefined
+  const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
+  if (cols > Math.floor(500_000 / grid.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `ODF table (${grid.length} rows x ${cols} columns) exceeds the maximum conversion size (500000 cells)`
+      })
+    })
+  }
+  const toCell = (raw: string): ReadonlyArray<{ readonly _tag: "Text"; readonly text: string }> => {
+    const text = Str.trim(raw)
+    return text.length > 0 ? [{ _tag: "Text" as const, text }] : []
+  }
   return {
     _tag: "Table",
-    headers: first,
-    align: Arr.makeBy(first.length, () => undefined),
-    rows: Arr.drop(rows, 1)
+    headers: Arr.makeBy(cols, (c) => toCell(first[c] ?? "")),
+    align: Arr.makeBy(cols, () => undefined),
+    rows: Arr.map(Arr.drop(grid, 1), (row) => Arr.makeBy(cols, (c) => toCell(row[c] ?? "")))
   }
 }
 

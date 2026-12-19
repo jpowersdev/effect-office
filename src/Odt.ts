@@ -22,6 +22,7 @@ import {
   collectOdfText,
   decodeOdf,
   encodeOdf,
+  ensureOdfNamespaces,
   getBody,
   getStylesXml,
   makeOdfPackage,
@@ -29,9 +30,9 @@ import {
   type OdfMetadata,
   type OdfPackage,
   readOdfMetadata,
+  readOdfTableGrid,
   replaceOdfText,
   setStylesXml,
-  tableRowElements,
   writeOdfMetadata
 } from "./internal/odf.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren, withChildren } from "./internal/xml.ts"
@@ -509,14 +510,7 @@ const renderBlockWithPkg = (
 
 const nodeText = (elem: Xml.Element): string => {
   if (elem.name === "table:table") {
-    const allRows = tableRowElements(elem)
-    return Arr.join(
-      Arr.map(
-        allRows,
-        (row) => Arr.join(Arr.map(childrenNamed(row, "table:table-cell"), collectOdfText), "\t")
-      ),
-      "\n"
-    )
+    return Arr.join(Arr.map(readOdfTableGrid(elem), (row) => Arr.join(row, "\t")), "\n")
   }
   if (elem.name === "text:list") {
     return Arr.join(
@@ -640,7 +634,16 @@ const setMasterPart = (self: Document, tag: "style:header" | "style:footer", tex
         return p
       })
     })
-  return make(setStylesXml(self.pkg, updatedStyles))
+  return make(
+    setStylesXml(
+      self.pkg,
+      ensureOdfNamespaces(updatedStyles, [
+        partEl,
+        el("style:master-page", { "style:name": "Standard" }),
+        el("office:master-styles")
+      ])
+    )
+  )
 }
 
 /**
@@ -705,10 +708,15 @@ export const append: {
     rendered.push(element)
   }
   return make(
-    mapBody(pkg, "office:text", (body) => ({
-      ...body,
-      children: [...body.children, ...rendered]
-    }))
+    mapBody(
+      pkg,
+      "office:text",
+      (body) => ({
+        ...body,
+        children: [...body.children, ...rendered]
+      }),
+      rendered
+    )
   )
 })
 
@@ -734,13 +742,18 @@ export const flatMap: {
     }
   }
   return make(
-    mapBody(pkg, "office:text", (body) => ({
-      ...body,
-      children: [
-        ...Arr.filter(elements(body), (e) => e.name === "text:sequence-decls"),
-        ...next
-      ]
-    }))
+    mapBody(
+      pkg,
+      "office:text",
+      (body) => ({
+        ...body,
+        children: [
+          ...Arr.filter(elements(body), (e) => e.name === "text:sequence-decls"),
+          ...next
+        ]
+      }),
+      next
+    )
   )
 })
 

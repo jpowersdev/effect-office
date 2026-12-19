@@ -620,6 +620,89 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
     const tableBChildNames = tableB.children.filter((c): c is typeof tableB => typeof c !== "string").map((c) => c.name)
     assert.strictEqual(tableBChildNames[0], "table:table-protection")
     assert.strictEqual(tableBChildNames[1], "table:table-column")
+
+    // Explicitly authored rows above 100,000 do not trip the repeat-expansion cap
+    const manyAuthored = Ods.empty.pipe(
+      Ods.addSheet("ManyAuthored", Arr.makeBy(100_001, (i) => [i]))
+    )
+    const manyAuthoredRows = Ods.rows(manyAuthored, "ManyAuthored")
+    assert.strictEqual(manyAuthoredRows.length, 100_001)
+    assert.deepStrictEqual(manyAuthoredRows[100_000], [100_000])
+
+    // appendRecords inserts before trailing Calc padding, splitting it while preserving style
+    const paddedXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"Pad\">",
+      "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>id</text:p></table:table-cell></table:table-row>",
+      "<table:table-row table:style-name=\"ro_pad\" table:number-rows-repeated=\"1048575\"><table:table-cell table:number-columns-repeated=\"16384\"/></table:table-row>",
+      "</table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const paddedWb = yield* Ods.empty.pipe(
+      Ods.addSheet("Pad", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(paddedXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const RowSchema = Schema.Struct({ id: Schema.Finite })
+    const afterAppend = yield* Ods.appendRecords(paddedWb, "Pad", RowSchema, [{ id: 1 }])
+    assert.deepStrictEqual(Ods.rows(afterAppend, "Pad"), [["id"], [1]])
+    const padRows = descendants(afterAppend.pkg.parts.get("content.xml")!.xml!, "table:table-row")
+    assert.strictEqual(padRows[padRows.length - 1]?.attributes["table:number-rows-repeated"], "1048574")
+    assert.strictEqual(padRows[padRows.length - 1]?.attributes["table:style-name"], "ro_pad")
+
+    // setColumnWidths declares xmlns:style on content.xml when absent
+    const withStyleNs = Ods.setColumnWidths(paddedWb, "Pad", [4])
+    const withStyleRoot = withStyleNs.pkg.parts.get("content.xml")!.xml!
+    assert.strictEqual(withStyleRoot.attributes["xmlns:style"], "urn:oasis:names:tc:opendocument:xmlns:style:1.0")
+
+    // writeOdfMetadata patches only supplied fields and preserves unmanaged elements + initial-creator
+    const customMetaXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" office:version=\"1.2\">",
+      "<office:meta>",
+      "<meta:initial-creator>Alice</meta:initial-creator>",
+      "<dc:creator>Bob</dc:creator>",
+      "<meta:user-defined meta:name=\"Dept\">Eng</meta:user-defined>",
+      "</office:meta></office:document-meta>"
+    ].join("")
+    const customMetaDoc = yield* Odt.empty.pipe(
+      Odt.encode,
+      Effect.flatMap(Odt.decode),
+      Effect.flatMap((decoded) =>
+        Odt.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["meta.xml", { bytes: new TextEncoder().encode(customMetaXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Odt.decode)
+    )
+    const patchedTitleDoc = Odt.setMetadata(customMetaDoc, { title: "New" })
+    const patchedMetaXml = patchedTitleDoc.pkg.parts.get("meta.xml")!.xml!
+    assert.strictEqual(descendants(patchedMetaXml, "meta:initial-creator")[0]?.children[0], "Alice")
+    assert.strictEqual(descendants(patchedMetaXml, "dc:creator")[0]?.children[0], "Bob")
+    assert.strictEqual(descendants(patchedMetaXml, "meta:user-defined")[0]?.attributes["meta:name"], "Dept")
+    assert.strictEqual(descendants(patchedMetaXml, "meta:user-defined")[0]?.children[0], "Eng")
+    assert.strictEqual(Odt.metadata(patchedTitleDoc).title, "New")
+    assert.strictEqual(Odt.metadata(patchedTitleDoc).author, "Bob")
+    const patchedAuthorDoc = Odt.setMetadata(patchedTitleDoc, { author: "Carol" })
+    const patchedAuthorXml = patchedAuthorDoc.pkg.parts.get("meta.xml")!.xml!
+    assert.strictEqual(descendants(patchedAuthorXml, "meta:initial-creator")[0]?.children[0], "Alice")
+    assert.strictEqual(descendants(patchedAuthorXml, "dc:creator")[0]?.children[0], "Carol")
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

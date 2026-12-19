@@ -3,6 +3,8 @@ import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
@@ -136,6 +138,56 @@ export const automaticStyleNames = (pkg: OdfPackage): ReadonlySet<string> => {
   return names
 }
 
+const addPrefix = (prefixes: Set<string>, qname: string): void => {
+  const colonIdx = Str.indexOf(":")(qname)
+  if (Option.isSome(colonIdx) && colonIdx.value > 0) {
+    const prefix = Str.slice(0, colonIdx.value)(qname)
+    if (prefix !== "xmlns") prefixes.add(prefix)
+  }
+}
+
+export const ensureOdfNamespaces = (
+  root: Xml.Element,
+  nodes: ReadonlyArray<Xml.Element>
+): Xml.Element => {
+  const prefixes = new Set<string>()
+  const stack: Array<Xml.Element> = [...nodes]
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    addPrefix(prefixes, cur.name)
+    for (const k of Rec.keys(cur.attributes)) {
+      addPrefix(prefixes, k)
+      if (k === "table:formula" && Str.startsWith("of:")(cur.attributes[k] ?? "")) {
+        prefixes.add("of")
+      }
+    }
+    for (const c of cur.children) {
+      if (typeof c !== "string") stack.push(c)
+    }
+  }
+  let added: { [name: string]: string } | undefined
+  for (const prefix of prefixes) {
+    const attrKey = `xmlns:${prefix}`
+    if (root.attributes[attrKey] === undefined && odfNamespaces[attrKey] !== undefined) {
+      added ??= { ...root.attributes }
+      added[attrKey] = odfNamespaces[attrKey]!
+    }
+  }
+  return added === undefined ? root : { ...root, attributes: added }
+}
+
+const insertAutomaticStylesSection = (content: Xml.Element, autoEl: Xml.Element): Xml.Element => {
+  const bodyIdx = Arr.findFirstIndex(content.children, (c) => typeof c !== "string" && c.name === "office:body")
+  if (Option.isSome(bodyIdx)) {
+    return withChildren(content, [
+      ...content.children.slice(0, bodyIdx.value),
+      autoEl,
+      ...content.children.slice(bodyIdx.value)
+    ])
+  }
+  return withChildren(content, [autoEl, ...content.children])
+}
+
 export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPackage => {
   const content = getContentXml(pkg)
   const name = style.attributes["style:name"]
@@ -147,9 +199,10 @@ export const addAutomaticStyle = (pkg: OdfPackage, style: Xml.Element): OdfPacka
       node.name === "office:automatic-styles"
         ? withChildren(node, [...node.children, style])
         : node)
-    return setContentXml(pkg, updated)
+    return setContentXml(pkg, ensureOdfNamespaces(updated, [style]))
   }
-  return setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children]))
+  const autoEl = el("office:automatic-styles", {}, [style])
+  return setContentXml(pkg, ensureOdfNamespaces(insertAutomaticStylesSection(content, autoEl), [autoEl]))
 }
 
 const attributesEqual = (
@@ -220,15 +273,20 @@ export const ensureAutomaticStyle = (
       node.name === "office:automatic-styles"
         ? withChildren(node, [...node.children, style])
         : node)
-    return [setContentXml(pkg, updated), candidate] as const
+    return [setContentXml(pkg, ensureOdfNamespaces(updated, [style])), candidate] as const
   }
+  const autoEl = el("office:automatic-styles", {}, [style])
   return [
-    setContentXml(pkg, withChildren(content, [el("office:automatic-styles", {}, [style]), ...content.children])),
+    setContentXml(pkg, ensureOdfNamespaces(insertAutomaticStylesSection(content, autoEl), [autoEl])),
     candidate
   ] as const
 }
 
-const rowContainerTags = new Set(["table:table-header-rows", "table:table-rows", "table:table-row-group"])
+export const rowContainerTags: ReadonlySet<string> = new Set([
+  "table:table-header-rows",
+  "table:table-rows",
+  "table:table-row-group"
+])
 
 export const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element> => {
   const out: Array<Xml.Element> = []
@@ -245,6 +303,58 @@ export const tableRowElements = (table: Xml.Element): ReadonlyArray<Xml.Element>
     }
   }
   return out
+}
+
+export const readOdfTableGrid = (
+  table: Xml.Element,
+  options?: { readonly maxExpandedRows?: number; readonly maxExpandedCells?: number }
+): ReadonlyArray<ReadonlyArray<string>> => {
+  const maxExpandedRows = options?.maxExpandedRows ?? 100_000
+  const maxExpandedCells = options?.maxExpandedCells ?? 500_000
+  const rows: Array<ReadonlyArray<string>> = []
+  let expandedRows = 0
+  let expandedCells = 0
+  for (const tr of tableRowElements(table)) {
+    const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
+    const rowCells: Array<string> = []
+    for (const c of elements(tr)) {
+      if (c.name !== "table:table-cell" && c.name !== "table:covered-table-cell") continue
+      const rawColRepeat = Option.getOrElse(Num.parse(c.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
+      const extraCols = colRepeat - 1
+      if (extraCols > maxExpandedCells - expandedCells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `ODF table exceeds the maximum expanded cell limit (${maxExpandedCells})`
+          })
+        })
+      }
+      expandedCells += extraCols
+      const text = c.name === "table:covered-table-cell" ? "" : collectOdfText(c)
+      for (let k = 0; k < colRepeat; k++) rowCells.push(text)
+    }
+    const extraRows = rowRepeat - 1
+    if (extraRows > maxExpandedRows - expandedRows) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `ODF table exceeds the maximum expanded row limit (${maxExpandedRows})`
+        })
+      })
+    }
+    const rowWidth = Math.max(1, rowCells.length)
+    if (extraRows > Math.floor((maxExpandedCells - expandedCells) / rowWidth)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `ODF table exceeds the maximum expanded cell limit (${maxExpandedCells})`
+        })
+      })
+    }
+    expandedRows += extraRows
+    expandedCells += extraRows * rowWidth
+    for (let r = 0; r < rowRepeat; r++) rows.push(rowCells)
+  }
+  return rows
 }
 
 export const addOdfMedia = (
@@ -296,28 +406,76 @@ export const readOdfMetadata = (pkg: OdfPackage): OdfMetadata => {
   }
 }
 
-export const writeOdfMetadata = (pkg: OdfPackage, metadata: OdfMetadata): OdfPackage => {
-  const merged: OdfMetadata = { ...readOdfMetadata(pkg), ...metadata }
-  const children: Array<Xml.Element> = []
-  if (merged.title !== undefined) children.push(el("dc:title", {}, [merged.title]))
-  if (merged.subject !== undefined) children.push(el("dc:subject", {}, [merged.subject]))
-  if (merged.description !== undefined) children.push(el("dc:description", {}, [merged.description]))
-  if (merged.author !== undefined) {
-    children.push(el("meta:initial-creator", {}, [merged.author]))
-    children.push(el("dc:creator", {}, [merged.author]))
-  }
-  if (merged.keywords !== undefined) {
-    for (const kw of Str.split(",")(merged.keywords)) {
-      const trimmed = Str.trim(kw)
-      if (trimmed.length > 0) children.push(el("meta:keyword", {}, [trimmed]))
+const replaceOrAppendMeta = (
+  children: ReadonlyArray<string | Xml.Element>,
+  tagName: string,
+  replacement: ReadonlyArray<Xml.Element>
+): ReadonlyArray<string | Xml.Element> => {
+  const out: Array<string | Xml.Element> = []
+  let replaced = false
+  for (const c of children) {
+    if (typeof c !== "string" && c.name === tagName) {
+      if (!replaced) {
+        out.push(...replacement)
+        replaced = true
+      }
+    } else {
+      out.push(c)
     }
   }
-  if (merged.language !== undefined) children.push(el("dc:language", {}, [merged.language]))
-  if (merged.created !== undefined) children.push(el("meta:creation-date", {}, [merged.created]))
-  if (merged.modified !== undefined) children.push(el("dc:date", {}, [merged.modified]))
-  const xml = el("office:document-meta", odfNamespaces, [el("office:meta", {}, children)])
-  const next = new Map(pkg.parts)
+  if (!replaced) out.push(...replacement)
+  return out
+}
+
+export const writeOdfMetadata = (pkg: OdfPackage, metadata: OdfMetadata): OdfPackage => {
   const prev = pkg.parts.get("meta.xml")
+  const existingDoc = prev?.xml
+  const existingMeta = child(existingDoc, "office:meta")
+  let metaChildren: ReadonlyArray<string | Xml.Element> = existingMeta?.children ?? []
+  const inserted: Array<Xml.Element> = []
+  const patchSingle = (tagName: string, value: string): void => {
+    const node = el(tagName, {}, [value])
+    inserted.push(node)
+    metaChildren = replaceOrAppendMeta(metaChildren, tagName, [node])
+  }
+  if (metadata.title !== undefined) patchSingle("dc:title", metadata.title)
+  if (metadata.subject !== undefined) patchSingle("dc:subject", metadata.subject)
+  if (metadata.description !== undefined) patchSingle("dc:description", metadata.description)
+  if (metadata.author !== undefined) {
+    const hasInitialCreator = Arr.some(
+      metaChildren,
+      (c) => typeof c !== "string" && c.name === "meta:initial-creator"
+    )
+    if (!hasInitialCreator) {
+      const initial = el("meta:initial-creator", {}, [metadata.author])
+      inserted.push(initial)
+      metaChildren = [...metaChildren, initial]
+    }
+    patchSingle("dc:creator", metadata.author)
+  }
+  if (metadata.keywords !== undefined) {
+    const kwNodes: Array<Xml.Element> = []
+    for (const kw of Str.split(",")(metadata.keywords)) {
+      const trimmed = Str.trim(kw)
+      if (trimmed.length > 0) kwNodes.push(el("meta:keyword", {}, [trimmed]))
+    }
+    inserted.push(...kwNodes)
+    metaChildren = replaceOrAppendMeta(metaChildren, "meta:keyword", kwNodes)
+  }
+  if (metadata.language !== undefined) patchSingle("dc:language", metadata.language)
+  if (metadata.created !== undefined) patchSingle("meta:creation-date", metadata.created)
+  if (metadata.modified !== undefined) patchSingle("dc:date", metadata.modified)
+
+  const nextMeta = existingMeta === undefined
+    ? el("office:meta", {}, metaChildren)
+    : withChildren(existingMeta, metaChildren)
+  const docMeta = existingDoc === undefined
+    ? el("office:document-meta", odfNamespaces, [nextMeta])
+    : existingMeta === undefined
+    ? withChildren(existingDoc, [...existingDoc.children, nextMeta])
+    : mapChildren(existingDoc, (node) => node.name === "office:meta" ? nextMeta : node)
+  const xml = ensureOdfNamespaces(docMeta, [nextMeta, ...inserted])
+  const next = new Map(pkg.parts)
   next.set("meta.xml", { ...prev, xml })
   return ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, "meta.xml", "text/xml")
 }
@@ -330,14 +488,18 @@ export const getBody = (
 export const mapBody = (
   pkg: OdfPackage,
   bodyTag: "office:text" | "office:spreadsheet" | "office:presentation",
-  f: (body: Xml.Element) => Xml.Element
+  f: (body: Xml.Element) => Xml.Element,
+  addedNodes?: ReadonlyArray<Xml.Element>
 ): OdfPackage => {
   const content = getContentXml(pkg)
   const updated = mapChildren(content, (node) =>
     node.name === "office:body"
       ? mapChildren(node, (inner) => inner.name === bodyTag ? f(inner) : inner)
       : node)
-  return setContentXml(pkg, updated)
+  return setContentXml(
+    pkg,
+    addedNodes !== undefined && addedNodes.length > 0 ? ensureOdfNamespaces(updated, addedNodes) : updated
+  )
 }
 
 export const collectOdfText = (element: Xml.Element): string => {

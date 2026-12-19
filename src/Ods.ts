@@ -30,6 +30,7 @@ import {
   type OdfMetadata,
   type OdfPackage,
   readOdfMetadata,
+  rowContainerTags,
   tableRowElements,
   writeOdfMetadata
 } from "./internal/odf.ts"
@@ -291,7 +292,8 @@ export const rows: {
   const emptyRow: ReadonlyArray<CellValue> = []
   const result: Array<ReadonlyArray<CellValue>> = []
   let pendingEmptyRows = 0
-  let totalEmittedCells = 0
+  let expandedRows = 0
+  let expandedCells = 0
   for (const tr of tableRowElements(found)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
@@ -306,13 +308,15 @@ export const rows: {
         pendingEmptyCols = Math.min(pendingEmptyCols + colRepeat, maxExpandedCells + 1)
         continue
       }
-      if (cells.length + pendingEmptyCols + colRepeat > maxExpandedCells) {
+      const extraColCells = pendingEmptyCols + (colRepeat - 1)
+      if (extraColCells > maxExpandedCells - expandedCells) {
         throw OfficeError.make({
           reason: Unsupported.make({
             message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
           })
         })
       }
+      expandedCells += extraColCells
       for (let i = 0; i < pendingEmptyCols; i++) cells.push(null)
       pendingEmptyCols = 0
       for (let i = 0; i < colRepeat; i++) cells.push(val)
@@ -321,21 +325,26 @@ export const rows: {
       pendingEmptyRows = Math.min(pendingEmptyRows + rowRepeat, maxExpandedRows + 1)
       continue
     }
-    if (result.length + pendingEmptyRows + rowRepeat > maxExpandedRows) {
+    const extraRows = pendingEmptyRows + (rowRepeat - 1)
+    if (extraRows > maxExpandedRows - expandedRows) {
       throw OfficeError.make({
         reason: Unsupported.make({
           message: `Sheet "${sheet}" exceeds the maximum expanded row limit (${maxExpandedRows})`
         })
       })
     }
-    if (rowRepeat > Math.floor((maxExpandedCells - totalEmittedCells) / cells.length)) {
-      throw OfficeError.make({
-        reason: Unsupported.make({
-          message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+    if (rowRepeat > 1) {
+      const extraRowRepeats = rowRepeat - 1
+      if (extraRowRepeats > Math.floor((maxExpandedCells - expandedCells) / cells.length)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+          })
         })
-      })
+      }
+      expandedCells += extraRowRepeats * cells.length
     }
-    totalEmittedCells += cells.length * rowRepeat
+    expandedRows += extraRows
     for (let r = 0; r < pendingEmptyRows; r++) result.push(emptyRow)
     pendingEmptyRows = 0
     for (let r = 0; r < rowRepeat; r++) result.push(cells)
@@ -615,10 +624,15 @@ export const addSheet: {
     ...rowElements
   ])
   return make(
-    mapBody(pkg, "office:spreadsheet", (body) => ({
-      ...body,
-      children: [...body.children, tableEl]
-    }))
+    mapBody(
+      pkg,
+      "office:spreadsheet",
+      (body) => ({
+        ...body,
+        children: [...body.children, tableEl]
+      }),
+      [tableEl]
+    )
   )
 })
 
@@ -1046,6 +1060,110 @@ export const records: {
   })
 )
 
+const parseOdfRepeat = (raw: string | undefined): number => {
+  const parsed = Option.getOrElse(Num.parse(raw ?? "1"), () => 1)
+  return Number.isFinite(parsed) ? Math.max(1, Math.trunc(parsed)) : 1
+}
+
+const isEmptyOdfRow = (tr: Xml.Element): boolean => {
+  for (const tc of elements(tr)) {
+    if (tc.name !== "table:table-cell") continue
+    const formula = tc.attributes["table:formula"]
+    if (formula !== undefined && formula.length > 0) return false
+    if (readCell(tc) !== null) return false
+  }
+  return true
+}
+
+const hasPopulatedRow = (node: string | Xml.Element): boolean => {
+  if (typeof node === "string") return false
+  if (node.name === "table:table-row") return !isEmptyOdfRow(node)
+  if (rowContainerTags.has(node.name)) {
+    return Arr.some(tableRowElements(node), (tr) => !isEmptyOdfRow(tr))
+  }
+  return false
+}
+
+const consumeLeadingEmptyRows = (
+  nodes: ReadonlyArray<string | Xml.Element>,
+  toConsume: number
+): readonly [ReadonlyArray<string | Xml.Element>, number] => {
+  if (toConsume <= 0) return [nodes, 0] as const
+  let remaining = toConsume
+  const out: Array<string | Xml.Element> = []
+  for (const node of nodes) {
+    if (remaining <= 0 || typeof node === "string") {
+      out.push(node)
+      continue
+    }
+    if (node.name === "table:table-row" && isEmptyOdfRow(node)) {
+      const rep = parseOdfRepeat(node.attributes["table:number-rows-repeated"])
+      if (rep <= remaining) {
+        remaining -= rep
+      } else {
+        const nextRep = rep - remaining
+        const baseAttrs = Record.filter(node.attributes, (_v, k) => k !== "table:number-rows-repeated")
+        out.push(
+          el(
+            "table:table-row",
+            nextRep === 1 ? baseAttrs : { ...baseAttrs, "table:number-rows-repeated": String(nextRep) },
+            node.children
+          )
+        )
+        remaining = 0
+      }
+      continue
+    }
+    if (rowContainerTags.has(node.name) && !hasPopulatedRow(node)) {
+      const [nextKids, nextRemaining] = consumeLeadingEmptyRows(node.children, remaining)
+      remaining = nextRemaining
+      if (Arr.some(nextKids, (c) => typeof c !== "string")) {
+        out.push(withChildren(node, nextKids))
+      }
+      continue
+    }
+    out.push(node)
+  }
+  return [out, remaining] as const
+}
+
+const insertRowsIntoChildren = (
+  children: ReadonlyArray<string | Xml.Element>,
+  newRows: ReadonlyArray<Xml.Element>
+): readonly [ReadonlyArray<string | Xml.Element>, number] => {
+  let lastPopulatedIdx = -1
+  for (let i = children.length - 1; i >= 0; i--) {
+    if (hasPopulatedRow(children[i]!)) {
+      lastPopulatedIdx = i
+      break
+    }
+  }
+  if (lastPopulatedIdx === -1) {
+    const firstRowIdx = Arr.findFirstIndex(
+      children,
+      (c) => typeof c !== "string" && (c.name === "table:table-row" || rowContainerTags.has(c.name))
+    )
+    const insertAt = Option.getOrElse(firstRowIdx, () => children.length)
+    const [tail, remaining] = consumeLeadingEmptyRows(children.slice(insertAt), newRows.length)
+    return [[...children.slice(0, insertAt), ...newRows, ...tail], remaining] as const
+  }
+  const lastPopulated = children[lastPopulatedIdx]! as Xml.Element
+  if (
+    lastPopulated.name !== "table:table-row" &&
+    lastPopulated.name !== "table:table-header-rows" &&
+    rowContainerTags.has(lastPopulated.name)
+  ) {
+    const [updatedKids, remaining] = insertRowsIntoChildren(lastPopulated.children, newRows)
+    const [tail, finalRemaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), remaining)
+    return [
+      [...children.slice(0, lastPopulatedIdx), withChildren(lastPopulated, updatedKids), ...tail],
+      finalRemaining
+    ] as const
+  }
+  const [tail, remaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), newRows.length)
+  return [[...children.slice(0, lastPopulatedIdx + 1), ...newRows, ...tail], remaining] as const
+}
+
 /**
  * Appends typed records to a sheet using an Effect `Schema`, matching fields
  * to columns by header (adding a header row when the sheet is empty).
@@ -1098,23 +1216,23 @@ export const appendRecords: {
       ...(Option.isSome(headerRow) ? [] : [columns]),
       ...Arr.map(encodedRows, (rec) => Arr.map(columns, (col) => rec[col] ?? null))
     ]
+    const newRowEls = Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
     const lower = Str.toLowerCase(sheet)
     return make(
-      mapBody(self.pkg, "office:spreadsheet", (body) => ({
-        ...body,
-        children: Arr.map(body.children, (node) =>
-          typeof node !== "string" &&
-            node.name === "table:table" &&
-            Str.toLowerCase(node.attributes["table:name"] ?? "") === lower
-            ? {
-              ...node,
-              children: [
-                ...node.children,
-                ...Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, (v) => makeCellElement(v))))
-              ]
-            }
-            : node)
-      }))
+      mapBody(
+        self.pkg,
+        "office:spreadsheet",
+        (body) => ({
+          ...body,
+          children: Arr.map(body.children, (node) =>
+            typeof node !== "string" &&
+              node.name === "table:table" &&
+              Str.toLowerCase(node.attributes["table:name"] ?? "") === lower
+              ? withChildren(node, insertRowsIntoChildren(node.children, newRowEls)[0])
+              : node)
+        }),
+        newRowEls
+      )
     )
   })
 )

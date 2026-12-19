@@ -3,9 +3,12 @@ import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import * as Ods from "../Ods.ts"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Xlsx from "../Xlsx.ts"
 import { decodeCsvGrid, isNumericText } from "./csv.ts"
 import type { IrAlign, IrDocument, IrInline } from "./document.ts"
+
+const maxRectangularCells = 500_000
 
 const toInline = (text: string): ReadonlyArray<IrInline> => text.length === 0 ? [] : [{ _tag: "Text", text }]
 
@@ -16,6 +19,14 @@ const tableFromStringGrid = (
   if (grid.length === 0) return title === undefined ? { blocks: [] } : { metadata: { title }, blocks: [] }
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
   if (cols === 0) return title === undefined ? { blocks: [] } : { metadata: { title }, blocks: [] }
+  if (cols > Math.floor(maxRectangularCells / grid.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Table grid (${grid.length} rows x ${cols} columns) exceeds the maximum conversion size (${maxRectangularCells} cells)`
+      })
+    })
+  }
 
   const bodyRows = Arr.drop(grid, 1)
   const align: ReadonlyArray<IrAlign> = Arr.makeBy(cols, (c) => {

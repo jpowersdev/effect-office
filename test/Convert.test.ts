@@ -10,6 +10,7 @@ import * as Epub from "../src/Epub.ts"
 import { el } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
+import * as Ods from "../src/Ods.ts"
 import * as Odt from "../src/Odt.ts"
 import * as Pdf from "../src/Pdf.ts"
 import * as Pptx from "../src/Pptx.ts"
@@ -558,4 +559,72 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
       }
     }
     assert.include(groupedOdp.pipe(Convert.odpToMarkdown, Markdown.encodeString), "SlideBody")
+
+    // ODT table extraction expands repeated rows & >64 repeated columns and fails cleanly on repeat bombs
+    const repeatOdtBase = Odt.empty.pipe(Odt.append([Odt.table([["H"], ["Body"]], { header: true })]))
+    const repeatOdtPart = repeatOdtBase.pkg.parts.get("content.xml")!
+    const repeatOdtXml = repeatOdtPart.xml!
+    const addRowRepeat = (node: typeof repeatOdtXml, count: string): typeof repeatOdtXml =>
+      node.name === "table:table"
+        ? {
+          ...node,
+          children: node.children.map((c) =>
+            typeof c !== "string" && c.name === "table:table-row"
+              ? { ...c, attributes: { ...c.attributes, "table:number-rows-repeated": count } }
+              : c
+          )
+        }
+        : { ...node, children: node.children.map((c) => typeof c === "string" ? c : addRowRepeat(c, count)) }
+    const repeatOdt: Odt.Document = {
+      ...repeatOdtBase,
+      pkg: {
+        ...repeatOdtBase.pkg,
+        parts: new Map([...repeatOdtBase.pkg.parts, ["content.xml", {
+          ...repeatOdtPart,
+          xml: addRowRepeat(repeatOdtXml, "3")
+        }]])
+      }
+    }
+    assert.strictEqual(Odt.nodes(repeatOdt)[0]!.text, "H\nBody\nBody\nBody")
+    assert.strictEqual(Convert.odtToHtml(repeatOdt).match(/<td>Body<\/td>/g)?.length, 3)
+    const bombOdt: Odt.Document = {
+      ...repeatOdtBase,
+      pkg: {
+        ...repeatOdtBase.pkg,
+        parts: new Map([...repeatOdtBase.pkg.parts, ["content.xml", {
+          ...repeatOdtPart,
+          xml: addRowRepeat(repeatOdtXml, "1000000")
+        }]])
+      }
+    }
+    assert.throws(() => Odt.nodes(bombOdt))
+    assert.throws(() => Convert.odtToHtml(bombOdt))
+
+    // Sparse ODS rectangular conversion enforces cell budget before allocating
+    const sparseConvXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"WideSparse\">",
+      "<table:table-row table:number-rows-repeated=\"99999\"><table:table-cell/></table:table-row>",
+      "<table:table-row><table:table-cell table:number-columns-repeated=\"16383\"/><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const sparseConvWb = yield* Ods.empty.pipe(
+      Ods.addSheet("WideSparse", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(sparseConvXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    assert.strictEqual(Ods.rows(sparseConvWb, "WideSparse").length, 100_000)
+    assert.throws(() => Convert.odsSheetToHtml(sparseConvWb, "WideSparse"))
+    assert.throws(() => Convert.odsSheetToMarkdown(sparseConvWb, "WideSparse"))
   }))

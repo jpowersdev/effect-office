@@ -30,7 +30,8 @@ import {
   isDateFormat,
   parseAddress,
   parseColumn,
-  toSerial
+  toSerial,
+  tryParseAddress
 } from "./internal/cells.ts"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
@@ -1847,8 +1848,9 @@ export const mergeCells: {
     if (ref === normalized) return self
     const refParts = Str.split(":")(ref)
     if (refParts.length === 1 || refParts.length === 2) {
-      const e1 = parseAddress(refParts[0]!)
-      const e2 = refParts.length === 2 ? parseAddress(refParts[1]!) : e1
+      const e1 = tryParseAddress(refParts[0]!)
+      const e2 = refParts.length === 2 ? tryParseAddress(refParts[1]!) : e1
+      if (e1 === undefined || e2 === undefined) continue
       const eMinCol = Math.min(e1.column, e2.column)
       const eMaxCol = Math.max(e1.column, e2.column)
       const eMinRow = Math.min(e1.row, e2.row)

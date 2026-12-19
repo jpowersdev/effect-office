@@ -1052,7 +1052,7 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       )[0]!
       assert.strictEqual(maxFrozenPane.attributes.topLeftCell, "XFD1048576")
 
-      // mergeCells preserves exact-duplicate idempotence and rejects overlapping rectangles
+      // mergeCells preserves exact-duplicate idempotence, rejects overlapping rectangles, and tolerates malformed file refs
       const mergeBase = Xlsx.empty.pipe(
         Xlsx.addSheet("MergeCheck", [[1]]),
         Xlsx.mergeCells("MergeCheck", "A1:B2"),
@@ -1061,5 +1061,20 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       )
       assert.deepStrictEqual(Xlsx.mergedCells(mergeBase, "MergeCheck"), ["A1:B2", "C1:D2"])
       assert.throws(() => Xlsx.mergeCells(mergeBase, "MergeCheck", "B2:C3"))
+      const mergeSheetPath = Opc.related(mergeBase.package, mergeBase.main, "worksheet")[0]!
+      const mergeSheetXml = Opc.getXml(mergeBase.package, mergeSheetPath)!
+      const withMalformedMerge: Xlsx.Workbook = {
+        ...mergeBase,
+        package: Opc.setXml(mergeBase.package, mergeSheetPath, {
+          ...mergeSheetXml,
+          children: mergeSheetXml.children.map((c) =>
+            typeof c !== "string" && c.name === "mergeCells"
+              ? { ...c, children: [el("mergeCell", {}), ...c.children] }
+              : c
+          )
+        })
+      }
+      const afterMalformedMerge = Xlsx.mergeCells(withMalformedMerge, "MergeCheck", "E1:F2")
+      assert.include(Xlsx.mergedCells(afterMalformedMerge, "MergeCheck"), "E1:F2")
     }))
 })

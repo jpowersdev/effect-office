@@ -429,22 +429,29 @@ export const notes: {
 export const setNotes: {
   (slide: SlideNode, text: string): (self: Presentation) => Presentation
   (self: Presentation, slide: SlideNode, text: string): Presentation
-} = dual(3, (self: Presentation, slide: SlideNode, text: string): Presentation =>
-  make(
-    mapBody(self.pkg, "office:presentation", (body) =>
-      withChildren(
-        body,
-        Arr.map(body.children, (node) => {
-          if (typeof node === "string" || node.name !== "draw:page") return node
-          if (node !== slide.element && node.attributes["draw:name"] !== slide.name) return node
-          const withoutNotes = Arr.filter(
-            node.children,
-            (c) => typeof c === "string" || c.name !== "presentation:notes"
-          )
-          return withChildren(node, [...withoutNotes, makeNotesElement(text)])
-        })
-      ))
-  ))
+} = dual(3, (self: Presentation, slide: SlideNode, text: string): Presentation => {
+  const notesEl = makeNotesElement(text)
+  return make(
+    mapBody(
+      self.pkg,
+      "office:presentation",
+      (body) =>
+        withChildren(
+          body,
+          Arr.map(body.children, (node) => {
+            if (typeof node === "string" || node.name !== "draw:page") return node
+            if (node !== slide.element && node.attributes["draw:name"] !== slide.name) return node
+            const withoutNotes = Arr.filter(
+              node.children,
+              (c) => typeof c === "string" || c.name !== "presentation:notes"
+            )
+            return withChildren(node, [...withoutNotes, notesEl])
+          })
+        ),
+      [notesEl]
+    )
+  )
+})
 
 /**
  * Appends slides to an `.odp` presentation.
@@ -466,10 +473,15 @@ export const append: {
     rendered.push(elNode)
   }
   return make(
-    mapBody(pkg, "office:presentation", (body) => ({
-      ...body,
-      children: [...body.children, ...rendered]
-    }))
+    mapBody(
+      pkg,
+      "office:presentation",
+      (body) => ({
+        ...body,
+        children: [...body.children, ...rendered]
+      }),
+      rendered
+    )
   )
 })
 
@@ -495,10 +507,15 @@ export const flatMap: {
       rendered.push(elNode)
     }
     return make(
-      mapBody(pkg, "office:presentation", (body) => ({
-        ...body,
-        children: rendered
-      }))
+      mapBody(
+        pkg,
+        "office:presentation",
+        (body) => ({
+          ...body,
+          children: rendered
+        }),
+        rendered
+      )
     )
   }
 )
