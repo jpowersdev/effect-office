@@ -986,6 +986,30 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     )
     assert.strictEqual((yield* Pdf.extractText(multiFlatTrue)).join("\n").split("X").length - 1, 2)
 
+    // Filling multi-widget checkbox with true, encoding, decoding, then flattening preserves both checkmarks
+    const multiSavedTrueThenFlat = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode),
+      Effect.map(Pdf.fillForm({}, { flatten: true })),
+      Effect.flatMap(Pdf.encode),
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiSavedTrueThenFlat)).join("\n").split("X").length - 1, 2)
+
+    // 4e. Cyclic AcroForm /Kids do not cause infinite recursion in formFields or fillForm
+    const cyclicObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [3, pdfDict([["Type", pdfName("Page")], ["Parent", pdfRef(2)], ["MediaBox", pdfArray([0, 0, 200, 200])]])],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11)])]])],
+      [11, pdfDict([["FT", pdfName("Tx")], ["T", pdfString("Loop")], ["Kids", pdfArray([pdfRef(11)])]])]
+    ])
+    const cyclicDoc = yield* Pdf.decode(writePdf(cyclicObjs, 1))
+    assert.deepStrictEqual(Pdf.formFields(cyclicDoc), [])
+    const cyclicFilled = cyclicDoc.pipe(Pdf.fillForm({ Loop: "Safe" }))
+    assert.strictEqual(Pdf.pages(cyclicFilled).length, 1)
+
     // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
     const leakObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],

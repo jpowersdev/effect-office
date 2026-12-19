@@ -1094,7 +1094,12 @@ export const setColumns: {
     })
     if (entries.length === 0) return self
     const { path, xml } = getSheet(self, sheet)
-    const overrides = new Map(entries)
+    const overrides = new Map<number, ColumnOptions>()
+    for (const [column, opts] of entries) {
+      const prev = overrides.get(column)
+      overrides.set(column, prev === undefined ? opts : { ...prev, ...opts })
+    }
+    const existingByCol = new Map<number, Record<string, string>>()
     const existing = Arr.flatMap(childrenNamed(child(xml, "cols") ?? el("cols"), "col"), (col) => {
       const min = Number(col.attributes.min)
       const max = Number(col.attributes.max)
@@ -1102,6 +1107,7 @@ export const setColumns: {
       let start = min
       for (let index = min; index <= max; index++) {
         if (overrides.has(index)) {
+          existingByCol.set(index, col.attributes)
           if (start < index) kept.push(withAttributes(col, { min: String(start), max: String(index - 1) }))
           start = index + 1
         }
@@ -1109,13 +1115,23 @@ export const setColumns: {
       if (start <= max) kept.push(withAttributes(col, { min: String(start), max: String(max) }))
       return kept
     })
-    const added = Arr.map(entries, ([column, opts]) =>
-      el("col", {
+    const added = Arr.map(Arr.fromIterable(overrides), ([column, opts]) => {
+      const prev = existingByCol.get(column) ?? {}
+      const base = opts.hidden === false
+        ? Record.filter(prev, (_v, k) => k !== "hidden")
+        : prev
+      return el("col", {
+        ...base,
         min: String(column),
         max: String(column),
-        ...(opts.width === undefined ? { width: "10" } : { width: String(opts.width), customWidth: "1" }),
+        ...(opts.width !== undefined
+          ? { width: String(opts.width), customWidth: "1" }
+          : prev.width === undefined
+          ? { width: "10" }
+          : {}),
         ...(opts.hidden === true ? { hidden: "1" } : {})
-      }))
+      })
+    })
     const cols = Arr.sortWith([...existing, ...added], (c) => Number(c.attributes.min), Num.Order)
     const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
     return make(Opc.setXml(self.package, path, next), self.main)

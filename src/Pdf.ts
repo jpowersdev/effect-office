@@ -1124,7 +1124,19 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
   if (!isArray(fieldsVal)) return []
 
   const out: Array<FormField> = []
-  const walk = (fieldRef: PdfValue, prefix: string, inheritedFt: string | undefined, inheritedFf: number) => {
+  const visited = new Set<number>()
+  const walk = (
+    fieldRef: PdfValue,
+    prefix: string,
+    inheritedFt: string | undefined,
+    inheritedFf: number,
+    depth = 0
+  ) => {
+    if (depth > 64) return
+    if (isRef(fieldRef)) {
+      if (visited.has(fieldRef.id)) return
+      visited.add(fieldRef.id)
+    }
     const dict = resolveObj(objects, fieldRef)
     if (!isDict(dict)) return
     const tVal = dict.entries.get("T")
@@ -1141,7 +1153,7 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
         return isDict(kd) && kd.entries.has("T")
       })
       if (hasChildField) {
-        for (const kid of kidsVal.items) walk(kid, fullName, ft, ff)
+        for (const kid of kidsVal.items) walk(kid, fullName, ft, ff, depth + 1)
         return
       }
     }
@@ -1282,13 +1294,20 @@ export const fillForm: {
       return true
     }
 
+    const visitedFields = new Set<number>()
     const updateField = (
       refVal: PdfValue,
       prefix: string,
       inheritedFt: string | undefined,
-      inheritedFf: number
+      inheritedFf: number,
+      depth = 0
     ): { readonly updatedRef: PdfValue; readonly flattened: boolean } => {
+      if (depth > 64) return { updatedRef: refVal, flattened: false }
       const objId = isRef(refVal) ? refVal.id : undefined
+      if (objId !== undefined) {
+        if (visitedFields.has(objId)) return { updatedRef: refVal, flattened: false }
+        visitedFields.add(objId)
+      }
       const dict = resolveObj(objects, refVal)
       if (!isDict(dict)) return { updatedRef: refVal, flattened: false }
       const tVal = dict.entries.get("T")
@@ -1307,7 +1326,7 @@ export const fillForm: {
         const nextKids: Array<PdfValue> = []
         let allFlattened = true
         for (const kid of kidsVal.items) {
-          const res = updateField(kid, fullName, ft, ff)
+          const res = updateField(kid, fullName, ft, ff, depth + 1)
           if (!res.flattened) {
             nextKids.push(res.updatedRef)
             allFlattened = false
@@ -1400,6 +1419,15 @@ export const fillForm: {
           ? val
           : onState
         const explicitString = typeof val === "string"
+        if (checked && respectExistingAs) {
+          const existingAsStates = Arr.map(widgets, (w) => {
+            const asVal = resolveObj(objects, w.dict.entries.get("AS"))
+            return isName(asVal) && asVal.value !== "Off" ? asVal.value : "Off"
+          })
+          if (Arr.some(existingAsStates, (s) => s !== "Off")) {
+            return { fieldState, widgetStates: existingAsStates }
+          }
+        }
         const widgetStates = Arr.map(widgets, (w) => {
           const wOn = detectOnState(w.dict)
           const wKeys = apStateNames(w.dict)
@@ -3039,15 +3067,20 @@ const pruneAcroFormFields = (
     }
     return false
   }
-  const pruneNode = (refVal: PdfValue): PdfValue | undefined => {
-    if (isDroppedWidget(refVal)) return undefined
+  const visitedPrune = new Set<number>()
+  const pruneNode = (refVal: PdfValue, depth = 0): PdfValue | undefined => {
+    if (depth > 64 || isDroppedWidget(refVal)) return undefined
+    if (isRef(refVal)) {
+      if (visitedPrune.has(refVal.id)) return undefined
+      visitedPrune.add(refVal.id)
+    }
     const dict = resolveObj(objects, refVal)
     if (!isDict(dict)) return undefined
     const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
     if (isArray(kidsVal)) {
       const prunedKids: Array<PdfValue> = []
       for (const kid of kidsVal.items) {
-        const kept = pruneNode(kid)
+        const kept = pruneNode(kid, depth + 1)
         if (kept !== undefined) prunedKids.push(kept)
       }
       if (prunedKids.length === 0) {

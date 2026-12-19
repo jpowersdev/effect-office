@@ -990,6 +990,21 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
         "SUM(A2 (A2:A3))"
       )
 
+      // Partial setColumns updates preserve existing column width, customWidth, style, and visibility
+      const styledColsWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Cols", [["A", "B"]]),
+        Xlsx.setColumns("Cols", { A: 28 }),
+        Xlsx.setColumns("Cols", { A: { hidden: true } }),
+        Xlsx.setColumns("Cols", { A: { hidden: false } })
+      )
+      const colsPath = Opc.related(styledColsWb.package, styledColsWb.main, "worksheet")[0]!
+      const colA = descendants(Opc.getXml(styledColsWb.package, colsPath)!, "col").find(
+        (c) => c.attributes.min === "1"
+      )!
+      assert.strictEqual(colA.attributes.width, "28")
+      assert.strictEqual(colA.attributes.customWidth, "1")
+      assert.isUndefined(colA.attributes.hidden)
+
       // Non-finite structural edit counts throw cleanly instead of hanging
       assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))
       assert.throws(() => Xlsx.insertRows(totWb, "Tot", 1, Number.NaN))
