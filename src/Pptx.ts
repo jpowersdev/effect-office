@@ -475,7 +475,7 @@ export const nodes = (presentation: Presentation): ReadonlyArray<Node> => {
 export const append: {
   (slides: ReadonlyArray<Slide | Node>): (self: Presentation) => Presentation
   (self: Presentation, slides: ReadonlyArray<Slide | Node>): Presentation
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (self: Presentation, slides: ReadonlyArray<Slide | Node>): Presentation =>
     self.pipe(nodes, Arr.appendAll(slides), (all) => setSlides(self, all))
@@ -502,7 +502,7 @@ export const append: {
 export const flatMap: {
   (f: (node: Node) => ReadonlyArray<Slide | Node>): (self: Presentation) => Presentation
   (self: Presentation, f: (node: Node) => ReadonlyArray<Slide | Node>): Presentation
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (self: Presentation, f: (node: Node) => ReadonlyArray<Slide | Node>): Presentation =>
     self.pipe(nodes, Arr.flatMap((node) => f(node)), (slides) => setSlides(self, slides))
@@ -524,7 +524,7 @@ export const flatMap: {
 export const replaceText: {
   (search: string, replacement: string): (self: Presentation) => Presentation
   (self: Presentation, search: string, replacement: string): Presentation
-} = dual(3, (self: Presentation, search: string, replacement: string): Presentation =>
+} = /*#__PURE__*/ dual(3, (self: Presentation, search: string, replacement: string): Presentation =>
   make(
     self.pipe(
       textParts,
@@ -866,7 +866,9 @@ export const asPresentation = (self: Presentation): Presentation =>
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeError> = Effect.fn("Pptx.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeError> = /*#__PURE__*/ Effect.fn(
+  "Pptx.decode"
+)(
   function*(bytes: Uint8Array) {
     const presentation = yield* openFile("Presentation", bytes, {
       root: "p:presentation",

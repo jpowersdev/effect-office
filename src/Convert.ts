@@ -93,7 +93,7 @@ export const markdownToDocx = (doc: Markdown.Document): Docx.Document => doc.pip
 export const appendMarkdownToDocx: {
   (markdown: Markdown.Document): (target: Docx.Document) => Docx.Document
   (target: Docx.Document, markdown: Markdown.Document): Docx.Document
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (target: Docx.Document, markdown: Markdown.Document): Docx.Document => appendDocx(target, readMarkdown(markdown))
 )
@@ -235,7 +235,7 @@ export const htmlToDocx = (html: string): Docx.Document => writeDocx(readHtml(ht
 export const appendHtmlToDocx: {
   (html: string): (target: Docx.Document) => Docx.Document
   (target: Docx.Document, html: string): Docx.Document
-} = dual(2, (target: Docx.Document, html: string): Docx.Document => appendDocx(target, readHtml(html)))
+} = /*#__PURE__*/ dual(2, (target: Docx.Document, html: string): Docx.Document => appendDocx(target, readHtml(html)))
 
 /**
  * Converts semantic HTML into a paginated `Pdf.Document`.
@@ -303,7 +303,7 @@ export const pptxToHtml = (presentation: Pptx.Presentation, options?: HtmlOption
 export const xlsxSheetToMarkdown: {
   (sheet: string): (workbook: Xlsx.Workbook) => Markdown.Document
   (workbook: Xlsx.Workbook, sheet: string): Markdown.Document
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (workbook: Xlsx.Workbook, sheet: string): Markdown.Document => writeMarkdown(readXlsxSheet(workbook, sheet))
 )
@@ -325,7 +325,7 @@ export const xlsxSheetToMarkdown: {
 export const xlsxSheetToHtml: {
   (sheet: string, options?: HtmlOptions): (workbook: Xlsx.Workbook) => string
   (workbook: Xlsx.Workbook, sheet: string, options?: HtmlOptions): string
-} = dual(
+} = /*#__PURE__*/ dual(
   (args) => typeof args[0] !== "string",
   (workbook: Xlsx.Workbook, sheet: string, options?: HtmlOptions): string =>
     writeHtml(readXlsxSheet(workbook, sheet), options)
@@ -455,7 +455,10 @@ export const odtToHtml = (doc: Odt.Document, options?: HtmlOptions): string => w
 export const odsSheetToMarkdown: {
   (sheet: string): (workbook: Ods.Workbook) => Markdown.Document
   (workbook: Ods.Workbook, sheet: string): Markdown.Document
-} = dual(2, (workbook: Ods.Workbook, sheet: string): Markdown.Document => writeMarkdown(readOdsSheet(workbook, sheet)))
+} = /*#__PURE__*/ dual(
+  2,
+  (workbook: Ods.Workbook, sheet: string): Markdown.Document => writeMarkdown(readOdsSheet(workbook, sheet))
+)
 
 /**
  * Converts one worksheet of an OpenDocument Spreadsheet (`Ods.Workbook`) into
@@ -473,7 +476,7 @@ export const odsSheetToMarkdown: {
 export const odsSheetToHtml: {
   (sheet: string, options?: HtmlOptions): (workbook: Ods.Workbook) => string
   (workbook: Ods.Workbook, sheet: string, options?: HtmlOptions): string
-} = dual(
+} = /*#__PURE__*/ dual(
   (args) => typeof args[0] !== "string",
   (workbook: Ods.Workbook, sheet: string, options?: HtmlOptions): string =>
     writeHtml(readOdsSheet(workbook, sheet), options)

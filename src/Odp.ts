@@ -81,7 +81,7 @@ const make = (pkg: OdfPackage): Presentation => ({
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Presentation = make(makeOdfPackage(mimeType, "office:presentation"))
+export const empty: Presentation = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:presentation"))
 
 /**
  * Creates a new slide.
@@ -164,7 +164,7 @@ export const nodes = (self: Presentation): ReadonlyArray<SlideNode> => {
 export const append: {
   (slides: ReadonlyArray<Slide | SlideNode>): (self: Presentation) => Presentation
   (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation
-} = dual(2, (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation => {
+} = /*#__PURE__*/ dual(2, (self: Presentation, slides: ReadonlyArray<Slide | SlideNode>): Presentation => {
   const start = nodes(self).length
   return make(
     mapBody(self.pkg, "office:presentation", (body) => ({
@@ -184,15 +184,18 @@ export const append: {
 export const flatMap: {
   (f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): (self: Presentation) => Presentation
   (self: Presentation, f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): Presentation
-} = dual(2, (self: Presentation, f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): Presentation => {
-  const next = Arr.flatMap(nodes(self), f)
-  return make(
-    mapBody(self.pkg, "office:presentation", (body) => ({
-      ...body,
-      children: Arr.map(next, (s, i) => renderSlide(s, i))
-    }))
-  )
-})
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Presentation, f: (slide: SlideNode) => ReadonlyArray<Slide | SlideNode>): Presentation => {
+    const next = Arr.flatMap(nodes(self), f)
+    return make(
+      mapBody(self.pkg, "office:presentation", (body) => ({
+        ...body,
+        children: Arr.map(next, (s, i) => renderSlide(s, i))
+      }))
+    )
+  }
+)
 
 /**
  * Replaces text across all slides.
@@ -204,7 +207,7 @@ export const flatMap: {
 export const replaceText: {
   (search: string, replacement: string): (self: Presentation) => Presentation
   (self: Presentation, search: string, replacement: string): Presentation
-} = dual(
+} = /*#__PURE__*/ dual(
   3,
   (self: Presentation, search: string, replacement: string): Presentation =>
     make(mapBody(self.pkg, "office:presentation", (body) => replaceOdfText(body, search, replacement)))

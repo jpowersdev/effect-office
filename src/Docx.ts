@@ -489,7 +489,7 @@ const make = (pkg: Opc.Package, main: string): Document => makeFile("Document", 
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Document = make(
+export const empty: Document = /*#__PURE__*/ make(
   Opc.addPart(Opc.empty, "", {
     path: "word/document.xml",
     type: "officeDocument",
@@ -590,7 +590,7 @@ const bodyOf = (doc: Document) => {
 export const append: {
   (blocks: ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block | Node>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document => {
+} = /*#__PURE__*/ dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document => {
   const context = makeContext(self)
   const added = renderAll(context, blocks)
   return setContent(context.doc, [...bodyOf(self).content, ...added])
@@ -616,7 +616,7 @@ export const append: {
 export const flatMap: {
   (f: (node: Node) => ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document
-} = dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
+} = /*#__PURE__*/ dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
   const context = makeContext(self)
   const content = renderAll(context, Arr.flatMap(nodes(self), (node) => f(node)))
   return setContent(context.doc, content)
@@ -640,7 +640,7 @@ export const flatMap: {
 export const setStyle: {
   (name: string, style: Style): (self: Document) => Document
   (self: Document, name: string, style: Style): Document
-} = dual(3, (self: Document, name: string, style: Style): Document => {
+} = /*#__PURE__*/ dual(3, (self: Document, name: string, style: Style): Document => {
   const context = makeContext(self)
   writeStyle(context, name, style)
   return context.doc
@@ -681,7 +681,10 @@ const readHeaderOrFooter = (doc: Document, kind: "header" | "footer"): string | 
 export const setHeader: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "header", blocks))
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "header", blocks)
+)
 
 /**
  * Sets or replaces the document's default footer (`word/footer1.xml`).
@@ -693,7 +696,10 @@ export const setHeader: {
 export const setFooter: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks))
+} = /*#__PURE__*/ dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks)
+)
 
 const setHeaderOrFooter = (self: Document, kind: "header" | "footer", blocks: ReadonlyArray<Block>): Document => {
   const context = makeContext(self)
@@ -756,7 +762,7 @@ const setHeaderOrFooter = (self: Document, kind: "header" | "footer", blocks: Re
 export const replaceText: {
   (search: string, replacement: string): (self: Document) => Document
   (self: Document, search: string, replacement: string): Document
-} = dual(3, (self: Document, search: string, replacement: string): Document =>
+} = /*#__PURE__*/ dual(3, (self: Document, search: string, replacement: string): Document =>
   make(
     Arr.reduce(textParts(self.package, self.main), self.package, (pkg, path) => {
       const xml = Opc.getXml(pkg, path)
@@ -1294,7 +1300,9 @@ export const asDocument = (self: Document): Document =>
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = Effect.fn("Docx.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = /*#__PURE__*/ Effect.fn(
+  "Docx.decode"
+)(
   function*(bytes: Uint8Array) {
     const doc = yield* openFile("Document", bytes, { root: "w:document", xmlns: "xmlns:w", namespace: w["xmlns:w"] })
     if (child(root(doc), "w:body") === undefined) {

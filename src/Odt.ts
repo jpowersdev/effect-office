@@ -131,7 +131,7 @@ const make = (pkg: OdfPackage): Document => ({
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Document = make(makeOdfPackage(mimeType, "office:text"))
+export const empty: Document = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:text"))
 
 /**
  * Creates a heading block.
@@ -268,7 +268,7 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
 export const append: {
   (blocks: ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block | Node>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document =>
+} = /*#__PURE__*/ dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document =>
   make(
     mapBody(self.pkg, "office:text", (body) => ({
       ...body,
@@ -286,7 +286,7 @@ export const append: {
 export const flatMap: {
   (f: (node: Node) => ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document
-} = dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
+} = /*#__PURE__*/ dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
   const next = Arr.flatMap(nodes(self), (node) => Arr.map(f(node), renderBlock))
   return make(
     mapBody(self.pkg, "office:text", (body) => ({
@@ -309,7 +309,7 @@ export const flatMap: {
 export const replaceText: {
   (search: string, replacement: string): (self: Document) => Document
   (self: Document, search: string, replacement: string): Document
-} = dual(
+} = /*#__PURE__*/ dual(
   3,
   (self: Document, search: string, replacement: string): Document =>
     make(mapBody(self.pkg, "office:text", (body) => replaceOdfText(body, search, replacement)))

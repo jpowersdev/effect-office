@@ -265,7 +265,7 @@ const make = (
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Document = make([])
+export const empty: Document = /*#__PURE__*/ make([])
 
 /**
  * Creates a PDF page from blocks.
@@ -665,20 +665,21 @@ const extractBlockPageText = (pageSpec: Page): string => {
  * @category accessors
  * @since 0.1.0
  */
-export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = Effect.fn(
-  "Pdf.extractText"
-)(function*(self: Document) {
-  const out: Array<string> = []
-  for (const item of self.items) {
-    if (item._tag === "Page") {
-      out.push(extractBlockPageText(item))
-    } else {
-      const pageText = yield* extractExistingPageText(item.objects, item.pageId)
-      out.push(pageText)
+export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = /*#__PURE__*/ Effect
+  .fn(
+    "Pdf.extractText"
+  )(function*(self: Document) {
+    const out: Array<string> = []
+    for (const item of self.items) {
+      if (item._tag === "Page") {
+        out.push(extractBlockPageText(item))
+      } else {
+        const pageText = yield* extractExistingPageText(item.objects, item.pageId)
+        out.push(pageText)
+      }
     }
-  }
-  return out
-})
+    return out
+  })
 
 /**
  * Extracts all plain text from a PDF document, joining pages with a blank line.
@@ -700,7 +701,7 @@ export const text = (self: Document): Effect.Effect<string, OfficeError> =>
 export const setMetadata: {
   (metadata: Metadata): (self: Document) => Document
   (self: Document, metadata: Metadata): Document
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (self: Document, metadata: Metadata): Document => make(self.items, { ...self.metadata, ...metadata }, self.fonts)
 )
@@ -717,7 +718,7 @@ export const setMetadata: {
 export const registerFont: {
   (name: string, bytes: Uint8Array): (self: Document) => Document
   (self: Document, name: string, bytes: Uint8Array): Document
-} = dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
+} = /*#__PURE__*/ dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
   const nextFonts = new Map(self.fonts)
   nextFonts.set(name, bytes)
   return make(self.items, self.metadata, nextFonts)
@@ -733,7 +734,7 @@ export const registerFont: {
 export const append: {
   (items: ReadonlyArray<Page | PageNode>): (self: Document) => Document
   (self: Document, items: ReadonlyArray<Page | PageNode>): Document
-} = dual(2, (self: Document, items: ReadonlyArray<Page | PageNode>): Document =>
+} = /*#__PURE__*/ dual(2, (self: Document, items: ReadonlyArray<Page | PageNode>): Document =>
   make(
     [
       ...self.items,
@@ -754,7 +755,7 @@ export const append: {
 export const appendFlow: {
   (blocks: ReadonlyArray<Block>, options?: FlowOptions): (self: Document) => Effect.Effect<Document, OfficeError>
   (self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions): Effect.Effect<Document, OfficeError>
-} = dual(
+} = /*#__PURE__*/ dual(
   (args) => !Arr.isArray(args[0]),
   Effect.fnUntraced(function*(self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions) {
     const parsedFonts = new Map<string, ParsedFont>()
@@ -781,7 +782,7 @@ export const appendFlow: {
 export const flatMap: {
   (f: (page: PageNode) => ReadonlyArray<Page | PageNode>): (self: Document) => Document
   (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document
-} = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document =>
+} = /*#__PURE__*/ dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document =>
   make(
     Arr.flatMap(pages(self), (node) => Arr.map(f(node), (item) => item._tag === "PageNode" ? item.item : item)),
     self.metadata,
@@ -826,7 +827,9 @@ const boxDimensions = (box: PdfValue | undefined): readonly [number, number] | u
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = Effect.fn("Pdf.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = /*#__PURE__*/ Effect.fn(
+  "Pdf.decode"
+)(
   function*(bytes: Uint8Array) {
     const parsed = yield* parsePdf(bytes)
     const root = parsed.objects.get(parsed.rootId)
@@ -1459,7 +1462,7 @@ const importExistingPage = (state: EncoderState, existing: ExistingPageData, pag
  * @category encoding
  * @since 0.1.0
  */
-export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> = Effect.fn("Pdf.encode")(
+export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> = /*#__PURE__*/ Effect.fn("Pdf.encode")(
   function*(self: Document) {
     const state: EncoderState = {
       nextId: 3, // 1 = Catalog, 2 = Pages

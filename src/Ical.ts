@@ -129,7 +129,7 @@ export const event = (options: Omit<Event, "_tag">): Event => ({ _tag: "Event", 
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Calendar = make({
+export const empty: Calendar = /*#__PURE__*/ make({
   name: "VCALENDAR",
   lines: [
     line("VERSION", "2.0"),
@@ -149,7 +149,7 @@ export const empty: Calendar = make({
 export const setName: {
   (name: string): (self: Calendar) => Calendar
   (self: Calendar, name: string): Calendar
-} = dual(2, (self: Calendar, name: string): Calendar => {
+} = /*#__PURE__*/ dual(2, (self: Calendar, name: string): Calendar => {
   const without = Arr.filter(self.component.lines, (item) => item.name !== "X-WR-CALNAME")
   return make({
     ...self.component,
@@ -273,7 +273,7 @@ export const attendees = (
 export const append: {
   (items: ReadonlyArray<Event | EventNode>): (self: Calendar) => Calendar
   (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar
-} = dual(2, (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar =>
+} = /*#__PURE__*/ dual(2, (self: Calendar, items: ReadonlyArray<Event | EventNode>): Calendar =>
   make({
     ...self.component,
     children: [
@@ -293,7 +293,7 @@ export const append: {
 export const flatMap: {
   (f: (node: EventNode) => ReadonlyArray<Event | EventNode>): (self: Calendar) => Calendar
   (self: Calendar, f: (node: EventNode) => ReadonlyArray<Event | EventNode>): Calendar
-} = dual(2, (self: Calendar, f: (node: EventNode) => ReadonlyArray<Event | EventNode>): Calendar =>
+} = /*#__PURE__*/ dual(2, (self: Calendar, f: (node: EventNode) => ReadonlyArray<Event | EventNode>): Calendar =>
   make({
     ...self.component,
     children: Arr.flatMap(self.component.children, (child) =>
@@ -309,7 +309,9 @@ export const flatMap: {
  * @category decoding
  * @since 0.1.0
  */
-export const decodeString: (text: string) => Effect.Effect<Calendar, OfficeError> = Effect.fn("Ical.decodeString")(
+export const decodeString: (text: string) => Effect.Effect<Calendar, OfficeError> = /*#__PURE__*/ Effect.fn(
+  "Ical.decodeString"
+)(
   function*(text: string) {
     const components = yield* Effect.fromResult(parseComponents(text))
     const calendar = Arr.filter(components, (item) => item.name === "VCALENDAR")[0]

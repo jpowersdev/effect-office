@@ -397,7 +397,9 @@ const parseEntityResult = (raw: string): Result.Result<Entity, OfficeError> => {
  * @category decoding
  * @since 0.1.0
  */
-export const decodeString: (text: string) => Effect.Effect<Entity, OfficeError> = Effect.fn("Mime.decodeString")(
+export const decodeString: (text: string) => Effect.Effect<Entity, OfficeError> = /*#__PURE__*/ Effect.fn(
+  "Mime.decodeString"
+)(
   function*(text: string) {
     return yield* Effect.fromResult(parseEntityResult(text))
   }

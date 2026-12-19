@@ -97,7 +97,7 @@ const make = (
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Book = make(
+export const empty: Book = /*#__PURE__*/ make(
   { title: "Untitled", language: "en", identifier: "urn:uuid:effect-office-book" },
   [],
   []
@@ -127,7 +127,7 @@ export const chapter = (title: string, html: string, id?: string): Chapter => ({
 export const setMetadata: {
   (metadata: Partial<Metadata>): (self: Book) => Book
   (self: Book, metadata: Partial<Metadata>): Book
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (self: Book, metadata: Partial<Metadata>): Book => make({ ...self.metadata, ...metadata }, self.chapters, self.assets)
 )
@@ -142,7 +142,7 @@ export const setMetadata: {
 export const append: {
   (chapters: ReadonlyArray<Chapter>): (self: Book) => Book
   (self: Book, chapters: ReadonlyArray<Chapter>): Book
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (self: Book, chapters: ReadonlyArray<Chapter>): Book =>
     make(self.metadata, [...self.chapters, ...chapters], self.assets)
@@ -158,7 +158,7 @@ export const append: {
 export const flatMap: {
   (f: (chapter: Chapter) => ReadonlyArray<Chapter>): (self: Book) => Book
   (self: Book, f: (chapter: Chapter) => ReadonlyArray<Chapter>): Book
-} = dual(
+} = /*#__PURE__*/ dual(
   2,
   (self: Book, f: (chapter: Chapter) => ReadonlyArray<Chapter>): Book =>
     make(self.metadata, Arr.flatMap(self.chapters, f), self.assets)
@@ -175,7 +175,7 @@ export const flatMap: {
 export const addAsset: {
   (asset: Asset): (self: Book) => Book
   (self: Book, asset: Asset): Book
-} = dual(2, (self: Book, asset: Asset): Book =>
+} = /*#__PURE__*/ dual(2, (self: Book, asset: Asset): Book =>
   make(
     self.metadata,
     self.chapters,
@@ -217,7 +217,7 @@ const extractBodyHtml = (xhtml: string): { readonly title: string | undefined; r
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = Effect.fn("Epub.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = /*#__PURE__*/ Effect.fn("Epub.decode")(
   function*(bytes: Uint8Array) {
     const entries = yield* readZipFiles(bytes)
     const files = new Map(entries)
@@ -329,7 +329,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = E
  * @category encoding
  * @since 0.1.0
  */
-export const encode: (self: Book) => Effect.Effect<Uint8Array, OfficeError> = Effect.fn("Epub.encode")(
+export const encode: (self: Book) => Effect.Effect<Uint8Array, OfficeError> = /*#__PURE__*/ Effect.fn("Epub.encode")(
   function*(self: Book) {
     const opfPath = "OEBPS/content.opf"
     const chapterSpecs = Arr.map(self.chapters, (ch, idx) => {

@@ -76,7 +76,7 @@ const make = (pkg: OdfPackage): Workbook => ({
  * @category constructors
  * @since 0.1.0
  */
-export const empty: Workbook = make(makeOdfPackage(mimeType, "office:spreadsheet"))
+export const empty: Workbook = /*#__PURE__*/ make(makeOdfPackage(mimeType, "office:spreadsheet"))
 
 const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
   childrenNamed(getBody(wb.pkg, "office:spreadsheet"), "table:table")
@@ -115,7 +115,7 @@ const readCell = (cell: Xml.Element): CellValue => {
 export const rows: {
   (sheet: string): (self: Workbook) => ReadonlyArray<ReadonlyArray<CellValue>>
   (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<CellValue>>
-} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<CellValue>> => {
+} = /*#__PURE__*/ dual(2, (self: Workbook, sheet: string): ReadonlyArray<ReadonlyArray<CellValue>> => {
   const lower = Str.toLowerCase(sheet)
   const found = self.pipe(
     tableElements,
@@ -171,7 +171,7 @@ const makeCellElement = (value: CellValue): Xml.Element => {
 export const addSheet: {
   (name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): (self: Workbook) => Workbook
   (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook
-} = dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook => {
+} = /*#__PURE__*/ dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook => {
   const lower = Str.toLowerCase(name)
   if (self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${name}"` }) })
@@ -199,7 +199,7 @@ export const addSheet: {
 export const removeSheet: {
   (name: string): (self: Workbook) => Workbook
   (self: Workbook, name: string): Workbook
-} = dual(2, (self: Workbook, name: string): Workbook => {
+} = /*#__PURE__*/ dual(2, (self: Workbook, name: string): Workbook => {
   const lower = Str.toLowerCase(name)
   return make(
     mapBody(self.pkg, "office:spreadsheet", (body) => ({
@@ -242,7 +242,7 @@ export const records: {
     sheet: string,
     schema: S
   ): Effect.Effect<ReadonlyArray<S["Type"]>, OfficeError | Schema.SchemaError, S["DecodingServices"]>
-} = dual(
+} = /*#__PURE__*/ dual(
   3,
   Effect.fnUntraced(function*<S extends RecordSchema>(self: Workbook, sheet: string, schema: S) {
     const grid = yield* Effect.try({
@@ -295,7 +295,7 @@ export const appendRecords: {
     schema: S,
     items: ReadonlyArray<S["Type"]>
   ): Effect.Effect<Workbook, OfficeError | Schema.SchemaError, S["EncodingServices"]>
-} = dual(
+} = /*#__PURE__*/ dual(
   4,
   Effect.fnUntraced(function*<S extends RecordSchema>(
     self: Workbook,
@@ -371,7 +371,7 @@ export const toCsv: {
     readonly newline?: "\n" | "\r\n" | undefined
     readonly bom?: boolean | undefined
   }): Effect.Effect<string, OfficeError>
-} = dual(
+} = /*#__PURE__*/ dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,
@@ -416,7 +416,7 @@ export const addSheetFromCsv: {
     readonly ignoreEmptyLines?: boolean | undefined
     readonly parseNumbers?: boolean | undefined
   }): Effect.Effect<Workbook, OfficeError | Csv.CsvError>
-} = dual(
+} = /*#__PURE__*/ dual(
   (args) => typeof args[0] !== "string",
   Effect.fnUntraced(function*(
     self: Workbook,

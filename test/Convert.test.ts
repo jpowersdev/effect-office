@@ -367,3 +367,9 @@ it.effect("flows YAML frontmatter metadata into Pdf, Epub, and standalone HTML, 
     const csvHtml = yield* Convert.csvToHtml(csv, { styled: true })
     assert.include(csvHtml, "text-align:right;")
   }))
+
+it("annotates every top-level dual() export in Convert with /*#__PURE__*/ for tree-shaking", () => {
+  const source = fs.readFileSync(`${import.meta.dirname}/../src/Convert.ts`, "utf8")
+  const unannotated = source.match(/\}\s*=\s*dual\(/g) ?? []
+  assert.deepStrictEqual(unannotated, [])
+})

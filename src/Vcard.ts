@@ -117,7 +117,7 @@ export const contact = (options: Omit<Contact, "_tag">): Contact => ({ _tag: "Co
  * @category constructors
  * @since 0.1.0
  */
-export const empty: AddressBook = make([])
+export const empty: AddressBook = /*#__PURE__*/ make([])
 
 const toContactValue = (item: ContentLine): ContactValue => {
   const type = getParam(item, "TYPE")[0] ??
@@ -191,7 +191,7 @@ export const contacts = (self: AddressBook): ReadonlyArray<ContactNode> => Arr.m
 export const append: {
   (items: ReadonlyArray<Contact | ContactNode>): (self: AddressBook) => AddressBook
   (self: AddressBook, items: ReadonlyArray<Contact | ContactNode>): AddressBook
-} = dual(2, (self: AddressBook, items: ReadonlyArray<Contact | ContactNode>): AddressBook =>
+} = /*#__PURE__*/ dual(2, (self: AddressBook, items: ReadonlyArray<Contact | ContactNode>): AddressBook =>
   make([
     ...self.cards,
     ...Arr.map(items, (item) => item._tag === "ContactNode" ? item.component : renderContact(item))
@@ -207,14 +207,17 @@ export const append: {
 export const flatMap: {
   (f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): (self: AddressBook) => AddressBook
   (self: AddressBook, f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): AddressBook
-} = dual(2, (self: AddressBook, f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): AddressBook =>
-  make(
-    Arr.flatMap(
-      self.cards,
-      (card) =>
-        Arr.map(f(toContactNode(card)), (item) => item._tag === "ContactNode" ? item.component : renderContact(item))
+} = /*#__PURE__*/ dual(
+  2,
+  (self: AddressBook, f: (node: ContactNode) => ReadonlyArray<Contact | ContactNode>): AddressBook =>
+    make(
+      Arr.flatMap(
+        self.cards,
+        (card) =>
+          Arr.map(f(toContactNode(card)), (item) => item._tag === "ContactNode" ? item.component : renderContact(item))
+      )
     )
-  ))
+)
 
 /**
  * Reads one or more vCards from text.
@@ -223,7 +226,9 @@ export const flatMap: {
  * @category decoding
  * @since 0.1.0
  */
-export const decodeString: (text: string) => Effect.Effect<AddressBook, OfficeError> = Effect.fn("Vcard.decodeString")(
+export const decodeString: (text: string) => Effect.Effect<AddressBook, OfficeError> = /*#__PURE__*/ Effect.fn(
+  "Vcard.decodeString"
+)(
   function*(text: string) {
     const components = yield* Effect.fromResult(parseComponents(text))
     const cards = Arr.filter(components, (item) => item.name === "VCARD")
