@@ -430,7 +430,74 @@ it.effect("Ods supports formulas, styled & merged cells, column widths, named ra
       ),
       Effect.flatMap(Ods.decode)
     )
-    assert.strictEqual(Ods.formulas(hugeRowWb, "Huge").length, 10000)
+    assert.strictEqual(Ods.formulas(hugeRowWb, "Huge").length, 10010)
+
+    // Individually authored formulas beyond 10,000 are never truncated
+    const explicitManyXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"Many\"><table:table-row>",
+      ...Arr.makeBy(
+        10001,
+        () =>
+          "<table:table-cell table:formula=\"of:=1\" office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell>"
+      ),
+      "</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const explicitManyWb = yield* Ods.empty.pipe(
+      Ods.addSheet("Many", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(explicitManyXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    assert.strictEqual(Ods.formulas(explicitManyWb, "Many").length, 10001)
+
+    // Partial Ods.setColumnWidths preserves unaffected trailing columns and non-width column attributes
+    const partialColsXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"Partial\">",
+      "<table:table-column table:visibility=\"collapse\" table:default-cell-style-name=\"ce_def\"/>",
+      "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>x</text:p></table:table-cell></table:table-row>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const partialColsBase = yield* Ods.empty.pipe(
+      Ods.addSheet("Partial", [["x"]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(partialColsXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    const partialColsUpdated = partialColsBase.pipe(
+      Ods.setColumnWidths("Partial", [1, 2, 3]),
+      Ods.setColumnWidths("Partial", [4])
+    )
+    const partialCols = descendants(partialColsUpdated.pkg.parts.get("content.xml")!.xml!, "table:table-column")
+    assert.strictEqual(partialCols.length, 3)
+    assert.strictEqual(partialCols[0]?.attributes["table:style-name"], "co_w4_00")
+    assert.strictEqual(partialCols[0]?.attributes["table:visibility"], "collapse")
+    assert.strictEqual(partialCols[0]?.attributes["table:default-cell-style-name"], "ce_def")
+    assert.strictEqual(partialCols[1]?.attributes["table:style-name"], "co_w2_00")
+    assert.strictEqual(partialCols[2]?.attributes["table:style-name"], "co_w3_00")
   }))
 
 it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", () =>

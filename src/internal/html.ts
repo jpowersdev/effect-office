@@ -202,9 +202,9 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): s
     case "Table": {
       const cellStyle = (base: string, idx: number): string => {
         const align = block.align[idx]
-        if (!styled) return align === undefined ? "" : ` style="text-align:${align}"`
+        if (!styled) return align === undefined ? "" : styleAttr(true, `text-align:${align}`)
         const alignCss = align === undefined ? "" : `text-align:${align};`
-        return ` style="${base}${alignCss}"`
+        return styleAttr(true, `${base}${alignCss}`)
       }
       const headCells = Arr.join(
         Arr.map(

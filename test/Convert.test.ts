@@ -298,6 +298,15 @@ it.effect("escapes HTML in Convert.markdownToHtml and round-trips through Eml", 
 
     const roundTripped = Convert.htmlToMarkdown(Eml.html(reopened) ?? "")
     assert.include(Markdown.encodeString(roundTripped), "Ada & Grace")
+
+    // Styled HTML table cells escape theme CSS to prevent attribute injection
+    const styledTblHtml = Convert.markdownToHtml(Markdown.decodeString("| A | B |\n| --- | --- |\n| 1 | 2 |\n"), {
+      styled: true,
+      theme: { borderColor: "red\" data-test=\"changed" }
+    })
+    assert.include(styledTblHtml, "<th style=")
+    assert.notInclude(styledTblHtml, "data-test=\"changed\"")
+    assert.include(styledTblHtml, "&quot; data-test=&quot;changed")
   }))
 
 it.effect("converts examples/why-effect.docx cleanly to Markdown and HTML", () =>

@@ -1895,9 +1895,13 @@ export const flatMap: {
       oldToNew.set(rec.nodeIndex, rec.firstNextIndex)
     }
   }
+  const originalCount = records.length
   const remappedItems = Arr.map(
     nextItems,
-    (item, i) => fromExistingNode[i] === true ? mapPageItemLinks(item, (idx) => oldToNew.get(idx)) : item
+    (item, i) =>
+      fromExistingNode[i] === true
+        ? mapPageItemLinks(item, (idx) => idx >= originalCount ? idx : oldToNew.get(idx))
+        : item
   )
   const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, oldToNew)
   return make(

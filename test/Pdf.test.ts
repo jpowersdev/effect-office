@@ -1378,6 +1378,15 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     assert.include(prunedLinksRaw, "/URI (../%C3%A9%20a)")
     assert.include(prunedLinksRaw, "/URI (/rel/%EF%BF%BD)")
 
+    // Identity flatMap preserves forward #page:N links to pages that have not been appended yet
+    const forwardAfterFlatMap = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("To future p3", { link: "#page:3" })]), Pdf.page([Pdf.paragraph("p2")])]),
+      Pdf.flatMap((p) => [p]),
+      Pdf.append([Pdf.page([Pdf.paragraph("p3")])])
+    )
+    const forwardFlatBytes = yield* Pdf.encode(forwardAfterFlatMap)
+    assert.include(new TextDecoder("latin1").decode(forwardFlatBytes), "/Dest [")
+
     const deepKidsObjs = new Map<number, PdfValue>([
       [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
       [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],

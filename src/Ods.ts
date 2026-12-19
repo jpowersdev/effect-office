@@ -368,13 +368,14 @@ export const formulas: {
   if (found === undefined) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
-  const maxRowBlockEntries = 10000
+  const maxRepeatExpansion = 10000
   const out: Array<FormulaEntry> = []
   let rowNum = 1
   for (const tr of childrenNamed(found, "table:table-row")) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const rowFormulas: Array<{ readonly col: number; readonly formula: string }> = []
+    let colRepeatBudget = maxRepeatExpansion
     let colNum = 1
     for (const tc of elements(tr)) {
       if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
@@ -384,20 +385,30 @@ export const formulas: {
         const f = tc.attributes["table:formula"]
         if (f !== undefined && f.length > 0) {
           const expr = stripOpenFormula(f)
-          const colEmit = Math.min(colRepeat, 1024, maxRowBlockEntries - rowFormulas.length)
-          for (let c = 0; c < colEmit; c++) {
-            rowFormulas.push({ col: colNum + c, formula: expr })
+          // Always preserve explicitly authored formula cells; cap only repeated-column expansion
+          rowFormulas.push({ col: colNum, formula: expr })
+          if (colRepeat > 1 && colRepeatBudget > 0) {
+            const extraCols = Math.min(colRepeat - 1, 1023, colRepeatBudget)
+            colRepeatBudget -= extraCols
+            for (let c = 1; c <= extraCols; c++) {
+              rowFormulas.push({ col: colNum + c, formula: expr })
+            }
           }
         }
       }
       colNum += colRepeat
     }
     if (rowFormulas.length > 0) {
-      const maxRowsForBlock = Math.max(1, Math.floor(maxRowBlockEntries / rowFormulas.length))
-      const rowEmit = Math.min(rowRepeat, 1024, maxRowsForBlock)
-      for (let r = 0; r < rowEmit; r++) {
-        for (const entry of rowFormulas) {
-          out.push({ row: rowNum + r, col: entry.col, formula: entry.formula })
+      for (const entry of rowFormulas) {
+        out.push({ row: rowNum, col: entry.col, formula: entry.formula })
+      }
+      if (rowRepeat > 1) {
+        const maxExtraRows = Math.floor(maxRepeatExpansion / rowFormulas.length)
+        const extraRows = Math.min(rowRepeat - 1, 1023, maxExtraRows)
+        for (let r = 1; r <= extraRows; r++) {
+          for (const entry of rowFormulas) {
+            out.push({ row: rowNum + r, col: entry.col, formula: entry.formula })
+          }
         }
       }
     }
@@ -719,8 +730,12 @@ export const setColumnWidths: {
   if (Option.isNone(sheetIdx)) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
+  if (widthsCm.length === 0) return self
   let pkg = self.pkg
-  const colEls = Arr.map(widthsCm, (w) => {
+  const styleNames = Arr.map(widthsCm, (w) => {
+    if (!Number.isFinite(w) || w <= 0) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: `Column width must be positive, got ${w}` }) })
+    }
     const rounded = w.toFixed(2)
     const styleName = `co_w${Str.replaceAll(".", "_")(rounded)}`
     pkg = upsertAutomaticStyle(
@@ -729,7 +744,7 @@ export const setColumnWidths: {
         el("style:table-column-properties", { "style:column-width": `${rounded}cm` })
       ])
     )
-    return el("table:table-column", { "table:style-name": styleName })
+    return styleName
   })
   return make(
     mapBody(pkg, "office:spreadsheet", (body) =>
@@ -742,8 +757,44 @@ export const setColumnWidths: {
           ) {
             return node
           }
+          const existingCols = childrenNamed(node, "table:table-column")
+          const nextCols: Array<Xml.Element> = []
+          let colCursor = 0
+          for (const col of existingCols) {
+            const rawRep = Option.getOrElse(
+              Num.parse(col.attributes["table:number-columns-repeated"] ?? "1"),
+              () => 1
+            )
+            const rep = Number.isFinite(rawRep) ? Math.max(1, Math.trunc(rawRep)) : 1
+            if (colCursor >= styleNames.length) {
+              nextCols.push(col)
+              colCursor += rep
+              continue
+            }
+            const overlapEnd = Math.min(colCursor + rep, styleNames.length)
+            const baseAttrs = Record.filter(col.attributes, (_v, k) => k !== "table:number-columns-repeated")
+            for (let idx = colCursor; idx < overlapEnd; idx++) {
+              nextCols.push(
+                el("table:table-column", { ...baseAttrs, "table:style-name": styleNames[idx]! }, col.children)
+              )
+            }
+            const remaining = colCursor + rep - overlapEnd
+            if (remaining > 0) {
+              nextCols.push(
+                el(
+                  "table:table-column",
+                  remaining === 1 ? baseAttrs : { ...baseAttrs, "table:number-columns-repeated": String(remaining) },
+                  col.children
+                )
+              )
+            }
+            colCursor += rep
+          }
+          for (let idx = colCursor; idx < styleNames.length; idx++) {
+            nextCols.push(el("table:table-column", { "table:style-name": styleNames[idx]! }))
+          }
           const nonCols = Arr.filter(node.children, (c) => typeof c === "string" || c.name !== "table:table-column")
-          return withChildren(node, [...colEls, ...nonCols])
+          return withChildren(node, [...nextCols, ...nonCols])
         })
       ))
   )
