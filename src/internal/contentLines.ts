@@ -48,23 +48,54 @@ export const unfold = (text: string): ReadonlyArray<string> => {
   return out
 }
 
-/** Folds a content line at 75 UTF-8 octets using CRLF + single space without splitting characters. */
+/** Folds a content line at 75 UTF-8 octets using CRLF + single space without splitting characters or QP escapes. */
 export const fold = (line: string): string => {
   if (utf8Encode(line).length <= 75) return line
+  const qp = isQuotedPrintableLine(line)
+  const colonIdx = qp ? Option.getOrElse(Str.indexOf(":")(line), () => -1) : -1
+  const tokens: Array<string> = []
+  if (!qp || colonIdx < 0) {
+    for (const char of line) tokens.push(char)
+  } else {
+    for (const char of Str.slice(0, colonIdx + 1)(line)) tokens.push(char)
+    const rest = Str.slice(colonIdx + 1)(line)
+    let i = 0
+    while (i < rest.length) {
+      if (rest[i] === "=" && i + 2 < rest.length && /^[0-9A-Fa-f]{2}$/.test(Str.slice(i + 1, i + 3)(rest))) {
+        tokens.push(Str.slice(i, i + 3)(rest))
+        i += 3
+      } else {
+        const cp = Option.getOrElse(Str.codePointAt(i)(rest), () => 0)
+        const ch = String.fromCodePoint(cp)
+        tokens.push(ch)
+        i += ch.length
+      }
+    }
+  }
   const parts: Array<string> = []
   let current = ""
   let bytes = 0
   let limit = 75
-  for (const char of line) {
-    const size = utf8Encode(char).length
-    if (bytes + size > limit && current.length > 0) {
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const token = tokens[idx]!
+    const size = utf8Encode(token).length
+    // Never end a folded QP line on a literal '=' (unfold would treat it as a soft line break)
+    const wouldEndOnEq = qp && token === "=" && idx + 1 < tokens.length && bytes + size === limit
+    if ((bytes + size > limit || wouldEndOnEq) && current.length > 0) {
+      let carried = ""
+      if (qp) {
+        while (Str.endsWith("=")(current) && current.length > 1) {
+          carried = `=${carried}`
+          current = Str.slice(0, -1)(current)
+        }
+      }
       parts.push(current)
-      current = char
-      bytes = size
+      current = `${carried}${token}`
+      bytes = utf8Encode(current).length
       // Continuation lines start with a single leading space (1 octet)
       limit = 74
     } else {
-      current += char
+      current += token
       bytes += size
     }
   }
@@ -88,13 +119,42 @@ const splitUnquoted = (input: string, separator: string): ReadonlyArray<string> 
   return parts
 }
 
-const unquote = (value: string): string =>
-  value.length >= 2 && Str.startsWith("\"")(value) && Str.endsWith("\"")(value)
+const decodeRfc6868 = (value: string): string => {
+  if (!Str.includes("^")(value)) return value
+  let out = ""
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === "^" && i + 1 < value.length) {
+      const next = value[i + 1]!
+      if (next === "^") {
+        out += "^"
+        i++
+        continue
+      }
+      if (next === "'") {
+        out += "\""
+        i++
+        continue
+      }
+      if (next === "n") {
+        out += "\n"
+        i++
+        continue
+      }
+    }
+    out += value[i]!
+  }
+  return out
+}
+
+const unquote = (value: string): string => {
+  const stripped = value.length >= 2 && Str.startsWith("\"")(value) && Str.endsWith("\"")(value)
     ? Str.slice(1, -1)(value)
     : value
+  return decodeRfc6868(stripped)
+}
 
 /** Parses a single unfolded RFC 5545 / RFC 6350 content line. */
-export const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, OfficeError> => {
+const parseLine = (raw: string, lineNumber: number): Result.Result<ContentLine, OfficeError> => {
   let colon = -1
   let quoted = false
   for (let i = 0; i < raw.length; i++) {
@@ -134,16 +194,25 @@ export const parseLine = (raw: string, lineNumber: number): Result.Result<Conten
   return Result.succeed({ ...(group === undefined ? {} : { group }), name, params, value })
 }
 
-const formatParamValue = (value: string): string =>
-  /[:;,]/.test(value) ? `"${Str.replaceAll("\"", "'")(value)}"` : value
+const stripLineBreaks = (value: string): string => Str.replace(/\r\n|\r|\n/g, "\\n")(value)
 
-export const formatLine = (line: ContentLine): string => {
+const formatParamValue = (value: string): string => {
+  const escaped = pipe(
+    value,
+    Str.replaceAll("^", "^^"),
+    Str.replace(/\r\n|\r|\n/g, "^n"),
+    Str.replaceAll("\"", "^'")
+  )
+  return /[:;,]/.test(escaped) ? `"${escaped}"` : escaped
+}
+
+const formatLine = (line: ContentLine): string => {
   const head = line.group === undefined ? line.name : `${line.group}.${line.name}`
   const params = Arr.map(
     line.params,
     ([key, values]) => values.length === 0 ? `;${key}` : `;${key}=${Arr.join(Arr.map(values, formatParamValue), ",")}`
   )
-  return fold(`${head}${Arr.join(params, "")}:${line.value}`)
+  return fold(`${head}${Arr.join(params, "")}:${stripLineBreaks(line.value)}`)
 }
 
 export const escapeText = (text: string): string =>

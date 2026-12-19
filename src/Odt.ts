@@ -15,20 +15,76 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Str from "effect/String"
+import { inspectImage } from "./internal/images.ts"
 import {
+  addOdfMedia,
   collectOdfText,
   decodeOdf,
   encodeOdf,
+  ensureOdfNamespaces,
   getBody,
+  getStylesXml,
+  makeOdfBudget,
   makeOdfPackage,
   mapBody,
+  type OdfExpansionBudget,
+  type OdfMetadata,
   type OdfPackage,
-  replaceOdfText
+  readOdfMetadata,
+  readOdfTableGrid,
+  replaceOdfText,
+  setStylesXml,
+  writeOdfMetadata
 } from "./internal/odf.ts"
-import { childrenNamed, el, elements } from "./internal/xml.ts"
-import type { OfficeError } from "./OfficeError.ts"
+import { child, childrenNamed, descendants, el, elements, mapChildren, withChildren } from "./internal/xml.ts"
+import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.text"
+
+/**
+ * Document metadata stored in `meta.xml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = OdfMetadata
+
+/**
+ * An inline hyperlink (`text:a`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Link {
+  readonly _tag: "Link"
+  readonly text: string
+  readonly url: string
+}
+
+/**
+ * An inline footnote (`text:note`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Footnote {
+  readonly _tag: "Footnote"
+  readonly citation: string
+  readonly text: string
+}
+
+/**
+ * Inline content inside a paragraph.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Inline = string | Link | Footnote
 
 /**
  * A heading block (`text:h`).
@@ -53,7 +109,23 @@ export interface Heading {
 export interface Paragraph {
   readonly _tag: "Paragraph"
   readonly text: string
+  readonly inlines?: ReadonlyArray<Inline> | undefined
 }
+
+/**
+ * A list item, optionally containing nested child items.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type ListItem =
+  | string
+  | {
+    readonly text: string
+    readonly items?: ReadonlyArray<ListItem> | undefined
+    readonly ordered?: boolean | undefined
+  }
 
 /**
  * A list block (`text:list`).
@@ -65,7 +137,21 @@ export interface Paragraph {
 export interface List {
   readonly _tag: "List"
   readonly ordered: boolean
-  readonly items: ReadonlyArray<string>
+  readonly items: ReadonlyArray<ListItem>
+}
+
+/**
+ * A table cell with optional `colSpan` and `rowSpan`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TableCell {
+  readonly _tag: "TableCell"
+  readonly text: string
+  readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
 }
 
 /**
@@ -77,7 +163,28 @@ export interface List {
  */
 export interface Table {
   readonly _tag: "Table"
-  readonly rows: ReadonlyArray<ReadonlyArray<string>>
+  readonly rows: ReadonlyArray<ReadonlyArray<string | TableCell>>
+  readonly header?: boolean | undefined
+}
+
+/**
+ * An embedded PNG or JPEG image block (`draw:frame` / `draw:image`).
+ *
+ * **Details**
+ *
+ * `width` and `height` are in centimeters (default width `10` cm). When
+ * `height` is omitted, it follows the image's aspect ratio.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Image {
+  readonly _tag: "Image"
+  readonly bytes: Uint8Array
+  readonly width?: number | undefined
+  readonly height?: number | undefined
+  readonly alt?: string | undefined
 }
 
 /**
@@ -87,7 +194,20 @@ export interface Table {
  * @category models
  * @since 0.1.0
  */
-export type Block = Heading | Paragraph | List | Table
+export type Block = Heading | Paragraph | List | Table | Image
+
+/**
+ * A footnote read from an `.odt` document.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FootnoteInfo {
+  readonly id: string | undefined
+  readonly citation: string
+  readonly text: string
+}
 
 /**
  * A top-level block currently in a document, preserving its underlying XML.
@@ -143,31 +263,68 @@ export const empty: Document = make(makeOdfPackage(mimeType, "office:text"))
 export const heading = (level: 1 | 2 | 3 | 4 | 5 | 6, text: string): Heading => ({ _tag: "Heading", level, text })
 
 /**
- * Creates a paragraph block.
+ * Creates an inline hyperlink for use inside `Odt.paragraph`.
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.2.0
  */
-export const paragraph = (text: string): Paragraph => ({ _tag: "Paragraph", text })
+export const link = (text: string, url: string): Link => ({ _tag: "Link", text, url })
 
 /**
- * Creates a bulleted list block.
+ * Creates an inline footnote for use inside `Odt.paragraph`.
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.2.0
  */
-export const bullets = (items: ReadonlyArray<string>): List => ({ _tag: "List", ordered: false, items })
+export const footnote = (citation: string, text: string): Footnote => ({ _tag: "Footnote", citation, text })
 
 /**
- * Creates a numbered list block.
+ * Creates a paragraph block from plain text or inline segments (`string`, `link`, `footnote`).
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const numbered = (items: ReadonlyArray<string>): List => ({ _tag: "List", ordered: true, items })
+export const paragraph = (content: string | ReadonlyArray<Inline>): Paragraph => {
+  if (typeof content === "string") return { _tag: "Paragraph", text: content }
+  const plain = Arr.join(
+    Arr.map(content, (seg) => typeof seg === "string" ? seg : seg._tag === "Link" ? seg.text : seg.citation),
+    ""
+  )
+  return { _tag: "Paragraph", text: plain, inlines: content }
+}
+
+/**
+ * Creates a bulleted list block (supports nested items).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const bullets = (items: ReadonlyArray<ListItem>): List => ({ _tag: "List", ordered: false, items })
+
+/**
+ * Creates a numbered list block (supports nested items).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const numbered = (items: ReadonlyArray<ListItem>): List => ({ _tag: "List", ordered: true, items })
+
+/**
+ * Creates a spanning table cell for `Odt.table`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  text: string,
+  options?: { readonly colSpan?: number | undefined; readonly rowSpan?: number | undefined }
+): TableCell => ({ _tag: "TableCell", text, ...options })
 
 /**
  * Creates a table block.
@@ -176,54 +333,221 @@ export const numbered = (items: ReadonlyArray<string>): List => ({ _tag: "List",
  * @category constructors
  * @since 0.1.0
  */
-export const table = (rows: ReadonlyArray<ReadonlyArray<string>>): Table => ({ _tag: "Table", rows })
+export const table = (
+  rows: ReadonlyArray<ReadonlyArray<string | TableCell>>,
+  options?: { readonly header?: boolean | undefined }
+): Table => ({ _tag: "Table", rows, ...options })
 
-const renderBlock = (item: Block | Node): Xml.Element => {
+/**
+ * Creates an embedded PNG or JPEG image block. Dimensions are in centimeters.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const image = (
+  bytes: Uint8Array,
+  options?: {
+    readonly width?: number | undefined
+    readonly height?: number | undefined
+    readonly alt?: string | undefined
+  }
+): Image => ({ _tag: "Image", bytes, ...options })
+
+const renderList = (ordered: boolean, items: ReadonlyArray<ListItem>): Xml.Element =>
+  el(
+    "text:list",
+    { "text:style-name": ordered ? "Numbering_20_123" : "List_20_1" },
+    Arr.map(items, (item) => {
+      if (typeof item === "string") {
+        return el("text:list-item", {}, [el("text:p", {}, [item])])
+      }
+      return el("text:list-item", {}, [
+        el("text:p", {}, [item.text]),
+        ...(item.items !== undefined && item.items.length > 0
+          ? [renderList(item.ordered ?? ordered, item.items)]
+          : [])
+      ])
+    })
+  )
+
+const renderInlines = (
+  inlines: ReadonlyArray<Inline>,
+  footnoteCounter: { next: number }
+): ReadonlyArray<Xml.Element | string> =>
+  Arr.map(inlines, (seg): Xml.Element | string => {
+    if (typeof seg === "string") return seg
+    if (seg._tag === "Link") {
+      return el("text:a", { "xlink:type": "simple", "xlink:href": seg.url }, [seg.text])
+    }
+    return el("text:note", { "text:id": `ftn${footnoteCounter.next++}`, "text:note-class": "footnote" }, [
+      el("text:note-citation", {}, [seg.citation]),
+      el("text:note-body", {}, [el("text:p", {}, [seg.text])])
+    ])
+  })
+
+const maxOdtColSpan = 1024
+const maxOdtRowSpan = 100_000
+const maxOdtCoveredCells = 500_000
+
+const parseOdtSpan = (n: number | undefined, max: number): number => {
+  if (n === undefined) return 1
+  if (!Number.isFinite(n) || n > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
+    })
+  }
+  return Math.max(1, Math.trunc(n))
+}
+
+const renderTable = (tbl: Table): Xml.Element => {
+  const isCell = (c: string | TableCell): c is TableCell => typeof c !== "string"
+  const occupied = new Set<string>()
+  let cols = 1
+  let coveredCount = 0
+  let authoredCells = 0
+  for (let r = 0; r < tbl.rows.length; r++) {
+    const row = tbl.rows[r]!
+    authoredCells += row.length
+    let c = 0
+    for (const entry of row) {
+      while (occupied.has(`${r},${c}`)) c++
+      const rawCs = isCell(entry) ? parseOdtSpan(entry.colSpan, maxOdtColSpan) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
+      const rs = isCell(entry)
+        ? Num.clamp(parseOdtSpan(entry.rowSpan, maxOdtRowSpan), { minimum: 1, maximum: tbl.rows.length - r })
+        : 1
+      const addedCovered = rs * cs - 1
+      if (addedCovered > maxOdtCoveredCells - coveredCount) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Table spans exceed the maximum covered cell limit (${maxOdtCoveredCells})`
+          })
+        })
+      }
+      coveredCount += addedCovered
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          if (dr === 0 && dc === 0) continue
+          occupied.add(`${r + dr},${c + dc}`)
+        }
+      }
+      c += cs
+      if (c > cols) cols = c
+    }
+  }
+  if (tbl.rows.length > 0 && cols > Math.floor((authoredCells + maxOdtCoveredCells) / tbl.rows.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Table grid (${tbl.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxOdtCoveredCells} cells)`
+      })
+    })
+  }
+  const covered = new Set<string>()
+  const rowEls = Arr.map(tbl.rows, (row, rIdx) => {
+    const cells: Array<Xml.Element> = []
+    let src = 0
+    for (let c = 0; c < cols; c++) {
+      const key = `${rIdx},${c}`
+      if (covered.has(key)) {
+        cells.push(el("table:covered-table-cell"))
+        continue
+      }
+      const entry = row[src++] ?? ""
+      const text = isCell(entry) ? entry.text : entry
+      const maxCs = Num.clamp(isCell(entry) ? parseOdtSpan(entry.colSpan, maxOdtColSpan) : 1, {
+        minimum: 1,
+        maximum: cols - c
+      })
+      let colSpan = 1
+      while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
+      const rowSpan = Num.clamp(isCell(entry) ? parseOdtSpan(entry.rowSpan, maxOdtRowSpan) : 1, {
+        minimum: 1,
+        maximum: tbl.rows.length - rIdx
+      })
+      for (let dr = 0; dr < rowSpan; dr++) {
+        for (let dc = 0; dc < colSpan; dc++) {
+          if (dr === 0 && dc === 0) continue
+          covered.add(`${rIdx + dr},${c + dc}`)
+        }
+      }
+      const attrs: { readonly [name: string]: string } = {
+        "office:value-type": "string",
+        ...(colSpan > 1 ? { "table:number-columns-spanned": String(colSpan) } : {}),
+        ...(rowSpan > 1 ? { "table:number-rows-spanned": String(rowSpan) } : {})
+      }
+      cells.push(el("table:table-cell", attrs, [el("text:p", {}, [text])]))
+    }
+    return el("table:table-row", {}, cells)
+  })
+  const bodyRows = tbl.header === true && rowEls.length > 0
+    ? [el("table:table-header-rows", {}, [rowEls[0]!]), ...rowEls.slice(1)]
+    : rowEls
+  return el("table:table", {}, [
+    el("table:table-column", { "table:number-columns-repeated": String(cols) }),
+    ...bodyRows
+  ])
+}
+
+const renderBlockWithPkg = (
+  pkg: OdfPackage,
+  item: Block | Node,
+  footnoteCounter: { next: number }
+): readonly [OdfPackage, Xml.Element] => {
   switch (item._tag) {
     case "Node":
-      return item.element
+      return [pkg, item.element] as const
     case "Heading":
-      return el("text:h", { "text:outline-level": String(item.level) }, [item.text])
+      return [pkg, el("text:h", { "text:outline-level": String(item.level) }, [item.text])] as const
     case "Paragraph":
-      return el("text:p", {}, [item.text])
+      return [
+        pkg,
+        el("text:p", {}, item.inlines !== undefined ? renderInlines(item.inlines, footnoteCounter) : [item.text])
+      ] as const
     case "List":
-      return el(
-        "text:list",
-        { "text:style-name": item.ordered ? "Numbering_20_123" : "List_20_1" },
-        Arr.map(item.items, (text) => el("text:list-item", {}, [el("text:p", {}, [text])]))
+      return [pkg, renderList(item.ordered, item.items)] as const
+    case "Table":
+      return [pkg, renderTable(item)] as const
+    case "Image": {
+      const info = inspectImage(item.bytes)
+      const width = item.width ?? 10
+      const height = item.height ?? width * (info.height / info.width)
+      const [nextPkg, mediaPath] = addOdfMedia(pkg, item.bytes, info.extension, info.contentType)
+      const frame = el(
+        "draw:frame",
+        {
+          "text:anchor-type": "as-char",
+          "svg:width": `${width.toFixed(2)}cm`,
+          "svg:height": `${height.toFixed(2)}cm`
+        },
+        [
+          el("draw:image", {
+            "xlink:href": mediaPath,
+            "xlink:type": "simple",
+            "xlink:show": "embed",
+            "xlink:actuate": "onLoad"
+          }),
+          ...(item.alt === undefined ? [] : [el("svg:desc", {}, [item.alt])])
+        ]
       )
-    case "Table": {
-      const cols = Math.max(1, ...Arr.map(item.rows, (r) => r.length))
-      return el("table:table", {}, [
-        el("table:table-column", { "table:number-columns-repeated": String(cols) }),
-        ...Arr.map(item.rows, (row) =>
-          el(
-            "table:table-row",
-            {},
-            Arr.makeBy(
-              cols,
-              (c) => el("table:table-cell", { "office:value-type": "string" }, [el("text:p", {}, [row[c] ?? ""])])
-            )
-          ))
-      ])
+      return [nextPkg, el("text:p", {}, [frame])] as const
     }
   }
 }
 
-const nodeText = (elem: Xml.Element): string => {
+const nodeText = (elem: Xml.Element, budget: OdfExpansionBudget): string => {
   if (elem.name === "table:table") {
+    return Arr.join(Arr.map(readOdfTableGrid(elem, budget), (row) => Arr.join(row, "\t")), "\n")
+  }
+  if (elem.name === "text:list") {
     return Arr.join(
-      Arr.map(
-        childrenNamed(elem, "table:table-row"),
-        (row) => Arr.join(Arr.map(childrenNamed(row, "table:table-cell"), collectOdfText), "\t")
-      ),
+      Arr.map(descendants(elem, "text:p"), (p) => collectOdfText(p, budget)),
       "\n"
     )
   }
-  if (elem.name === "text:list") {
-    return Arr.join(Arr.map(childrenNamed(elem, "text:list-item"), collectOdfText), "\n")
-  }
-  return collectOdfText(elem)
+  return collectOdfText(elem, budget)
 }
 
 /**
@@ -235,6 +559,7 @@ const nodeText = (elem: Xml.Element): string => {
  */
 export const nodes = (doc: Document): ReadonlyArray<Node> => {
   const body = getBody(doc.pkg, "office:text")
+  const budget = makeOdfBudget()
   return Arr.flatMap(elements(body), (element): ReadonlyArray<Node> => {
     if (element.name === "text:sequence-decls") return []
     const kind: Node["kind"] = element.name === "text:h"
@@ -252,11 +577,148 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
       _tag: "Node",
       kind,
       ...(level === undefined ? {} : { level }),
-      text: nodeText(element),
+      text: nodeText(element, budget),
       element
     }]
   })
 }
+
+/**
+ * Reads all footnotes (`text:note`) in the document.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const footnotes = (doc: Document): ReadonlyArray<FootnoteInfo> => {
+  const budget = makeOdfBudget()
+  return Arr.map(descendants(getBody(doc.pkg, "office:text"), "text:note"), (note): FootnoteInfo => {
+    const cit = child(note, "text:note-citation")
+    const body = child(note, "text:note-body")
+    return {
+      id: note.attributes["text:id"],
+      citation: cit === undefined ? "" : collectOdfText(cit, budget),
+      text: body === undefined ? "" : Str.trim(collectOdfText(body, budget))
+    }
+  })
+}
+
+/**
+ * Reads the document's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (doc: Document): Metadata => readOdfMetadata(doc.pkg)
+
+/**
+ * Updates the document's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (meta: Metadata): (self: Document) => Document
+  (self: Document, meta: Metadata): Document
+} = dual(
+  2,
+  (self: Document, meta: Metadata): Document => make(writeOdfMetadata(self.pkg, meta))
+)
+
+const readMasterPart = (doc: Document, tag: "style:header" | "style:footer"): string | undefined => {
+  const styles = getStylesXml(doc.pkg)
+  const masterStyles = child(styles, "office:master-styles")
+  const page = masterStyles === undefined ? undefined : childrenNamed(masterStyles, "style:master-page")[0]
+  const part = page === undefined ? undefined : child(page, tag)
+  return part === undefined ? undefined : collectOdfText(part, makeOdfBudget())
+}
+
+const setMasterPart = (self: Document, tag: "style:header" | "style:footer", text: string): Document => {
+  const styles = getStylesXml(self.pkg)
+  const partEl = el(tag, {}, [el("text:p", {}, [text])])
+  const masterStyles = child(styles, "office:master-styles")
+  const updateMasterPage = (page: Xml.Element): Xml.Element => {
+    const others = Arr.filter(page.children, (c) => typeof c === "string" || c.name !== tag)
+    return withChildren(page, [...others, partEl])
+  }
+  const updatedStyles = masterStyles === undefined
+    ? withChildren(styles, [
+      ...styles.children,
+      el("office:master-styles", {}, [el("style:master-page", { "style:name": "Standard" }, [partEl])])
+    ])
+    : mapChildren(styles, (node) => {
+      if (node.name !== "office:master-styles") return node
+      const pages = childrenNamed(node, "style:master-page")
+      if (pages.length === 0) {
+        return withChildren(node, [
+          ...node.children,
+          el("style:master-page", { "style:name": "Standard" }, [partEl])
+        ])
+      }
+      let updatedFirst = false
+      return mapChildren(node, (p) => {
+        if (!updatedFirst && p.name === "style:master-page") {
+          updatedFirst = true
+          return updateMasterPage(p)
+        }
+        return p
+      })
+    })
+  return make(
+    setStylesXml(
+      self.pkg,
+      ensureOdfNamespaces(updatedStyles, [
+        partEl,
+        el("style:master-page", { "style:name": "Standard" }),
+        el("office:master-styles")
+      ])
+    )
+  )
+}
+
+/**
+ * Reads the document's page header text from `styles.xml`, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const header = (doc: Document): string | undefined => readMasterPart(doc, "style:header")
+
+/**
+ * Reads the document's page footer text from `styles.xml`, if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const footer = (doc: Document): string | undefined => readMasterPart(doc, "style:footer")
+
+/**
+ * Sets the page header text in `styles.xml`.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setHeader: {
+  (text: string): (self: Document) => Document
+  (self: Document, text: string): Document
+} = dual(2, (self: Document, text: string): Document => setMasterPart(self, "style:header", text))
+
+/**
+ * Sets the page footer text in `styles.xml`.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setFooter: {
+  (text: string): (self: Document) => Document
+  (self: Document, text: string): Document
+} = dual(2, (self: Document, text: string): Document => setMasterPart(self, "style:footer", text))
 
 /**
  * Appends blocks to the end of an `.odt` document.
@@ -268,13 +730,27 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
 export const append: {
   (blocks: ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block | Node>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document =>
-  make(
-    mapBody(self.pkg, "office:text", (body) => ({
-      ...body,
-      children: [...body.children, ...Arr.map(blocks, renderBlock)]
-    }))
-  ))
+} = dual(2, (self: Document, blocks: ReadonlyArray<Block | Node>): Document => {
+  let pkg = self.pkg
+  const footnoteCounter = { next: descendants(getBody(pkg, "office:text"), "text:note").length + 1 }
+  const rendered: Array<Xml.Element> = []
+  for (const block of blocks) {
+    const [nextPkg, element] = renderBlockWithPkg(pkg, block, footnoteCounter)
+    pkg = nextPkg
+    rendered.push(element)
+  }
+  return make(
+    mapBody(
+      pkg,
+      "office:text",
+      (body) => ({
+        ...body,
+        children: [...body.children, ...rendered]
+      }),
+      rendered
+    )
+  )
+})
 
 /**
  * Replaces each top-level block with the blocks returned by `f`.
@@ -287,15 +763,29 @@ export const flatMap: {
   (f: (node: Node) => ReadonlyArray<Block | Node>): (self: Document) => Document
   (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document
 } = dual(2, (self: Document, f: (node: Node) => ReadonlyArray<Block | Node>): Document => {
-  const next = Arr.flatMap(nodes(self), (node) => Arr.map(f(node), renderBlock))
+  let pkg = self.pkg
+  const footnoteCounter = { next: descendants(getBody(pkg, "office:text"), "text:note").length + 1 }
+  const next: Array<Xml.Element> = []
+  for (const node of nodes(self)) {
+    for (const replacement of f(node)) {
+      const [nextPkg, element] = renderBlockWithPkg(pkg, replacement, footnoteCounter)
+      pkg = nextPkg
+      next.push(element)
+    }
+  }
   return make(
-    mapBody(self.pkg, "office:text", (body) => ({
-      ...body,
-      children: [
-        ...Arr.filter(elements(body), (e) => e.name === "text:sequence-decls"),
-        ...next
-      ]
-    }))
+    mapBody(
+      pkg,
+      "office:text",
+      (body) => ({
+        ...body,
+        children: [
+          ...Arr.filter(elements(body), (e) => e.name === "text:sequence-decls"),
+          ...next
+        ]
+      }),
+      next
+    )
   )
 })
 

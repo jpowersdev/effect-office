@@ -15,10 +15,12 @@ import * as Yaml from "effect/encoding/Yaml"
 import { dual } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
+import { decodeHtmlEntityAt } from "./internal/html.ts"
 import { normalizeNewlines, utf8Decode, utf8Encode } from "./internal/text.ts"
 
 // -- models -----------------------------------------------------------------
@@ -110,6 +112,30 @@ export interface ImageInline {
 }
 
 /**
+ * Inline TeX math expression (`$...$`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface MathInline {
+  readonly _tag: "Math"
+  readonly tex: string
+}
+
+/**
+ * Inline footnote reference (`[^id]`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FootnoteRefInline {
+  readonly _tag: "FootnoteRef"
+  readonly id: string
+}
+
+/**
  * An inline Markdown node.
  *
  * @stability experimental
@@ -124,6 +150,8 @@ export type Inline =
   | CodeInline
   | LinkInline
   | ImageInline
+  | MathInline
+  | FootnoteRefInline
 
 /**
  * An ATX heading (`#` through `######`).
@@ -215,13 +243,72 @@ export interface RuleBlock {
 }
 
 /**
+ * A display math block (`$$...$$`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface MathBlock {
+  readonly _tag: "MathBlock"
+  readonly tex: string
+}
+
+/**
+ * A definition list item (`Term\n: Definition`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface DefinitionItem {
+  readonly term: ReadonlyArray<Inline>
+  readonly definitions: ReadonlyArray<ReadonlyArray<Inline>>
+}
+
+/**
+ * A definition list block.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface DefinitionListBlock {
+  readonly _tag: "DefinitionList"
+  readonly items: ReadonlyArray<DefinitionItem>
+}
+
+/**
+ * A footnote definition block (`[^id]: content`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FootnoteDefBlock {
+  readonly _tag: "FootnoteDef"
+  readonly id: string
+  readonly children: ReadonlyArray<Inline>
+}
+
+/**
  * A top-level Markdown block.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Block = HeadingBlock | ParagraphBlock | CodeBlock | BlockquoteBlock | ListBlock | TableBlock | RuleBlock
+export type Block =
+  | HeadingBlock
+  | ParagraphBlock
+  | CodeBlock
+  | BlockquoteBlock
+  | ListBlock
+  | TableBlock
+  | RuleBlock
+  | MathBlock
+  | DefinitionListBlock
+  | FootnoteDefBlock
 
 /**
  * A parsed Markdown document.
@@ -313,6 +400,50 @@ export const blockquote = (blocks: ReadonlyArray<Block>): BlockquoteBlock => ({ 
  */
 export const rule: RuleBlock = { _tag: "Rule" }
 
+/**
+ * Creates a display math block (`$$...$$`).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const mathBlock = (tex: string): MathBlock => ({ _tag: "MathBlock", tex })
+
+/**
+ * Creates a footnote definition block (`[^id]: ...`).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const footnoteDef = (id: string, text: string | ReadonlyArray<Inline>): FootnoteDefBlock => ({
+  _tag: "FootnoteDef",
+  id,
+  children: typeof text === "string" ? parseInlines(text) : text
+})
+
+/**
+ * Creates a definition list block (`Term\n: Definition`).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const definitionList = (
+  items: ReadonlyArray<
+    {
+      readonly term: string | ReadonlyArray<Inline>
+      readonly definitions: ReadonlyArray<string | ReadonlyArray<Inline>>
+    }
+  >
+): DefinitionListBlock => ({
+  _tag: "DefinitionList",
+  items: Arr.map(items, (item) => ({
+    term: typeof item.term === "string" ? parseInlines(item.term) : item.term,
+    definitions: Arr.map(item.definitions, (d) => typeof d === "string" ? parseInlines(d) : d)
+  }))
+})
+
 // -- Inline parser ----------------------------------------------------------
 
 const findClosing = (text: string, marker: string, from: number): number => {
@@ -320,14 +451,11 @@ const findClosing = (text: string, marker: string, from: number): number => {
   return Option.isSome(idx) ? from + idx.value : -1
 }
 
-/**
- * Parses Markdown inline syntax (bold, italic, code, links, images, escapes).
- *
- * @stability experimental
- * @category decoding
- * @since 0.1.0
- */
-export const parseInlines = (input: string): ReadonlyArray<Inline> => {
+const parseInlinesWithRefs = (
+  input: string,
+  refs?: ReadonlyMap<string, string>,
+  inLink = false
+): ReadonlyArray<Inline> => {
   const out: Array<Inline> = []
   let buffer = ""
   const flush = () => {
@@ -339,10 +467,18 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
   let i = 0
   while (i < input.length) {
     const ch = input[i]!
-    if (ch === "\\" && i + 1 < input.length && /[\\`*_{}[\]()#+\-.!|]/.test(input[i + 1]!)) {
+    if (ch === "\\" && i + 1 < input.length && /[\\`*_{}[\]()#+\-.!|$~]/.test(input[i + 1]!)) {
       buffer += input[i + 1]!
       i += 2
       continue
+    }
+    if (ch === "&") {
+      const entity = decodeHtmlEntityAt(input, i)
+      if (entity !== undefined) {
+        buffer += entity[0]
+        i += entity[1]
+        continue
+      }
     }
     if (ch === "`") {
       let ticks = 0
@@ -358,6 +494,50 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
             : raw
         out.push({ _tag: "Code", code: trimmed })
         i = close + ticks
+        continue
+      }
+    }
+    // Inline TeX math ($...$, Pandoc rule: no space after opening $, no space before closing $, closing $ not followed by digit)
+    if (ch === "$" && input[i + 1] !== "$" && input[i + 1] !== " " && i + 1 < input.length) {
+      const close = findClosing(input, "$", i + 1)
+      if (
+        close > i + 1 &&
+        input[close - 1] !== " " &&
+        input[close + 1] !== "$" &&
+        !/\d/.test(input[close + 1] ?? "")
+      ) {
+        const tex = Str.slice(i + 1, close)(input)
+        if (!Str.includes("\n")(tex)) {
+          flush()
+          out.push({ _tag: "Math", tex })
+          i = close + 1
+          continue
+        }
+      }
+    }
+    // Angle-bracket autolinks: <https://...> or <mailto:...>
+    if (!inLink && ch === "<") {
+      const auto = /^<(https?:\/\/[^\s<>]+|mailto:[^\s<>]+)>/.exec(Str.slice(i)(input))
+      if (auto !== null) {
+        flush()
+        const url = auto[1]!
+        const label = Str.startsWith("mailto:")(url) ? Str.slice(7)(url) : url
+        out.push({ _tag: "Link", url, children: [{ _tag: "Text", text: label }] })
+        i += auto[0].length
+        continue
+      }
+    }
+    // GFM bare autolinks (https://... or http://...)
+    if (!inLink && (ch === "h" || ch === "H") && (i === 0 || /[\s([>]/.test(input[i - 1]!))) {
+      const bare = /^(https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)/.exec(Str.slice(i)(input))
+      if (bare !== null) {
+        let url = bare[1]!
+        while (url.length > 0 && /[.,;:!?]$/.test(url)) {
+          url = Str.slice(0, -1)(url)
+        }
+        flush()
+        out.push({ _tag: "Link", url, children: [{ _tag: "Text", text: url }] })
+        i += url.length
         continue
       }
     }
@@ -377,7 +557,20 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
         }
       }
     }
-    if (ch === "[") {
+    // Footnote reference: [^id]
+    if (ch === "[" && input[i + 1] === "^") {
+      const closeBracket = findClosing(input, "]", i + 2)
+      if (closeBracket > i + 2) {
+        const id = Str.slice(i + 2, closeBracket)(input)
+        if (/^[^\s\]]+$/.test(id)) {
+          flush()
+          out.push({ _tag: "FootnoteRef", id })
+          i = closeBracket + 1
+          continue
+        }
+      }
+    }
+    if (!inLink && ch === "[") {
       const closeBracket = findClosing(input, "]", i + 1)
       if (closeBracket > i && input[closeBracket + 1] === "(") {
         const closeParen = findClosing(input, ")", closeBracket + 2)
@@ -386,10 +579,35 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
           out.push({
             _tag: "Link",
             url: Str.trim(Str.slice(closeBracket + 2, closeParen)(input)),
-            children: parseInlines(Str.slice(i + 1, closeBracket)(input))
+            children: parseInlinesWithRefs(Str.slice(i + 1, closeBracket)(input), refs, true)
           })
           i = closeParen + 1
           continue
+        }
+      }
+      // Reference-style links: [text][id], [text][], or shortcut [id]
+      if (closeBracket > i && refs !== undefined && refs.size > 0) {
+        const label = Str.slice(i + 1, closeBracket)(input)
+        if (input[closeBracket + 1] === "[") {
+          const closeRef = findClosing(input, "]", closeBracket + 2)
+          if (closeRef > closeBracket + 1) {
+            const refKey = Str.toLowerCase(Str.trim(Str.slice(closeBracket + 2, closeRef)(input)) || label)
+            const resolved = refs.get(refKey)
+            if (resolved !== undefined) {
+              flush()
+              out.push({ _tag: "Link", url: resolved, children: parseInlinesWithRefs(label, refs, true) })
+              i = closeRef + 1
+              continue
+            }
+          }
+        } else {
+          const resolved = refs.get(Str.toLowerCase(Str.trim(label)))
+          if (resolved !== undefined) {
+            flush()
+            out.push({ _tag: "Link", url: resolved, children: parseInlinesWithRefs(label, refs, true) })
+            i = closeBracket + 1
+            continue
+          }
         }
       }
     }
@@ -397,28 +615,40 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
       const close = findClosing(input, "~~", i + 2)
       if (close > i + 2) {
         flush()
-        out.push({ _tag: "Strike", children: parseInlines(Str.slice(i + 2, close)(input)) })
+        out.push({ _tag: "Strike", children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink) })
         i = close + 2
         continue
       }
     }
     if ((ch === "*" && input[i + 1] === "*") || (ch === "_" && input[i + 1] === "_")) {
-      const marker = `${ch}${ch}`
-      const close = findClosing(input, marker, i + 2)
-      if (close > i + 2) {
-        flush()
-        out.push({ _tag: "Strong", children: parseInlines(Str.slice(i + 2, close)(input)) })
-        i = close + 2
-        continue
+      const isIntraword = ch === "_" && i > 0 && /[a-zA-Z0-9_]/.test(input[i - 1]!)
+      if (!isIntraword) {
+        const marker = `${ch}${ch}`
+        let close = findClosing(input, marker, i + 2)
+        while (ch === "_" && close > i + 2 && /[a-zA-Z0-9_]/.test(input[close + 2] ?? "")) {
+          close = findClosing(input, marker, close + 2)
+        }
+        if (close > i + 2) {
+          flush()
+          out.push({ _tag: "Strong", children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink) })
+          i = close + 2
+          continue
+        }
       }
     }
     if (ch === "*" || ch === "_") {
-      const close = findClosing(input, ch, i + 1)
-      if (close > i + 1 && input[i + 1] !== " ") {
-        flush()
-        out.push({ _tag: "Emphasis", children: parseInlines(Str.slice(i + 1, close)(input)) })
-        i = close + 1
-        continue
+      const isIntraword = ch === "_" && i > 0 && /[a-zA-Z0-9_]/.test(input[i - 1]!)
+      if (!isIntraword) {
+        let close = findClosing(input, ch, i + 1)
+        while (ch === "_" && close > i + 1 && /[a-zA-Z0-9_]/.test(input[close + 1] ?? "")) {
+          close = findClosing(input, ch, close + 1)
+        }
+        if (close > i + 1 && input[i + 1] !== " ") {
+          flush()
+          out.push({ _tag: "Emphasis", children: parseInlinesWithRefs(Str.slice(i + 1, close)(input), refs, inLink) })
+          i = close + 1
+          continue
+        }
       }
     }
     buffer += ch
@@ -427,6 +657,16 @@ export const parseInlines = (input: string): ReadonlyArray<Inline> => {
   flush()
   return out
 }
+
+/**
+ * Parses Markdown inline syntax (bold, italic, code, math, footnotes, links,
+ * autolinks, images, HTML entities, and escapes).
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.1.0
+ */
+export const parseInlines = (input: string): ReadonlyArray<Inline> => parseInlinesWithRefs(input)
 
 // -- Block parser -----------------------------------------------------------
 
@@ -479,14 +719,69 @@ const isHeadingLine = (line: string): RegExpExecArray | null => /^(#{1,6})\s+(.*
 const isBulletLine = (line: string): RegExpExecArray | null => /^\s*[-*+]\s+(.*)$/.exec(line)
 const isOrderedLine = (line: string): RegExpExecArray | null => /^\s*\d+\.\s+(.*)$/.exec(line)
 const isQuoteLine = (line: string): boolean => /^\s*>\s?/.test(line)
+const isFootnoteDefLine = (line: string): RegExpExecArray | null =>
+  /^\[\^([^\s\]]+)\]:\s*(.*)$/.exec(Str.trimStart(line))
+const isLinkDefLine = (line: string): RegExpExecArray | null =>
+  /^\[([^\]^][^\]]*)\]:\s*<?([^\s>]+)>?(?:\s+["'(].*["')])?\s*$/.exec(Str.trim(line))
+const isDefLine = (line: string): RegExpExecArray | null => /^:\s+(.*)$/.exec(line)
 
-const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
+const collectLinkDefs = (lines: ReadonlyArray<string>): {
+  readonly refs: ReadonlyMap<string, string>
+  readonly bodyLines: ReadonlyArray<string>
+} => {
+  const refs = new Map<string, string>()
+  const bodyLines: Array<string> = []
+  let inFence: string | undefined
+  for (const raw of lines) {
+    if (inFence !== undefined) {
+      if (Str.startsWith(inFence)(Str.trimStart(raw))) inFence = undefined
+      bodyLines.push(raw)
+      continue
+    }
+    const fence = isFenceLine(raw)
+    if (fence !== null) {
+      inFence = fence[1]!
+      bodyLines.push(raw)
+      continue
+    }
+    const linkDef = isLinkDefLine(raw)
+    if (linkDef !== null) {
+      refs.set(Str.toLowerCase(Str.trim(linkDef[1]!)), linkDef[2]!)
+      continue
+    }
+    bodyLines.push(raw)
+  }
+  return { refs, bodyLines }
+}
+
+const parseBlocks = (lines: ReadonlyArray<string>, refs?: ReadonlyMap<string, string>): ReadonlyArray<Block> => {
   const blocks: Array<Block> = []
+  const parseInl = (s: string) => parseInlinesWithRefs(s, refs)
   let i = 0
   while (i < lines.length) {
     const raw = lines[i]!
-    if (Str.trim(raw).length === 0) {
+    const trimmed = Str.trim(raw)
+    if (trimmed.length === 0) {
       i++
+      continue
+    }
+    // Display math block: $$...$$ on one line or across multiple lines
+    if (Str.startsWith("$$")(trimmed)) {
+      if (trimmed.length > 4 && Str.endsWith("$$")(trimmed)) {
+        blocks.push(mathBlock(Str.trim(Str.slice(2, -2)(trimmed))))
+        i++
+        continue
+      }
+      const mathLines: Array<string> = []
+      const firstRest = Str.trim(Str.slice(2)(trimmed))
+      if (firstRest.length > 0) mathLines.push(firstRest)
+      i++
+      while (i < lines.length && Str.trim(lines[i]!) !== "$$") {
+        mathLines.push(lines[i]!)
+        i++
+      }
+      if (i < lines.length) i++
+      blocks.push(mathBlock(Arr.join(mathLines, "\n")))
       continue
     }
     const fence = isFenceLine(raw)
@@ -503,11 +798,23 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       blocks.push(codeBlock(Arr.join(codeLines, "\n"), lang.length > 0 ? lang : undefined))
       continue
     }
+    const fnDef = isFootnoteDefLine(raw)
+    if (fnDef !== null) {
+      const id = fnDef[1]!
+      const parts = [fnDef[2]!]
+      i++
+      while (i < lines.length && (Str.startsWith("  ")(lines[i]!) || Str.startsWith("\t")(lines[i]!))) {
+        parts.push(Str.trim(lines[i]!))
+        i++
+      }
+      blocks.push({ _tag: "FootnoteDef", id, children: parseInl(Str.trim(Arr.join(parts, " "))) })
+      continue
+    }
     const headingMatch = isHeadingLine(raw)
     if (headingMatch !== null) {
       const level = headingMatch[1]!.length as 1 | 2 | 3 | 4 | 5 | 6
       const text = Str.replace(/\s+#+\s*$/, "")(headingMatch[2]!)
-      blocks.push({ _tag: "Heading", level, children: parseInlines(text) })
+      blocks.push({ _tag: "Heading", level, children: parseInl(text) })
       i++
       continue
     }
@@ -522,17 +829,17 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
         inner.push(Str.replace(/^\s*>\s?/, "")(lines[i]!))
         i++
       }
-      blocks.push(blockquote(parseBlocks(inner)))
+      blocks.push(blockquote(parseBlocks(inner, refs)))
       continue
     }
     if (Str.includes("|")(raw) && i + 1 < lines.length) {
       const align = parseTableSeparator(lines[i + 1]!)
       if (align !== undefined) {
-        const headers = Arr.map(splitTableRow(raw), parseInlines)
+        const headers = Arr.map(splitTableRow(raw), parseInl)
         const rows: Array<ReadonlyArray<ReadonlyArray<Inline>>> = []
         i += 2
         while (i < lines.length && Str.trim(lines[i]!).length > 0 && Str.includes("|")(lines[i]!)) {
-          rows.push(Arr.map(splitTableRow(lines[i]!), parseInlines))
+          rows.push(Arr.map(splitTableRow(lines[i]!), parseInl))
           i++
         }
         blocks.push({ _tag: "Table", headers, align, rows })
@@ -550,10 +857,10 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
         if (taskMatch !== null) {
           hasTask = true
           checked.push(taskMatch[1] !== " ")
-          items.push(parseInlines(taskMatch[2]!))
+          items.push(parseInl(taskMatch[2]!))
         } else {
           checked.push(undefined)
-          items.push(parseInlines(m[1]!))
+          items.push(parseInl(m[1]!))
         }
         i++
       }
@@ -565,27 +872,56 @@ const parseBlocks = (lines: ReadonlyArray<string>): ReadonlyArray<Block> => {
       while (i < lines.length) {
         const m = isOrderedLine(lines[i]!)
         if (m === null) break
-        items.push(parseInlines(m[1]!))
+        items.push(parseInl(m[1]!))
         i++
       }
       blocks.push({ _tag: "List", ordered: true, items })
+      continue
+    }
+    // Definition list: Term line followed immediately by `: definition`
+    if (i + 1 < lines.length && isDefLine(lines[i + 1]!) !== null) {
+      const dlItems: Array<DefinitionItem> = []
+      while (
+        i < lines.length && Str.trim(lines[i]!).length > 0 && i + 1 < lines.length && isDefLine(lines[i + 1]!) !== null
+      ) {
+        const term = parseInl(Str.trim(lines[i]!))
+        i++
+        const defs: Array<ReadonlyArray<Inline>> = []
+        while (i < lines.length) {
+          const dm = isDefLine(lines[i]!)
+          if (dm === null) break
+          defs.push(parseInl(Str.trim(dm[1]!)))
+          i++
+        }
+        dlItems.push({ term, definitions: defs })
+        if (
+          i < lines.length && Str.trim(lines[i]!).length === 0 && i + 2 < lines.length &&
+          isDefLine(lines[i + 2]!) !== null
+        ) {
+          i++
+        }
+      }
+      blocks.push({ _tag: "DefinitionList", items: dlItems })
       continue
     }
     const paraLines: Array<string> = []
     while (
       i < lines.length &&
       Str.trim(lines[i]!).length > 0 &&
+      !Str.startsWith("$$")(Str.trim(lines[i]!)) &&
       isFenceLine(lines[i]!) === null &&
+      isFootnoteDefLine(lines[i]!) === null &&
       isHeadingLine(lines[i]!) === null &&
       !isRuleLine(lines[i]!) &&
       !isQuoteLine(lines[i]!) &&
       isBulletLine(lines[i]!) === null &&
-      isOrderedLine(lines[i]!) === null
+      isOrderedLine(lines[i]!) === null &&
+      !(i + 1 < lines.length && isDefLine(lines[i + 1]!) !== null)
     ) {
       paraLines.push(Str.trim(lines[i]!))
       i++
     }
-    blocks.push({ _tag: "Paragraph", children: parseInlines(Arr.join(paraLines, " ")) })
+    blocks.push({ _tag: "Paragraph", children: parseInl(Arr.join(paraLines, " ")) })
   }
   return blocks
 }
@@ -613,7 +949,7 @@ const extractFrontmatter = (
   const parsed = kind === "yaml" ? Yaml.parse(source) : Toml.parse(source)
   if (Result.isFailure(parsed)) return { frontmatter: undefined, body: lines }
   const value = parsed.success
-  if (typeof value !== "object" || value === null || Arr.isArray(value)) {
+  if (!Predicate.isObject(value) || Arr.isArray(value)) {
     return { frontmatter: undefined, body: lines }
   }
   return {
@@ -633,7 +969,8 @@ const extractFrontmatter = (
  */
 export const decodeString = (text: string): Document => {
   const { body, frontmatter } = extractFrontmatter(Str.split("\n")(normalizeNewlines(text)))
-  return make(parseBlocks(body), frontmatter)
+  const { bodyLines, refs } = collectLinkDefs(body)
+  return make(parseBlocks(bodyLines, refs), frontmatter)
 }
 
 /**
@@ -664,6 +1001,10 @@ export const plainText = (inlines: ReadonlyArray<Inline>): string =>
           return node.code
         case "Image":
           return node.alt
+        case "Math":
+          return node.tex
+        case "FootnoteRef":
+          return `[${node.id}]`
         case "Strong":
         case "Emphasis":
         case "Strike":
@@ -768,6 +1109,10 @@ const serializeInlines = (inlines: ReadonlyArray<Inline>): string =>
           return `[${serializeInlines(node.children)}](${node.url})`
         case "Image":
           return `![${node.alt}](${node.url})`
+        case "Math":
+          return `$${node.tex}$`
+        case "FootnoteRef":
+          return `[^${node.id}]`
       }
     }),
     ""
@@ -803,10 +1148,40 @@ const serializeBlock = (block: Block): string => {
         Str.replaceAll("|", "\\|")(serializeInlines(inlines))
       const headerCells = Arr.map(block.headers, serializeCell)
       const bodyCells = Arr.map(block.rows, (row) => Arr.map(row, serializeCell))
-      const widths = Arr.map(
-        headerCells,
-        (cell, idx) => Math.max(3, cell.length, ...Arr.map(bodyCells, (row) => (row[idx] ?? "").length))
-      )
+      const widths = Arr.map(headerCells, (cell) => Math.max(3, cell.length))
+      let totalCellChars = 0
+      for (const c of headerCells) totalCellChars += c.length
+      let totalBodyCells = 0
+      for (const row of bodyCells) {
+        const len = Math.min(row.length, widths.length)
+        totalBodyCells += len
+        for (let idx = 0; idx < len; idx++) {
+          const cellLen = row[idx]!.length
+          totalCellChars += cellLen
+          if (cellLen > widths[idx]!) widths[idx] = cellLen
+        }
+      }
+      const totalRows = 1 + bodyCells.length
+      let rowWidthSum = 0
+      for (const w of widths) rowWidthSum += w
+      const compact = rowWidthSum > Math.floor((totalCellChars + 250_000) / totalRows) ||
+        (bodyCells.length > 0 && widths.length > Math.floor((totalBodyCells + 250_000) / bodyCells.length))
+      if (compact) {
+        const formatCompact = (cells: ReadonlyArray<string>) => `| ${Arr.join(cells.slice(0, widths.length), " | ")} |`
+        const sepRow = `| ${
+          Arr.join(
+            Arr.map(widths, (_w, idx) => {
+              const a = block.align[idx]
+              if (a === "center") return ":---:"
+              if (a === "right") return "---:"
+              if (a === "left") return ":---"
+              return "---"
+            }),
+            " | "
+          )
+        } |`
+        return Arr.join([formatCompact(headerCells), sepRow, ...Arr.map(bodyCells, formatCompact)], "\n")
+      }
       const formatRow = (cells: ReadonlyArray<string>) =>
         `| ${Arr.join(Arr.map(widths, (w, idx) => Str.padEnd(w, " ")(cells[idx] ?? "")), " | ")} |`
       const sepRow = `| ${
@@ -825,6 +1200,21 @@ const serializeBlock = (block: Block): string => {
     }
     case "Rule":
       return "---"
+    case "MathBlock":
+      return `$$\n${block.tex}\n$$`
+    case "FootnoteDef":
+      return `[^${block.id}]: ${serializeInlines(block.children)}`
+    case "DefinitionList":
+      return Arr.join(
+        Arr.map(
+          block.items,
+          (item) =>
+            `${serializeInlines(item.term)}\n${
+              Arr.join(Arr.map(item.definitions, (d) => `: ${serializeInlines(d)}`), "\n")
+            }`
+        ),
+        "\n\n"
+      )
   }
 }
 

@@ -20,15 +20,12 @@ import {
   type PdfValue,
   readPdfLiteralBytes
 } from "./pdfObjects.ts"
-
-const winAnsiDecoder = new TextDecoder("windows-1252")
+import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
 
 interface ToUnicodeMap {
   readonly codeBytes: number
   readonly map: ReadonlyMap<number, string>
 }
-
-const utf16beDecode = new TextDecoder("utf-16be")
 
 const decodeUtf16Hex = (hex: string): string => {
   const compact = Str.replace(/\s+/g, "")(hex)
@@ -37,7 +34,7 @@ const decodeUtf16Hex = (hex: string): string => {
   if (Result.isFailure(decoded)) return ""
   const bytes = decoded.success
   if (bytes.length === 1) return String.fromCharCode(bytes[0]!)
-  return utf16beDecode.decode(bytes)
+  return utf16beDecode(bytes)
 }
 
 const parseToUnicode = (cmapText: string): ToUnicodeMap => {
@@ -122,7 +119,7 @@ const decodeStringBytes = (bytes: Uint8Array, cmap: ToUnicodeMap | undefined): s
     }
     return out
   }
-  return winAnsiDecoder.decode(bytes)
+  return winAnsiDecode(bytes)
 }
 
 type StreamToken =
@@ -243,15 +240,16 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
 
 export const extractExistingPageText = (
   objects: ReadonlyMap<number, PdfValue>,
-  pageId: number
+  pageId: number,
+  inheritedResources?: PdfValue
 ): Effect.Effect<string, OfficeError> =>
   Effect.gen(function*() {
     const pageDict = objects.get(pageId)
     if (!isDict(pageDict)) return ""
 
-    // Load ToUnicode maps for fonts declared on the page's /Resources
+    // Load ToUnicode maps for fonts declared on the page's own or inherited /Resources
     const cmaps = new Map<string, ToUnicodeMap>()
-    const resources = resolve(objects, pageDict.entries.get("Resources"))
+    const resources = resolve(objects, pageDict.entries.get("Resources") ?? inheritedResources)
     const fonts = isDict(resources) ? resolve(objects, resources.entries.get("Font")) : undefined
     if (isDict(fonts)) {
       for (const [fontName, fontVal] of fonts.entries) {
@@ -260,18 +258,19 @@ export const extractExistingPageText = (
         const toUni = resolve(objects, fontDict.entries.get("ToUnicode"))
         if (isStream(toUni)) {
           const decoded = yield* decodeRawStream(toUni)
-          cmaps.set(fontName, parseToUnicode(new TextDecoder("latin1").decode(decoded)))
+          cmaps.set(fontName, parseToUnicode(bytesToBinaryString(decoded)))
         }
       }
     }
 
-    // Collect and decompress /Contents streams
-    const contentsVal = pageDict.entries.get("Contents")
+    // Collect and decompress /Contents streams (resolving indirect arrays too)
+    const contentsRaw = pageDict.entries.get("Contents")
+    const contentsVal = resolve(objects, contentsRaw)
     const streamRefs: ReadonlyArray<PdfValue> = isArray(contentsVal)
       ? contentsVal.items
-      : contentsVal === undefined
+      : contentsRaw === undefined
       ? []
-      : [contentsVal]
+      : [contentsRaw]
 
     const chunks: Array<Uint8Array> = []
     for (const ref of streamRefs) {

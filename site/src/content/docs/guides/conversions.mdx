@@ -5,15 +5,15 @@ sidebar:
   order: 3
 ---
 
-[`Convert`](/effect-office/api/convert/) maps between formats through a semantic IR (headings, paragraphs, emphasis, strikethrough, code, links, images, blockquotes, lists, tables, rules, and metadata).
+[`Convert`](/effect-office/api/convert/) maps between formats through a semantic IR (headings, paragraphs, emphasis, strikethrough, code, links, images, blockquotes, nested lists, tables, rules, and metadata).
 
 :::note[Lossy by design]
 Cross-format conversions preserve semantic structure, not page layout, custom Word styles, or arbitrary CSS.
 :::
 
-## Markdown and frontmatter
+## Markdown, frontmatter, and HTML theming
 
-[`Markdown`](/effect-office/api/markdown/) parses CommonMark + GFM with YAML (`---`) and TOML (`+++`) frontmatter via `effect/encoding/Yaml` and `effect/encoding/Toml`. `title` and `author` carry into PDF `/Info`, EPUB `<metadata>`, and standalone HTML `<title>`:
+[`Markdown`](/effect-office/api/markdown/) parses CommonMark + GFM (including footnotes, inline/display math, definition lists, autolinks, reference links, and HTML entities) with YAML (`---`) and TOML (`+++`) frontmatter via `effect/encoding/Yaml` and `effect/encoding/Toml`. `title` and `author` carry into `Docx`, `Odt`, `Pdf`, `Epub`, and standalone HTML. All `*ToHtml` and `*ToEpub` helpers are `dual`, so options pipe cleanly:
 
 ```ts
 import { Convert, Docx, Epub, Markdown, Odt, Pdf } from "@jpowersdev/effect-office"
@@ -40,10 +40,15 @@ const program = Effect.gen(function*() {
 
   const docxBytes = yield* md.pipe(Convert.markdownToDocx, Docx.encode)
   const pdfBytes = yield* md.pipe(Convert.markdownToPdf, Pdf.encode)
-  const epubBytes = yield* md.pipe(Convert.markdownToEpub, Epub.encode)
+  const epubBytes = yield* md.pipe(Convert.markdownToEpub({ language: "en" }), Epub.encode)
   const odtBytes = yield* md.pipe(Convert.markdownToOdt, Odt.encode)
-  const emailHtml = Convert.markdownToHtml(md, { styled: true })
-  const pageHtml = Convert.markdownToHtml(md, { standalone: true, styled: true })
+  const emailHtml = md.pipe(
+    Convert.markdownToHtml({
+      styled: true,
+      theme: { accentColor: "#2563EB", fontFamily: "Georgia, serif" }
+    })
+  )
+  const pageHtml = md.pipe(Convert.markdownToHtml({ standalone: true, styled: true }))
 
   return { meta, docxBytes, pdfBytes, epubBytes, odtBytes, emailHtml, pageHtml }
 })
@@ -65,7 +70,7 @@ const fillTemplate = (template: Docx.Document, body: string): Docx.Document =>
 
 ## Other conversions
 
-- `Convert.pptxToMarkdown` / `Convert.pptxToHtml` — slides, titles, bullets, tables, and speaker notes
+- `Convert.pptxToMarkdown` / `Convert.pptxToHtml` and `Convert.odpToMarkdown` / `Convert.odpToHtml` — slides, titles, bullets, tables, and speaker notes
 - `Convert.xlsxSheetToMarkdown` / `Convert.xlsxSheetToHtml` and `Convert.odsSheetToMarkdown` / `Convert.odsSheetToHtml` — sheet grids with numeric right-alignment
 - `Convert.csvToMarkdown` / `Convert.csvToHtml` — CSV/TSV via `effect/encoding/Csv`
-- `Convert.epubToMarkdown` / `Convert.epubToHtml` and `Convert.odtToMarkdown` / `Convert.odtToHtml` — book chapters and OpenDocument text
+- `Convert.epubToMarkdown` / `Convert.epubToHtml` / `Convert.epubToPdf` and `Convert.odtToMarkdown` / `Convert.odtToHtml` / `Convert.odtToPdf` — book chapters and OpenDocument text

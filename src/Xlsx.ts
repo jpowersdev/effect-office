@@ -13,7 +13,8 @@ import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import type * as Xml from "effect/encoding/Xml"
-import { dual } from "effect/Function"
+import { dual, pipe } from "effect/Function"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
@@ -29,13 +30,17 @@ import {
   isDateFormat,
   parseAddress,
   parseColumn,
-  toSerial
+  toSerial,
+  tryParseAddress
 } from "./internal/cells.ts"
+import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { makeFile, openFile } from "./internal/file.ts"
+import { inspectImage } from "./internal/images.ts"
 import {
   child,
   childrenNamed,
+  descendants,
   el,
   elements,
   ownText,
@@ -131,12 +136,169 @@ export interface CellBorder {
 export interface CellStyle {
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
+  readonly underline?: boolean | undefined
+  readonly strike?: boolean | undefined
+  readonly font?: string | undefined
   readonly size?: number | undefined
   readonly color?: string | undefined
   readonly fill?: string | undefined
   readonly align?: "left" | "center" | "right" | undefined
+  readonly vAlign?: "top" | "center" | "bottom" | undefined
+  readonly wrapText?: boolean | undefined
   readonly border?: CellBorder | undefined
   readonly format?: string | undefined
+}
+
+/**
+ * Workbook core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = CoreMetadata
+
+/**
+ * Column display options for `setColumns`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ColumnOptions {
+  readonly width?: number | undefined
+  readonly hidden?: boolean | undefined
+}
+
+/**
+ * Row display options for `setRows`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface RowOptions {
+  readonly height?: number | undefined
+  readonly hidden?: boolean | undefined
+}
+
+/**
+ * Print and page setup options for a worksheet.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface PrintSetup {
+  readonly orientation?: "portrait" | "landscape" | undefined
+  readonly paperSize?: "letter" | "a4" | "legal" | undefined
+  readonly fitToWidth?: number | undefined
+  readonly fitToHeight?: number | undefined
+  readonly margins?: {
+    readonly top?: number | undefined
+    readonly right?: number | undefined
+    readonly bottom?: number | undefined
+    readonly left?: number | undefined
+    readonly header?: number | undefined
+    readonly footer?: number | undefined
+  } | undefined
+}
+
+/**
+ * Data validation rule for a cell range (`sqref`, e.g. `"B2:B100"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type DataValidation =
+  | {
+    readonly range: string
+    readonly type: "list"
+    readonly values: ReadonlyArray<string> | string
+    readonly allowBlank?: boolean | undefined
+    readonly promptTitle?: string | undefined
+    readonly prompt?: string | undefined
+    readonly errorTitle?: string | undefined
+    readonly error?: string | undefined
+  }
+  | {
+    readonly range: string
+    readonly type: "whole" | "decimal" | "date" | "textLength"
+    readonly operator?:
+      | "between"
+      | "notBetween"
+      | "equal"
+      | "notEqual"
+      | "greaterThan"
+      | "lessThan"
+      | "greaterThanOrEqual"
+      | "lessThanOrEqual"
+      | undefined
+    readonly min: string | number
+    readonly max?: string | number | undefined
+    readonly allowBlank?: boolean | undefined
+    readonly promptTitle?: string | undefined
+    readonly prompt?: string | undefined
+    readonly errorTitle?: string | undefined
+    readonly error?: string | undefined
+  }
+
+/**
+ * Conditional formatting rule for a cell range (`sqref`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type ConditionalFormat =
+  | {
+    readonly range: string
+    readonly type: "cellIs"
+    readonly operator:
+      | "greaterThan"
+      | "lessThan"
+      | "equal"
+      | "notEqual"
+      | "between"
+      | "greaterThanOrEqual"
+      | "lessThanOrEqual"
+    readonly formula: string | number
+    readonly formula2?: string | number | undefined
+    readonly style: Pick<CellStyle, "bold" | "italic" | "color" | "fill">
+  }
+  | {
+    readonly range: string
+    readonly type: "expression"
+    readonly formula: string
+    readonly style: Pick<CellStyle, "bold" | "italic" | "color" | "fill">
+  }
+  | {
+    readonly range: string
+    readonly type: "colorScale"
+    readonly colors: readonly [string, string] | readonly [string, string, string]
+  }
+  | {
+    readonly range: string
+    readonly type: "dataBar"
+    readonly color: string
+  }
+
+/**
+ * Anchor options for placing a PNG/JPEG image onto a worksheet.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ImageOptions {
+  /** Top-left anchor cell address (e.g. `"B2"`). */
+  readonly address: string
+  /** Width in points (default derived from image dimensions). */
+  readonly width?: number | undefined
+  /** Height in points (default preserves aspect ratio). */
+  readonly height?: number | undefined
+  readonly alt?: string | undefined
 }
 
 /**
@@ -342,7 +504,27 @@ const positions = (
   })
 }
 
-const rowsOf = (sheet: Xml.Element) => positions(child(sheet, "sheetData"), "row", Number)
+const parseRowIndex = (raw: string): number => {
+  const n = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+  if (!Number.isInteger(n) || n < 1 || n > 1_048_576) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got "${raw}"` })
+    })
+  }
+  return n
+}
+
+const rowsOf = (sheet: Xml.Element): ReadonlyArray<Position> => {
+  const list = positions(child(sheet, "sheetData"), "row", parseRowIndex)
+  for (const row of list) {
+    if (row.index > 1_048_576) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Worksheet row index must be an integer in 1..1048576, got ${row.index}` })
+      })
+    }
+  }
+  return list
+}
 
 const cellsOf = (row: Xml.Element) => positions(row, "c", (reference) => parseAddress(reference).column)
 
@@ -469,19 +651,51 @@ const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray
   const reader = makeReader(self)
   const rawRows = rowsOf(xml)
   if (rawRows.length === 0) return []
-  const maxRow = rawRows[rawRows.length - 1]!.index
-  const grid: Array<Array<Value | null>> = Arr.makeBy(maxRow, () => [])
+  const maxSparseCellsBase = 500_000
+  let maxPopulatedRow = 0
+  let populatedCells = 0
+  let sparseCells = 0
+  const rowEntries = new Map<number, Array<Value | null>>()
   for (const row of rawRows) {
-    const out = grid[row.index - 1]!
+    const existing = rowEntries.get(row.index)
+    const out: Array<Value | null> = existing ?? []
     for (const { element, index } of cellsOf(row.element)) {
+      if (!Number.isInteger(index) || index < 1 || index > 16_384) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Worksheet column index must be an integer in 1..16384, got ${index}`
+          })
+        })
+      }
       const val = readValue(reader, element)
-      while (out.length < index) out.push(null)
+      if (val === null) {
+        if (index <= out.length) out[index - 1] = null
+        continue
+      }
+      populatedCells++
+      if (index > out.length) {
+        const gap = index - 1 - out.length
+        if (sparseCells + gap > maxSparseCellsBase + populatedCells * 8) {
+          throw OfficeError.make({
+            reason: Unsupported.make({
+              message: `Worksheet exceeds the maximum sparse cell limit (${maxSparseCellsBase})`
+            })
+          })
+        }
+        sparseCells += gap
+        while (out.length < index) out.push(null)
+      }
       out[index - 1] = val
     }
     while (out.length > 0 && out[out.length - 1] === null) out.pop()
+    if (out.length > 0) {
+      rowEntries.set(row.index, out)
+      if (row.index > maxPopulatedRow) maxPopulatedRow = row.index
+    }
   }
-  while (grid.length > 0 && grid[grid.length - 1]!.length === 0) grid.pop()
-  return grid
+  if (maxPopulatedRow === 0) return []
+  const emptyRow: ReadonlyArray<Value | null> = []
+  return Arr.makeBy(maxPopulatedRow, (idx) => rowEntries.get(idx + 1) ?? emptyRow)
 }
 
 /**
@@ -624,16 +838,22 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
       if (
         options.bold === true ||
         options.italic === true ||
+        options.underline === true ||
+        options.strike === true ||
+        options.font !== undefined ||
         options.size !== undefined ||
         options.color !== undefined
       ) {
         let font = elements(child(styles, "fonts") ?? el("fonts"))[Number(xf.attributes.fontId ?? 0)] ?? el("font")
         if (options.bold === true) font = insertInOrder(font, fontOrder, el("b"))
         if (options.italic === true) font = insertInOrder(font, fontOrder, el("i"))
+        if (options.strike === true) font = insertInOrder(font, fontOrder, el("strike"))
+        if (options.underline === true) font = insertInOrder(font, fontOrder, el("u"))
         if (options.size !== undefined) font = insertInOrder(font, fontOrder, el("sz", { val: String(options.size) }))
         if (options.color !== undefined) {
           font = insertInOrder(font, fontOrder, el("color", { rgb: `FF${options.color}` }))
         }
+        if (options.font !== undefined) font = insertInOrder(font, fontOrder, el("name", { val: options.font }))
         const [next, id] = intern(styles, "fonts", font)
         styles = next
         xf = withAttributes(xf, { fontId: String(id), applyFont: "1" })
@@ -664,9 +884,13 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
         styles = next
         xf = withAttributes(xf, { borderId: String(id), applyBorder: "1" })
       }
-      if (options.align !== undefined) {
+      if (options.align !== undefined || options.vAlign !== undefined || options.wrapText !== undefined) {
         const current = child(xf, "alignment")
-        const alignment = withAttributes(current ?? el("alignment"), { horizontal: options.align, vertical: "center" })
+        const alignment = withAttributes(current ?? el("alignment"), {
+          ...(options.align === undefined ? {} : { horizontal: options.align }),
+          vertical: options.vAlign ?? current?.attributes.vertical ?? "center",
+          ...(options.wrapText === undefined ? {} : { wrapText: options.wrapText ? "1" : "0" })
+        })
         xf = withAttributes(
           updateChild(xf, "alignment", ["protection", "extLst"], () => alignment),
           { applyAlignment: "1" }
@@ -729,7 +953,12 @@ interface Write {
   readonly style?: number | undefined
 }
 
-const bySheetOrder = (a: Position, b: Position) => a.index - b.index
+const sortByIndex = (entries: ReadonlyMap<number, Xml.Element>): ReadonlyArray<Position> =>
+  pipe(
+    Arr.fromIterable(entries),
+    Arr.map(([index, element]): Position => ({ index, element })),
+    Arr.sortWith((entry) => entry.index, Num.Order)
+  )
 
 const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>): Workbook => {
   if (writes.length === 0) return self
@@ -769,10 +998,15 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
       const [next, styleId] = ensureStyle(workbook, id, {
         bold: options?.bold,
         italic: options?.italic,
+        underline: options?.underline,
+        strike: options?.strike,
+        font: options?.font,
         size: options?.size,
         color: options?.color,
         fill: options?.fill,
         align: options?.align,
+        vAlign: options?.vAlign,
+        wrapText: options?.wrapText,
         border: options?.border,
         format: options?.format,
         date
@@ -784,12 +1018,12 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
   }
 
   for (const [index, cells] of touched) {
-    const sorted = Arr.map([...cells], ([index, element]) => ({ index, element })).sort(bySheetOrder)
+    const sorted = sortByIndex(cells)
     // `spans` is a hint about which columns the row uses
     const { spans: _, ...attributes } = rows.get(index)?.attributes ?? {}
     rows.set(index, el("row", { ...attributes, r: String(index) }, Arr.map(sorted, (cell) => cell.element)))
   }
-  const sorted = Arr.map([...rows], ([index, element]) => ({ index, element })).sort(bySheetOrder)
+  const sorted = sortByIndex(rows)
   const data = updateChild(
     xml,
     "sheetData",
@@ -887,7 +1121,7 @@ export const setCells: {
 )
 
 /**
- * Sets the widths of columns by column letter, in Excel character units.
+ * Sets column widths (in Excel character units) and/or hidden flags by column letter.
  *
  * **Gotchas**
  *
@@ -899,45 +1133,2507 @@ export const setCells: {
  * @since 0.1.0
  */
 export const setColumns: {
-  (sheet: string, widths: { readonly [column: string]: number }): (self: Workbook) => Workbook
-  (self: Workbook, sheet: string, widths: { readonly [column: string]: number }): Workbook
-} = dual(3, (self: Workbook, sheet: string, widths: { readonly [column: string]: number }): Workbook => {
-  const entries = Arr.map(Record.toEntries(widths), ([name, width]) => {
-    const column = parseColumn(name)
-    if (!Number.isFinite(width) || width <= 0) {
-      throw OfficeError.make({ reason: Unsupported.make({ message: `${name}: column width must be positive` }) })
+  (sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): Workbook
+} = dual(
+  3,
+  (self: Workbook, sheet: string, columns: { readonly [column: string]: number | ColumnOptions }): Workbook => {
+    const entries = Arr.map(Record.toEntries(columns), ([name, spec]) => {
+      const column = parseColumn(name)
+      const opts: ColumnOptions = typeof spec === "number" ? { width: spec } : spec
+      if (opts.width !== undefined && (!Number.isFinite(opts.width) || opts.width <= 0)) {
+        throw OfficeError.make({ reason: Unsupported.make({ message: `${name}: column width must be positive` }) })
+      }
+      return [column, opts] as const
+    })
+    if (entries.length === 0) return self
+    const { path, xml } = getSheet(self, sheet)
+    const overrides = new Map<number, ColumnOptions>()
+    for (const [column, opts] of entries) {
+      const prev = overrides.get(column)
+      overrides.set(column, prev === undefined ? opts : { ...prev, ...opts })
     }
-    return [column, width] as const
+    const existingByCol = new Map<number, Record<string, string>>()
+    const existing = Arr.flatMap(childrenNamed(child(xml, "cols") ?? el("cols"), "col"), (col) => {
+      const min = Number(col.attributes.min)
+      const max = Number(col.attributes.max)
+      const kept: Array<Xml.Element> = []
+      let start = min
+      for (let index = min; index <= max; index++) {
+        if (overrides.has(index)) {
+          existingByCol.set(index, col.attributes)
+          if (start < index) kept.push(withAttributes(col, { min: String(start), max: String(index - 1) }))
+          start = index + 1
+        }
+      }
+      if (start <= max) kept.push(withAttributes(col, { min: String(start), max: String(max) }))
+      return kept
+    })
+    const added = Arr.map(Arr.fromIterable(overrides), ([column, opts]) => {
+      const prev = existingByCol.get(column) ?? {}
+      const base = opts.hidden === false
+        ? Record.filter(prev, (_v, k) => k !== "hidden")
+        : prev
+      return el("col", {
+        ...base,
+        min: String(column),
+        max: String(column),
+        ...(opts.width !== undefined
+          ? { width: String(opts.width), customWidth: "1" }
+          : prev.width === undefined
+          ? { width: "10" }
+          : {}),
+        ...(opts.hidden === true ? { hidden: "1" } : {})
+      })
+    })
+    const cols = Arr.sortWith([...existing, ...added], (c) => Number(c.attributes.min), Num.Order)
+    const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
+    return make(Opc.setXml(self.package, path, next), self.main)
+  }
+)
+
+// -- Tier 2 worksheet features ----------------------------------------------
+
+const worksheetOrder: ReadonlyArray<string> = [
+  "sheetPr",
+  "dimension",
+  "sheetViews",
+  "sheetFormatPr",
+  "cols",
+  "sheetData",
+  "sheetCalcPr",
+  "sheetProtection",
+  "protectedRanges",
+  "scenarios",
+  "autoFilter",
+  "sortState",
+  "dataConsolidate",
+  "customSheetViews",
+  "mergeCells",
+  "phoneticPr",
+  "conditionalFormatting",
+  "dataValidations",
+  "hyperlinks",
+  "printOptions",
+  "pageMargins",
+  "pageSetup",
+  "headerFooter",
+  "rowBreaks",
+  "colBreaks",
+  "customProperties",
+  "cellWatches",
+  "ignoredErrors",
+  "smartTags",
+  "drawing",
+  "legacyDrawing"
+]
+
+const insertSheetChild = (sheetXml: Xml.Element, node: Xml.Element, replaceSameName = true): Xml.Element => {
+  const rank = (name: string) => {
+    const idx = worksheetOrder.indexOf(name)
+    return idx === -1 ? worksheetOrder.length : idx
+  }
+  const rest = replaceSameName
+    ? Arr.filter(elements(sheetXml), (c) => c.name !== node.name)
+    : elements(sheetXml)
+  const target = rank(node.name)
+  const at = Arr.findFirstIndex(rest, (c) => rank(c.name) > target)
+  const idx = Option.getOrElse(at, () => rest.length)
+  return withChildren(sheetXml, [...Arr.take(rest, idx), node, ...Arr.drop(rest, idx)])
+}
+
+/**
+ * Reads workbook core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (workbook: Workbook): Metadata => readCoreMetadata(workbook.package)
+
+/**
+ * Updates workbook core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (patch: Metadata): (self: Workbook) => Workbook
+  (self: Workbook, patch: Metadata): Workbook
+} = dual(
+  2,
+  (self: Workbook, patch: Metadata): Workbook => make(writeCoreMetadata(self.package, patch), self.main)
+)
+
+const maxExcelColumn = 16384
+const maxExcelRow = 1048576
+
+const tryParseExcelColumn = (letters: string): number | undefined => {
+  const upper = Str.toUpperCase(letters)
+  let n = 0
+  for (let i = 0; i < upper.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(upper), () => 0)
+    if (!Num.between(code, { minimum: 65, maximum: 90 })) return undefined
+    n = n * 26 + (code - 64)
+  }
+  return Num.between(n, { minimum: 1, maximum: maxExcelColumn }) ? n : undefined
+}
+
+const tryParseExcelRow = (digits: string): number | undefined => {
+  const n = Number(digits)
+  return Number.isInteger(n) && n >= 1 && n <= maxExcelRow ? n : undefined
+}
+
+const isCellReferenceLike = (name: string): boolean => {
+  const m = /^([A-Za-z]{1,3})(\d+)$/.exec(name)
+  if (m !== null) {
+    return tryParseExcelColumn(m[1]!) !== undefined && tryParseExcelRow(m[2]!) !== undefined
+  }
+  return /^(?:R\d*C\d*|R|C|TRUE|FALSE)$/i.test(name)
+}
+
+const isBareSheetPrefix = (name: string): boolean =>
+  /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !isCellReferenceLike(name)
+
+const formatSheetPrefix = (name: string): string =>
+  isBareSheetPrefix(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
+
+const rewriteFormulaSheetName = (
+  formulaText: string,
+  oldName: string,
+  newName: string,
+  existingSheets: ReadonlySet<string>
+): string =>
+  mapFormulaNonStrings(
+    formulaText,
+    (seg, prevChar) => {
+      const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
+      const offset = prevChar.length
+      const re =
+        /(?:\[[^\]]+\]|(?<=\]))[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!|(?<![\p{L}\p{N}_.#\]])'((?:[^']|'')+)'!|(?<![\p{L}\p{N}_.#\]!$:])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!|(?<![\p{L}\p{N}_.#\]!$])([\p{L}_][\p{L}\p{N}_.]*)!/gu
+      let out = ""
+      let last = offset
+      re.lastIndex = offset
+      for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+        out += Str.slice(last, m.index)(input)
+        const [whole, quoted, s1, s2, single] = m
+        if (quoted !== undefined) {
+          const rawCandidate = Str.replaceAll("''", "'")(quoted)
+          // External workbook references contain '[' or ']' — leave untouched
+          if (Str.includes("[")(rawCandidate) || Str.includes("]")(rawCandidate)) {
+            out += whole
+          } else if (Str.includes(":")(rawCandidate)) {
+            const colonParts = Str.split(":")(rawCandidate)
+            if (colonParts.length === 2) {
+              const [q1, q2] = colonParts
+              const m1 = isNamed(oldName)(q1!)
+              const m2 = isNamed(oldName)(q2!)
+              if (m1 || m2) {
+                const n1 = m1 ? newName : q1!
+                const n2 = m2 ? newName : q2!
+                out += isBareSheetPrefix(n1) && isBareSheetPrefix(n2)
+                  ? `${n1}:${n2}!`
+                  : `'${Str.replaceAll("'", "''")(n1)}:${Str.replaceAll("'", "''")(n2)}'!`
+              } else {
+                out += whole
+              }
+            } else {
+              out += whole
+            }
+          } else {
+            out += isNamed(oldName)(rawCandidate) ? `${formatSheetPrefix(newName)}!` : whole
+          }
+        } else if (s1 !== undefined && s2 !== undefined) {
+          const isThreeD = isBareSheetPrefix(s1) &&
+            isBareSheetPrefix(s2) &&
+            existingSheets.has(Str.toLowerCase(s1)) &&
+            existingSheets.has(Str.toLowerCase(s2))
+          if (isThreeD) {
+            const m1 = isNamed(oldName)(s1)
+            const m2 = isNamed(oldName)(s2)
+            if (m1 || m2) {
+              const n1 = m1 ? newName : s1
+              const n2 = m2 ? newName : s2
+              out += isBareSheetPrefix(n1) && isBareSheetPrefix(n2)
+                ? `${n1}:${n2}!`
+                : `'${Str.replaceAll("'", "''")(n1)}:${Str.replaceAll("'", "''")(n2)}'!`
+            } else {
+              out += whole
+            }
+          } else {
+            // Range operator ':' followed by a single-sheet prefix (e.g. A1:Data!B2 or MyRange:Data!B2)
+            out += isNamed(oldName)(s2) ? `${s1}:${formatSheetPrefix(newName)}!` : whole
+          }
+        } else if (single !== undefined) {
+          out += isNamed(oldName)(single) ? `${formatSheetPrefix(newName)}!` : whole
+        } else {
+          // Unquoted external workbook prefix immediately after ']' — leave untouched
+          out += whole
+        }
+        last = m.index + whole.length
+      }
+      return out + Str.slice(last)(input)
+    },
+    true
+  )
+
+const extRuleElements = new Set(["x14:dataValidation", "x14:conditionalFormatting", "x14:sparkline"])
+const extContainerElements = new Set([
+  "x14:dataValidations",
+  "x14:conditionalFormattings",
+  "x14:sparklines",
+  "x14:sparklineGroups"
+])
+
+const rewriteExtLstElement = (
+  elem: Xml.Element,
+  rewriteFormula: (text: string) => string,
+  rewriteSqref?: (sqref: string) => string | undefined
+): readonly [Xml.Element | undefined, boolean] => {
+  if (elem.name === "xm:f") {
+    const orig = ownText(elem)
+    const updated = rewriteFormula(orig)
+    return updated === orig ? [elem, false] : [withChildren(elem, [updated]), true]
+  }
+  if (elem.name === "xm:sqref" && rewriteSqref !== undefined) {
+    const orig = ownText(elem)
+    const updated = rewriteSqref(orig)
+    if (updated === undefined) return [undefined, true]
+    return updated === orig ? [elem, false] : [withChildren(elem, [updated]), true]
+  }
+  let changed = false
+  let dropRule = false
+  const nextChildren: Array<Xml.Element | string> = []
+  for (const ch of elem.children) {
+    if (typeof ch === "string") {
+      nextChildren.push(ch)
+      continue
+    }
+    const [nextCh, chChanged] = rewriteExtLstElement(ch, rewriteFormula, rewriteSqref)
+    if (chChanged) changed = true
+    if (nextCh === undefined) {
+      if (
+        (ch.name === "xm:sqref" && extRuleElements.has(elem.name)) ||
+        (ch.name === "x14:sparklines" && elem.name === "x14:sparklineGroup")
+      ) {
+        dropRule = true
+      }
+      continue
+    }
+    nextChildren.push(nextCh)
+  }
+  if (dropRule) return [undefined, true]
+  if (!changed) return [elem, false]
+  const elemChildren = Arr.filter(nextChildren, (c): c is Xml.Element => typeof c !== "string")
+  if (
+    elemChildren.length === 0 &&
+    (extContainerElements.has(elem.name) || elem.name === "ext" || elem.name === "extLst")
+  ) {
+    return [undefined, true]
+  }
+  if (extContainerElements.has(elem.name) && elem.attributes.count !== undefined) {
+    return [withChildren(withAttributes(elem, { count: String(elemChildren.length) }), nextChildren), true]
+  }
+  return [withChildren(elem, nextChildren), true]
+}
+
+const format3dSheetPrefix = (s1: string, s2: string): string =>
+  isBareSheetPrefix(s1) && isBareSheetPrefix(s2)
+    ? `${s1}:${s2}`
+    : `'${Str.replaceAll("'", "''")(s1)}:${Str.replaceAll("'", "''")(s2)}'`
+
+const rewriteWorksheetFormulas = (
+  pkg: Opc.Package,
+  sheetPath: string,
+  initialXml: Xml.Element,
+  transform: (formulaText: string) => string,
+  clearCachedValue = false
+): { readonly pkg: Opc.Package; readonly touchedFormula: boolean } => {
+  let nextPkg = pkg
+  let sheetXml = initialXml
+  let sheetChanged = false
+  let touchedFormula = false
+  let rowsChanged = false
+  const nextRows = Arr.map(rowsOf(sheetXml), (r) => {
+    let rowChanged = false
+    const nextCells = Arr.map(cellsOf(r.element), (c) => {
+      const f = child(c.element, "f")
+      if (f === undefined) return c.element
+      const orig = ownText(f)
+      const updated = transform(orig)
+      if (updated === orig) return c.element
+      rowChanged = true
+      rowsChanged = true
+      sheetChanged = true
+      touchedFormula = true
+      const withFormula = updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
+      if (!clearCachedValue) return withFormula
+      const nextAttrs = Record.filter(withFormula.attributes, (_v, k) => k !== "t")
+      const nextChildren = Arr.filter(elements(withFormula), (ch) => ch.name !== "v")
+      return el(withFormula.name, nextAttrs, nextChildren)
+    })
+    return rowChanged ? withChildren(r.element, nextCells) : r.element
+  })
+  if (rowsChanged) {
+    sheetXml = updateChild(sheetXml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+  }
+  const dvs = child(sheetXml, "dataValidations")
+  if (dvs !== undefined) {
+    let dvChanged = false
+    const mappedDvs = Arr.map(childrenNamed(dvs, "dataValidation"), (dv) => {
+      const mappedChildren = Arr.map(elements(dv), (ch) => {
+        if (ch.name !== "formula1" && ch.name !== "formula2") return ch
+        const orig = ownText(ch)
+        const updated = transform(orig)
+        if (updated === orig) return ch
+        dvChanged = true
+        return withChildren(ch, [updated])
+      })
+      return withChildren(dv, mappedChildren)
+    })
+    if (dvChanged) {
+      sheetChanged = true
+      sheetXml = insertSheetChild(sheetXml, withChildren(dvs, mappedDvs))
+    }
+  }
+  if (childrenNamed(sheetXml, "conditionalFormatting").length > 0) {
+    let cfChanged = false
+    const mappedEls = Arr.map(elements(sheetXml), (n) => {
+      if (n.name !== "conditionalFormatting") return n
+      const rules = Arr.map(elements(n), (rule) => {
+        if (rule.name !== "cfRule") return rule
+        const [nextRule, ruleChanged] = rewriteCfRule(rule, transform)
+        if (ruleChanged) cfChanged = true
+        return nextRule
+      })
+      return withChildren(n, rules)
+    })
+    if (cfChanged) {
+      sheetChanged = true
+      sheetXml = withChildren(sheetXml, mappedEls)
+    }
+  }
+  const extLst = child(sheetXml, "extLst")
+  if (extLst !== undefined) {
+    const [nextExt, extChanged] = rewriteExtLstElement(extLst, transform)
+    if (extChanged) {
+      sheetChanged = true
+      sheetXml = nextExt === undefined
+        ? withChildren(sheetXml, Arr.filter(elements(sheetXml), (n) => n.name !== "extLst"))
+        : updateChild(sheetXml, "extLst", [], () => nextExt)
+    }
+  }
+  const hl = child(sheetXml, "hyperlinks")
+  if (hl !== undefined) {
+    let hlChanged = false
+    const mappedLinks = Arr.map(elements(hl), (h) => {
+      if (h.name !== "hyperlink" || h.attributes["r:id"] !== undefined || h.attributes.location === undefined) {
+        return h
+      }
+      const updated = transform(h.attributes.location)
+      if (updated === h.attributes.location) return h
+      hlChanged = true
+      return withAttributes(h, { location: updated })
+    })
+    if (hlChanged) {
+      sheetChanged = true
+      sheetXml = insertSheetChild(sheetXml, withChildren(hl, mappedLinks))
+    }
+  }
+  if (sheetChanged) {
+    nextPkg = Opc.setXml(nextPkg, sheetPath, sheetXml)
+  }
+  for (const rel of Opc.relationships(nextPkg, sheetPath)) {
+    if (rel.type !== "table") continue
+    const tableXml = Opc.getXml(nextPkg, rel.path)
+    const tcEl = tableXml === undefined ? undefined : child(tableXml, "tableColumns")
+    if (tableXml === undefined || tcEl === undefined) continue
+    const [nextTc, tcChanged] = rewriteTableColumnsFormulas(tcEl, transform)
+    if (tcChanged) {
+      nextPkg = Opc.setXml(nextPkg, rel.path, updateChild(tableXml, "tableColumns", [], () => nextTc))
+    }
+  }
+  return { pkg: nextPkg, touchedFormula }
+}
+
+const shrink3dSpanOnRemove = (
+  s1: string,
+  s2: string,
+  removedSheet: string,
+  sheetOrder: ReadonlyArray<string>,
+  refTail: string
+): string | undefined => {
+  const m1 = isNamed(removedSheet)(s1)
+  const m2 = isNamed(removedSheet)(s2)
+  if (!m1 && !m2) return undefined
+  if (m1 && m2) return "#REF!"
+  const i1 = Option.getOrElse(Arr.findFirstIndex(sheetOrder, isNamed(s1)), () => -1)
+  const i2 = Option.getOrElse(Arr.findFirstIndex(sheetOrder, isNamed(s2)), () => -1)
+  if (i1 < 0 || i2 < 0) return "#REF!"
+  if (m1) {
+    const nextIdx = i1 < i2 ? i1 + 1 : i1 - 1
+    const next1 = sheetOrder[nextIdx]
+    if (next1 === undefined) return "#REF!"
+    return nextIdx === i2
+      ? `${formatSheetPrefix(s2)}!${refTail}`
+      : `${format3dSheetPrefix(next1, s2)}!${refTail}`
+  }
+  const nextIdx = i2 < i1 ? i2 + 1 : i2 - 1
+  const next2 = sheetOrder[nextIdx]
+  if (next2 === undefined) return "#REF!"
+  return nextIdx === i1
+    ? `${formatSheetPrefix(s1)}!${refTail}`
+    : `${format3dSheetPrefix(s1, next2)}!${refTail}`
+}
+
+const invalidateRemovedSheetRefs = (
+  formulaText: string,
+  removedSheet: string,
+  sheetOrder: ReadonlyArray<string>
+): string => {
+  const existingSheets = new Set(Arr.map(sheetOrder, Str.toLowerCase))
+  return mapFormulaNonStrings(
+    formulaText,
+    (seg, prevChar) => {
+      const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
+      const offset = prevChar.length
+      const re =
+        /(?:\[[^\]]+\]|(?<=\]))[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*|#REF!|\\?[\p{L}_][\p{L}\p{N}_.]*)?|(?<![\p{L}\p{N}_.#\]!$:\\])([\p{L}_][\p{L}\p{N}_.]*):([\p{L}_][\p{L}\p{N}_.]*)!(\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*|#REF!))?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*|#REF!|\\?[\p{L}_][\p{L}\p{N}_.]*(?!\())(?![\p{L}\p{N}_.!])|(?<![\p{L}\p{N}_.#\]!$\\])('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!(?:(\$?[A-Za-z]{1,3}\$?[1-9]\d*)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3}\$?[1-9]\d*|#REF!))?|(\$?[A-Za-z]{1,3})(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3})|(\$?[1-9]\d*)(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[1-9]\d*)|(#REF!)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?[A-Za-z]{1,3}\$?[1-9]\d*|#REF!))?|(\\?[\p{L}_][\p{L}\p{N}_.]*)(?!\())(?![\p{L}\p{N}_.!])|(?<![\p{L}\p{N}_.#\]])'(?:[^']|'')+'!/gu
+      let out = ""
+      let last = offset
+      re.lastIndex = offset
+      for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+        out += Str.slice(last, m.index)(input)
+        const [
+          whole,
+          bare3dS1,
+          bare3dS2,
+          bare3dTail,
+          sheet1,
+          cell1,
+          cellSep,
+          cellS2,
+          cell2,
+          col1,
+          colSep,
+          colS2,
+          col2,
+          row1,
+          rowSep,
+          rowS2,
+          row2,
+          err1,
+          errSep,
+          errS2,
+          err2,
+          name1
+        ] = m
+        if (bare3dS1 !== undefined && bare3dS2 !== undefined && bare3dTail !== undefined) {
+          const isThreeD = isBareSheetPrefix(bare3dS1) &&
+            isBareSheetPrefix(bare3dS2) &&
+            existingSheets.has(Str.toLowerCase(bare3dS1)) &&
+            existingSheets.has(Str.toLowerCase(bare3dS2))
+          if (isThreeD) {
+            out += shrink3dSpanOnRemove(bare3dS1, bare3dS2, removedSheet, sheetOrder, bare3dTail) ?? whole
+          } else {
+            out += isNamed(removedSheet)(bare3dS2) ? `${bare3dS1}:#REF!` : whole
+          }
+        } else if (sheet1 !== undefined) {
+          const isQuoted = Str.startsWith("'")(sheet1) && Str.endsWith("'")(sheet1)
+          const rawSheet1 = isQuoted ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheet1)) : sheet1
+          const ref1 = cell1 ?? col1 ?? row1 ?? err1 ?? name1!
+          const sep = cellSep ?? colSep ?? rowSep ?? errSep ?? ":"
+          const sheet2 = cellS2 ?? colS2 ?? rowS2 ?? errS2
+          const ref2 = cell2 ?? col2 ?? row2 ?? err2
+          const fullTail = ref2 === undefined
+            ? ref1
+            : sheet2 === undefined
+            ? `${ref1}${sep}${ref2}`
+            : `${ref1}${sep}${sheet2}!${ref2}`
+          if (isQuoted && (Str.includes("[")(rawSheet1) || Str.includes("]")(rawSheet1))) {
+            out += whole
+          } else if (isQuoted && !isNamed(removedSheet)(rawSheet1) && Str.includes(":")(rawSheet1)) {
+            const colonParts = Str.split(":")(rawSheet1)
+            const shrunk = colonParts.length === 2 &&
+                existingSheets.has(Str.toLowerCase(colonParts[0]!)) &&
+                existingSheets.has(Str.toLowerCase(colonParts[1]!))
+              ? shrink3dSpanOnRemove(colonParts[0]!, colonParts[1]!, removedSheet, sheetOrder, fullTail)
+              : undefined
+            out += shrunk ?? whole
+          } else {
+            const m1 = matchesSheetPrefix(sheet1, removedSheet, false)
+            if (ref2 === undefined || sheet2 === undefined) {
+              out += m1 ? "#REF!" : whole
+            } else {
+              const m2 = matchesSheetPrefix(sheet2, removedSheet, false)
+              if (m1 && m2) out += "#REF!"
+              else if (m1) out += `#REF!${sep}${sheet2}!${ref2}`
+              else if (m2) out += `${sheet1}!${ref1}${sep}#REF!`
+              else out += whole
+            }
+          }
+        } else {
+          out += whole
+        }
+        last = m.index + whole.length
+      }
+      return out + Str.slice(last)(input)
+    },
+    true
+  )
+}
+
+/**
+ * Renames an existing sheet and updates sheet-qualified formulas and defined names.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const renameSheet: {
+  (oldName: string, newName: string): (self: Workbook) => Workbook
+  (self: Workbook, oldName: string, newName: string): Workbook
+} = dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
+  getSheet(self, oldName)
+  const taken = self.pipe(sheetNames, Arr.some((n) => isNamed(newName)(n) && !isNamed(oldName)(n)))
+  if (taken || !/^(?!')[^[\]:*?/\\]{1,31}(?<!')$/.test(newName)) {
+    const message = taken ? `There already is a sheet "${newName}"` : `Excel does not allow the sheet name "${newName}"`
+    throw OfficeError.make({ reason: Unsupported.make({ message }) })
+  }
+  const existingSheets = new Set(self.pipe(sheetNames, Arr.map(Str.toLowerCase)))
+  let pkg = self.package
+  let touchedFormula = false
+  const transform = (t: string) => rewriteFormulaSheetName(t, oldName, newName, existingSheets)
+  for (const sName of sheetNames(self)) {
+    const { path, xml } = getSheet(self, sName)
+    const result = rewriteWorksheetFormulas(pkg, path, xml, transform)
+    pkg = result.pkg
+    if (result.touchedFormula) touchedFormula = true
+  }
+  let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
+    const parent = sheets ?? el("sheets")
+    return withChildren(
+      parent,
+      Arr.map(
+        elements(parent),
+        (s) =>
+          s.name === "sheet" && isNamed(oldName)(s.attributes.name ?? "") ? withAttributes(s, { name: newName }) : s
+      )
+    )
+  })
+  const dn = child(main, "definedNames")
+  if (dn !== undefined) {
+    const updatedNames = Arr.map(elements(dn), (entry) =>
+      entry.name === "definedName"
+        ? withChildren(entry, [transform(ownText(entry))])
+        : entry)
+    main = updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
+  }
+  return recalculate(make(Opc.setXml(pkg, self.main, main), self.main), touchedFormula)
+})
+
+/**
+ * Removes a sheet and unlinks its worksheet part. Rewrites references to the
+ * removed sheet across surviving formulas, validations, conditional formatting,
+ * hyperlinks, table formulas, and defined names to `#REF!`, and invalidates the
+ * calculation chain. Throws if it is the only remaining sheet or the last
+ * visible sheet in the workbook.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const removeSheet: {
+  (name: string): (self: Workbook) => Workbook
+  (self: Workbook, name: string): Workbook
+} = dual(2, (self: Workbook, name: string): Workbook => {
+  const { path } = getSheet(self, name)
+  const names = sheetNames(self)
+  if (names.length <= 1) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: "Cannot remove the only remaining sheet in a workbook" })
+    })
+  }
+  const sheetsEl = child(root(self), "sheets")
+  const sheetNodes = sheetsEl === undefined ? [] : childrenNamed(sheetsEl, "sheet")
+  const isVisibleSheet = (s: Xml.Element): boolean => {
+    const state = s.attributes.state
+    return state === undefined || state === "visible"
+  }
+  const survivingSheets = Arr.filter(sheetNodes, (s) => !isNamed(name)(s.attributes.name ?? ""))
+  const firstVisibleIdx = Option.getOrElse(Arr.findFirstIndex(survivingSheets, isVisibleSheet), () => -1)
+  if (firstVisibleIdx < 0) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: "Cannot remove the last visible sheet in a workbook" })
+    })
+  }
+  const removedIdx = Option.getOrElse(Arr.findFirstIndex(names, isNamed(name)), () => -1)
+  const remainingCount = names.length - 1
+  let pkg = Opc.unlink(self.package, self.main, [path])
+  const transform = (t: string) => invalidateRemovedSheetRefs(t, name, names)
+  for (const sName of names) {
+    if (isNamed(name)(sName)) continue
+    const surviving = getSheet(self, sName)
+    pkg = rewriteWorksheetFormulas(pkg, surviving.path, surviving.xml, transform, true).pkg
+  }
+  let main = updateChild(root(make(pkg, self.main)), "sheets", [], (sheets) => {
+    const parent = sheets ?? el("sheets")
+    return withChildren(
+      parent,
+      Arr.filter(elements(parent), (s) => !(s.name === "sheet" && isNamed(name)(s.attributes.name ?? "")))
+    )
+  })
+  // Clean up localSheetId scoped definedNames and invalidate references to the removed sheet
+  const dn = child(main, "definedNames")
+  if (dn !== undefined && removedIdx >= 0) {
+    const updatedNames = Arr.flatMap(elements(dn), (entry) => {
+      if (entry.name !== "definedName") return [entry]
+      const rawLocal = entry.attributes.localSheetId
+      let nextEntry = entry
+      if (rawLocal !== undefined) {
+        const localIdx = Number(rawLocal)
+        if (Number.isInteger(localIdx)) {
+          if (localIdx === removedIdx) return []
+          if (localIdx > removedIdx) nextEntry = withAttributes(entry, { localSheetId: String(localIdx - 1) })
+        }
+      }
+      const orig = ownText(nextEntry)
+      const updated = transform(orig)
+      return [updated === orig ? nextEntry : withChildren(nextEntry, [updated])]
+    })
+    main = updatedNames.length === 0
+      ? withChildren(main, Arr.filter(elements(main), (n) => n.name !== "definedNames"))
+      : updateChild(main, "definedNames", [], () => withChildren(dn, updatedNames))
+  }
+  // Adjust workbookView activeTab so it stays in bounds and points to a visible sheet
+  const bv = child(main, "bookViews")
+  if (bv !== undefined && removedIdx >= 0) {
+    const viewChildren = elements(bv)
+    const hasView = Arr.some(viewChildren, (v) => v.name === "workbookView")
+    const updatedViews = hasView
+      ? Arr.map(viewChildren, (v) => {
+        if (v.name !== "workbookView") return v
+        const hasExplicit = v.attributes.activeTab !== undefined
+        const tab = hasExplicit ? Number(v.attributes.activeTab) : 0
+        if (!Number.isInteger(tab)) return v
+        const candidate = Math.max(0, tab > removedIdx ? tab - 1 : Math.min(tab, remainingCount - 1))
+        const nextTab = survivingSheets[candidate] !== undefined && isVisibleSheet(survivingSheets[candidate]!)
+          ? candidate
+          : firstVisibleIdx
+        if (!hasExplicit && nextTab === 0) return v
+        return withAttributes(v, { activeTab: String(nextTab) })
+      })
+      : firstVisibleIdx > 0
+      ? [...viewChildren, el("workbookView", { activeTab: String(firstVisibleIdx) })]
+      : viewChildren
+    main = updateChild(main, "bookViews", [], () => withChildren(bv, updatedViews))
+  } else if (bv === undefined && firstVisibleIdx > 0) {
+    main = updateChild(
+      main,
+      "bookViews",
+      [
+        "sheets",
+        "functionGroups",
+        "externalReferences",
+        "definedNames",
+        "calcPr",
+        "oleSize",
+        "customWorkbookViews",
+        "pivotCaches",
+        "smartTagPr",
+        "smartTagTypes",
+        "webPublishing",
+        "fileRecoveryPr",
+        "webPublishObjects",
+        "extLst"
+      ],
+      () => el("bookViews", {}, [el("workbookView", { activeTab: String(firstVisibleIdx) })])
+    )
+  }
+  return recalculate(make(Opc.setXml(pkg, self.main, main), self.main), true)
+})
+
+/**
+ * Sets row heights (in points) and/or hidden flags by 1-based row number.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setRows: {
+  (sheet: string, rows: { readonly [row: number]: RowOptions }): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, rows: { readonly [row: number]: RowOptions }): Workbook
+} = dual(3, (self: Workbook, sheet: string, specs: { readonly [row: number]: RowOptions }): Workbook => {
+  const entries = Arr.map(Record.toEntries(specs), ([k, opts]) => {
+    const rowNum = Number(k)
+    if (!Number.isInteger(rowNum) || rowNum < 1) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: `${k}: row number must be a positive integer` }) })
+    }
+    if (opts.height !== undefined && (!Number.isFinite(opts.height) || opts.height <= 0)) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: `Row ${rowNum}: height must be positive` }) })
+    }
+    return [rowNum, opts] as const
   })
   if (entries.length === 0) return self
   const { path, xml } = getSheet(self, sheet)
-  const overrides = new Map(entries)
-  const existing = Arr.flatMap(childrenNamed(child(xml, "cols") ?? el("cols"), "col"), (col) => {
-    const min = Number(col.attributes.min)
-    const max = Number(col.attributes.max)
-    const kept: Array<Xml.Element> = []
-    let start = min
-    for (let index = min; index <= max; index++) {
-      if (overrides.has(index)) {
-        if (start < index) kept.push(withAttributes(col, { min: String(start), max: String(index - 1) }))
-        start = index + 1
-      }
+  const rowMap = new Map(Arr.map(rowsOf(xml), (r) => [r.index, r.element]))
+  for (const [rowNum, opts] of entries) {
+    const current = rowMap.get(rowNum) ?? el("row", { r: String(rowNum) })
+    const attrs: Record<string, string> = {
+      ...current.attributes,
+      r: String(rowNum),
+      ...(opts.height === undefined ? {} : { ht: String(opts.height), customHeight: "1" }),
+      ...(opts.hidden === undefined ? {} : { hidden: opts.hidden ? "1" : "0" })
     }
-    if (start <= max) kept.push(withAttributes(col, { min: String(start), max: String(max) }))
-    return kept
-  })
-  const added = Arr.map(
-    entries,
-    ([column, width]) => el("col", { min: String(column), max: String(column), width: String(width), customWidth: "1" })
+    rowMap.set(rowNum, withChildren(el("row", attrs), current.children))
+  }
+  const sorted = sortByIndex(rowMap)
+  const next = updateChild(
+    xml,
+    "sheetData",
+    [],
+    (data) => withChildren(data ?? el("sheetData"), Arr.map(sorted, (r) => r.element))
   )
-  const cols = [...existing, ...added].sort((a, b) => Number(a.attributes.min) - Number(b.attributes.min))
-  const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
   return make(Opc.setXml(self.package, path, next), self.main)
 })
 
+/**
+ * Lists merged cell ranges (e.g. `["A1:C1"]`) on a sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const mergedCells: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<string>
+  (self: Workbook, sheet: string): ReadonlyArray<string>
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<string> => {
+  const { xml } = getSheet(self, sheet)
+  const mc = child(xml, "mergeCells")
+  return mc === undefined ? [] : Arr.map(childrenNamed(mc, "mergeCell"), (m) => m.attributes.ref ?? "")
+})
+
+/**
+ * Merges a cell range (e.g. `"A1:C1"`) on a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const mergeCells: {
+  (sheet: string, range: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, range: string): Workbook
+} = dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
+  const parts = Str.split(":")(range)
+  if (parts.length !== 2) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `Invalid merge range "${range}"` }) })
+  }
+  const a = parseAddress(parts[0]!)
+  const b = parseAddress(parts[1]!)
+  const minCol = Math.min(a.column, b.column)
+  const maxCol = Math.max(a.column, b.column)
+  const minRow = Math.min(a.row, b.row)
+  const maxRow = Math.max(a.row, b.row)
+  const normalized = `${formatAddress(minCol, minRow)}:${formatAddress(maxCol, maxRow)}`
+  const { path, xml } = getSheet(self, sheet)
+  const existing = mergedCells(self, sheet)
+  for (const ref of existing) {
+    if (ref === normalized) return self
+    const refParts = Str.split(":")(ref)
+    if (refParts.length === 1 || refParts.length === 2) {
+      const e1 = tryParseAddress(refParts[0]!)
+      const e2 = refParts.length === 2 ? tryParseAddress(refParts[1]!) : e1
+      if (e1 === undefined || e2 === undefined) continue
+      const eMinCol = Math.min(e1.column, e2.column)
+      const eMaxCol = Math.max(e1.column, e2.column)
+      const eMinRow = Math.min(e1.row, e2.row)
+      const eMaxRow = Math.max(e1.row, e2.row)
+      if (eMinCol === minCol && eMaxCol === maxCol && eMinRow === minRow && eMaxRow === maxRow) {
+        return self
+      }
+      if (minCol <= eMaxCol && maxCol >= eMinCol && minRow <= eMaxRow && maxRow >= eMinRow) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: `Merge range "${normalized}" overlaps existing merged region "${ref}"` })
+        })
+      }
+    }
+  }
+  const next = insertSheetChild(
+    xml,
+    list("mergeCells", ...Arr.map([...existing, normalized], (ref) => el("mergeCell", { ref })))
+  )
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+const validateFreezeSplit = (value: number | undefined, label: string, max: number): number => {
+  if (value === undefined) return 0
+  if (!Number.isInteger(value) || value < 0 || value > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Freeze pane ${label} must be an integer between 0 and ${max}, got ${value}`
+      })
+    })
+  }
+  return value
+}
+
+/**
+ * Freezes the top `rows` and/or leftmost `columns` of a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const freezePanes: {
+  (sheet: string, options: { readonly rows?: number | undefined; readonly columns?: number | undefined }): (
+    self: Workbook
+  ) => Workbook
+  (
+    self: Workbook,
+    sheet: string,
+    options: { readonly rows?: number | undefined; readonly columns?: number | undefined }
+  ): Workbook
+} = dual(
+  3,
+  (
+    self: Workbook,
+    sheet: string,
+    options: { readonly rows?: number | undefined; readonly columns?: number | undefined }
+  ): Workbook => {
+    const r = validateFreezeSplit(options.rows, "rows", 1_048_575)
+    const c = validateFreezeSplit(options.columns, "columns", 16_383)
+    const { path, xml } = getSheet(self, sheet)
+    const existingViews = child(xml, "sheetViews")
+    const existingView = existingViews === undefined ? undefined : childrenNamed(existingViews, "sheetView")[0]
+    const otherViews = existingViews === undefined
+      ? []
+      : Arr.filter(elements(existingViews), (v) => v !== existingView)
+    const viewAttrs = existingView?.attributes ?? { workbookViewId: "0" }
+    const otherViewChildren = existingView === undefined
+      ? []
+      : Arr.filter(elements(existingView), (n) => n.name !== "pane" && n.name !== "selection")
+    if (r === 0 && c === 0) {
+      if (existingViews === undefined) return self
+      const clearedView = el("sheetView", viewAttrs, otherViewChildren)
+      const next = insertSheetChild(xml, el("sheetViews", {}, [clearedView, ...otherViews]))
+      return make(Opc.setXml(self.package, path, next), self.main)
+    }
+    const activePane = r > 0 && c > 0 ? "bottomRight" : r > 0 ? "bottomLeft" : "topRight"
+    const topLeftCell = formatAddress(c + 1, r + 1)
+    const pane = el("pane", {
+      ...(c > 0 ? { xSplit: String(c) } : {}),
+      ...(r > 0 ? { ySplit: String(r) } : {}),
+      topLeftCell,
+      activePane,
+      state: "frozen"
+    })
+    const view = el("sheetView", viewAttrs, [
+      pane,
+      el("selection", { pane: activePane, activeCell: topLeftCell, sqref: topLeftCell }),
+      ...otherViewChildren
+    ])
+    const next = insertSheetChild(xml, el("sheetViews", {}, [view, ...otherViews]))
+    return make(Opc.setXml(self.package, path, next), self.main)
+  }
+)
+
+/**
+ * Adds or updates an AutoFilter dropdown over a range (e.g. `"A1:D20"`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setAutoFilter: {
+  (sheet: string, range: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, range: string): Workbook
+} = dual(3, (self: Workbook, sheet: string, range: string): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const next = insertSheetChild(xml, el("autoFilter", { ref: range }))
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+/**
+ * Lists hyperlinks on a sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const hyperlinks: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<{ readonly address: string; readonly url: string }>
+  (self: Workbook, sheet: string): ReadonlyArray<{ readonly address: string; readonly url: string }>
+} = dual(
+  2,
+  (self: Workbook, sheet: string): ReadonlyArray<{ readonly address: string; readonly url: string }> => {
+    const { path, xml } = getSheet(self, sheet)
+    const hl = child(xml, "hyperlinks")
+    if (hl === undefined) return []
+    const extRels = new Map(Arr.map(Opc.externalRelationships(self.package, path), (rel) => [rel.id, rel.path]))
+    return Arr.flatMap(childrenNamed(hl, "hyperlink"), (node) => {
+      const id = relationshipId(node)
+      const url = id === undefined ? node.attributes.location : extRels.get(id)
+      return url === undefined ? [] : [{ address: node.attributes.ref ?? "", url }]
+    })
+  }
+)
+
+const sheetRelsPath = (owner: string): string => {
+  const segments = Str.split("/")(owner)
+  return Arr.join([...Arr.initNonEmpty(segments), "_rels", `${Arr.lastNonEmpty(segments)}.rels`], "/")
+}
+
+const pruneOrphanExternalRels = (
+  pkg: Opc.Package,
+  sheetPath: string,
+  sheetXml: Xml.Element,
+  candidateIds: ReadonlyArray<string>
+): Opc.Package => {
+  if (candidateIds.length === 0) return pkg
+  const stillUsed = new Set<string>()
+  const collectUsed = (node: Xml.Element): void => {
+    const rid = relationshipId(node)
+    if (rid !== undefined) stillUsed.add(rid)
+    for (const ch of elements(node)) collectUsed(ch)
+  }
+  collectUsed(sheetXml)
+  const orphanIds = Arr.filter(candidateIds, (id) => !stillUsed.has(id))
+  if (orphanIds.length === 0) return pkg
+  const rPath = sheetRelsPath(sheetPath)
+  const rels = Opc.getXml(pkg, rPath)
+  if (rels === undefined) return pkg
+  const kept = Arr.filter(
+    childrenNamed(rels, "Relationship"),
+    (r) => !(r.attributes.TargetMode === "External" && Arr.contains(orphanIds, r.attributes.Id ?? ""))
+  )
+  return Opc.setXml(pkg, rPath, withChildren(rels, kept))
+}
+
+/**
+ * Attaches an external URL hyperlink to a cell (optionally setting its display text).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setHyperlink: {
+  (sheet: string, address: string, url: string, display?: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, address: string, url: string, display?: string): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, address: string, url: string, display?: string): Workbook => {
+    const { column, row } = parseAddress(address)
+    const ref = formatAddress(column, row)
+    let wb = display !== undefined
+      ? setCells(self, sheet, { [ref]: styled(display, { color: "0563C1", underline: true }) })
+      : self
+    const { path, xml } = getSheet(wb, sheet)
+    const existing = childrenNamed(child(xml, "hyperlinks") ?? el("hyperlinks"), "hyperlink")
+    const replaced = Arr.filter(existing, (n) => n.attributes.ref === ref)
+    const filtered = Arr.filter(existing, (n) => n.attributes.ref !== ref)
+    const [pkgWithNew, relId] = Opc.relateExternal(wb.package, path, "hyperlink", url)
+    const added = el("hyperlink", { ref, "r:id": relId, "xmlns:r": relationships })
+    const next = insertSheetChild(xml, el("hyperlinks", {}, [...filtered, added]))
+    const candidateIds = Arr.flatMap(replaced, (n) => {
+      const oldId = relationshipId(n)
+      return oldId !== undefined && oldId !== relId ? [oldId] : []
+    })
+    const nextPkg = pruneOrphanExternalRels(Opc.setXml(pkgWithNew, path, next), path, next, candidateIds)
+    return make(nextPkg, wb.main)
+  }
+)
+
+/**
+ * Lists cell comments on a sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const comments: {
+  (
+    sheet: string
+  ): (self: Workbook) => ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }>
+  (
+    self: Workbook,
+    sheet: string
+  ): ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }>
+} = dual(
+  2,
+  (
+    self: Workbook,
+    sheet: string
+  ): ReadonlyArray<{ readonly address: string; readonly author: string; readonly text: string }> => {
+    const { path } = getSheet(self, sheet)
+    const commentPath = Opc.related(self.package, path, "comments")[0]
+    const xml = commentPath === undefined ? undefined : Opc.getXml(self.package, commentPath)
+    if (xml === undefined) return []
+    const authors = Arr.map(childrenNamed(child(xml, "authors") ?? el("authors"), "author"), ownText)
+    const commentList = child(xml, "commentList")
+    if (commentList === undefined) return []
+    return Arr.map(childrenNamed(commentList, "comment"), (c) => ({
+      address: c.attributes.ref ?? "",
+      author: authors[Number(c.attributes.authorId ?? 0)] ?? "",
+      text: stringOf(child(c, "text"))
+    }))
+  }
+)
+
+/**
+ * Adds or updates a cell comment on a sheet (`xl/comments*.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setComment: {
+  (sheet: string, address: string, text: string, author?: string): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, address: string, text: string, author?: string): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, address: string, text: string, author = "Author"): Workbook => {
+    const { column, row } = parseAddress(address)
+    const ref = formatAddress(column, row)
+    const { path } = getSheet(self, sheet)
+    const existingPath = Opc.related(self.package, path, "comments")[0]
+    const targetPath = existingPath ?? Opc.freePath(self.package, "xl/comments")
+    const pkg = Opc.updateRelated(self.package, path, {
+      path: targetPath,
+      type: "comments",
+      contentType: sheetType("comments"),
+      initial: el("comments", { xmlns: namespace }, [el("authors"), el("commentList")]),
+      update: (xml) => {
+        const authorsList = Arr.map(childrenNamed(child(xml, "authors") ?? el("authors"), "author"), ownText)
+        let authorId = authorsList.indexOf(author)
+        const nextAuthors = authorId === -1
+          ? (authorId = authorsList.length, [...authorsList, author])
+          : authorsList
+        const existingComments = childrenNamed(child(xml, "commentList") ?? el("commentList"), "comment")
+        const kept = Arr.filter(existingComments, (c) => c.attributes.ref !== ref)
+        const added = el("comment", { ref, authorId: String(authorId) }, [
+          el("text", {}, [el("r", {}, [el("t", /^\s|\s$/.test(text) ? { "xml:space": "preserve" } : {}, [text])])])
+        ])
+        return el("comments", { xmlns: namespace }, [
+          el("authors", {}, Arr.map(nextAuthors, (a) => el("author", {}, [a]))),
+          el("commentList", {}, [...kept, added])
+        ])
+      }
+    })
+    return make(pkg, self.main)
+  }
+)
+
+const cfvoContainers = new Set(["dataBar", "colorScale", "iconSet"])
+
+const rewriteCfRule = (
+  rule: Xml.Element,
+  transform: (formula: string) => string
+): readonly [Xml.Element, boolean] => {
+  let changed = false
+  const ruleChildren = Arr.map(elements(rule), (rc) => {
+    if (rc.name === "formula") {
+      const orig = ownText(rc)
+      const updated = transform(orig)
+      if (updated === orig) return rc
+      changed = true
+      return withChildren(rc, [updated])
+    }
+    if (cfvoContainers.has(rc.name)) {
+      let containerChanged = false
+      const subChildren = Arr.map(elements(rc), (sub) => {
+        if (sub.name !== "cfvo" || sub.attributes.val === undefined) return sub
+        const orig = sub.attributes.val
+        const updated = transform(orig)
+        if (updated === orig) return sub
+        containerChanged = true
+        changed = true
+        return withAttributes(sub, { val: updated })
+      })
+      return containerChanged ? withChildren(rc, subChildren) : rc
+    }
+    return rc
+  })
+  return [changed ? withChildren(rule, ruleChildren) : rule, changed] as const
+}
+
+const formatInlineListValidation = (values: ReadonlyArray<string>): string => {
+  if (values.length === 0) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: "Inline list validation requires at least one choice"
+      })
+    })
+  }
+  const escaped = Arr.map(values, (v) => {
+    if (Str.includes(",")(v) || Str.includes("\r")(v) || Str.includes("\n")(v)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message:
+            `Inline list validation choice "${v}" cannot contain commas or line breaks; pass a cell range formula such as "=Sheet1!$A$1:$A$10" instead`
+        })
+      })
+    }
+    return Str.replaceAll("\"", "\"\"")(v)
+  })
+  const joined = Arr.join(escaped, ",")
+  if (joined.length > 255) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Inline list validation exceeds Excel's 255-character limit (${joined.length} characters); pass a cell range formula such as "=Sheet1!$A$1:$A$10" instead`
+      })
+    })
+  }
+  return `"${joined}"`
+}
+
+/**
+ * Adds a data validation rule (dropdown list or numeric/date bounds) to a sheet.
+ *
+ * **Details**
+ *
+ * Inline list arrays must be non-empty, contain no commas or line breaks, and
+ * fit within Excel's 255-character limit when joined; otherwise an `OfficeError`
+ * (`Unsupported`) is thrown — pass a cell range formula (e.g. `"=Sheet1!$A$1:$A$10"`)
+ * for larger or comma-containing lists.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const addDataValidation: {
+  (sheet: string, rule: DataValidation): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, rule: DataValidation): Workbook
+} = dual(3, (self: Workbook, sheet: string, rule: DataValidation): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const existingContainer = child(xml, "dataValidations")
+  const existing = existingContainer === undefined ? [] : childrenNamed(existingContainer, "dataValidation")
+  const baseAttrs: Record<string, string> = {
+    type: rule.type,
+    sqref: rule.range,
+    allowBlank: rule.allowBlank === false ? "0" : "1",
+    showInputMessage: rule.prompt !== undefined || rule.promptTitle !== undefined ? "1" : "0",
+    showErrorMessage: rule.error !== undefined || rule.errorTitle !== undefined ? "1" : "0",
+    ...(rule.promptTitle === undefined ? {} : { promptTitle: rule.promptTitle }),
+    ...(rule.prompt === undefined ? {} : { prompt: rule.prompt }),
+    ...(rule.errorTitle === undefined ? {} : { errorTitle: rule.errorTitle }),
+    ...(rule.error === undefined ? {} : { error: rule.error })
+  }
+  const node = rule.type === "list"
+    ? el(
+      "dataValidation",
+      baseAttrs,
+      [
+        el("formula1", {}, [
+          typeof rule.values === "string"
+            ? rule.values
+            : formatInlineListValidation(rule.values)
+        ])
+      ]
+    )
+    : el(
+      "dataValidation",
+      { ...baseAttrs, operator: rule.operator ?? (rule.max !== undefined ? "between" : "greaterThanOrEqual") },
+      [
+        el("formula1", {}, [String(rule.min)]),
+        ...(rule.max === undefined ? [] : [el("formula2", {}, [String(rule.max)])])
+      ]
+    )
+  const validations = [...existing, node]
+  const container = existingContainer === undefined
+    ? el("dataValidations", { count: String(validations.length) }, validations)
+    : withChildren(withAttributes(existingContainer, { count: String(validations.length) }), validations)
+  const next = insertSheetChild(xml, container)
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+const ensureDxf = (
+  workbook: Workbook,
+  style: Pick<CellStyle, "bold" | "italic" | "color" | "fill">
+): readonly [Workbook, number] => {
+  let dxfId = 0
+  const pkg = Opc.updateRelated(workbook.package, workbook.main, {
+    path: "xl/styles.xml",
+    type: "styles",
+    contentType: sheetType("styles"),
+    initial: emptyStyles,
+    update: (styles) => {
+      const children: Array<Xml.Element> = []
+      if (style.bold === true || style.italic === true || style.color !== undefined) {
+        children.push(
+          el("font", {}, [
+            ...(style.bold === true ? [el("b")] : []),
+            ...(style.italic === true ? [el("i")] : []),
+            ...(style.color === undefined ? [] : [el("color", { rgb: `FF${style.color}` })])
+          ])
+        )
+      }
+      if (style.fill !== undefined) {
+        children.push(
+          el("fill", {}, [
+            el("patternFill", { patternType: "solid" }, [el("bgColor", { rgb: `FF${style.fill}` })])
+          ])
+        )
+      }
+      const dxf = el("dxf", {}, children)
+      const [next, id] = intern(styles, "dxfs", dxf)
+      dxfId = id
+      return next
+    }
+  })
+  return [make(pkg, workbook.main), dxfId]
+}
+
+/**
+ * Adds a conditional formatting rule (`cellIs`, `expression`, `colorScale`, or `dataBar`) to a sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const addConditionalFormat: {
+  (sheet: string, rule: ConditionalFormat): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook
+} = dual(3, (self: Workbook, sheet: string, rule: ConditionalFormat): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  let maxPriority = 0
+  for (const cfBlock of childrenNamed(xml, "conditionalFormatting")) {
+    for (const cfRuleEl of childrenNamed(cfBlock, "cfRule")) {
+      const p = Number(cfRuleEl.attributes.priority)
+      if (Number.isInteger(p) && p > maxPriority) maxPriority = p
+    }
+  }
+  const extLst = child(xml, "extLst")
+  if (extLst !== undefined) {
+    for (const cfRuleEl of descendants(extLst, "x14:cfRule")) {
+      const p = Number(cfRuleEl.attributes.priority)
+      if (Number.isInteger(p) && p > maxPriority) maxPriority = p
+    }
+  }
+  const priority = String(maxPriority + 1)
+  let wb = self
+  let cfRule: Xml.Element
+  if (rule.type === "cellIs") {
+    const [nextWb, dxfId] = ensureDxf(wb, rule.style)
+    wb = nextWb
+    cfRule = el(
+      "cfRule",
+      { type: "cellIs", dxfId: String(dxfId), priority, operator: rule.operator },
+      [
+        el("formula", {}, [String(rule.formula)]),
+        ...(rule.formula2 === undefined ? [] : [el("formula", {}, [String(rule.formula2)])])
+      ]
+    )
+  } else if (rule.type === "expression") {
+    const [nextWb, dxfId] = ensureDxf(wb, rule.style)
+    wb = nextWb
+    cfRule = el("cfRule", { type: "expression", dxfId: String(dxfId), priority }, [
+      el("formula", {}, [Str.replace(/^=/, "")(rule.formula)])
+    ])
+  } else if (rule.type === "colorScale") {
+    const cfvos = rule.colors.length === 2
+      ? [el("cfvo", { type: "min" }), el("cfvo", { type: "max" })]
+      : [el("cfvo", { type: "min" }), el("cfvo", { type: "percentile", val: "50" }), el("cfvo", { type: "max" })]
+    cfRule = el("cfRule", { type: "colorScale", priority }, [
+      el("colorScale", {}, [...cfvos, ...Arr.map(rule.colors, (c) => el("color", { rgb: `FF${c}` }))])
+    ])
+  } else {
+    cfRule = el("cfRule", { type: "dataBar", priority }, [
+      el("dataBar", {}, [
+        el("cfvo", { type: "min" }),
+        el("cfvo", { type: "max" }),
+        el("color", { rgb: `FF${rule.color}` })
+      ])
+    ])
+  }
+  const cf = el("conditionalFormatting", { sqref: rule.range }, [cfRule])
+  const next = insertSheetChild(xml, cf, false)
+  return make(Opc.setXml(wb.package, path, next), wb.main)
+})
+
+const paperSizeCodes = { letter: "1", legal: "5", a4: "9" } as const
+
+/**
+ * Configures print orientation, paper size, fit-to-page scaling, and margins (in inches).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setPrintSetup: {
+  (sheet: string, setup: PrintSetup): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, setup: PrintSetup): Workbook
+} = dual(3, (self: Workbook, sheet: string, setup: PrintSetup): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  let next = xml
+  if (setup.fitToWidth !== undefined || setup.fitToHeight !== undefined) {
+    const existingPr = child(next, "sheetPr") ?? el("sheetPr")
+    const pr = updateChild(existingPr, "pageSetUpPr", [], () => el("pageSetUpPr", { fitToPage: "1" }))
+    next = insertSheetChild(next, pr)
+  }
+  if (setup.margins !== undefined) {
+    const m = setup.margins
+    next = insertSheetChild(
+      next,
+      el("pageMargins", {
+        left: String(m.left ?? 0.7),
+        right: String(m.right ?? 0.7),
+        top: String(m.top ?? 0.75),
+        bottom: String(m.bottom ?? 0.75),
+        header: String(m.header ?? 0.3),
+        footer: String(m.footer ?? 0.3)
+      })
+    )
+  }
+  const pageSetupAttrs: Record<string, string> = {
+    ...(setup.paperSize === undefined ? {} : { paperSize: paperSizeCodes[setup.paperSize] }),
+    ...(setup.orientation === undefined ? {} : { orientation: setup.orientation }),
+    ...(setup.fitToWidth === undefined ? {} : { fitToWidth: String(setup.fitToWidth) }),
+    ...(setup.fitToHeight === undefined ? {} : { fitToHeight: String(setup.fitToHeight) })
+  }
+  if (Record.keys(pageSetupAttrs).length > 0) {
+    const current = child(next, "pageSetup")
+    next = insertSheetChild(next, withAttributes(current ?? el("pageSetup"), pageSetupAttrs))
+  }
+  return make(Opc.setXml(self.package, path, next), self.main)
+})
+
+const mapFormulaNonStrings = (
+  formulaText: string,
+  f: (segment: string, prevChar: string) => string,
+  skipBrackets = false
+): string => {
+  let out = ""
+  let i = 0
+  let prevChar = ""
+  while (i < formulaText.length) {
+    if (formulaText[i] === "\"") {
+      let j = i + 1
+      while (j < formulaText.length) {
+        if (formulaText[j] === "\"") {
+          if (formulaText[j + 1] === "\"") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      out += Str.slice(i, j)(formulaText)
+      prevChar = "\""
+      i = j
+      continue
+    }
+    if (skipBrackets && formulaText[i] === "[") {
+      let j = i + 1
+      let depth = 1
+      while (j < formulaText.length && depth > 0) {
+        const c = formulaText[j]!
+        if (c === "'" && j + 1 < formulaText.length) {
+          j += 2
+          continue
+        }
+        if (c === "[") depth++
+        else if (c === "]") depth--
+        j++
+      }
+      const afterBracket = Str.slice(j)(formulaText)
+      if (!/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
+        out += Str.slice(i, j)(formulaText)
+        prevChar = "]"
+        i = j
+        continue
+      }
+    }
+    let j = i
+    while (j < formulaText.length) {
+      const c = formulaText[j]!
+      if (c === "\"") break
+      if (c === "'") {
+        // Keep single-quoted sheet prefixes intact inside the same segment
+        j++
+        while (j < formulaText.length) {
+          if (formulaText[j] === "'") {
+            if (formulaText[j + 1] === "'") {
+              j += 2
+              continue
+            }
+            j++
+            break
+          }
+          j++
+        }
+        continue
+      }
+      if (skipBrackets && c === "[") {
+        let k = j + 1
+        let depth = 1
+        while (k < formulaText.length && depth > 0) {
+          const bc = formulaText[k]!
+          if (bc === "'" && k + 1 < formulaText.length) {
+            k += 2
+            continue
+          }
+          if (bc === "[") depth++
+          else if (bc === "]") depth--
+          k++
+        }
+        const afterBracket = Str.slice(k)(formulaText)
+        if (/^[\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!/u.test(afterBracket)) {
+          j = k
+          continue
+        }
+        break
+      }
+      j++
+    }
+    const seg = Str.slice(i, j)(formulaText)
+    out += f(seg, prevChar)
+    prevChar = seg.length > 0 ? seg[seg.length - 1]! : prevChar
+    i = j
+  }
+  return out
+}
+
+const matchesSheetPrefix = (sheetRaw: string | undefined, targetSheet: string, sameSheet: boolean): boolean => {
+  if (sheetRaw === undefined) return sameSheet
+  if (Str.startsWith("[")(sheetRaw)) return false
+  const unquoted = Str.startsWith("'")(sheetRaw) && Str.endsWith("'")(sheetRaw)
+    ? Str.replaceAll("''", "'")(Str.slice(1, -1)(sheetRaw))
+    : sheetRaw
+  if (Str.includes("[")(unquoted) || Str.includes("]")(unquoted) || Str.includes(":")(unquoted)) return false
+  return isNamed(targetSheet)(unquoted)
+}
+
+const shiftSingleCell = (
+  prefix: string,
+  colAbs: string,
+  col: number,
+  rowAbs: string,
+  row: number,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number,
+  original: string
+): string => {
+  const colDeleted = colDelta < 0 && col >= colFrom && col < colFrom - colDelta
+  const rowDeleted = rowDelta < 0 && row >= rowFrom && row < rowFrom - rowDelta
+  if (colDeleted || rowDeleted) return "#REF!"
+  const nextCol = colDelta !== 0 && col >= colFrom ? col + colDelta : col
+  const nextRow = rowDelta !== 0 && row >= rowFrom ? row + rowDelta : row
+  if (nextCol < 1 || nextRow < 1 || nextCol > maxExcelColumn || nextRow > maxExcelRow) return "#REF!"
+  if (nextCol === col && nextRow === row) return original
+  return `${prefix}${colAbs}${columnName(nextCol)}${rowAbs}${nextRow}`
+}
+
+// Excel built-in function names that match cell-reference syntax (1-3 letters + digits)
+const spacedExcelFunctions = new Set(["LOG10", "LOG2"])
+
+const shiftFormulaSegment = (
+  seg: string,
+  prevChar: string,
+  targetSheet: string,
+  sameSheet: boolean,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string => {
+  const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
+  const offset = prevChar.length
+  const re =
+    /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3})(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*)(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*))(?![\p{L}\p{N}_.!(])|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
+  let out = ""
+  let last = offset
+  re.lastIndex = offset
+  for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+    out += Str.slice(last, m.index)(input)
+    const [
+      whole,
+      sheet1Raw,
+      col1Abs,
+      col1Str,
+      row1Abs,
+      row1Str,
+      cellSep,
+      sheet2CellRaw,
+      col2Abs,
+      col2Str,
+      row2Abs,
+      row2Str,
+      wc1Abs,
+      wc1Str,
+      colSep,
+      sheet2ColRaw,
+      wc2Abs,
+      wc2Str,
+      wr1Abs,
+      wr1Str,
+      rowSep,
+      sheet2RowRaw,
+      wr2Abs,
+      wr2Str
+    ] = m
+    // External workbook ref or unquoted 3-D sheet range — preserve verbatim
+    if (col1Str === undefined && wc1Str === undefined && wr1Str === undefined) {
+      out += whole
+      last = m.index + whole.length
+      continue
+    }
+    const matches1 = matchesSheetPrefix(sheet1Raw, targetSheet, sameSheet)
+    const prefix1 = sheet1Raw === undefined ? "" : `${sheet1Raw}!`
+    if (wc1Str !== undefined && wc2Str !== undefined) {
+      const c1 = tryParseExcelColumn(wc1Str)
+      const c2 = tryParseExcelColumn(wc2Str)
+      const matches2 = sheet2ColRaw === undefined
+        ? matches1
+        : matchesSheetPrefix(sheet2ColRaw, targetSheet, sameSheet)
+      if (c1 === undefined || c2 === undefined || !matches1 || !matches2) {
+        out += whole
+      } else {
+        const prefix2 = sheet2ColRaw === undefined ? "" : `${sheet2ColRaw}!`
+        const cols = shiftAxisRange(Math.min(c1, c2), Math.max(c1, c2), colFrom, colDelta)
+        if (cols === undefined || cols[0] > maxExcelColumn) {
+          out += "#REF!"
+        } else {
+          const clampedEnd = Math.min(cols[1], maxExcelColumn)
+          const [nc1, nc2] = c1 <= c2 ? [cols[0], clampedEnd] : [clampedEnd, cols[0]]
+          out += `${prefix1}${wc1Abs}${columnName(nc1)}${colSep ?? ":"}${prefix2}${wc2Abs}${columnName(nc2)}`
+        }
+      }
+    } else if (wr1Str !== undefined && wr2Str !== undefined) {
+      const r1 = tryParseExcelRow(wr1Str)
+      const r2 = tryParseExcelRow(wr2Str)
+      const matches2 = sheet2RowRaw === undefined
+        ? matches1
+        : matchesSheetPrefix(sheet2RowRaw, targetSheet, sameSheet)
+      if (r1 === undefined || r2 === undefined || !matches1 || !matches2) {
+        out += whole
+      } else {
+        const prefix2 = sheet2RowRaw === undefined ? "" : `${sheet2RowRaw}!`
+        const rows = shiftAxisRange(Math.min(r1, r2), Math.max(r1, r2), rowFrom, rowDelta)
+        if (rows === undefined || rows[0] > maxExcelRow) {
+          out += "#REF!"
+        } else {
+          const clampedEnd = Math.min(rows[1], maxExcelRow)
+          const [nr1, nr2] = r1 <= r2 ? [rows[0], clampedEnd] : [clampedEnd, rows[0]]
+          out += `${prefix1}${wr1Abs}${nr1}${rowSep ?? ":"}${prefix2}${wr2Abs}${nr2}`
+        }
+      }
+    } else {
+      const col1 = tryParseExcelColumn(col1Str!)
+      const row1 = tryParseExcelRow(row1Str!)
+      const isSpacedFunctionCall = sheet1Raw === undefined &&
+        col1Abs === "" &&
+        row1Abs === "" &&
+        col2Str === undefined &&
+        spacedExcelFunctions.has(Str.toUpperCase(`${col1Str!}${row1Str!}`)) &&
+        /^\s+\(/.test(Str.slice(m.index + whole.length)(input))
+      if (col1 === undefined || row1 === undefined || isSpacedFunctionCall) {
+        out += whole
+      } else if (col2Str !== undefined && row2Str !== undefined) {
+        const col2 = tryParseExcelColumn(col2Str)
+        const row2 = tryParseExcelRow(row2Str)
+        const matches2 = sheet2CellRaw === undefined
+          ? matches1
+          : matchesSheetPrefix(sheet2CellRaw, targetSheet, sameSheet)
+        if (col2 === undefined || row2 === undefined || !matches1 || !matches2) {
+          out += whole
+        } else {
+          const prefix2 = sheet2CellRaw === undefined ? "" : `${sheet2CellRaw}!`
+          const cols = shiftAxisRange(Math.min(col1, col2), Math.max(col1, col2), colFrom, colDelta)
+          const rows = shiftAxisRange(Math.min(row1, row2), Math.max(row1, row2), rowFrom, rowDelta)
+          if (cols === undefined || rows === undefined || cols[0] > maxExcelColumn || rows[0] > maxExcelRow) {
+            out += "#REF!"
+          } else {
+            const clampedColEnd = Math.min(cols[1], maxExcelColumn)
+            const clampedRowEnd = Math.min(rows[1], maxExcelRow)
+            const [nc1, nc2] = col1 <= col2 ? [cols[0], clampedColEnd] : [clampedColEnd, cols[0]]
+            const [nr1, nr2] = row1 <= row2 ? [rows[0], clampedRowEnd] : [clampedRowEnd, rows[0]]
+            out += `${prefix1}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}${cellSep ?? ":"}${prefix2}${col2Abs}${
+              columnName(nc2)
+            }${row2Abs}${nr2}`
+          }
+        }
+      } else if (!matches1) {
+        out += whole
+      } else {
+        out += shiftSingleCell(prefix1, col1Abs!, col1, row1Abs!, row1, rowFrom, rowDelta, colFrom, colDelta, whole)
+      }
+    }
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(input)
+}
+
+const shiftFormulaRefs = (
+  formulaText: string,
+  targetSheet: string,
+  sameSheet: boolean,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string =>
+  mapFormulaNonStrings(
+    formulaText,
+    (seg, prevChar) => shiftFormulaSegment(seg, prevChar, targetSheet, sameSheet, rowFrom, rowDelta, colFrom, colDelta),
+    true
+  )
+
+const shiftAxisRange = (
+  start: number,
+  end: number,
+  from: number,
+  delta: number
+): readonly [number, number] | undefined => {
+  if (delta === 0) return [start, end]
+  if (delta > 0) {
+    return [start >= from ? start + delta : start, end >= from ? end + delta : end]
+  }
+  const delEnd = from - delta // exclusive
+  if (start >= from && end < delEnd) return undefined
+  const nextStart = start >= delEnd ? start + delta : start >= from ? from : start
+  const nextEnd = end >= delEnd ? end + delta : end >= from ? from - 1 : end
+  return Num.between(nextStart, { minimum: 1, maximum: nextEnd }) ? [nextStart, nextEnd] : undefined
+}
+
+const shiftBoundedAxisRange = (
+  start: number,
+  end: number,
+  from: number,
+  delta: number,
+  maxBound: number
+): readonly [number, number] | undefined => {
+  const shifted = shiftAxisRange(start, end, from, delta)
+  if (shifted === undefined || shifted[0] > maxBound) return undefined
+  return [shifted[0], Math.min(shifted[1], maxBound)]
+}
+
+const shiftRange = (
+  range: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string | undefined => {
+  const parts = Str.split(":")(range)
+  if (parts.length === 1) {
+    if (!/^[A-Z]{1,3}[1-9]\d*$/i.test(parts[0]!)) return range
+    const a = parseAddress(parts[0]!)
+    const cols = shiftBoundedAxisRange(a.column, a.column, colFrom, colDelta, maxExcelColumn)
+    const rows = shiftBoundedAxisRange(a.row, a.row, rowFrom, rowDelta, maxExcelRow)
+    if (cols === undefined || rows === undefined) return undefined
+    return formatAddress(cols[0], rows[0])
+  }
+  if (parts.length !== 2) return range
+  const a = parseAddress(parts[0]!)
+  const b = parseAddress(parts[1]!)
+  const cols = shiftBoundedAxisRange(
+    Math.min(a.column, b.column),
+    Math.max(a.column, b.column),
+    colFrom,
+    colDelta,
+    maxExcelColumn
+  )
+  const rows = shiftBoundedAxisRange(
+    Math.min(a.row, b.row),
+    Math.max(a.row, b.row),
+    rowFrom,
+    rowDelta,
+    maxExcelRow
+  )
+  if (cols === undefined || rows === undefined) return undefined
+  return `${formatAddress(cols[0], rows[0])}:${formatAddress(cols[1], rows[1])}`
+}
+
+const shiftSqref = (
+  sqref: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): string | undefined => {
+  const shifted = Arr.flatMap(Str.split(/\s+/)(Str.trim(sqref)), (tok) => {
+    if (tok.length === 0) return []
+    const next = shiftRange(tok, rowFrom, rowDelta, colFrom, colDelta)
+    return next === undefined ? [] : [next]
+  })
+  return shifted.length === 0 ? undefined : Arr.join(shifted, " ")
+}
+
+const rangeColBounds = (range: string): readonly [number, number] | undefined => {
+  const parts = Str.split(":")(Str.trim(range))
+  if (parts.length !== 1 && parts.length !== 2) return undefined
+  const a = parseAddress(parts[0]!)
+  const b = parts.length === 2 ? parseAddress(parts[1]!) : a
+  return [Math.min(a.column, b.column), Math.max(a.column, b.column)]
+}
+
+const rewriteTableColumnsFormulas = (
+  tcEl: Xml.Element,
+  rewriteFormula: (text: string) => string
+): readonly [Xml.Element, boolean] => {
+  let changed = false
+  const mappedCols = Arr.map(elements(tcEl), (colEl) => {
+    if (colEl.name !== "tableColumn") return colEl
+    let colChanged = false
+    const mappedChildren = Arr.map(colEl.children, (ch) => {
+      if (typeof ch === "string" || (ch.name !== "calculatedColumnFormula" && ch.name !== "totalsRowFormula")) {
+        return ch
+      }
+      const orig = ownText(ch)
+      const updated = rewriteFormula(orig)
+      if (updated === orig) return ch
+      colChanged = true
+      changed = true
+      return withChildren(ch, [updated])
+    })
+    return colChanged ? withChildren(colEl, mappedChildren) : colEl
+  })
+  return changed ? [withChildren(tcEl, mappedCols), true] : [tcEl, false]
+}
+
+const shiftSortStateElement = (
+  ss: Xml.Element,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): Xml.Element | undefined => {
+  const shiftedSortRef = ss.attributes.ref === undefined
+    ? undefined
+    : shiftRange(ss.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+  if (ss.attributes.ref !== undefined && shiftedSortRef === undefined) return undefined
+  const hadConds = childrenNamed(ss, "sortCondition").length > 0
+  const mappedSortChildren = Arr.flatMap(elements(ss), (sc): ReadonlyArray<Xml.Element> => {
+    if (sc.name !== "sortCondition" || sc.attributes.ref === undefined) return [sc]
+    const shiftedCondRef = shiftRange(sc.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+    return shiftedCondRef === undefined ? [] : [withAttributes(sc, { ref: shiftedCondRef })]
+  })
+  if (hadConds && !Arr.some(mappedSortChildren, (sc) => sc.name === "sortCondition")) return undefined
+  const nextSortEl = shiftedSortRef === undefined ? ss : withAttributes(ss, { ref: shiftedSortRef })
+  return withChildren(nextSortEl, mappedSortChildren)
+}
+
+const shiftAutoFilterElement = (
+  af: Xml.Element,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): Xml.Element | undefined => {
+  const oldRef = af.attributes.ref
+  if (oldRef === undefined) return af
+  const nextRef = shiftRange(oldRef, rowFrom, rowDelta, colFrom, colDelta)
+  if (nextRef === undefined) return undefined
+  const oldBounds = rangeColBounds(oldRef)
+  const nextBounds = rangeColBounds(nextRef)
+  const nextChildren = Arr.flatMap(elements(af), (ch): ReadonlyArray<Xml.Element> => {
+    if (
+      ch.name === "filterColumn" && ch.attributes.colId !== undefined && oldBounds !== undefined &&
+      nextBounds !== undefined
+    ) {
+      const oldColId = Number(ch.attributes.colId)
+      if (!Number.isInteger(oldColId) || oldColId < 0) return [ch]
+      const absCol = oldBounds[0] + oldColId
+      if (colDelta < 0 && absCol >= colFrom && absCol < colFrom - colDelta) return []
+      const nextAbsCol = colDelta !== 0 && absCol >= colFrom ? absCol + colDelta : absCol
+      if (!Num.between(nextAbsCol, { minimum: nextBounds[0], maximum: nextBounds[1] })) return []
+      return [withAttributes(ch, { colId: String(nextAbsCol - nextBounds[0]) })]
+    }
+    if (ch.name === "sortState") {
+      const shiftedSs = shiftSortStateElement(ch, rowFrom, rowDelta, colFrom, colDelta)
+      return shiftedSs === undefined ? [] : [shiftedSs]
+    }
+    return [ch]
+  })
+  return withChildren(withAttributes(af, { ref: nextRef }), nextChildren)
+}
+
+const shiftSheetGrid = (
+  self: Workbook,
+  sheet: string,
+  rowFrom: number,
+  rowDelta: number,
+  colFrom: number,
+  colDelta: number
+): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const nextRows: Array<Xml.Element> = []
+  let touchedFormula = false
+  for (const r of rowsOf(xml)) {
+    const rowDeleted = rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta
+    const newRow = rowDelta !== 0 && r.index >= rowFrom ? r.index + rowDelta : r.index
+    if (rowDeleted || newRow > maxExcelRow) {
+      if (!touchedFormula && Arr.some(cellsOf(r.element), (c) => child(c.element, "f") !== undefined)) {
+        touchedFormula = true
+      }
+      continue
+    }
+    const nextCells: Array<Xml.Element> = []
+    for (const c of cellsOf(r.element)) {
+      const colDeleted = colDelta < 0 && c.index >= colFrom && c.index < colFrom - colDelta
+      const newCol = colDelta !== 0 && c.index >= colFrom ? c.index + colDelta : c.index
+      if (colDeleted || newCol > maxExcelColumn) {
+        if (!touchedFormula && child(c.element, "f") !== undefined) {
+          touchedFormula = true
+        }
+        continue
+      }
+      const newAddr = formatAddress(newCol, newRow)
+      let cellEl = withAttributes(c.element, { r: newAddr })
+      const f = child(cellEl, "f")
+      if (f !== undefined) {
+        touchedFormula = true
+        const shifted = shiftFormulaRefs(ownText(f), sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+        const nextFRef = f.attributes.ref === undefined
+          ? undefined
+          : shiftRange(f.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+        const nextF = f.attributes.ref === undefined
+          ? withChildren(f, [shifted])
+          : nextFRef === undefined
+          ? el("f", Record.filter(f.attributes, (_v, k) => k !== "ref"), [shifted])
+          : withChildren(withAttributes(f, { ref: nextFRef }), [shifted])
+        cellEl = updateChild(cellEl, "f", ["v"], () => nextF)
+      }
+      nextCells.push(cellEl)
+    }
+    const { spans: _, ...attrs } = r.element.attributes
+    nextRows.push(el("row", { ...attrs, r: String(newRow) }, nextCells))
+  }
+  let next = updateChild(xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+  next = updateChild(
+    next,
+    "dimension",
+    ["sheetViews", "sheetFormatPr", "cols", "sheetData"],
+    () => el("dimension", { ref: usedRange(nextRows) })
+  )
+  const mc = child(next, "mergeCells")
+  if (mc !== undefined) {
+    const shiftedMerges = Arr.flatMap(childrenNamed(mc, "mergeCell"), (m) => {
+      const s = shiftRange(m.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      return s === undefined ? [] : [el("mergeCell", { ref: s })]
+    })
+    next = shiftedMerges.length === 0
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "mergeCells"))
+      : insertSheetChild(next, list("mergeCells", ...shiftedMerges))
+  }
+  const af = child(next, "autoFilter")
+  if (af?.attributes.ref !== undefined) {
+    const shiftedAf = shiftAutoFilterElement(af, rowFrom, rowDelta, colFrom, colDelta)
+    next = shiftedAf === undefined
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "autoFilter"))
+      : insertSheetChild(next, shiftedAf)
+  }
+  const sheetSort = child(next, "sortState")
+  if (sheetSort !== undefined) {
+    const shiftedSort = shiftSortStateElement(sheetSort, rowFrom, rowDelta, colFrom, colDelta)
+    next = shiftedSort === undefined
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "sortState"))
+      : insertSheetChild(next, shiftedSort)
+  }
+  const hl = child(next, "hyperlinks")
+  const droppedHyperlinkRelIds: Array<string> = []
+  if (hl !== undefined) {
+    const shiftedLinks = Arr.flatMap(childrenNamed(hl, "hyperlink"), (h) => {
+      const s = shiftRange(h.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      if (s === undefined) {
+        const rid = relationshipId(h)
+        if (rid !== undefined) droppedHyperlinkRelIds.push(rid)
+        return []
+      }
+      const nextLocation = h.attributes["r:id"] === undefined && h.attributes.location !== undefined
+        ? shiftFormulaRefs(h.attributes.location, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+        : undefined
+      return [
+        withAttributes(h, {
+          ref: s,
+          ...(nextLocation === undefined ? {} : { location: nextLocation })
+        })
+      ]
+    })
+    next = shiftedLinks.length === 0
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "hyperlinks"))
+      : insertSheetChild(next, withChildren(hl, shiftedLinks))
+  }
+  const dvs = child(next, "dataValidations")
+  if (dvs !== undefined) {
+    const shiftedDvs = Arr.flatMap(childrenNamed(dvs, "dataValidation"), (dv) => {
+      const s = shiftSqref(dv.attributes.sqref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      if (s === undefined) return []
+      const mappedChildren = Arr.map(elements(dv), (ch) =>
+        ch.name === "formula1" || ch.name === "formula2"
+          ? withChildren(ch, [shiftFormulaRefs(ownText(ch), sheet, true, rowFrom, rowDelta, colFrom, colDelta)])
+          : ch)
+      return [withChildren(withAttributes(dv, { sqref: s }), mappedChildren)]
+    })
+    next = shiftedDvs.length === 0
+      ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "dataValidations"))
+      : insertSheetChild(next, withChildren(withAttributes(dvs, { count: String(shiftedDvs.length) }), shiftedDvs))
+  }
+  const cfs = childrenNamed(next, "conditionalFormatting")
+  if (cfs.length > 0) {
+    const mapped = Arr.flatMap(elements(next), (n) => {
+      if (n.name !== "conditionalFormatting") return [n]
+      const s = shiftSqref(n.attributes.sqref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+      if (s === undefined) return []
+      const rules = Arr.map(elements(n), (rule) => {
+        if (rule.name !== "cfRule") return rule
+        return rewriteCfRule(
+          rule,
+          (orig) => shiftFormulaRefs(orig, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+        )[0]
+      })
+      return [withChildren(withAttributes(n, { sqref: s }), rules)]
+    })
+    next = withChildren(next, mapped)
+  }
+  const sheetExt = child(next, "extLst")
+  if (sheetExt !== undefined) {
+    const [nextExt, extChanged] = rewriteExtLstElement(
+      sheetExt,
+      (t) => shiftFormulaRefs(t, sheet, true, rowFrom, rowDelta, colFrom, colDelta),
+      (sq) => shiftSqref(sq, rowFrom, rowDelta, colFrom, colDelta)
+    )
+    if (extChanged) {
+      next = nextExt === undefined
+        ? withChildren(next, Arr.filter(elements(next), (n) => n.name !== "extLst"))
+        : updateChild(next, "extLst", [], () => nextExt)
+    }
+  }
+
+  let pkg = pruneOrphanExternalRels(Opc.setXml(self.package, path, next), path, next, droppedHyperlinkRelIds)
+
+  // Shift cell refs in attached worksheet comments part if present
+  const commentsPath = Opc.related(pkg, path, "comments")[0]
+  const commentsXml = commentsPath === undefined ? undefined : Opc.getXml(pkg, commentsPath)
+  if (commentsPath !== undefined && commentsXml !== undefined) {
+    const cl = child(commentsXml, "commentList")
+    if (cl !== undefined) {
+      const shiftedComments = Arr.flatMap(childrenNamed(cl, "comment"), (cm) => {
+        const s = shiftRange(cm.attributes.ref ?? "", rowFrom, rowDelta, colFrom, colDelta)
+        return s === undefined ? [] : [withAttributes(cm, { ref: s })]
+      })
+      pkg = Opc.setXml(
+        pkg,
+        commentsPath,
+        updateChild(commentsXml, "commentList", [], () => withChildren(cl, shiftedComments))
+      )
+    }
+  }
+
+  // Shift or prune worksheet table parts (xl/tables/*.xml) attached to this sheet
+  const removedTableRelIds = new Set<string>()
+  const headerCellsToWrite: Array<{ readonly address: string; readonly value: string }> = []
+  for (const rel of Opc.relationships(pkg, path)) {
+    if (rel.type !== "table") continue
+    const tablePath = rel.path
+    const tableXml = Opc.getXml(pkg, tablePath)
+    if (tableXml === undefined || tableXml.attributes.ref === undefined) continue
+    const refParts = Str.split(":")(tableXml.attributes.ref)
+    if (refParts.length !== 1 && refParts.length !== 2) continue
+    const a = parseAddress(refParts[0]!)
+    const b = refParts.length === 2 ? parseAddress(refParts[1]!) : a
+    const oldC1 = Math.min(a.column, b.column)
+    const oldC2 = Math.max(a.column, b.column)
+    const oldR1 = Math.min(a.row, b.row)
+    const oldR2 = Math.max(a.row, b.row)
+    const nextCols = shiftBoundedAxisRange(oldC1, oldC2, colFrom, colDelta, maxExcelColumn)
+    const nextRows = shiftBoundedAxisRange(oldR1, oldR2, rowFrom, rowDelta, maxExcelRow)
+    const hasHeader = tableXml.attributes.headerRowCount !== "0"
+    const rawTotalsCount = Number(tableXml.attributes.totalsRowCount ?? "0")
+    const totalsCount = Number.isInteger(rawTotalsCount) && rawTotalsCount > 0 ? rawTotalsCount : 0
+    const hasTotals = totalsCount > 0
+    const headerDeleted = hasHeader && rowDelta < 0 && oldR1 >= rowFrom && oldR1 < rowFrom - rowDelta
+    const totalsDeleted = hasTotals && (
+      (rowDelta < 0 && oldR2 >= rowFrom && oldR2 < rowFrom - rowDelta) ||
+      (rowDelta > 0 && oldR2 >= rowFrom && oldR2 + rowDelta > maxExcelRow)
+    )
+    const oldDataStart = oldR1 + (hasHeader ? 1 : 0)
+    const oldDataEnd = oldR2 - totalsCount
+    const survivingDataRows = oldDataEnd >= oldDataStart
+      ? shiftBoundedAxisRange(oldDataStart, oldDataEnd, rowFrom, rowDelta, maxExcelRow)
+      : undefined
+    const noDataRowLeft = oldDataEnd >= oldDataStart && survivingDataRows === undefined
+    if (nextCols === undefined || nextRows === undefined || headerDeleted || noDataRowLeft) {
+      pkg = Opc.unlink(pkg, path, [tablePath])
+      removedTableRelIds.add(rel.id)
+      continue
+    }
+    const nextTableRef = refParts.length === 1 && nextCols[0] === nextCols[1] && nextRows[0] === nextRows[1]
+      ? formatAddress(nextCols[0], nextRows[0])
+      : `${formatAddress(nextCols[0], nextRows[0])}:${formatAddress(nextCols[1], nextRows[1])}`
+    const baseTableAttrs = totalsDeleted
+      ? Record.filter(tableXml.attributes, (_v, k) => k !== "totalsRowCount" && k !== "totalsRowShown")
+      : tableXml.attributes
+    let nextTable = el(tableXml.name, { ...baseTableAttrs, ref: nextTableRef }, tableXml.children)
+    const tAf = child(nextTable, "autoFilter")
+    if (tAf?.attributes.ref !== undefined) {
+      let shiftedTAf = shiftAutoFilterElement(tAf, rowFrom, rowDelta, colFrom, colDelta)
+      if (shiftedTAf?.attributes.ref !== undefined) {
+        // Reconcile table autoFilter end row with the table's updated data boundary
+        // (e.g. inserting a row immediately above a totals row expands data rows)
+        const oldAfParts = Str.split(":")(Str.trim(tAf.attributes.ref))
+        const oldAfEndRow = oldAfParts.length === 2
+          ? Math.max(parseAddress(oldAfParts[0]!).row, parseAddress(oldAfParts[1]!).row)
+          : oldAfParts.length === 1
+          ? parseAddress(oldAfParts[0]!).row
+          : undefined
+        const nextDataEnd = nextRows[1] - (totalsDeleted ? 0 : totalsCount)
+        if (oldAfEndRow === oldDataEnd && nextDataEnd >= nextRows[0]) {
+          const nextAfParts = Str.split(":")(Str.trim(shiftedTAf.attributes.ref))
+          if (nextAfParts.length === 1 || nextAfParts.length === 2) {
+            const na = parseAddress(nextAfParts[0]!)
+            const nb = nextAfParts.length === 2 ? parseAddress(nextAfParts[1]!) : na
+            const afC1 = Math.min(na.column, nb.column)
+            const afC2 = Math.max(na.column, nb.column)
+            const afR1 = Math.min(na.row, nb.row)
+            if (nextDataEnd >= afR1) {
+              const reconciledRef = afC1 === afC2 && afR1 === nextDataEnd && nextAfParts.length === 1
+                ? formatAddress(afC1, afR1)
+                : `${formatAddress(afC1, afR1)}:${formatAddress(afC2, nextDataEnd)}`
+              shiftedTAf = withAttributes(shiftedTAf, { ref: reconciledRef })
+            }
+          }
+        }
+      }
+      nextTable = shiftedTAf === undefined
+        ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "autoFilter"))
+        : updateChild(nextTable, "autoFilter", [], () => shiftedTAf!)
+    }
+    const tSort = child(nextTable, "sortState")
+    if (tSort !== undefined) {
+      const shiftedTSort = shiftSortStateElement(tSort, rowFrom, rowDelta, colFrom, colDelta)
+      nextTable = shiftedTSort === undefined
+        ? withChildren(nextTable, Arr.filter(elements(nextTable), (n) => n.name !== "sortState"))
+        : updateChild(nextTable, "sortState", [], () => shiftedTSort)
+    }
+    // Reconcile <tableColumns> when columns are inserted inside or deleted across the table,
+    // clear totals-row metadata if the totals row was deleted, and shift column formulas
+    const tcEl = child(nextTable, "tableColumns")
+    if (tcEl !== undefined) {
+      let currentTc = tcEl
+      if (colDelta !== 0) {
+        const oldCols = childrenNamed(tcEl, "tableColumn")
+        let updatedCols: ReadonlyArray<Xml.Element> = oldCols
+        if (colDelta > 0 && colFrom > oldC1 && colFrom <= oldC2) {
+          let maxId = 0
+          const usedNames = new Set<string>()
+          for (const colEl of oldCols) {
+            const id = Number(colEl.attributes.id ?? "0")
+            if (Number.isInteger(id) && id > maxId) maxId = id
+            if (colEl.attributes.name !== undefined) usedNames.add(Str.toLowerCase(colEl.attributes.name))
+          }
+          const inserted: Array<Xml.Element> = []
+          let nameNum = oldCols.length + 1
+          const insertedCount = Num.clamp(colDelta, { minimum: 0, maximum: Math.max(0, nextCols[1] - colFrom + 1) })
+          for (let k = 0; k < insertedCount; k++) {
+            let colName = `Column${nameNum++}`
+            while (usedNames.has(Str.toLowerCase(colName))) colName = `Column${nameNum++}`
+            usedNames.add(Str.toLowerCase(colName))
+            inserted.push(el("tableColumn", { id: String(++maxId), name: colName }))
+            if (hasHeader && colFrom + k <= nextCols[1]) {
+              headerCellsToWrite.push({ address: formatAddress(colFrom + k, nextRows[0]), value: colName })
+            }
+          }
+          const insertIdx = colFrom - oldC1
+          updatedCols = [...Arr.take(oldCols, insertIdx), ...inserted, ...Arr.drop(oldCols, insertIdx)]
+        } else if (colDelta < 0) {
+          const delEnd = colFrom - colDelta
+          updatedCols = Arr.filter(oldCols, (_colEl, idx) => {
+            const origCol = oldC1 + idx
+            return !(origCol >= colFrom && origCol < delEnd)
+          })
+        }
+        const expectedWidth = nextCols[1] - nextCols[0] + 1
+        if (updatedCols.length > expectedWidth) {
+          updatedCols = Arr.take(updatedCols, expectedWidth)
+        }
+        if (updatedCols !== oldCols) {
+          currentTc = list("tableColumns", ...updatedCols)
+        }
+      }
+      if (totalsDeleted) {
+        currentTc = withChildren(
+          currentTc,
+          Arr.map(elements(currentTc), (colEl) => {
+            if (colEl.name !== "tableColumn") return colEl
+            const cleanedAttrs = Record.filter(
+              colEl.attributes,
+              (_v, k) => k !== "totalsRowFunction" && k !== "totalsRowLabel" && k !== "totalsRowDxfId"
+            )
+            const cleanedChildren = Arr.filter(
+              colEl.children,
+              (ch) => typeof ch === "string" || ch.name !== "totalsRowFormula"
+            )
+            return el(colEl.name, cleanedAttrs, cleanedChildren)
+          })
+        )
+      }
+      const [formulaShiftedTc, formulaChanged] = rewriteTableColumnsFormulas(
+        currentTc,
+        (t) => shiftFormulaRefs(t, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+      )
+      if (currentTc !== tcEl || formulaChanged) {
+        nextTable = updateChild(nextTable, "tableColumns", [], () => formulaShiftedTc)
+      }
+    }
+    pkg = Opc.setXml(pkg, tablePath, nextTable)
+  }
+  if (headerCellsToWrite.length > 0) {
+    const headerPatch: Record<string, string> = {}
+    for (const hCell of headerCellsToWrite) headerPatch[hCell.address] = hCell.value
+    pkg = setCells(make(pkg, self.main), sheet, headerPatch).package
+  }
+  if (removedTableRelIds.size > 0) {
+    const currentSheet = Opc.getXml(pkg, path)
+    if (currentSheet !== undefined) {
+      const tp = child(currentSheet, "tableParts")
+      if (tp !== undefined) {
+        const keptParts = Arr.filter(
+          childrenNamed(tp, "tablePart"),
+          (p) => !removedTableRelIds.has(p.attributes["r:id"] ?? "")
+        )
+        const updatedSheet = keptParts.length === 0
+          ? withChildren(currentSheet, Arr.filter(elements(currentSheet), (n) => n.name !== "tableParts"))
+          : insertSheetChild(currentSheet, list("tableParts", ...keptParts))
+        pkg = Opc.setXml(pkg, path, updatedSheet)
+      }
+    }
+  }
+
+  // Shift workbook definedNames referencing `sheet`
+  const allSheetNames = sheetNames(self)
+  const editedIdx = Option.getOrElse(Arr.findFirstIndex(allSheetNames, isNamed(sheet)), () => -1)
+  const mainXml = root(make(pkg, self.main))
+  const dn = child(mainXml, "definedNames")
+  if (dn !== undefined) {
+    let dnChanged = false
+    const shiftedDn = Arr.map(elements(dn), (entry) => {
+      if (entry.name !== "definedName") return entry
+      const orig = ownText(entry)
+      const localId = entry.attributes.localSheetId
+      const isLocalToSheet = localId !== undefined && Number(localId) === editedIdx
+      const shifted = shiftFormulaRefs(orig, sheet, isLocalToSheet, rowFrom, rowDelta, colFrom, colDelta)
+      if (shifted === orig) return entry
+      dnChanged = true
+      return withChildren(entry, [shifted])
+    })
+    if (dnChanged) {
+      pkg = Opc.setXml(pkg, self.main, updateChild(mainXml, "definedNames", [], () => withChildren(dn, shiftedDn)))
+    }
+  }
+
+  // Shift cross-sheet formula references on all other sheets (cells, data validations, conditional formatting) targeting `sheet`
+  for (const otherName of allSheetNames) {
+    if (isNamed(sheet)(otherName)) continue
+    const other = getSheet(self, otherName)
+    let otherXml = other.xml
+    let otherChanged = false
+    let otherRowsChanged = false
+    const otherRows = Arr.map(rowsOf(otherXml), (r) => {
+      let rowChanged = false
+      const otherCells = Arr.map(cellsOf(r.element), (c) => {
+        const f = child(c.element, "f")
+        if (f === undefined) return c.element
+        const orig = ownText(f)
+        const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+        if (shifted === orig) return c.element
+        rowChanged = true
+        otherRowsChanged = true
+        otherChanged = true
+        touchedFormula = true
+        return updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
+      })
+      return rowChanged ? withChildren(r.element, otherCells) : r.element
+    })
+    if (otherRowsChanged) {
+      otherXml = updateChild(otherXml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), otherRows))
+    }
+    const otherDvs = child(otherXml, "dataValidations")
+    if (otherDvs !== undefined) {
+      let dvChanged = false
+      const mappedDvs = Arr.map(childrenNamed(otherDvs, "dataValidation"), (dv) => {
+        const mappedChildren = Arr.map(elements(dv), (ch) => {
+          if (ch.name !== "formula1" && ch.name !== "formula2") return ch
+          const orig = ownText(ch)
+          const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          if (shifted === orig) return ch
+          dvChanged = true
+          return withChildren(ch, [shifted])
+        })
+        return withChildren(dv, mappedChildren)
+      })
+      if (dvChanged) {
+        otherChanged = true
+        otherXml = insertSheetChild(
+          otherXml,
+          withChildren(withAttributes(otherDvs, { count: String(mappedDvs.length) }), mappedDvs)
+        )
+      }
+    }
+    if (childrenNamed(otherXml, "conditionalFormatting").length > 0) {
+      let cfChanged = false
+      const mappedEls = Arr.map(elements(otherXml), (n) => {
+        if (n.name !== "conditionalFormatting") return n
+        const rules = Arr.map(elements(n), (rule) => {
+          if (rule.name !== "cfRule") return rule
+          const [nextRule, ruleChanged] = rewriteCfRule(
+            rule,
+            (orig) => shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          )
+          if (ruleChanged) cfChanged = true
+          return nextRule
+        })
+        return withChildren(n, rules)
+      })
+      if (cfChanged) {
+        otherChanged = true
+        otherXml = withChildren(otherXml, mappedEls)
+      }
+    }
+    const otherExt = child(otherXml, "extLst")
+    if (otherExt !== undefined) {
+      const [nextExt, extChanged] = rewriteExtLstElement(
+        otherExt,
+        (t) => shiftFormulaRefs(t, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+      )
+      if (extChanged) {
+        otherChanged = true
+        otherXml = nextExt === undefined
+          ? withChildren(otherXml, Arr.filter(elements(otherXml), (n) => n.name !== "extLst"))
+          : updateChild(otherXml, "extLst", [], () => nextExt)
+      }
+    }
+    const otherHl = child(otherXml, "hyperlinks")
+    if (otherHl !== undefined) {
+      let hlChanged = false
+      const mappedLinks = Arr.map(elements(otherHl), (h) => {
+        if (h.name !== "hyperlink" || h.attributes["r:id"] !== undefined || h.attributes.location === undefined) {
+          return h
+        }
+        const shiftedLoc = shiftFormulaRefs(h.attributes.location, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+        if (shiftedLoc === h.attributes.location) return h
+        hlChanged = true
+        return withAttributes(h, { location: shiftedLoc })
+      })
+      if (hlChanged) {
+        otherChanged = true
+        otherXml = insertSheetChild(otherXml, withChildren(otherHl, mappedLinks))
+      }
+    }
+    if (otherChanged) {
+      pkg = Opc.setXml(pkg, other.path, otherXml)
+    }
+    for (const rel of Opc.relationships(pkg, other.path)) {
+      if (rel.type !== "table") continue
+      const tableXml = Opc.getXml(pkg, rel.path)
+      const tcEl = tableXml === undefined ? undefined : child(tableXml, "tableColumns")
+      if (tableXml === undefined || tcEl === undefined) continue
+      const [nextTc, tcChanged] = rewriteTableColumnsFormulas(
+        tcEl,
+        (t) => shiftFormulaRefs(t, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+      )
+      if (tcChanged) {
+        pkg = Opc.setXml(pkg, rel.path, updateChild(tableXml, "tableColumns", [], () => nextTc))
+      }
+    }
+  }
+
+  return recalculate(make(pkg, self.main), touchedFormula)
+}
+
+const validateGridEdit = (at: number, count: number, maxAxis: number, label: string): void => {
+  if (!Number.isFinite(at) || !Number.isInteger(at) || !Num.between(at, { minimum: 1, maximum: maxAxis })) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `${label} index must be an integer between 1 and ${maxAxis}, got ${at}` })
+    })
+  }
+  if (!Number.isFinite(count) || !Number.isInteger(count)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `${label} count must be a finite integer, got ${count}` })
+    })
+  }
+}
+
+/**
+ * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
+ * formula references (including `$`-anchored, whole-row/column, and cross-sheet
+ * refs), `<f ref>`, merge ranges, auto-filters, hyperlinks, comments,
+ * validations and conditional formatting (including `<extLst>` `x14:` rules),
+ * workbook defined names, and attached worksheet tables down. Rows or cells
+ * pushed past row 1,048,576 are dropped. Note that `<cols>` widths, drawing
+ * anchors, 3-D sheet range refs, and shared-formula expansion are not rewritten.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const insertRows: {
+  (sheet: string, atRow: number, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook => {
+    validateGridEdit(atRow, count, maxExcelRow, "Row")
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, count, 1, 0)
+  }
+)
+
+/**
+ * Deletes `count` rows starting at 1-based row `atRow`, shifting lower rows,
+ * formula references, merge ranges, auto-filters, hyperlinks, comments,
+ * validations, and conditional formatting up.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const deleteRows: {
+  (sheet: string, atRow: number, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atRow: number, count?: number): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atRow: number, count = 1): Workbook => {
+    validateGridEdit(atRow, count, maxExcelRow, "Row")
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, atRow, -count, 1, 0)
+  }
+)
+
+/**
+ * Inserts `count` blank columns at `atColumn` (1-based index or column letter like `"B"`),
+ * shifting existing columns, formula references, merges, auto-filters, hyperlinks,
+ * comments, validations, and conditional formatting right.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const insertColumns: {
+  (sheet: string, atColumn: number | string, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atColumn: number | string, count?: number): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
+    const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
+    validateGridEdit(col, count, maxExcelColumn, "Column")
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, 1, 0, col, count)
+  }
+)
+
+/**
+ * Deletes `count` columns starting at `atColumn` (1-based index or column letter like `"B"`),
+ * shifting columns to the right, formula references, merges, auto-filters,
+ * hyperlinks, comments, validations, and conditional formatting left.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const deleteColumns: {
+  (sheet: string, atColumn: number | string, count?: number): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, atColumn: number | string, count?: number): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, sheet: string, atColumn: number | string, count = 1): Workbook => {
+    const col = typeof atColumn === "string" ? parseColumn(atColumn) : atColumn
+    validateGridEdit(col, count, maxExcelColumn, "Column")
+    return count <= 0 ? self : shiftSheetGrid(self, sheet, 1, 0, col, -count)
+  }
+)
+
+const xdrNs = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+const aNs = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+/**
+ * Embeds a PNG or JPEG image anchored to a cell on a worksheet (`xl/drawings/drawing*.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const addImage: {
+  (sheet: string, bytes: Uint8Array, options: ImageOptions): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook
+} = dual(4, (self: Workbook, sheet: string, bytes: Uint8Array, options: ImageOptions): Workbook => {
+  const info = inspectImage(bytes)
+  const { column, row } = parseAddress(options.address)
+  const width = options.width ??
+    (options.height === undefined ? info.width * 0.75 : options.height * (info.width / info.height))
+  const height = options.height ?? width * (info.height / info.width)
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: "Image width and height must be positive" }) })
+  }
+  const cx = String(Math.round(width * 12_700))
+  const cy = String(Math.round(height * 12_700))
+  const { path, xml } = getSheet(self, sheet)
+  const existingDrawing = Opc.related(self.package, path, "drawing")[0]
+  let pkg = self.package
+  let drawingPath = existingDrawing
+  if (drawingPath === undefined) {
+    drawingPath = Opc.freePath(pkg, "xl/drawings/drawing")
+    pkg = Opc.addPart(pkg, path, {
+      path: drawingPath,
+      type: "drawing",
+      contentType: "application/vnd.openxmlformats-officedocument.drawing+xml",
+      xml: el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
+    })
+    const relId = Arr.filter(Opc.relationships(pkg, path), (rel) => rel.path === drawingPath)[0]!.id
+    const nextSheet = insertSheetChild(xml, el("drawing", { "r:id": relId, "xmlns:r": relationships }))
+    pkg = Opc.setXml(pkg, path, nextSheet)
+  }
+  const [pkgWithMedia, imgRelId] = Opc.addBinary(pkg, drawingPath, {
+    prefix: "xl/media/image",
+    extension: info.extension,
+    type: "image",
+    contentType: info.contentType,
+    bytes
+  })
+  const curDr = Opc.getXml(pkgWithMedia, drawingPath) ??
+    el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
+  const picId = String(elements(curDr).length + 2)
+  const anchor = el("xdr:oneCellAnchor", {}, [
+    el("xdr:from", {}, [
+      el("xdr:col", {}, [String(column - 1)]),
+      el("xdr:colOff", {}, ["0"]),
+      el("xdr:row", {}, [String(row - 1)]),
+      el("xdr:rowOff", {}, ["0"])
+    ]),
+    el("xdr:ext", { cx, cy }),
+    el("xdr:pic", {}, [
+      el("xdr:nvPicPr", {}, [
+        el("xdr:cNvPr", {
+          id: picId,
+          name: `Picture ${picId}`,
+          ...(options.alt === undefined ? {} : { descr: options.alt })
+        }),
+        el("xdr:cNvPicPr", {}, [el("a:picLocks", { noChangeAspect: "1" })])
+      ]),
+      el("xdr:blipFill", {}, [
+        el("a:blip", { "r:embed": imgRelId }),
+        el("a:stretch", {}, [el("a:fillRect")])
+      ]),
+      el("xdr:spPr", {}, [
+        el("a:xfrm", {}, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx, cy })]),
+        el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+      ])
+    ]),
+    el("xdr:clientData")
+  ])
+  return make(Opc.setXml(pkgWithMedia, drawingPath, withChildren(curDr, [...curDr.children, anchor])), self.main)
+})
+
 const lastRow = (sheet: Xml.Element): Position | undefined => {
-  const filled = Arr.filter(rowsOf(sheet), (row) => Arr.some(elements(row.element), (cell) => cell.children.length > 0))
-  return filled[filled.length - 1]
+  let best: Position | undefined
+  for (const row of rowsOf(sheet)) {
+    if (!Arr.some(elements(row.element), (cell) => cell.children.length > 0)) continue
+    if (best === undefined || row.index > best.index) best = row
+  }
+  return best
 }
 
 const appendCells = (
@@ -948,6 +3644,13 @@ const appendCells = (
 ): Workbook => {
   const last = lastRow(getSheet(self, sheet).xml)
   const first = (last?.index ?? 0) + 1
+  if (rows.length > 0 && first + rows.length - 1 > 1_048_576) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Cannot append ${rows.length} row(s) at row ${first}: exceeds Excel's 1048576-row limit`
+      })
+    })
+  }
   // New records look like the one above them, but not like the header
   const styles = last === undefined || header === undefined || last.index <= header
     ? new Map<number, number>()
@@ -974,16 +3677,19 @@ const appendCells = (
 export const appendRows: {
   (sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): (self: Workbook) => Workbook
   (self: Workbook, sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook
-} = dual(3, (self: Workbook, sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook =>
-  appendCells(
-    self,
-    sheet,
-    Arr.map(
-      rows,
-      (row) => Arr.filter(Arr.map(row, (input, index) => [index + 1, input] as const), ([, input]) => input !== null)
-    ),
-    undefined
-  ))
+} = dual(
+  3,
+  (self: Workbook, sheet: string, rows: ReadonlyArray<ReadonlyArray<Input>>): Workbook =>
+    appendCells(
+      self,
+      sheet,
+      Arr.map(
+        rows,
+        (row) => Arr.filter(Arr.map(row, (input, index) => [index + 1, input] as const), ([, input]) => input !== null)
+      ),
+      undefined
+    )
+)
 
 // -- records ----------------------------------------------------------------
 
@@ -1003,8 +3709,19 @@ interface Header {
   readonly columns: ReadonlyMap<string, number>
 }
 
+const tryOffice = <A>(f: () => A): Effect.Effect<A, OfficeError> =>
+  Effect.try({
+    try: f,
+    catch: (cause) =>
+      Schema.is(OfficeError)(cause)
+        ? cause
+        : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+  })
+
 const readHeader = (reader: Reader, sheet: Xml.Element): Option.Option<Header> => {
+  let best: Header | undefined
   for (const row of rowsOf(sheet)) {
+    if (best !== undefined && row.index >= best.row) continue
     const columns = new Map<string, number>()
     for (const { element, index } of cellsOf(row.element)) {
       const value = readValue(reader, element)
@@ -1012,9 +3729,9 @@ const readHeader = (reader: Reader, sheet: Xml.Element): Option.Option<Header> =
       const name = Str.trim(Predicate.isTagged(value, "CellError") ? value.code : String(value))
       if (!columns.has(name)) columns.set(name, index)
     }
-    if (columns.size > 0) return Option.some({ row: row.index, columns })
+    if (columns.size > 0) best = { row: row.index, columns }
   }
-  return Option.none()
+  return Option.fromNullishOr(best)
 }
 
 /** Points the issues of a record at the cells they came from. */
@@ -1062,20 +3779,31 @@ export const records: {
   Effect.fnUntraced(function*<S extends RecordSchema>(self: Workbook, sheet: string, schema: S) {
     const reader = makeReader(self)
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const found = readHeader(reader, xml)
+    const found = yield* tryOffice(() => readHeader(reader, xml))
     if (Option.isNone(found)) return []
     const header = found.value
     const names = new Map(Arr.map([...header.columns], ([name, column]) => [column, name]))
     const decode = Schema.decodeUnknownEffect(schema, { errors: "all" })
+    const dataRows = yield* tryOffice(() =>
+      Arr.sortWith(
+        Arr.filter(rowsOf(xml), (row) => row.index > header.row),
+        (row: Position) => row.index,
+        Num.Order
+      )
+    )
     const out: Array<S["Type"]> = []
-    for (const row of rowsOf(xml)) {
-      if (row.index <= header.row) continue
-      const record: { [column: string]: Value } = {}
-      for (const { element, index } of cellsOf(row.element)) {
-        const name = names.get(index)
-        const value = readValue(reader, element)
-        if (name !== undefined && value !== null) record[name] = value
-      }
+    for (const row of dataRows) {
+      const record = yield* tryOffice(() => {
+        const rec: { [column: string]: Value } = {}
+        for (const { element, index } of cellsOf(row.element)) {
+          const name = names.get(index)
+          const value = readValue(reader, element)
+          if (name !== undefined && value !== null) {
+            Object.defineProperty(rec, name, { value, enumerable: true, writable: true, configurable: true })
+          }
+        }
+        return rec
+      })
       if (Record.keys(record).length === 0) continue
       const decoded = yield* decode(record).pipe(
         Effect.mapError((error) => new Schema.SchemaError(locate(error.issue, sheet, row.index, header)))
@@ -1125,10 +3853,10 @@ export const appendRecords: {
     const fields = Arr.dedupe(Arr.flatMap(rows, (row) => Record.keys(row)))
     if (fields.length === 0) return self
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const found = readHeader(makeReader(self), xml)
+    const found = yield* tryOffice(() => readHeader(makeReader(self), xml))
     const workbook = Option.isSome(found)
       ? self
-      : appendRows(self, sheet, [Arr.map(fields, (field) => styled(field, { bold: true }))])
+      : yield* tryOffice(() => appendRows(self, sheet, [Arr.map(fields, (field) => styled(field, { bold: true }))]))
     const header = Option.getOrElse(found, (): Header => ({
       row: 1,
       columns: new Map(Arr.map(fields, (field, index) => [field, index + 1]))
@@ -1146,7 +3874,7 @@ export const appendRecords: {
           ([field, value]) => value === undefined ? [] : [[header.columns.get(field)!, value] as const]
         )
     )
-    return appendCells(workbook, sheet, cells, header.row)
+    return yield* tryOffice(() => appendCells(workbook, sheet, cells, header.row))
   })
 )
 
@@ -1206,7 +3934,14 @@ export const toCsv: {
     }
   ) {
     const { xml } = yield* Effect.fromResult(findSheet(self, sheet))
-    const grid = Arr.map(readRows(self, xml), (row) => Arr.map(row, formatCsvCell))
+    const rawGrid = yield* Effect.try({
+      try: () => readRows(self, xml),
+      catch: (cause) =>
+        Schema.is(OfficeError)(cause)
+          ? cause
+          : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    })
+    const grid = Arr.map(rawGrid, (row) => Arr.map(row, formatCsvCell))
     return yield* encodeCsvGrid(grid, options)
   })
 )
@@ -1260,16 +3995,24 @@ export const addSheetFromCsv: {
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError> = Effect.fn("Xlsx.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError> = Effect.fn(
+  "Xlsx.decode"
+)(
   function*(bytes: Uint8Array) {
     const workbook = yield* openFile("Workbook", bytes, { root: "workbook", xmlns: "xmlns", namespace })
-    const pkg = yield* Opc.parseParts(
-      workbook.package,
-      Arr.flatMap(
-        ["worksheet", "styles", "sharedStrings"],
-        (type) => Opc.related(workbook.package, workbook.main, type)
-      )
-    )
+    const sheets = Opc.related(workbook.package, workbook.main, "worksheet")
+    const sheetExtras = Arr.flatMap(sheets, (s) => [
+      ...Opc.related(workbook.package, s, "comments"),
+      ...Opc.related(workbook.package, s, "drawing")
+    ])
+    const corePath = corePropsPath(workbook.package)
+    const pkg = yield* Opc.parseParts(workbook.package, [
+      ...sheets,
+      ...Opc.related(workbook.package, workbook.main, "styles"),
+      ...Opc.related(workbook.package, workbook.main, "sharedStrings"),
+      ...sheetExtras,
+      ...(corePath === undefined ? [] : [corePath])
+    ])
     return make(pkg, workbook.main)
   }
 )

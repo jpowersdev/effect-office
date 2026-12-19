@@ -8,15 +8,22 @@ export interface Address {
   readonly row: number
 }
 
+export const tryParseAddress = (address: string): Address | undefined => {
+  const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(address)
+  if (match === null) return undefined
+  const column = columnNumber(match[1]!)
+  const row = Number(match[2])
+  if (column > 16_384 || row > 1_048_576) return undefined
+  return { column, row }
+}
+
 /** Throws, because an address comes from the code rather than from a file. */
 export const parseAddress = (address: string): Address => {
-  const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(address)
-  const column = match === null ? 0 : columnNumber(match[1]!)
-  const row = Number(match?.[2])
-  if (match === null || column > 16_384 || row > 1_048_576) {
+  const parsed = tryParseAddress(address)
+  if (parsed === undefined) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `"${address}" is not the address of a cell` }) })
   }
-  return { column, row }
+  return parsed
 }
 
 export const parseColumn = (name: string): number => {
@@ -37,12 +44,24 @@ const columnNumber = (letters: string): number => {
 }
 
 export const columnName = (column: number): string => {
+  if (!Number.isInteger(column) || column < 1) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Column index must be a positive integer, got ${column}` })
+    })
+  }
   let name = ""
   for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) name = alphabet[(n - 1) % 26]! + name
   return name
 }
 
-export const formatAddress = (column: number, row: number): string => `${columnName(column)}${row}`
+export const formatAddress = (column: number, row: number): string => {
+  if (!Number.isInteger(row) || row < 1) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Row index must be a positive integer, got ${row}` })
+    })
+  }
+  return `${columnName(column)}${row}`
+}
 
 // Days from Excel's epoch to 1970-01-01, and between its two epochs
 const unixEpoch = 25_569

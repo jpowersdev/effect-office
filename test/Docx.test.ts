@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Docx from "../src/Docx.ts"
-import { childrenNamed, descendants, elements } from "../src/internal/xml.ts"
+import { childrenNamed, descendants, el, elements } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import { changedParts, fixture } from "./utils.ts"
 
@@ -262,5 +262,348 @@ it.layer(NodeServices.layer)("Docx", (it) => {
       const bytes = yield* fixture("foreign.xlsx")
       const error = yield* Effect.flip(Docx.decode(bytes))
       assert.strictEqual(error.reason._tag, "Unsupported")
+    }))
+
+  it.effect("configures page setup, section breaks, and first-page headers/footers", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.setPageSetup({
+          size: "a4",
+          orientation: "landscape",
+          margins: { top: 54, right: 36, bottom: 54, left: 36 },
+          columns: { count: 2, space: 24 },
+          differentFirstPage: true
+        }),
+        Docx.setFirstHeader([Docx.paragraph("Cover Header")]),
+        Docx.setFirstFooter([Docx.paragraph("Cover Footer")]),
+        Docx.setHeader([Docx.paragraph("Running Header")]),
+        Docx.append([
+          Docx.title("Cover"),
+          Docx.sectionBreak({ size: "letter", orientation: "portrait" }),
+          Docx.paragraph("Landscape two-column body")
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      const setup = Docx.pageSetup(reopened)
+      assert.strictEqual(setup.orientation, "landscape")
+      assert.strictEqual(setup.columns?.count, 2)
+      assert.strictEqual(setup.columns?.space, 24)
+      assert.strictEqual(setup.differentFirstPage, true)
+      assert.strictEqual(setup.margins?.top, 54)
+      assert.strictEqual(setup.margins?.left, 36)
+      assert.strictEqual(Docx.header(reopened), "Running Header")
+      assert.strictEqual(Docx.firstHeader(reopened), "Cover Header")
+      assert.strictEqual(Docx.firstFooter(reopened), "Cover Footer")
+      assert.strictEqual(Docx.footer(reopened), undefined)
+      assert.isTrue((setup.size as { width: number; height: number }).width > 800)
+      const sectPrs = descendants(Opc.getXml(reopened.package, reopened.main)!, "w:sectPr")
+      assert.strictEqual(sectPrs.length, 2)
+    }))
+
+  it.effect("renders colSpan/rowSpan tables and edits individual decoded table cells", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.append([
+          Docx.table(
+            [
+              [Docx.cell("Quarter Summary", {
+                colSpan: 3,
+                align: "center",
+                fill: "0F172A",
+                color: "FFFFFF",
+                bold: true
+              })],
+              [
+                Docx.cell("North", { rowSpan: 2, vAlign: "center", fill: "F1F5F9" }),
+                "Q3",
+                Docx.cell("$100k", { align: "right", border: { color: "CBD5E1", width: 1 } })
+              ],
+              ["Q4", Docx.cell("$140k", { align: "right" })]
+            ],
+            { widths: [120, 100, 120] }
+          )
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      const tbl = Docx.nodes(reopened)[0]!
+      assert.strictEqual(tbl.kind, "Table")
+      assert.strictEqual(descendants(tbl.element, "w:gridSpan")[0]?.attributes["w:val"], "3")
+      const vMerges = descendants(tbl.element, "w:vMerge")
+      assert.strictEqual(vMerges.length, 2)
+      assert.strictEqual(vMerges[0]?.attributes["w:val"], "restart")
+      assert.strictEqual(vMerges[1]?.attributes["w:val"], undefined)
+      assert.deepStrictEqual(Docx.tableRows(tbl), [
+        ["Quarter Summary"],
+        ["North", "Q3", "$100k"],
+        ["", "Q4", "$140k"]
+      ])
+
+      const updated = reopened.pipe(
+        Docx.flatMap((n) => n.kind === "Table" ? [Docx.setTableCell(n, 2, 2, "$155k")] : [n])
+      )
+      const reopened2 = yield* updated.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      assert.strictEqual(Docx.tableRows(Docx.nodes(reopened2)[0]!)[2]?.[2], "$155k")
+      assert.strictEqual(Docx.tableRows(Docx.nodes(reopened2)[0]!)[1]?.[2], "$100k")
+    }))
+
+  it.effect("renders nested lists, headings 4-6, strikethrough/highlight, tab stops, and fields", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.append([
+          Docx.heading(4, "Section 4"),
+          Docx.heading(6, "Section 6"),
+          Docx.paragraph(
+            [
+              Docx.text("Deprecated", { strike: true, highlight: "yellow" }),
+              "\t",
+              Docx.field("date"),
+              " ",
+              Docx.field("title"),
+              " ",
+              Docx.field("author"),
+              " ",
+              Docx.field("toc")
+            ],
+            {
+              indent: { firstLine: 18 },
+              tabs: [{ position: 360, align: "right", leader: "dot" }],
+              topBorder: { color: "185ABD", width: 1 }
+            }
+          ),
+          Docx.bullets([
+            {
+              content: "Level 0",
+              items: [
+                { content: "Level 1", items: ["Level 2"] }
+              ]
+            }
+          ]),
+          Docx.numbered([
+            { content: "Step 1", items: ["Substep a", "Substep b"] }
+          ])
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      const xml = Opc.getXml(reopened.package, reopened.main)!
+      const ilvls = Arr.map(descendants(xml, "w:ilvl"), (el) => el.attributes["w:val"])
+      assert.deepStrictEqual(ilvls, ["0", "1", "2", "0", "1", "1"])
+      assert.strictEqual(descendants(xml, "w:strike").length, 1)
+      assert.strictEqual(descendants(xml, "w:highlight")[0]?.attributes["w:val"], "yellow")
+      assert.strictEqual(descendants(xml, "w:tabs").length, 1)
+      assert.strictEqual(descendants(xml, "w:fldSimple").length, 4)
+    }))
+
+  it.effect("adds and reads footnotes, comments, and tracked changes with acceptTrackedChanges", () =>
+    Effect.gen(function*() {
+      const doc = Docx.empty.pipe(
+        Docx.append([
+          Docx.paragraph([
+            "Main claim",
+            Docx.footnote("Source: internal benchmark 2026."),
+            " and ",
+            Docx.comment("reviewed clause", "Looks good to legal.", { author: "Ada", date: "2026-05-01T12:00:00Z" }),
+            " with ",
+            Docx.deleted("old", { author: "Grace" }),
+            Docx.inserted("new", { author: "Grace", date: "2026-05-02T09:00:00Z" }),
+            " terms."
+          ])
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      assert.deepStrictEqual(Docx.footnotes(reopened), [{ id: 1, text: "Source: internal benchmark 2026." }])
+      assert.deepStrictEqual(Docx.comments(reopened), [{
+        id: 0,
+        author: "Ada",
+        date: "2026-05-01T12:00:00Z",
+        text: "Looks good to legal."
+      }])
+      const changes = Docx.trackedChanges(reopened)
+      assert.strictEqual(changes.length, 2)
+      assert.deepStrictEqual(Arr.map(changes, (c) => [c.kind, c.text]), [
+        ["insert", "new"],
+        ["delete", "old"]
+      ])
+
+      const accepted = Docx.acceptTrackedChanges(reopened)
+      assert.deepStrictEqual(Docx.trackedChanges(accepted), [])
+      assert.strictEqual(Docx.nodes(accepted)[0]?.text, "Main claim and reviewed clause with new terms.")
+
+      // Structural deletions: w:trPr/w:del drops deleted table rows (and empty tables),
+      // and w:pPr/w:rPr/w:del merges paragraphs into the surviving following paragraph.
+      const baseStruct = Docx.empty
+      const structXml = Opc.getXml(baseStruct.package, baseStruct.main)!
+      const structBody = elements(structXml).find((c) => c.name === "w:body")!
+      const mkCell = (txt: string) => el("w:tc", {}, [el("w:p", {}, [el("w:r", {}, [el("w:t", {}, [txt])])])])
+      const twoRowTbl = el("w:tbl", {}, [
+        el("w:tr", {}, [mkCell("keep")]),
+        el("w:tr", {}, [
+          el("w:trPr", {}, [el("w:del", { "w:id": "10", "w:author": "Alice" })]),
+          mkCell("deleted-secret")
+        ])
+      ])
+      const allDelTbl = el("w:tbl", {}, [
+        el("w:tr", {}, [
+          el("w:trPr", {}, [el("w:del", { "w:id": "11", "w:author": "Alice" })]),
+          mkCell("gone")
+        ])
+      ])
+      const sdtSurvivingTbl = el("w:tbl", {}, [
+        el("w:tr", {}, [
+          el("w:trPr", {}, [el("w:del", { "w:id": "13", "w:author": "Alice" })]),
+          mkCell("deleted-direct-row")
+        ]),
+        el("w:sdt", {}, [
+          el("w:sdtContent", {}, [
+            el("w:tr", {}, [mkCell("surviving-sdt-row")])
+          ])
+        ])
+      ])
+      const mergedP1 = el("w:p", {}, [
+        el("w:pPr", {}, [el("w:rPr", {}, [el("w:del", { "w:id": "12", "w:author": "Alice" })])]),
+        el("w:r", {}, [el("w:t", {}, ["First "])])
+      ])
+      const mergedP2 = el("w:p", {}, [
+        el("w:pPr", {}, [el("w:pStyle", { "w:val": "Heading1" })]),
+        el("w:r", {}, [el("w:t", {}, ["Second"])])
+      ])
+      const structDoc: Docx.Document = {
+        ...baseStruct,
+        package: Opc.setXml(baseStruct.package, baseStruct.main, {
+          ...structXml,
+          children: [
+            {
+              ...structBody,
+              children: [twoRowTbl, allDelTbl, sdtSurvivingTbl, mergedP1, mergedP2, ...structBody.children]
+            }
+          ]
+        })
+      }
+      const acceptedStruct = Docx.acceptTrackedChanges(structDoc)
+      const acceptedStructXml = Opc.getXml(acceptedStruct.package, acceptedStruct.main)!
+      assert.strictEqual(descendants(acceptedStructXml, "w:tbl").length, 2)
+      assert.strictEqual(descendants(acceptedStructXml, "w:tr").length, 2)
+      const acceptedNodes = Docx.nodes(acceptedStruct)
+      const firstNode = acceptedNodes[0]!
+      assert.strictEqual(firstNode.kind, "Table")
+      assert.deepStrictEqual(Docx.tableRows(firstNode), [["keep"]])
+      assert.strictEqual(acceptedNodes[1]?.kind, "Table")
+      assert.isTrue(acceptedNodes[1]!.text.includes("surviving-sdt-row"))
+      assert.strictEqual(acceptedNodes[2]?.kind, "Paragraph")
+      assert.strictEqual(descendants(acceptedNodes[2]!.element, "w:pStyle")[0]?.attributes["w:val"], "Heading1")
+      assert.strictEqual(acceptedNodes[2]?.text, "First Second")
+      const fullText = Arr.join(Arr.map(acceptedNodes, (n) => n.text), "\n")
+      assert.isFalse(fullText.includes("deleted-secret"))
+      assert.isFalse(fullText.includes("deleted-direct-row"))
+      assert.isFalse(fullText.includes("gone"))
+
+      // setTableCell traverses wrapped rows and wrapped cells identically to tableRows
+      const wrappedTbl = el("w:tbl", {}, [
+        el("w:sdt", {}, [
+          el("w:sdtContent", {}, [
+            el("w:tr", {}, [
+              mkCell("r0c0"),
+              el("w:sdt", {}, [el("w:sdtContent", {}, [mkCell("r0c1")])])
+            ])
+          ])
+        ]),
+        el("w:tr", {}, [mkCell("r1c0"), mkCell("r1c1")])
+      ])
+      const wrappedNode: Docx.Node = {
+        _tag: "Node",
+        kind: "Table",
+        style: undefined,
+        text: "",
+        element: wrappedTbl
+      }
+      assert.deepStrictEqual(Docx.tableRows(wrappedNode), [["r0c0", "r0c1"], ["r1c0", "r1c1"]])
+      const editedRow0 = Docx.setTableCell(wrappedNode, 0, 1, "EDIT0")
+      assert.deepStrictEqual(Docx.tableRows(editedRow0), [["r0c0", "EDIT0"], ["r1c0", "r1c1"]])
+      assert.strictEqual(descendants(editedRow0.element, "w:sdt").length, 2)
+      const editedRow1 = Docx.setTableCell(editedRow0, 1, 0, "EDIT1")
+      assert.deepStrictEqual(Docx.tableRows(editedRow1), [["r0c0", "EDIT0"], ["EDIT1", "r1c1"]])
+
+      // Overlapping horizontal + vertical merges clamp colSpan cleanly without dropping cells,
+      // and non-finite spans throw cleanly.
+      const overlapDoc = Docx.empty.pipe(
+        Docx.append([
+          Docx.table([
+            ["A", Docx.cell("B", { rowSpan: 2 })],
+            [Docx.cell("C", { colSpan: 2 }), "D"]
+          ])
+        ])
+      )
+      const overlapTbl = Docx.nodes(overlapDoc)[0]!
+      assert.deepStrictEqual(Docx.tableRows(overlapTbl), [["A", "B", ""], ["C", "", "D"]])
+      assert.throws(() =>
+        Docx.empty.pipe(Docx.append([Docx.table([[Docx.cell("Bad", { colSpan: Number.POSITIVE_INFINITY })]])]))
+      )
+      assert.throws(() => Docx.empty.pipe(Docx.append([Docx.table([[Docx.cell("Huge", { colSpan: 1_000_000_000 })]])])))
+      assert.throws(() =>
+        Docx.empty.pipe(
+          Docx.append([Docx.table([[Docx.cell("Wide", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])])])
+        )
+      )
+    }))
+
+  it.effect("supports floating anchored images and core document metadata", () =>
+    Effect.gen(function*() {
+      const png = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0,
+        0,
+        0,
+        13,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        8,
+        2,
+        0,
+        0,
+        0
+      ])
+      const doc = Docx.empty.pipe(
+        Docx.setMetadata({
+          title: "Q4 Board Deck",
+          author: "Ada Lovelace",
+          subject: "Finance",
+          keywords: "q4, board",
+          description: "Quarterly financial summary"
+        }),
+        Docx.append([
+          Docx.image(png, {
+            width: 96,
+            alt: "Floating logo",
+            floating: { horizontal: "right", vertical: "top", wrap: "square" }
+          })
+        ])
+      )
+      const reopened = yield* doc.pipe(Docx.encode, Effect.flatMap(Docx.decode))
+      assert.deepStrictEqual(Docx.metadata(reopened), {
+        title: "Q4 Board Deck",
+        author: "Ada Lovelace",
+        subject: "Finance",
+        keywords: "q4, board",
+        description: "Quarterly financial summary"
+      })
+      const xml = Opc.getXml(reopened.package, reopened.main)!
+      assert.strictEqual(descendants(xml, "wp:anchor").length, 1)
+      assert.strictEqual(descendants(xml, "wp:wrapSquare").length, 1)
     }))
 })

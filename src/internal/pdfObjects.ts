@@ -4,10 +4,23 @@ import * as Effect from "effect/Effect"
 import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { utf8Decode } from "./text.ts"
+import { computeEncryptionKey, decryptBytes, type PdfEncryptionInfo, verifyUserPassword } from "./pdfCrypto.ts"
+import { binaryStringToBytes, bytesToBinaryString, utf16beDecode, utf8Decode, winAnsiDecode } from "./text.ts"
+
+const pdfStringToBytes = (s: PdfString): Uint8Array => {
+  if (s.hex === true) {
+    const clean = Str.replaceAll(/\s+/g, "")(s.value)
+    const padded = clean.length % 2 === 1 ? `${clean}0` : clean
+    const decoded = Hex.decode(padded)
+    return Result.isSuccess(decoded) ? decoded.success : new Uint8Array(0)
+  }
+  return binaryStringToBytes(s.value)
+}
 
 export interface PdfName {
   readonly _tag: "Name"
@@ -46,6 +59,24 @@ export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | 
 
 export const pdfName = (value: string): PdfName => ({ _tag: "Name", value })
 export const pdfString = (value: string, hex = false): PdfString => ({ _tag: "String", value, hex })
+
+export const pdfTextString = (value: string): PdfString => {
+  let ascii = true
+  for (let i = 0; i < value.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(value), () => 0)
+    if (code > 0x7f) {
+      ascii = false
+      break
+    }
+  }
+  if (ascii) return pdfString(value)
+  let hex = "FEFF"
+  for (let i = 0; i < value.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(value), () => 0)
+    hex += Str.padStart(4, "0")(Str.toUpperCase(code.toString(16)))
+  }
+  return pdfString(hex, true)
+}
 export const pdfRef = (id: number, gen = 0): PdfRef => ({ _tag: "Ref", id, gen })
 export const pdfArray = (items: ReadonlyArray<PdfValue>): PdfArray => ({ _tag: "Array", items })
 export const pdfDict = (entries: ReadonlyArray<readonly [string, PdfValue]>): PdfDict => ({
@@ -58,48 +89,38 @@ export const pdfStream = (entries: ReadonlyArray<readonly [string, PdfValue]>, d
   data
 })
 
-export const isDict = (v: PdfValue | undefined): v is PdfDict =>
-  v !== null && typeof v === "object" && v._tag === "Dict"
-export const isArray = (v: PdfValue | undefined): v is PdfArray =>
-  v !== null && typeof v === "object" && v._tag === "Array"
-export const isRef = (v: PdfValue | undefined): v is PdfRef => v !== null && typeof v === "object" && v._tag === "Ref"
-export const isName = (v: PdfValue | undefined): v is PdfName =>
-  v !== null && typeof v === "object" && v._tag === "Name"
-export const isStream = (v: PdfValue | undefined): v is PdfStream =>
-  v !== null && typeof v === "object" && v._tag === "Stream"
-export const isString = (v: PdfValue | undefined): v is PdfString =>
-  v !== null && typeof v === "object" && v._tag === "String"
+const isPdfObject = (v: PdfValue | undefined): v is PdfName | PdfString | PdfArray | PdfDict | PdfStream | PdfRef =>
+  Predicate.isObject(v)
 
-const utf16beDecode = new TextDecoder("utf-16be")
-const winAnsiDecode = new TextDecoder("windows-1252")
+export const isDict = (v: PdfValue | undefined): v is PdfDict => Predicate.isTagged(v, "Dict")
+export const isArray = (v: PdfValue | undefined): v is PdfArray => Predicate.isTagged(v, "Array")
+export const isRef = (v: PdfValue | undefined): v is PdfRef => Predicate.isTagged(v, "Ref")
+export const isName = (v: PdfValue | undefined): v is PdfName => Predicate.isTagged(v, "Name")
+export const isStream = (v: PdfValue | undefined): v is PdfStream => Predicate.isTagged(v, "Stream")
+export const isString = (v: PdfValue | undefined): v is PdfString => Predicate.isTagged(v, "String")
 
 /** Decodes a PDF literal or hex string (UTF-16BE BOM, UTF-8 BOM, or PDFDocEncoding/WinAnsi) to a JS string. */
 export const decodePdfString = (str: PdfString): string => {
   let raw: Uint8Array
   if (str.hex === true) {
-    const padded = str.value.length % 2 === 1 ? `${str.value}0` : str.value
+    const clean = Str.replaceAll(/\s+/g, "")(str.value)
+    const padded = clean.length % 2 === 1 ? `${clean}0` : clean
     const decoded = Hex.decode(padded)
     if (Result.isFailure(decoded)) return str.value
     raw = decoded.success
   } else {
-    raw = latin1Encode(str.value)
+    raw = binaryStringToBytes(str.value)
   }
   if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
-    return utf16beDecode.decode(raw.subarray(2))
+    return utf16beDecode(raw.subarray(2))
   }
   if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
     return utf8Decode(raw.subarray(3))
   }
-  return winAnsiDecode.decode(raw)
+  return winAnsiDecode(raw)
 }
 
-const byteAt = (text: string, index: number): number => Option.getOrElse(Str.charCodeAt(index)(text), () => 0) & 0xff
-
-const latin1Encode = (text: string): Uint8Array => {
-  const out = new Uint8Array(text.length)
-  for (let i = 0; i < text.length; i++) out[i] = byteAt(text, i)
-  return out
-}
+const latin1Encode = binaryStringToBytes
 
 const escapePdfString = (value: string): string => {
   let out = ""
@@ -286,7 +307,10 @@ class Scanner {
     return out
   }
 
-  readValue(): PdfValue {
+  readValue(depth = 0): PdfValue {
+    if (depth > 128) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: "PDF object nesting exceeds maximum depth" }) })
+    }
     this.skipSpace()
     if (this.pos >= this.bytes.length) return null
     const b = this.bytes[this.pos]!
@@ -299,7 +323,7 @@ class Scanner {
       return this.readLiteralString()
     }
     if (b === 0x3c) {
-      if (this.bytes[this.pos + 1] === 0x3c) return this.readDict()
+      if (this.bytes[this.pos + 1] === 0x3c) return this.readDict(depth + 1)
       return this.readHexString()
     }
     if (b === 0x5b) {
@@ -307,15 +331,22 @@ class Scanner {
       const items: Array<PdfValue> = []
       while (this.pos < this.bytes.length) {
         this.skipSpace()
+        if (this.pos >= this.bytes.length) break
         if (this.bytes[this.pos] === 0x5d) {
           this.pos++
           break
         }
-        items.push(this.readValue())
+        const before = this.pos
+        items.push(this.readValue(depth + 1))
+        if (this.pos <= before) this.pos = before + 1
       }
       return pdfArray(items)
     }
     const word = this.readWord()
+    if (word.length === 0) {
+      if (this.pos < this.bytes.length) this.pos++
+      return null
+    }
     if (word === "true") return true
     if (word === "false") return false
     if (word === "null") return null
@@ -356,19 +387,25 @@ class Scanner {
     return pdfString(out, true)
   }
 
-  readDict(): PdfDict {
+  readDict(depth = 0): PdfDict {
+    if (depth > 128) {
+      throw OfficeError.make({ reason: Unsupported.make({ message: "PDF object nesting exceeds maximum depth" }) })
+    }
     this.pos += 2
     const entries = new Map<string, PdfValue>()
     while (this.pos < this.bytes.length) {
       this.skipSpace()
+      if (this.pos >= this.bytes.length) break
       if (this.bytes[this.pos] === 0x3e && this.bytes[this.pos + 1] === 0x3e) {
         this.pos += 2
         break
       }
-      const key = this.readValue()
+      const before = this.pos
+      const key = this.readValue(depth + 1)
       if (!isName(key)) break
-      const val = this.readValue()
+      const val = this.readValue(depth + 1)
       entries.set(key.value, val)
+      if (this.pos <= before) this.pos = before + 1
     }
     return { _tag: "Dict", entries }
   }
@@ -466,7 +503,7 @@ const unfilterPngRows = (raw: Uint8Array, rowBytes: number, bpp: number): Uint8A
   return out
 }
 
-const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
+export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
   Effect.gen(function*() {
     const filter = stream.dict.entries.get("Filter")
     const filters: ReadonlyArray<string> = isName(filter)
@@ -561,7 +598,7 @@ const scanIndirectObjects = (
   bytes: Uint8Array
 ): { readonly offsets: Map<number, number>; readonly trailer: PdfDict | undefined } => {
   const offsets = new Map<number, number>()
-  const text = new TextDecoder("latin1").decode(bytes)
+  const text = bytesToBinaryString(bytes)
   for (const match of Str.matchAll(/(?:^|[\r\n])\s*(\d+)\s+(\d+)\s+obj(?=[\s\r\n<[/(])/g)(text)) {
     const id = Number(match[1])
     if (Number.isInteger(id) && id > 0) {
@@ -579,8 +616,11 @@ const scanIndirectObjects = (
   return { offsets, trailer }
 }
 
-/** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, and `/ObjStm` object streams. */
-export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeError> =>
+/** Parses a PDF file, supporting classic xref tables, PDF 1.5+ xref streams, `/ObjStm` object streams, and optional standard password decryption. */
+export const parsePdf = (
+  bytes: Uint8Array,
+  options?: { readonly password?: string | undefined }
+): Effect.Effect<ParsedPdf, OfficeError> =>
   Effect.gen(function*() {
     if (bytes.length < 8 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
       return yield* unsupported("Input is not a PDF file")
@@ -659,7 +699,7 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
       for (const [id, pos] of scanned.offsets) offsets.set(id, pos)
     }
 
-    if (trailer.entries.has("Encrypt")) return yield* unsupported("Encrypted PDFs are not supported")
+    const encryptEntry = trailer.entries.get("Encrypt")
     const rootRef = trailer.entries.get("Root")
     if (!isRef(rootRef)) return yield* unsupported("PDF trailer is missing /Root")
     const infoRef = trailer.entries.get("Info")
@@ -682,6 +722,106 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
           offsets.set(id, pos)
           objects.set(id, parseObjectAt(bytes, pos, resolveLength))
         }
+      }
+    }
+
+    if (encryptEntry !== undefined) {
+      const encryptObjId = isRef(encryptEntry) ? encryptEntry.id : -1
+      const encDict = isRef(encryptEntry) ? objects.get(encryptEntry.id) : encryptEntry
+      if (!isDict(encDict)) return yield* unsupported("Invalid PDF /Encrypt dictionary")
+      const filter = encDict.entries.get("Filter")
+      if (!isName(filter) || filter.value !== "Standard") {
+        return yield* unsupported("Only PDF Standard security handler is supported")
+      }
+      const vVal = encDict.entries.get("V")
+      const rVal = encDict.entries.get("R")
+      const oVal = encDict.entries.get("O")
+      const uVal = encDict.entries.get("U")
+      const pVal = encDict.entries.get("P")
+      const lenVal = encDict.entries.get("Length")
+      if (
+        typeof vVal !== "number" ||
+        typeof rVal !== "number" ||
+        !isString(oVal) ||
+        !isString(uVal) ||
+        typeof pVal !== "number" ||
+        (vVal !== 1 && vVal !== 2 && vVal !== 4)
+      ) {
+        return yield* unsupported("Unsupported PDF encryption version")
+      }
+      const idArr = trailer.entries.get("ID")
+      const fileId = isArray(idArr) && isString(idArr.items[0])
+        ? pdfStringToBytes(idArr.items[0])
+        : new Uint8Array(0)
+      const keyLengthBits = typeof lenVal === "number" ? lenVal : vVal === 1 ? 40 : 128
+      const encMetaVal = encDict.entries.get("EncryptMetadata")
+      const encryptMetadata = encMetaVal !== false
+      const cfVal = encDict.entries.get("CF")
+      const stmFVal = encDict.entries.get("StmF")
+      let aes = false
+      if (vVal === 4 && isDict(cfVal) && isName(stmFVal)) {
+        const stdCf = cfVal.entries.get(stmFVal.value)
+        const cfm = isDict(stdCf) ? stdCf.entries.get("CFM") : undefined
+        if (isName(cfm) && cfm.value === "AESV2") aes = true
+      }
+      const info: PdfEncryptionInfo = {
+        v: vVal,
+        r: rVal,
+        keyLengthBytes: Math.floor(keyLengthBits / 8),
+        o: pdfStringToBytes(oVal),
+        u: pdfStringToBytes(uVal),
+        p: pVal,
+        fileId,
+        encryptMetadata,
+        aes
+      }
+      const password = options?.password ?? ""
+      const fileKey = computeEncryptionKey(info, password)
+      if (!verifyUserPassword(info, fileKey)) {
+        return yield* unsupported(
+          options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
+        )
+      }
+      const decryptValue = (objId: number, value: PdfValue): Effect.Effect<PdfValue, OfficeError> =>
+        Effect.gen(function*() {
+          if (!isPdfObject(value)) return value
+          switch (value._tag) {
+            case "Name":
+            case "Ref":
+              return value
+            case "String": {
+              const plain = yield* decryptBytes(fileKey, objId, 0, pdfStringToBytes(value), aes)
+              return pdfString(bytesToBinaryString(plain))
+            }
+            case "Array": {
+              const items = yield* Effect.forEach(value.items, (item) => decryptValue(objId, item), { concurrency: 1 })
+              return { _tag: "Array", items }
+            }
+            case "Dict": {
+              const entries = new Map<string, PdfValue>()
+              for (const [k, v] of value.entries) {
+                const decrypted = yield* decryptValue(objId, v)
+                entries.set(k, decrypted)
+              }
+              return { _tag: "Dict", entries }
+            }
+            case "Stream": {
+              const dictType = value.dict.entries.get("Type")
+              if (
+                isName(dictType) && (dictType.value === "XRef" || (!encryptMetadata && dictType.value === "Metadata"))
+              ) {
+                return value
+              }
+              const nextDict = (yield* decryptValue(objId, value.dict)) as PdfDict
+              const plain = yield* decryptBytes(fileKey, objId, 0, value.data, aes)
+              return { _tag: "Stream", dict: nextDict, data: plain }
+            }
+          }
+        })
+      for (const [id, val] of objects.entries()) {
+        if (id === encryptObjId) continue
+        const decrypted = yield* decryptValue(id, val)
+        objects.set(id, decrypted)
       }
     }
 
@@ -714,11 +854,11 @@ export const parsePdf = (bytes: Uint8Array): Effect.Effect<ParsedPdf, OfficeErro
       rootId: rootRef.id,
       ...(isRef(infoRef) ? { infoId: infoRef.id } : {})
     }
-  })
+  }).pipe(Effect.catchDefect((e) => Schema.is(OfficeError)(e) ? Effect.fail(e) : Effect.die(e)))
 
 /** Remaps every indirect reference inside a `PdfValue` using `map`. */
 export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): PdfValue => {
-  if (value === null || typeof value !== "object") return value
+  if (!isPdfObject(value)) return value
   switch (value._tag) {
     case "Ref":
       return pdfRef(map.get(value.id) ?? value.id, value.gen)
@@ -738,39 +878,55 @@ export const remapRefs = (value: PdfValue, map: ReadonlyMap<number, number>): Pd
   }
 }
 
-/** Collects all indirect object ids reachable from `startIds` (excluding `/Parent` links). */
+/**
+ * Collects all indirect object ids reachable from `startIds`, never descending
+ * into `/Page` or `/Pages` dicts that are not themselves in `startIds` and
+ * skipping page-tree `/Parent` links.
+ */
 export const collectReachable = (
   objects: ReadonlyMap<number, PdfValue>,
   startIds: ReadonlyArray<number>
 ): ReadonlySet<number> => {
+  const startSet = new Set(startIds)
   const seen = new Set<number>()
-  const visit = (value: PdfValue | undefined): void => {
-    if (value === undefined || value === null || typeof value !== "object") return
-    switch (value._tag) {
-      case "Ref":
-        if (!seen.has(value.id)) {
-          seen.add(value.id)
-          visit(objects.get(value.id))
-        }
-        break
-      case "Array":
-        for (const item of value.items) visit(item)
-        break
-      case "Dict":
-        for (const [key, item] of value.entries) {
-          if (key === "Parent") continue
-          visit(item)
-        }
-        break
-      case "Stream":
-        visit(value.dict)
-        break
-    }
+  const isPageOrPages = (value: PdfValue | undefined): boolean => {
+    if (!isDict(value)) return false
+    const typeVal = value.entries.get("Type")
+    return isName(typeVal) && (typeVal.value === "Page" || typeVal.value === "Pages")
   }
+  const worklist: Array<PdfValue | undefined> = []
   for (const id of startIds) {
     if (!seen.has(id)) {
       seen.add(id)
-      visit(objects.get(id))
+      worklist.push(objects.get(id))
+    }
+  }
+  while (worklist.length > 0) {
+    const value = worklist.pop()
+    if (!isPdfObject(value)) continue
+    switch (value._tag) {
+      case "Ref":
+        if (!seen.has(value.id)) {
+          const target = objects.get(value.id)
+          if (!startSet.has(value.id) && isPageOrPages(target)) break
+          seen.add(value.id)
+          worklist.push(target)
+        }
+        break
+      case "Array":
+        for (const item of value.items) worklist.push(item)
+        break
+      case "Dict": {
+        const isPageTree = isPageOrPages(value)
+        for (const [key, item] of value.entries) {
+          if (key === "Parent" && isPageTree) continue
+          worklist.push(item)
+        }
+        break
+      }
+      case "Stream":
+        worklist.push(value.dict)
+        break
     }
   }
   return seen

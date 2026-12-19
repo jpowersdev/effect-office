@@ -4,9 +4,9 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import * as Docx from "../Docx.ts"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Opc from "../Opc.ts"
 import {
-  flattenListItems,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -66,21 +66,38 @@ const readStyleMap = (doc: Docx.Document): ReadonlyMap<string, StyleInfo> => {
   return map
 }
 
-const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<number, boolean>> => {
+interface NumberingLevelInfo {
+  readonly ordered: boolean
+  readonly start?: number | undefined
+}
+
+const maxListStart = 2_147_483_647
+
+const parseNonNegativeInt = (raw: string | undefined): number | undefined => {
+  if (raw === undefined) return undefined
+  const parsed = Option.getOrUndefined(Num.parse(raw))
+  return parsed !== undefined && Number.isInteger(parsed) && parsed >= 0 && parsed <= maxListStart
+    ? parsed
+    : undefined
+}
+
+const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<number, NumberingLevelInfo>> => {
   const numPath = Opc.related(doc.package, doc.main, "numbering")[0]
   const xml = numPath === undefined ? undefined : Opc.getXml(doc.package, numPath)
-  const result = new Map<string, ReadonlyMap<number, boolean>>()
+  const result = new Map<string, ReadonlyMap<number, NumberingLevelInfo>>()
   if (xml === undefined) return result
 
-  const abstracts = new Map<string, ReadonlyMap<number, boolean>>()
+  const abstracts = new Map<string, ReadonlyMap<number, NumberingLevelInfo>>()
   for (const abs of childrenNamed(xml, "w:abstractNum")) {
     const absId = abs.attributes["w:abstractNumId"]
     if (absId === undefined) continue
-    const levels = new Map<number, boolean>()
+    const levels = new Map<number, NumberingLevelInfo>()
     for (const lvl of childrenNamed(abs, "w:lvl")) {
       const ilvl = Option.getOrElse(Num.parse(lvl.attributes["w:ilvl"] ?? "0"), () => 0)
       const fmt = child(lvl, "w:numFmt")?.attributes["w:val"] ?? "bullet"
-      levels.set(ilvl, fmt !== "bullet")
+      const ordered = fmt !== "bullet" && fmt !== "none"
+      const start = parseNonNegativeInt(child(lvl, "w:start")?.attributes["w:val"])
+      levels.set(ilvl, { ordered, ...(start === undefined ? {} : { start }) })
     }
     abstracts.set(absId, levels)
   }
@@ -89,8 +106,25 @@ const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<n
     const numId = num.attributes["w:numId"]
     const absId = child(num, "w:abstractNumId")?.attributes["w:val"]
     if (numId !== undefined && absId !== undefined) {
-      const levels = abstracts.get(absId)
-      if (levels !== undefined) result.set(numId, levels)
+      const baseLevels = abstracts.get(absId)
+      const levels = new Map<number, NumberingLevelInfo>(baseLevels ?? [])
+      for (const ov of childrenNamed(num, "w:lvlOverride")) {
+        const ilvl = Option.getOrElse(Num.parse(ov.attributes["w:ilvl"] ?? "0"), () => 0)
+        const base = levels.get(ilvl)
+        let ordered = base?.ordered ?? false
+        let start = base?.start
+        const lvlEl = child(ov, "w:lvl")
+        if (lvlEl !== undefined) {
+          const fmt = child(lvlEl, "w:numFmt")?.attributes["w:val"] ?? "bullet"
+          ordered = fmt !== "bullet" && fmt !== "none"
+          const lvlStart = parseNonNegativeInt(child(lvlEl, "w:start")?.attributes["w:val"])
+          if (lvlStart !== undefined) start = lvlStart
+        }
+        const startOv = parseNonNegativeInt(child(ov, "w:startOverride")?.attributes["w:val"])
+        if (startOv !== undefined) start = startOv
+        levels.set(ilvl, { ordered, ...(start === undefined ? {} : { start }) })
+      }
+      if (baseLevels !== undefined || levels.size > 0) result.set(numId, levels)
     }
   }
   return result
@@ -128,13 +162,19 @@ type ParagraphKind =
   | { readonly _tag: "Heading"; readonly level: 1 | 2 | 3 | 4 | 5 | 6 }
   | { readonly _tag: "CodeBlock" }
   | { readonly _tag: "Blockquote" }
-  | { readonly _tag: "List"; readonly ordered: boolean; readonly level: number }
+  | {
+    readonly _tag: "List"
+    readonly ordered: boolean
+    readonly level: number
+    readonly numId?: string | undefined
+    readonly start?: number | undefined
+  }
   | { readonly _tag: "Paragraph" }
 
 const classifyParagraph = (
   pPr: Xml.Element | undefined,
   styles: ReadonlyMap<string, StyleInfo>,
-  numbering: ReadonlyMap<string, ReadonlyMap<number, boolean>>
+  numbering: ReadonlyMap<string, ReadonlyMap<number, NumberingLevelInfo>>
 ): ParagraphKind => {
   const styleId = child(pPr, "w:pStyle")?.attributes["w:val"]
   const chain = walkStyleChain(styles, styleId)
@@ -145,8 +185,15 @@ const classifyParagraph = (
   const numId = directNumId ?? inheritedNumId
   if (numId !== undefined && numId !== "0") {
     const ilvl = Option.getOrElse(Num.parse(child(numPr, "w:ilvl")?.attributes["w:val"] ?? "0"), () => 0)
-    const ordered = numbering.get(numId)?.get(ilvl) ?? false
-    return { _tag: "List", ordered, level: ilvl }
+    const info = numbering.get(numId)?.get(ilvl)
+    const ordered = info?.ordered ?? false
+    return {
+      _tag: "List",
+      ordered,
+      level: ilvl,
+      numId,
+      ...(ordered && info?.start !== undefined ? { start: info.start } : {})
+    }
   }
 
   for (const info of chain) {
@@ -289,27 +336,48 @@ const extractParagraphInlines = (
 interface RawListItem {
   readonly ordered: boolean
   readonly level: number
+  readonly numId?: string | undefined
+  readonly start?: number | undefined
   readonly inlines: ReadonlyArray<IrInline>
 }
 
-const buildNestedList = (items: ReadonlyArray<RawListItem>): IrBlock => {
-  const ordered = items[0]!.ordered
-  const baseLevel = items[0]!.level
-  const listItems: Array<ReadonlyArray<IrBlock>> = []
+const buildNestedLists = (items: ReadonlyArray<RawListItem>): ReadonlyArray<IrBlock> => {
+  if (items.length === 0) return []
+  const lists: Array<IrBlock> = []
   let i = 0
   while (i < items.length) {
-    const item = items[i]!
-    const blocks: Array<IrBlock> = [{ _tag: "Paragraph", children: item.inlines }]
-    i++
-    const nested: Array<RawListItem> = []
-    while (i < items.length && items[i]!.level > baseLevel) {
-      nested.push(items[i]!)
+    const first = items[i]!
+    const ordered = first.ordered
+    const baseLevel = first.level
+    const numId = first.numId
+    const start = first.start
+    const listItems: Array<ReadonlyArray<IrBlock>> = []
+    while (i < items.length) {
+      const item = items[i]!
+      if (item.level < baseLevel) break
+      if (item.level === baseLevel && (item.ordered !== ordered || item.numId !== numId)) break
+      const blocks: Array<IrBlock> = []
+      if (item.inlines.length > 0) blocks.push({ _tag: "Paragraph", children: item.inlines })
       i++
+      const nested: Array<RawListItem> = []
+      while (i < items.length && items[i]!.level > baseLevel) {
+        nested.push(items[i]!)
+        i++
+      }
+      if (nested.length > 0) {
+        for (const sub of buildNestedLists(nested)) blocks.push(sub)
+      }
+      if (blocks.length === 0) blocks.push({ _tag: "Paragraph", children: [] })
+      listItems.push(blocks)
     }
-    if (nested.length > 0) blocks.push(buildNestedList(nested))
-    listItems.push(blocks)
+    lists.push({
+      _tag: "List",
+      ordered,
+      ...(ordered && start !== undefined && start !== 1 ? { start } : {}),
+      items: listItems
+    })
   }
-  return { _tag: "List", ordered, items: listItems }
+  return lists
 }
 
 const readCellAlign = (cell: Xml.Element): IrAlign => {
@@ -318,18 +386,56 @@ const readCellAlign = (cell: Xml.Element): IrAlign => {
   return jc === "left" || jc === "center" || jc === "right" ? jc : undefined
 }
 
+const parseDocxGridSpan = (raw: string | undefined, fallback: number): number => {
+  if (raw === undefined) return fallback
+  const parsed = Option.getOrElse(Num.parse(raw), () => fallback)
+  if (!Number.isFinite(parsed) || parsed > 1024) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `DOCX table grid span exceeds maximum supported width (1024): ${raw}` })
+    })
+  }
+  return Math.max(fallback, Math.trunc(parsed))
+}
+
 const extractTable = (
   tbl: Xml.Element,
   doc: Docx.Document,
   styles: ReadonlyMap<string, StyleInfo>,
   externalRels: ReadonlyMap<string, string>,
-  internalRels: ReadonlyMap<string, string>
+  internalRels: ReadonlyMap<string, string>,
+  rectBudget: { remaining: number }
 ): ReadonlyArray<IrBlock> => {
   const trs = childrenNamed(tbl, "w:tr")
   if (trs.length === 0) return []
-  const rows = Arr.map(trs, (tr) => {
-    const tcs = childrenNamed(tr, "w:tc")
-    return Arr.map(tcs, (tc) => {
+  const rowAligns: Array<Array<IrAlign>> = []
+  const rows: Array<Array<ReadonlyArray<IrInline>>> = []
+  let maxCols = 0
+  let expandedCells = 0
+  for (const tr of trs) {
+    const trPr = child(tr, "w:trPr")
+    const gridBefore = parseDocxGridSpan(child(trPr, "w:gridBefore")?.attributes["w:val"], 0)
+    const rowCells: Array<ReadonlyArray<IrInline>> = []
+    const aligns: Array<IrAlign> = []
+    if (gridBefore > 0) {
+      if (gridBefore > rectBudget.remaining - expandedCells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
+        })
+      }
+      expandedCells += gridBefore
+      for (let g = 0; g < gridBefore; g++) {
+        rowCells.push([])
+        aligns.push(undefined)
+      }
+    }
+    for (const tc of childrenNamed(tr, "w:tc")) {
+      const span = parseDocxGridSpan(child(child(tc, "w:tcPr"), "w:gridSpan")?.attributes["w:val"], 1)
+      if (span > rectBudget.remaining - expandedCells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
+        })
+      }
+      expandedCells += span
       const ps = childrenNamed(tc, "w:p")
       const cellParts: Array<IrInline> = []
       for (const p of ps) {
@@ -338,15 +444,32 @@ const extractTable = (
         if (cellParts.length > 0) cellParts.push({ _tag: "HardBreak" })
         for (const item of inlines) cellParts.push(item)
       }
-      return normalizeInlines(cellParts)
+      const cellAlign = readCellAlign(tc)
+      rowCells.push(normalizeInlines(cellParts))
+      aligns.push(cellAlign)
+      for (let s = 1; s < span; s++) {
+        rowCells.push([])
+        aligns.push(cellAlign)
+      }
+    }
+    if (rowCells.length > maxCols) maxCols = rowCells.length
+    rows.push(rowCells)
+    rowAligns.push(aligns)
+  }
+  if (maxCols === 0) return []
+  if (maxCols > Math.floor(rectBudget.remaining / rows.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
     })
-  })
-  const firstRow = rows[0]
-  if (firstRow === undefined || firstRow.length === 0) return []
+  }
+  rectBudget.remaining -= rows.length * maxCols
+  const firstRow = rows[0]!
+  const firstAligns = rowAligns[0]!
   const unwrapHeader = (cell: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
     cell.length === 1 && cell[0]!._tag === "Strong" ? cell[0]!.children : cell
-  const align = Arr.map(childrenNamed(trs[0]!, "w:tc"), readCellAlign)
-  return [{ _tag: "Table", headers: Arr.map(firstRow, unwrapHeader), align, rows: Arr.drop(rows, 1) }]
+  const headers = Arr.makeBy(maxCols, (c) => unwrapHeader(firstRow[c] ?? []))
+  const align = Arr.makeBy(maxCols, (c) => firstAligns[c])
+  return [{ _tag: "Table", headers, align, rows: Arr.drop(rows, 1) }]
 }
 
 export const readDocx = (doc: Docx.Document): IrDocument => {
@@ -358,15 +481,17 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
   const numbering = readNumberingMap(doc)
   const externalRels = readExternalRels(doc)
   const internalRels = readInternalRels(doc)
+  const rectBudget = { remaining: 500_000 }
 
   const blocks: Array<IrBlock> = []
   let listBuf: Array<RawListItem> = []
   let codeBuf: Array<string> = []
   let quoteBuf: Array<IrBlock> = []
+  const numCounters = new Map<string, Map<number, number>>()
 
   const flushList = () => {
     if (listBuf.length === 0) return
-    blocks.push(buildNestedList(listBuf))
+    for (const list of buildNestedLists(listBuf)) blocks.push(list)
     listBuf = []
   }
   const flushCode = () => {
@@ -388,7 +513,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
   for (const node of elements(body)) {
     if (node.name === "w:tbl") {
       flushAll()
-      for (const table of extractTable(node, doc, styles, externalRels, internalRels)) blocks.push(table)
+      for (const table of extractTable(node, doc, styles, externalRels, internalRels, rectBudget)) blocks.push(table)
       continue
     }
     if (node.name !== "w:p") continue
@@ -408,21 +533,48 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
     const hasBottomBorder = child(child(pPr, "w:pBdr"), "w:bottom") !== undefined
     const hasContent = inlines.length > 0
 
-    if (!hasContent) {
-      flushAll()
-      if (hasBottomBorder) blocks.push({ _tag: "Rule" })
-      continue
-    }
-
     if (kind._tag === "List") {
       flushCode()
       flushQuote()
       const trimmed = trimInlines(inlines)
-      if (trimmed.length === 0) continue
-      if (listBuf.length > 0 && kind.level === 0 && listBuf[0]!.ordered !== kind.ordered) {
+      if (
+        listBuf.length > 0 &&
+        kind.level === 0 &&
+        (listBuf[0]!.ordered !== kind.ordered || listBuf[0]!.numId !== kind.numId)
+      ) {
         flushList()
       }
-      listBuf.push({ ordered: kind.ordered, level: kind.level, inlines: trimmed })
+      let itemStart = kind.start
+      if (kind.numId !== undefined) {
+        let perLevel = numCounters.get(kind.numId)
+        if (perLevel !== undefined) {
+          for (const deeper of perLevel.keys()) {
+            if (deeper > kind.level) perLevel.delete(deeper)
+          }
+        }
+        if (kind.ordered) {
+          if (perLevel === undefined) {
+            perLevel = new Map<number, number>()
+            numCounters.set(kind.numId, perLevel)
+          }
+          const current = perLevel.get(kind.level) ?? (kind.start ?? 1)
+          itemStart = current
+          perLevel.set(kind.level, current < maxListStart ? current + 1 : maxListStart)
+        }
+      }
+      listBuf.push({
+        ordered: kind.ordered,
+        level: kind.level,
+        ...(kind.numId === undefined ? {} : { numId: kind.numId }),
+        ...(itemStart === undefined ? {} : { start: itemStart }),
+        inlines: trimmed
+      })
+      continue
+    }
+
+    if (!hasContent) {
+      flushAll()
+      if (hasBottomBorder) blocks.push({ _tag: "Rule" })
       continue
     }
 
@@ -447,11 +599,20 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
   flushAll()
 
+  const coreMeta = Docx.metadata(doc)
   const firstHeading = blocks[0]?._tag === "Heading" && blocks[0]!.level === 1
     ? plainText(blocks[0]!.children)
     : undefined
+  const title = coreMeta.title ?? firstHeading
+  const author = coreMeta.author
+  const metadata = title !== undefined || author !== undefined
+    ? {
+      ...(title === undefined ? {} : { title }),
+      ...(author === undefined ? {} : { author })
+    }
+    : undefined
   return {
-    ...(firstHeading === undefined ? {} : { metadata: { title: firstHeading } }),
+    ...(metadata === undefined ? {} : { metadata }),
     blocks
   }
 }
@@ -460,18 +621,24 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
 const toDocxInlines = (
   inlines: ReadonlyArray<IrInline>,
-  style: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined } = {}
+  style: {
+    readonly bold?: boolean | undefined
+    readonly italic?: boolean | undefined
+    readonly strike?: boolean | undefined
+  } = {}
 ): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> =>
   Arr.flatMap(inlines, (node): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> => {
     switch (node._tag) {
       case "Text":
-        return style.bold === true || style.italic === true ? [Docx.text(node.text, style)] : [node.text]
+        return style.bold === true || style.italic === true || style.strike === true
+          ? [Docx.text(node.text, style)]
+          : [node.text]
       case "Strong":
         return toDocxInlines(node.children, { ...style, bold: true })
       case "Emphasis":
         return toDocxInlines(node.children, { ...style, italic: true })
       case "Strike":
-        return toDocxInlines(node.children, style)
+        return toDocxInlines(node.children, { ...style, strike: true })
       case "Code":
         return [Docx.text(node.code, { ...style, style: "Code" })]
       case "Link": {
@@ -494,7 +661,8 @@ const toDocxInlines = (
 
 const renderDocxBlocks = (
   blocks: ReadonlyArray<IrBlock>,
-  state: { usedTitle: boolean }
+  state: { usedTitle: boolean },
+  listLevel = 0
 ): ReadonlyArray<Docx.Block> =>
   Arr.flatMap(blocks, (block): ReadonlyArray<Docx.Block> => {
     switch (block._tag) {
@@ -526,8 +694,102 @@ const renderDocxBlocks = (
         return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
       }
       case "List": {
-        const items = Arr.map(flattenListItems(block.items), (item) => toDocxInlines(item))
-        return items.length === 0 ? [] : [block.ordered ? Docx.numbered(items) : Docx.bullets(items)]
+        const isStandaloneImage = (b: IrBlock): boolean =>
+          b._tag === "Paragraph" &&
+          b.children.length === 1 &&
+          b.children[0]!._tag === "Image" &&
+          b.children[0]!.bytes !== undefined &&
+          tryInspectImage(b.children[0]!.bytes) !== undefined
+        const isInlineableFirst = (b: IrBlock): boolean =>
+          (b._tag === "Paragraph" && !isStandaloneImage(b)) ||
+          b._tag === "Heading" ||
+          b._tag === "CodeBlock" ||
+          b._tag === "Blockquote"
+        const inlineContentOf = (b: IrBlock): Docx.Content =>
+          b._tag === "Paragraph" ? toDocxInlines(b.children) : [plainBlocksText([b])]
+        const isSimpleEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
+          if (itemBlocks.length === 0) return false
+          const startIdx = isInlineableFirst(itemBlocks[0]!) ? 1 : itemBlocks[0]!._tag === "List" ? 0 : -1
+          if (startIdx < 0) return false
+          for (let i = startIdx; i < itemBlocks.length; i++) {
+            const sub = itemBlocks[i]!
+            if (sub._tag !== "List" || !Arr.every(sub.items, isSimpleEntry)) return false
+          }
+          return true
+        }
+        const toNestedList = (sub: Extract<IrBlock, { readonly _tag: "List" }>): Docx.List =>
+          sub.ordered
+            ? Docx.numbered(
+              Arr.map(sub.items, toSimpleListItem),
+              sub.start === undefined || sub.start === 1 ? undefined : { start: sub.start }
+            )
+            : Docx.bullets(Arr.map(sub.items, toSimpleListItem))
+        const toSimpleListItem = (itemBlocks: ReadonlyArray<IrBlock>): Docx.ListItem => {
+          const hasHead = isInlineableFirst(itemBlocks[0]!)
+          const content: Docx.Content = hasHead ? inlineContentOf(itemBlocks[0]!) : []
+          const nested = Arr.flatMap(
+            hasHead ? Arr.drop(itemBlocks, 1) : itemBlocks,
+            (b): ReadonlyArray<Docx.List> => b._tag === "List" ? [toNestedList(b)] : []
+          )
+          return nested.length > 0 ? { content, items: nested } : content
+        }
+        const out: Array<Docx.Block> = []
+        let pending: Array<Docx.ListItem> = []
+        const initialStart =
+          block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start >= 0 &&
+            block.start <= maxListStart
+            ? block.start
+            : 1
+        let nextStart = initialStart
+        let chunkStart = initialStart
+        const levelOpt = listLevel === 0 ? {} : { level: listLevel }
+        const flushPending = (): void => {
+          if (pending.length === 0) return
+          out.push(
+            block.ordered
+              ? Docx.numbered(pending, {
+                ...(chunkStart === 1 ? {} : { start: chunkStart }),
+                ...levelOpt
+              })
+              : Docx.bullets(pending, listLevel === 0 ? undefined : levelOpt)
+          )
+          pending = []
+          chunkStart = nextStart
+        }
+        const bumpStart = (): void => {
+          if (nextStart < maxListStart) nextStart++
+        }
+        for (const itemBlocks of block.items) {
+          if (itemBlocks.length === 0) continue
+          if (isSimpleEntry(itemBlocks)) {
+            pending.push(toSimpleListItem(itemBlocks))
+            bumpStart()
+            continue
+          }
+          let idx = 0
+          const hasHead = isInlineableFirst(itemBlocks[0]!)
+          const content: Docx.Content = hasHead ? inlineContentOf(itemBlocks[0]!) : []
+          if (hasHead) idx = 1
+          const nested: Array<Docx.List> = []
+          while (idx < itemBlocks.length) {
+            const cur = itemBlocks[idx]!
+            if (cur._tag === "List" && Arr.every(cur.items, isSimpleEntry)) {
+              nested.push(toNestedList(cur))
+              idx++
+            } else {
+              break
+            }
+          }
+          pending.push(nested.length > 0 ? { content, items: nested } : content)
+          bumpStart()
+          flushPending()
+          const childLevel = Math.min(8, listLevel + 1)
+          for (; idx < itemBlocks.length; idx++) {
+            for (const extra of renderDocxBlocks([itemBlocks[idx]!], state, childLevel)) out.push(extra)
+          }
+        }
+        flushPending()
+        return out
       }
       case "Table": {
         const cols = Math.max(1, block.headers.length)
@@ -628,5 +890,12 @@ export const writeDocx = (ir: IrDocument): Docx.Document =>
       keepWithNext: true,
       outlineLevel: 1
     }),
+    (doc) =>
+      ir.metadata === undefined
+        ? doc
+        : Docx.setMetadata(doc, {
+          ...(ir.metadata.title === undefined ? {} : { title: ir.metadata.title }),
+          ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author })
+        }),
     (doc) => appendDocx(doc, ir)
   )

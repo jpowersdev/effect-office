@@ -1,15 +1,15 @@
 ---
 title: "PDF & custom fonts"
-description: "Paginate PDFs with Pdf.flow, merge and reorder PDF 1.4/1.5+ files, extract text, and embed subsetted TTF/OTF fonts."
+description: "Paginate PDFs with Pdf.flow, draw vector shapes, fill AcroForms, stamp and merge PDF 1.4/1.5+ files, extract text/images, and subset TTF/OTF fonts."
 sidebar:
   order: 2
 ---
 
-[`Pdf`](/effect-office/api/pdf/) generates multi-page PDFs and inspects, merges, reorders, or extracts text from PDF 1.4 and 1.5+ (`/XRef` and `/ObjStm`) files.
+[`Pdf`](/effect-office/api/pdf/) generates multi-page PDFs with layout blocks, vector drawings, outlines, and subsetted TTF/OTF fonts, and decodes, merges, stamps, rotates, crops, fills forms, and extracts text or images from PDF 1.4 and 1.5+ (`/XRef` and `/ObjStm`) files.
 
-## Pagination with `Pdf.flow`
+## Pagination, tables, links, and drawings
 
-`Pdf.flow` paginates paragraphs, numbered lists (continuing numbering across breaks), tables (repeating header rows), images, and rules:
+`Pdf.flow` paginates paragraphs (with optional `link` URI annotations), numbered lists (continuing across breaks), tables (with spanning/styled `Pdf.cell` and repeated header rows), images, vector `Pdf.drawing` blocks (lines, rectangles, circles, paths, and opacity), and rules:
 
 ```ts
 import { Pdf } from "@jpowersdev/effect-office"
@@ -17,13 +17,21 @@ import { Effect } from "effect"
 
 const doc = Pdf.empty.pipe(
   Pdf.setMetadata({ title: "Release Report", author: "Effect Team" }),
+  Pdf.setOutline([{ title: "Release Report", page: 0 }]),
   Pdf.append(
     Pdf.flow(
       [
         Pdf.title("Release Report"),
-        Pdf.paragraph("Auto-paginated text with WinAnsi typography — “quotes”, en–dashes, and €100."),
+        Pdf.paragraph("See full changelog", { link: "https://effect.website" }),
+        Pdf.drawing(200, 32, [
+          { op: "rect", x: 0, y: 4, width: 180, height: 24, fill: "EFF6FF", stroke: "2563EB", opacity: 0.9 }
+        ]),
         Pdf.table(
-          [["Region", "Revenue"], ["North", "$120,000"], ["South", "$98,000"]],
+          [
+            [Pdf.cell("Regional Revenue", { colSpan: 2, bold: true })],
+            ["North", "$120,000"],
+            ["South", "$98,000"]
+          ],
           { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
         )
       ],
@@ -32,7 +40,7 @@ const doc = Pdf.empty.pipe(
   )
 )
 
-const bytes = Effect.runPromise(Pdf.encode(doc))
+const bytesPromise = doc.pipe(Pdf.encode, Effect.runPromise)
 ```
 
 ## Custom TTF and OTF fonts
@@ -56,22 +64,27 @@ const program = Effect.gen(function*() {
 })
 ```
 
-## Merging and text extraction
+## Editing, forms, stamping, and extraction
 
-Decoded pages are opaque `PageNode` values whose streams stay untouched when kept, duplicated, reordered, or merged:
+Decoded pages are `PageNode` values whose streams stay untouched when kept, duplicated, reordered, rotated (`Pdf.rotate`), cropped (`Pdf.setCropBox`), stamped (`Pdf.stamp`), or merged (`Pdf.merge`):
 
 ```ts
 import { Pdf } from "@jpowersdev/effect-office"
 import { Effect } from "effect"
 
-const inspectAndMerge = (aBytes: Uint8Array, bBytes: Uint8Array) =>
+const inspectAndEdit = (bytes: Uint8Array, password?: string) =>
   Effect.gen(function*() {
-    const a = yield* Pdf.decode(aBytes)
-    const b = yield* Pdf.decode(bBytes)
-    const textPerPage = yield* Pdf.extractText(a)
-    const combined = Pdf.merge([a, b])
-    return { textPerPage, bytes: yield* Pdf.encode(combined) }
+    const doc = yield* Pdf.decode(bytes, password === undefined ? undefined : { password })
+    const textPerPage = yield* Pdf.extractText(doc)
+    const images = yield* Pdf.extractImages(doc)
+    const fields = Pdf.formFields(doc)
+    const updated = doc.pipe(
+      Pdf.fillForm({ Name: "Ada Lovelace", Approved: true }, { flatten: true }),
+      Pdf.stamp({ text: "APPROVED", x: 180, y: 380, size: 42, opacity: 0.2, rotate: 35 }),
+      Pdf.flatMap((page) => [Pdf.rotate(page, 90)])
+    )
+    return { textPerPage, images, fields, bytes: yield* Pdf.encode(updated) }
   })
 ```
 
-`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Encrypted PDFs fail with `OfficeError` (`Unsupported`).
+`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Password-protected PDFs using Standard Security Handler RC4 (40/128-bit) or AES-128 open via `Pdf.decode(bytes, { password })` (user password; re-encoding writes an unencrypted PDF). Wrong passwords or unsupported revisions (such as AES-256) fail with `OfficeError` (`Unsupported`).

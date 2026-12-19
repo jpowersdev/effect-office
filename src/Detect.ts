@@ -38,6 +38,11 @@ export type FormatId =
   | "vcf"
   | "mbox"
   | "eml"
+  | "rtf"
+  | "doc"
+  | "xls"
+  | "ppt"
+  | "encrypted-ooxml"
 
 /**
  * Detected file format metadata.
@@ -106,7 +111,16 @@ const formats: Readonly<Record<FormatId, DetectedFormat>> = {
   ics: { format: "ics", mimeType: "text/calendar", extension: ".ics" },
   vcf: { format: "vcf", mimeType: "text/vcard", extension: ".vcf" },
   mbox: { format: "mbox", mimeType: "application/mbox", extension: ".mbox" },
-  eml: { format: "eml", mimeType: "message/rfc822", extension: ".eml" }
+  eml: { format: "eml", mimeType: "message/rfc822", extension: ".eml" },
+  rtf: { format: "rtf", mimeType: "application/rtf", extension: ".rtf" },
+  doc: { format: "doc", mimeType: "application/msword", extension: ".doc" },
+  xls: { format: "xls", mimeType: "application/vnd.ms-excel", extension: ".xls" },
+  ppt: { format: "ppt", mimeType: "application/vnd.ms-powerpoint", extension: ".ppt" },
+  "encrypted-ooxml": {
+    format: "encrypted-ooxml",
+    mimeType: "application/x-ole-storage",
+    extension: ".bin"
+  }
 }
 
 const isZip = (bytes: Uint8Array): boolean =>
@@ -123,6 +137,64 @@ const isPdf = (bytes: Uint8Array): boolean =>
   bytes[2] === 0x44 &&
   bytes[3] === 0x46 &&
   bytes[4] === 0x2d
+
+const isOle2 = (bytes: Uint8Array): boolean =>
+  bytes.length >= 8 &&
+  bytes[0] === 0xd0 &&
+  bytes[1] === 0xcf &&
+  bytes[2] === 0x11 &&
+  bytes[3] === 0xe0 &&
+  bytes[4] === 0xa1 &&
+  bytes[5] === 0xb1 &&
+  bytes[6] === 0x1a &&
+  bytes[7] === 0xe1
+
+const containsUtf16LeInRange = (bytes: Uint8Array, start: number, end: number, asciiName: string): boolean => {
+  const needleLen = asciiName.length * 2
+  const hi = Math.min(bytes.length, end)
+  if (hi - start < needleLen) return false
+  const limit = hi - needleLen
+  for (let i = start; i <= limit; i++) {
+    let ok = true
+    for (let j = 0; j < asciiName.length; j++) {
+      const code = Option.getOrElse(Str.charCodeAt(j)(asciiName), () => 0)
+      if (bytes[i + j * 2] !== code || bytes[i + j * 2 + 1] !== 0) {
+        ok = false
+        break
+      }
+    }
+    if (ok) return true
+  }
+  return false
+}
+
+const classifyOle2Slice = (bytes: Uint8Array, start: number, end: number): Option.Option<DetectedFormat> => {
+  if (containsUtf16LeInRange(bytes, start, end, "EncryptedPackage")) return Option.some(formats["encrypted-ooxml"])
+  if (containsUtf16LeInRange(bytes, start, end, "WordDocument")) return Option.some(formats.doc)
+  if (containsUtf16LeInRange(bytes, start, end, "Workbook") || containsUtf16LeInRange(bytes, start, end, "Book")) {
+    return Option.some(formats.xls)
+  }
+  if (containsUtf16LeInRange(bytes, start, end, "PowerPoint Document")) return Option.some(formats.ppt)
+  return Option.none()
+}
+
+const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
+  // Read OLE2 CFBF header to locate the actual directory sector (works even for large files where directory sits near EOF)
+  if (bytes.length >= 512) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 512)
+    const sectorShift = view.getUint16(0x1e, true)
+    const firstDirSector = view.getUint32(0x30, true)
+    if ((sectorShift === 9 || sectorShift === 12) && firstDirSector < 0xfffffff0) {
+      const sectorSize = 1 << sectorShift
+      const dirStart = (firstDirSector + 1) * sectorSize
+      if (dirStart < bytes.length) {
+        const found = classifyOle2Slice(bytes, dirStart, dirStart + sectorSize * 16)
+        if (Option.isSome(found)) return found
+      }
+    }
+  }
+  return classifyOle2Slice(bytes, 0, 65536)
+}
 
 const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>
   readZipFilesFiltered(bytes, (p) => p === "mimetype" || p === "[Content_Types].xml").pipe(
@@ -158,6 +230,7 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
 const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
   const sample = utf8Decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
   const trimmed = Str.trimStart(sample)
+  if (Str.startsWith("{\\rtf")(trimmed)) return Option.some(formats.rtf)
   if (Str.startsWith("BEGIN:VCALENDAR")(trimmed)) return Option.some(formats.ics)
   if (Str.startsWith("BEGIN:VCARD")(trimmed)) return Option.some(formats.vcf)
   if (Str.startsWith("From ")(trimmed)) {
@@ -194,6 +267,7 @@ const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
 export const detect = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> => {
   if (bytes.length === 0) return Effect.succeedNone
   if (isPdf(bytes)) return Effect.succeedSome(formats.pdf)
+  if (isOle2(bytes)) return Effect.succeed(classifyOle2(bytes))
   if (isZip(bytes)) return classifyZip(bytes)
   return Effect.succeed(classifyText(bytes))
 }

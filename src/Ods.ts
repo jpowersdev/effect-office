@@ -12,23 +12,43 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
+  addAutomaticStyle,
+  automaticStyleNames,
   collectOdfText,
   decodeOdf,
   encodeOdf,
+  ensureAutomaticStyle,
   getBody,
+  makeOdfBudget,
   makeOdfPackage,
   mapBody,
-  type OdfPackage
+  type OdfExpansionBudget,
+  type OdfMetadata,
+  type OdfPackage,
+  readOdfMetadata,
+  rowContainerTags,
+  tableRowElements,
+  writeOdfMetadata
 } from "./internal/odf.ts"
-import { childrenNamed, el } from "./internal/xml.ts"
+import { child, childrenNamed, descendants, el, elements, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
+
+/**
+ * Workbook metadata stored in `meta.xml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = OdfMetadata
 
 /**
  * A cell value in an OpenDocument spreadsheet.
@@ -38,6 +58,85 @@ const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
  * @since 0.1.0
  */
 export type CellValue = string | number | boolean | null
+
+/**
+ * An OpenFormula cell expression with an optional cached value.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Formula {
+  readonly _tag: "Formula"
+  readonly formula: string
+  readonly value?: CellValue | undefined
+}
+
+/**
+ * Visual styling for an `.ods` cell.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface CellStyle {
+  readonly bold?: boolean | undefined
+  readonly italic?: boolean | undefined
+  readonly color?: string | undefined
+  readonly fill?: string | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+}
+
+/**
+ * A styled or spanning cell for `Ods.addSheet`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface StyledCell {
+  readonly _tag: "StyledCell"
+  readonly value: CellValue
+  readonly formula?: string | undefined
+  readonly style?: CellStyle | undefined
+  readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
+}
+
+/**
+ * Anything accepted in a sheet row passed to `Ods.addSheet`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type CellInput = CellValue | Formula | StyledCell
+
+/**
+ * A formula cell read from a sheet (1-based `row` and `col`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FormulaEntry {
+  readonly row: number
+  readonly col: number
+  readonly formula: string
+}
+
+/**
+ * A workbook-level named range (`table:named-range`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface NamedRange {
+  readonly name: string
+  readonly range: string
+  readonly baseCell?: string | undefined
+}
 
 /**
  * Schema whose encoded form is a record of cell values, used by `records` and
@@ -78,6 +177,59 @@ const make = (pkg: OdfPackage): Workbook => ({
  */
 export const empty: Workbook = make(makeOdfPackage(mimeType, "office:spreadsheet"))
 
+/**
+ * Creates an OpenFormula cell (e.g. `Ods.formula("SUM([.B2:.C2])", 220)`),
+ * optionally with a cached value.
+ *
+ * **Details**
+ *
+ * OpenFormula wraps cell references in square brackets with a leading dot
+ * (e.g. `[.A1]`, `[.B2:.C2]`, `[$Sheet2.A1]`). The `of:=` prefix is added
+ * automatically when omitted.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const formula = (expression: string, value?: CellValue): Formula => ({
+  _tag: "Formula",
+  formula: expression,
+  ...(value === undefined ? {} : { value })
+})
+
+/**
+ * Creates a styled or spanning cell for `Ods.addSheet`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  value: CellValue,
+  options?: Omit<StyledCell, "_tag" | "value">
+): StyledCell => ({ _tag: "StyledCell", value, ...options })
+
+/**
+ * Reads the workbook's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (wb: Workbook): Metadata => readOdfMetadata(wb.pkg)
+
+/**
+ * Updates the workbook's metadata (`meta.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (meta: Metadata): (self: Workbook) => Workbook
+  (self: Workbook, meta: Metadata): Workbook
+} = dual(2, (self: Workbook, meta: Metadata): Workbook => make(writeOdfMetadata(self.pkg, meta)))
+
 const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
   childrenNamed(getBody(wb.pkg, "office:spreadsheet"), "table:table")
 
@@ -91,19 +243,35 @@ const tableElements = (wb: Workbook): ReadonlyArray<Xml.Element> =>
 export const sheetNames = (wb: Workbook): ReadonlyArray<string> =>
   wb.pipe(tableElements, Arr.map((t) => t.attributes["table:name"] ?? ""))
 
-const readCell = (cell: Xml.Element): CellValue => {
+const readCell = (cell: Xml.Element, budget: OdfExpansionBudget): CellValue => {
   const type = cell.attributes["office:value-type"]
   if (type === "float" || type === "percentage" || type === "currency") {
     const raw = cell.attributes["office:value"]
     const parsed = raw === undefined ? Option.none() : Num.parse(raw)
-    return Option.isSome(parsed) ? parsed.value : collectOdfText(cell)
+    return Option.isSome(parsed) ? parsed.value : collectOdfText(cell, budget)
   }
   if (type === "boolean") {
     return cell.attributes["office:boolean-value"] === "true"
   }
-  const text = collectOdfText(cell)
+  const text = collectOdfText(cell, budget)
   return text.length === 0 && type === undefined ? null : text
 }
+
+const cellTextLen = (value: CellValue): number =>
+  value === null ? 1 : typeof value === "string" ? value.length + 1 : String(value).length + 1
+
+const colContainerTags = new Set(["table:table-header-columns", "table:table-columns", "table:table-column-group"])
+const preColumnTags = new Set([
+  "table:title",
+  "table:desc",
+  "table:table-source",
+  "office:dde-source",
+  "table:scenario",
+  "office:forms",
+  "table:shapes",
+  "table:table-protection",
+  "loext:table-protection"
+])
 
 /**
  * Reads all rows of a named sheet as arrays of `CellValue`.
@@ -124,70 +292,876 @@ export const rows: {
   if (found === undefined) {
     throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
   }
+  const budget = makeOdfBudget()
+  const maxExpandedRows = budget.rows
+  const maxExpandedCells = budget.cells
+  const emptyRow: ReadonlyArray<CellValue> = []
   const result: Array<ReadonlyArray<CellValue>> = []
-  for (const tr of childrenNamed(found, "table:table-row")) {
-    const rowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+  let pendingEmptyRows = 0
+  for (const tr of tableRowElements(found)) {
+    const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const cells: Array<CellValue> = []
-    for (const tc of childrenNamed(tr, "table:table-cell")) {
-      const colRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
-      const val = readCell(tc)
-      if (val === null && colRepeat > 64) continue
-      const count = Math.min(colRepeat, 1024)
-      for (let i = 0; i < count; i++) cells.push(val)
+    let pendingEmptyCols = 0
+    let rowChars = 0
+    for (const tc of elements(tr)) {
+      if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
+      const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
+      const val = tc.name === "table:covered-table-cell" ? null : readCell(tc, budget)
+      if (val === null) {
+        pendingEmptyCols = Math.min(pendingEmptyCols + colRepeat, maxExpandedCells + 1)
+        continue
+      }
+      const extraColCells = pendingEmptyCols + (colRepeat - 1)
+      if (extraColCells > budget.cells) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+          })
+        })
+      }
+      const stride = cellTextLen(val)
+      if (colRepeat > 1 && colRepeat - 1 > Math.floor((budget.chars - pendingEmptyCols) / stride)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded text limit`
+          })
+        })
+      }
+      if (pendingEmptyCols > budget.chars) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded text limit`
+          })
+        })
+      }
+      budget.cells -= extraColCells
+      budget.chars -= pendingEmptyCols + (colRepeat - 1) * stride
+      rowChars += pendingEmptyCols + colRepeat * stride
+      for (let i = 0; i < pendingEmptyCols; i++) cells.push(null)
+      pendingEmptyCols = 0
+      for (let i = 0; i < colRepeat; i++) cells.push(val)
     }
-    while (cells.length > 0 && cells[cells.length - 1] === null) cells.pop()
-    if (cells.length === 0 && rowRepeat > 64) continue
-    const repeat = cells.length === 0 ? Math.min(rowRepeat, 64) : Math.min(rowRepeat, 1024)
-    for (let r = 0; r < repeat; r++) result.push(cells)
+    if (cells.length === 0) {
+      pendingEmptyRows = Math.min(pendingEmptyRows + rowRepeat, maxExpandedRows + 1)
+      continue
+    }
+    const extraRows = pendingEmptyRows + (rowRepeat - 1)
+    if (extraRows > budget.rows) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `Sheet "${sheet}" exceeds the maximum expanded row limit (${maxExpandedRows})`
+        })
+      })
+    }
+    if (rowRepeat > 1) {
+      const extraRowRepeats = rowRepeat - 1
+      if (extraRowRepeats > Math.floor(budget.cells / cells.length)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+          })
+        })
+      }
+      const rowStride = Math.max(1, rowChars)
+      if (extraRowRepeats > Math.floor(budget.chars / rowStride)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Sheet "${sheet}" exceeds the maximum expanded text limit`
+          })
+        })
+      }
+      budget.cells -= extraRowRepeats * cells.length
+      budget.chars -= extraRowRepeats * rowStride
+    }
+    budget.rows -= extraRows
+    for (let r = 0; r < pendingEmptyRows; r++) result.push(emptyRow)
+    pendingEmptyRows = 0
+    for (let r = 0; r < rowRepeat; r++) result.push(cells)
   }
-  while (result.length > 0 && result[result.length - 1]!.length === 0) result.pop()
   return result
 })
 
-const makeCellElement = (value: CellValue): Xml.Element => {
-  if (value === null) return el("table:table-cell")
+const normalizeHex = (color: string): string => Str.startsWith("#")(color) ? color : `#${color}`
+
+const makeCellStyleElement = (name: string, style: CellStyle): Xml.Element => {
+  const cellProps: { [k: string]: string } = {}
+  const textProps: { [k: string]: string } = {}
+  const paraProps: { [k: string]: string } = {}
+  if (style.fill !== undefined) cellProps["fo:background-color"] = normalizeHex(style.fill)
+  if (style.bold === true) textProps["fo:font-weight"] = "bold"
+  if (style.italic === true) textProps["fo:font-style"] = "italic"
+  if (style.color !== undefined) textProps["fo:color"] = normalizeHex(style.color)
+  if (style.align !== undefined) {
+    paraProps["fo:text-align"] = style.align === "left" ? "start" : style.align === "right" ? "end" : "center"
+  }
+  return el("style:style", { "style:name": name, "style:family": "table-cell" }, [
+    ...(Record.keys(cellProps).length > 0 ? [el("style:table-cell-properties", cellProps)] : []),
+    ...(Record.keys(paraProps).length > 0 ? [el("style:paragraph-properties", paraProps)] : []),
+    ...(Record.keys(textProps).length > 0 ? [el("style:text-properties", textProps)] : [])
+  ])
+}
+
+const styleKey = (style: CellStyle): string =>
+  `${style.bold === true ? "b" : ""}|${style.italic === true ? "i" : ""}|${style.color ?? ""}|${style.fill ?? ""}|${
+    style.align ?? ""
+  }`
+
+const formatOpenFormula = (expr: string): string => {
+  const trimmed = Str.trim(expr)
+  if (Str.startsWith("of:")(trimmed)) return trimmed
+  return Str.startsWith("=")(trimmed) ? `of:${trimmed}` : `of:=${trimmed}`
+}
+
+const stripOpenFormula = (raw: string): string => {
+  const noPrefix = Str.startsWith("of:")(raw) ? Str.slice(3)(raw) : raw
+  return Str.startsWith("=")(noPrefix) ? Str.slice(1)(noPrefix) : noPrefix
+}
+
+const makeCellElement = (
+  value: CellValue,
+  extraAttrs: { readonly [name: string]: string } = {}
+): Xml.Element => {
+  if (value === null) return el("table:table-cell", extraAttrs)
   if (typeof value === "number") {
-    return el("table:table-cell", { "office:value-type": "float", "office:value": String(value) }, [
+    return el("table:table-cell", { "office:value-type": "float", "office:value": String(value), ...extraAttrs }, [
       el("text:p", {}, [String(value)])
     ])
   }
   if (typeof value === "boolean") {
     return el(
       "table:table-cell",
-      { "office:value-type": "boolean", "office:boolean-value": value ? "true" : "false" },
+      { "office:value-type": "boolean", "office:boolean-value": value ? "true" : "false", ...extraAttrs },
       [el("text:p", {}, [value ? "TRUE" : "FALSE"])]
     )
   }
-  return el("table:table-cell", { "office:value-type": "string" }, [el("text:p", {}, [value])])
+  return el("table:table-cell", { "office:value-type": "string", ...extraAttrs }, [el("text:p", {}, [value])])
 }
 
 /**
- * Adds a sheet populated with rows to an `.ods` workbook.
+ * Reads all formula cells (`table:formula`) in a named sheet.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const formulas: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<FormulaEntry>
+  (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry>
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<FormulaEntry> => {
+  const lower = Str.toLowerCase(sheet)
+  const found = self.pipe(
+    tableElements,
+    Arr.filter((t) => Str.toLowerCase(t.attributes["table:name"] ?? "") === lower)
+  )[0]
+  if (found === undefined) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
+  }
+  const maxRepeatExpansion = 100_000
+  let repeatBudget = maxRepeatExpansion
+  const out: Array<FormulaEntry> = []
+  let rowNum = 1
+  for (const tr of tableRowElements(found)) {
+    const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+    const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
+    const rowFormulas: Array<{ readonly col: number; readonly formula: string }> = []
+    let colNum = 1
+    for (const tc of elements(tr)) {
+      if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
+      const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+      const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
+      if (tc.name === "table:table-cell") {
+        const f = tc.attributes["table:formula"]
+        if (f !== undefined && f.length > 0) {
+          const expr = stripOpenFormula(f)
+          // Always preserve explicitly authored formula cells; enforce a sheet-wide repeat budget across columns and rows
+          rowFormulas.push({ col: colNum, formula: expr })
+          if (colRepeat > 1) {
+            const extraCols = colRepeat - 1
+            if (extraCols > repeatBudget) {
+              throw OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Sheet "${sheet}" exceeds the maximum repeated formula limit (${maxRepeatExpansion})`
+                })
+              })
+            }
+            repeatBudget -= extraCols
+            for (let c = 1; c <= extraCols; c++) {
+              rowFormulas.push({ col: colNum + c, formula: expr })
+            }
+          }
+        }
+      }
+      colNum += colRepeat
+    }
+    if (rowFormulas.length > 0) {
+      for (const entry of rowFormulas) {
+        out.push({ row: rowNum, col: entry.col, formula: entry.formula })
+      }
+      if (rowRepeat > 1) {
+        const extraRows = rowRepeat - 1
+        if (extraRows > Math.floor(repeatBudget / rowFormulas.length)) {
+          throw OfficeError.make({
+            reason: Unsupported.make({
+              message: `Sheet "${sheet}" exceeds the maximum repeated formula limit (${maxRepeatExpansion})`
+            })
+          })
+        }
+        repeatBudget -= extraRows * rowFormulas.length
+        for (let r = 1; r <= extraRows; r++) {
+          for (const entry of rowFormulas) {
+            out.push({ row: rowNum + r, col: entry.col, formula: entry.formula })
+          }
+        }
+      }
+    }
+    rowNum += rowRepeat
+  }
+  return out
+})
+
+const maxOdsColSpan = 1024
+const maxOdsRowSpan = 100_000
+const maxOdsCoveredCells = 500_000
+
+const parseOdsSpan = (n: number | undefined, max: number): number => {
+  if (n === undefined) return 1
+  if (!Number.isFinite(n) || n > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
+    })
+  }
+  return Math.max(1, Math.trunc(n))
+}
+
+const computeOdsGridCols = (
+  data: ReadonlyArray<ReadonlyArray<CellInput>>,
+  isStyled: (v: CellInput) => v is StyledCell
+): number => {
+  const occupied = new Set<string>()
+  let maxCols = 1
+  let coveredCount = 0
+  let authoredCells = 0
+  for (let r = 0; r < data.length; r++) {
+    const row = data[r]!
+    authoredCells += row.length
+    let c = 0
+    for (const entry of row) {
+      while (occupied.has(`${r},${c}`)) c++
+      const rawCs = isStyled(entry) ? parseOdsSpan(entry.colSpan, maxOdsColSpan) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
+      const rs = isStyled(entry)
+        ? Num.clamp(parseOdsSpan(entry.rowSpan, maxOdsRowSpan), { minimum: 1, maximum: data.length - r })
+        : 1
+      const addedCovered = rs * cs - 1
+      if (addedCovered > maxOdsCoveredCells - coveredCount) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Table spans exceed the maximum covered cell limit (${maxOdsCoveredCells})`
+          })
+        })
+      }
+      coveredCount += addedCovered
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          if (dr === 0 && dc === 0) continue
+          occupied.add(`${r + dr},${c + dc}`)
+        }
+      }
+      c += cs
+      if (c > maxCols) maxCols = c
+    }
+  }
+  if (data.length > 0 && maxCols > Math.floor((authoredCells + maxOdsCoveredCells) / data.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Sheet grid (${data.length} rows x ${maxCols} columns) exceeds the maximum implicit padding limit (${maxOdsCoveredCells} cells)`
+      })
+    })
+  }
+  return maxCols
+}
+
+/**
+ * Adds a sheet populated with rows (values, formulas, or styled/spanning cells)
+ * to an `.ods` workbook.
  *
  * @stability experimental
  * @category editing
  * @since 0.1.0
  */
 export const addSheet: {
-  (name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): (self: Workbook) => Workbook
-  (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook
-} = dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellValue>>): Workbook => {
+  (name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): (self: Workbook) => Workbook
+  (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook
+} = dual(3, (self: Workbook, name: string, data: ReadonlyArray<ReadonlyArray<CellInput>>): Workbook => {
   const lower = Str.toLowerCase(name)
   if (self.pipe(sheetNames, Arr.some((s) => Str.toLowerCase(s) === lower))) {
     throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${name}"` }) })
   }
-  const cols = Math.max(1, ...Arr.map(data, (r) => r.length))
+  const isStyled = (v: CellInput): v is StyledCell => Predicate.isTagged(v, "StyledCell")
+  const isFormula = (v: CellInput): v is Formula => Predicate.isTagged(v, "Formula")
+  const cols = computeOdsGridCols(data, isStyled)
+  let pkg = self.pkg
+  const existingStyles = new Set(automaticStyleNames(pkg))
+  const styleNames = new Map<string, string>()
+  let nextStyleId = 1
+  const covered = new Set<string>()
+  const rowElements = Arr.map(data, (row, rIdx) => {
+    const cells: Array<Xml.Element> = []
+    let src = 0
+    for (let c = 0; c < cols; c++) {
+      const key = `${rIdx},${c}`
+      if (covered.has(key)) {
+        cells.push(el("table:covered-table-cell"))
+        continue
+      }
+      if (src >= row.length) {
+        let hasLaterCovered = false
+        for (let k = c + 1; k < cols; k++) {
+          if (covered.has(`${rIdx},${k}`)) {
+            hasLaterCovered = true
+            break
+          }
+        }
+        if (!hasLaterCovered) break
+        cells.push(el("table:table-cell"))
+        continue
+      }
+      const entry = row[src++]!
+      let value: CellValue = null
+      let formulaStr: string | undefined
+      let style: CellStyle | undefined
+      let colSpan = 1
+      let rowSpan = 1
+      if (isStyled(entry)) {
+        value = entry.value
+        formulaStr = entry.formula
+        style = entry.style
+        const maxCs = Num.clamp(parseOdsSpan(entry.colSpan, maxOdsColSpan), { minimum: 1, maximum: cols - c })
+        while (colSpan < maxCs && !covered.has(`${rIdx},${c + colSpan}`)) colSpan++
+        rowSpan = Num.clamp(parseOdsSpan(entry.rowSpan, maxOdsRowSpan), { minimum: 1, maximum: data.length - rIdx })
+      } else if (isFormula(entry)) {
+        value = entry.value ?? null
+        formulaStr = entry.formula
+      } else {
+        value = entry
+      }
+      for (let dr = 0; dr < rowSpan; dr++) {
+        for (let dc = 0; dc < colSpan; dc++) {
+          if (dr === 0 && dc === 0) continue
+          covered.add(`${rIdx + dr},${c + dc}`)
+        }
+      }
+      let styleName: string | undefined
+      if (style !== undefined) {
+        const sk = styleKey(style)
+        styleName = styleNames.get(sk)
+        if (styleName === undefined) {
+          while (existingStyles.has(`ce_${nextStyleId}`)) nextStyleId++
+          styleName = `ce_${nextStyleId++}`
+          existingStyles.add(styleName)
+          styleNames.set(sk, styleName)
+          pkg = addAutomaticStyle(pkg, makeCellStyleElement(styleName, style))
+        }
+      }
+      const attrs: { readonly [k: string]: string } = {
+        ...(formulaStr !== undefined ? { "table:formula": formatOpenFormula(formulaStr) } : {}),
+        ...(styleName !== undefined ? { "table:style-name": styleName } : {}),
+        ...(colSpan > 1 ? { "table:number-columns-spanned": String(colSpan) } : {}),
+        ...(rowSpan > 1 ? { "table:number-rows-spanned": String(rowSpan) } : {})
+      }
+      cells.push(makeCellElement(value, attrs))
+    }
+    return el("table:table-row", {}, cells)
+  })
   const tableEl = el("table:table", { "table:name": name }, [
     el("table:table-column", { "table:number-columns-repeated": String(cols) }),
-    ...Arr.map(data, (row) => el("table:table-row", {}, Arr.map(row, makeCellElement)))
+    ...rowElements
   ])
   return make(
-    mapBody(self.pkg, "office:spreadsheet", (body) => ({
-      ...body,
-      children: [...body.children, tableEl]
-    }))
+    mapBody(
+      pkg,
+      "office:spreadsheet",
+      (body) => ({
+        ...body,
+        children: [...body.children, tableEl]
+      }),
+      [tableEl]
+    )
   )
 })
+
+const formatOdsSheetRef = (name: string): string =>
+  /^[\p{L}\p{N}_]+$/u.test(name) ? name : `'${Str.replaceAll("'", "''")(name)}'`
+
+const rewriteOdsAddressRef = (text: string, oldName: string, newName: string): string => {
+  const oldLower = Str.toLowerCase(oldName)
+  const replacement = formatOdsSheetRef(newName)
+  const re = /(^|[: ;])(\$?)(?:'((?:[^']|'')+)'|([\p{L}\p{N}_]+))\./gu
+  let out = ""
+  let last = 0
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    out += Str.slice(last, m.index)(text)
+    const [whole, lead, dollar, quoted, bare] = m
+    const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+    out += Str.toLowerCase(candidate) === oldLower ? `${lead ?? ""}${dollar ?? ""}${replacement}.` : whole
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(text)
+}
+
+const rewriteOdsFormulaRefs = (formula: string, oldName: string, newName: string): string => {
+  let out = ""
+  let i = 0
+  while (i < formula.length) {
+    const ch = formula[i]!
+    if (ch === "\"") {
+      let j = i + 1
+      while (j < formula.length) {
+        if (formula[j] === "\"") {
+          if (formula[j + 1] === "\"") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      out += Str.slice(i, j)(formula)
+      i = j
+      continue
+    }
+    if (ch === "[") {
+      let j = i + 1
+      let inSingle = false
+      while (j < formula.length) {
+        const c = formula[j]!
+        if (c === "'") {
+          if (inSingle && formula[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          inSingle = !inSingle
+        } else if (c === "]" && !inSingle) {
+          break
+        }
+        j++
+      }
+      if (j < formula.length && formula[j] === "]") {
+        const inner = Str.slice(i + 1, j)(formula)
+        out += `[${rewriteOdsAddressRef(inner, oldName, newName)}]`
+        i = j + 1
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+const rewriteUnbracketedOdsRefs = (segment: string, oldName: string, newName: string): string => {
+  const oldLower = Str.toLowerCase(oldName)
+  const replacement = formatOdsSheetRef(newName)
+  const re = /(^|[^'\p{L}\p{N}_])(\$?)(?:'((?:[^']|'')+)'|([\p{L}\p{N}_]+))\.(?=\$?[A-Za-z]+\$?\d+(?![\p{L}\p{N}_]))/gu
+  let out = ""
+  let last = 0
+  for (let m = re.exec(segment); m !== null; m = re.exec(segment)) {
+    out += Str.slice(last, m.index)(segment)
+    const [whole, lead, dollar, quoted, bare] = m
+    const candidate = quoted !== undefined ? Str.replaceAll("''", "'")(quoted) : (bare ?? "")
+    out += Str.toLowerCase(candidate) === oldLower ? `${lead ?? ""}${dollar ?? ""}${replacement}.` : whole
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(segment)
+}
+
+const rewriteOdsConditionValue = (value: string, oldName: string, newName: string): string => {
+  let out = ""
+  let plainStart = 0
+  let i = 0
+  const flushPlain = (end: number): void => {
+    if (end > plainStart) out += rewriteUnbracketedOdsRefs(Str.slice(plainStart, end)(value), oldName, newName)
+  }
+  while (i < value.length) {
+    const ch = value[i]!
+    if (ch === "'") {
+      let j = i + 1
+      while (j < value.length) {
+        if (value[j] === "'") {
+          if (value[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      i = j
+      continue
+    }
+    if (ch === "\"") {
+      flushPlain(i)
+      let j = i + 1
+      while (j < value.length) {
+        if (value[j] === "\"") {
+          if (value[j + 1] === "\"") {
+            j += 2
+            continue
+          }
+          j++
+          break
+        }
+        j++
+      }
+      out += Str.slice(i, j)(value)
+      i = j
+      plainStart = i
+      continue
+    }
+    if (ch === "[") {
+      let j = i + 1
+      let inSingle = false
+      while (j < value.length) {
+        const c = value[j]!
+        if (c === "'") {
+          if (inSingle && value[j + 1] === "'") {
+            j += 2
+            continue
+          }
+          inSingle = !inSingle
+        } else if (c === "]" && !inSingle) {
+          break
+        }
+        j++
+      }
+      if (j < value.length && value[j] === "]") {
+        flushPlain(i)
+        out += `[${rewriteOdsAddressRef(Str.slice(i + 1, j)(value), oldName, newName)}]`
+        i = j + 1
+        plainStart = i
+        continue
+      }
+    }
+    i++
+  }
+  flushPlain(value.length)
+  return out
+}
+
+const rewriteOdsFormulasInElement = (elem: Xml.Element, oldName: string, newName: string): Xml.Element => {
+  let nextAttrs = elem.attributes
+  const formulaAttr = elem.attributes["table:formula"]
+  if (formulaAttr !== undefined) {
+    nextAttrs = { ...nextAttrs, "table:formula": rewriteOdsFormulaRefs(formulaAttr, oldName, newName) }
+  }
+  if (elem.name === "table:table") {
+    const printRanges = elem.attributes["table:print-ranges"]
+    if (printRanges !== undefined) {
+      nextAttrs = { ...nextAttrs, "table:print-ranges": rewriteOdsAddressRef(printRanges, oldName, newName) }
+    }
+  } else if (elem.name === "table:named-range") {
+    const rangeAttr = elem.attributes["table:cell-range-address"]
+    const baseAttr = elem.attributes["table:base-cell-address"]
+    if (rangeAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(rangeAttr === undefined
+          ? {}
+          : { "table:cell-range-address": rewriteOdsAddressRef(rangeAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  } else if (elem.name === "table:named-expression") {
+    const exprAttr = elem.attributes["table:expression"]
+    const baseAttr = elem.attributes["table:base-cell-address"]
+    if (exprAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(exprAttr === undefined
+          ? {}
+          : { "table:expression": rewriteOdsFormulaRefs(exprAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  } else if (elem.name === "table:content-validation") {
+    const condAttr = elem.attributes["table:condition"]
+    const baseAttr = elem.attributes["table:base-cell-address"]
+    if (condAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(condAttr === undefined
+          ? {}
+          : { "table:condition": rewriteOdsConditionValue(condAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "table:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  } else if (elem.name === "table:database-range") {
+    const targetAttr = elem.attributes["table:target-range-address"]
+    if (targetAttr !== undefined) {
+      nextAttrs = { ...nextAttrs, "table:target-range-address": rewriteOdsAddressRef(targetAttr, oldName, newName) }
+    }
+  } else if (elem.name === "calcext:conditional-format") {
+    const targetAttr = elem.attributes["calcext:target-range-address"]
+    if (targetAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        "calcext:target-range-address": rewriteOdsAddressRef(targetAttr, oldName, newName)
+      }
+    }
+  } else if (elem.name === "calcext:condition") {
+    const valAttr = elem.attributes["calcext:value"]
+    const baseAttr = elem.attributes["calcext:base-cell-address"]
+    if (valAttr !== undefined || baseAttr !== undefined) {
+      nextAttrs = {
+        ...nextAttrs,
+        ...(valAttr === undefined
+          ? {}
+          : { "calcext:value": rewriteOdsConditionValue(valAttr, oldName, newName) }),
+        ...(baseAttr === undefined
+          ? {}
+          : { "calcext:base-cell-address": rewriteOdsAddressRef(baseAttr, oldName, newName) })
+      }
+    }
+  }
+  const nextChildren = Arr.map(
+    elem.children,
+    (c) => typeof c === "string" ? c : rewriteOdsFormulasInElement(c, oldName, newName)
+  )
+  return el(elem.name, nextAttrs, nextChildren)
+}
+
+/**
+ * Renames a sheet in the workbook and updates formula and named-range sheet references.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const renameSheet: {
+  (oldName: string, newName: string): (self: Workbook) => Workbook
+  (self: Workbook, oldName: string, newName: string): Workbook
+} = dual(3, (self: Workbook, oldName: string, newName: string): Workbook => {
+  const oldLower = Str.toLowerCase(oldName)
+  const newLower = Str.toLowerCase(newName)
+  const existing = sheetNames(self)
+  if (!Arr.some(existing, (s) => Str.toLowerCase(s) === oldLower)) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${oldName}"` }) })
+  }
+  if (oldLower !== newLower && Arr.some(existing, (s) => Str.toLowerCase(s) === newLower)) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `There already is a sheet "${newName}"` }) })
+  }
+  return make(
+    mapBody(self.pkg, "office:spreadsheet", (body) =>
+      withChildren(
+        body,
+        Arr.map(body.children, (node) => {
+          if (typeof node === "string") return node
+          if (node.name === "table:table") {
+            const renamed = Str.toLowerCase(node.attributes["table:name"] ?? "") === oldLower
+              ? el("table:table", { ...node.attributes, "table:name": newName }, node.children)
+              : node
+            return rewriteOdsFormulasInElement(renamed, oldName, newName)
+          }
+          return rewriteOdsFormulasInElement(node, oldName, newName)
+        })
+      ))
+  )
+})
+
+/**
+ * Sets column widths (in centimeters) on a named sheet.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setColumnWidths: {
+  (sheet: string, widthsCm: ReadonlyArray<number>): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook
+} = dual(3, (self: Workbook, sheet: string, widthsCm: ReadonlyArray<number>): Workbook => {
+  const lower = Str.toLowerCase(sheet)
+  const names = sheetNames(self)
+  const sheetIdx = Arr.findFirstIndex(names, (s) => Str.toLowerCase(s) === lower)
+  if (Option.isNone(sheetIdx)) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
+  }
+  if (widthsCm.length === 0) return self
+  let pkg = self.pkg
+  const styleNames = Arr.map(widthsCm, (w) => {
+    if (!Number.isFinite(w) || w <= 0 || w > 10000) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Column width must be between 0.01 and 10000 cm, got ${w}` })
+      })
+    }
+    const rounded = w.toFixed(2)
+    if (Number(rounded) <= 0) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Column width must round to at least 0.01 cm, got ${w}` })
+      })
+    }
+    const preferred = `co_w${Str.replaceAll(".", "_")(rounded)}`
+    const [nextPkg, styleName] = ensureAutomaticStyle(pkg, preferred, "table-column", [
+      el("style:table-column-properties", { "style:column-width": `${rounded}cm` })
+    ])
+    pkg = nextPkg
+    return styleName
+  })
+  return make(
+    mapBody(pkg, "office:spreadsheet", (body) =>
+      withChildren(
+        body,
+        Arr.map(body.children, (node) => {
+          if (
+            typeof node === "string" || node.name !== "table:table" ||
+            Str.toLowerCase(node.attributes["table:name"] ?? "") !== lower
+          ) {
+            return node
+          }
+          let colCursor = 0
+          const rewriteColChildren = (
+            kids: ReadonlyArray<string | Xml.Element>
+          ): ReadonlyArray<string | Xml.Element> =>
+            Arr.flatMap(kids, (c): ReadonlyArray<string | Xml.Element> => {
+              if (typeof c === "string") return [c]
+              if (c.name === "table:table-column") {
+                const rawRep = Option.getOrElse(
+                  Num.parse(c.attributes["table:number-columns-repeated"] ?? "1"),
+                  () => 1
+                )
+                const rep = Number.isFinite(rawRep) ? Math.max(1, Math.trunc(rawRep)) : 1
+                if (colCursor >= styleNames.length) {
+                  colCursor += rep
+                  return [c]
+                }
+                const overlapEnd = Math.min(colCursor + rep, styleNames.length)
+                const baseAttrs = Record.filter(c.attributes, (_v, k) => k !== "table:number-columns-repeated")
+                const outCols: Array<Xml.Element> = []
+                for (let idx = colCursor; idx < overlapEnd; idx++) {
+                  outCols.push(
+                    el("table:table-column", { ...baseAttrs, "table:style-name": styleNames[idx]! }, c.children)
+                  )
+                }
+                const remaining = colCursor + rep - overlapEnd
+                if (remaining > 0) {
+                  outCols.push(
+                    el(
+                      "table:table-column",
+                      remaining === 1
+                        ? baseAttrs
+                        : { ...baseAttrs, "table:number-columns-repeated": String(remaining) },
+                      c.children
+                    )
+                  )
+                }
+                colCursor += rep
+                return outCols
+              }
+              if (colContainerTags.has(c.name)) {
+                return [withChildren(c, rewriteColChildren(c.children))]
+              }
+              return [c]
+            })
+          const rewritten = rewriteColChildren(node.children)
+          if (colCursor >= styleNames.length) {
+            return withChildren(node, rewritten)
+          }
+          const extraCols: Array<Xml.Element> = []
+          for (let idx = colCursor; idx < styleNames.length; idx++) {
+            extraCols.push(el("table:table-column", { "table:style-name": styleNames[idx]! }))
+          }
+          let lastColIdx = -1
+          let afterPreIdx = 0
+          for (let i = 0; i < rewritten.length; i++) {
+            const c = rewritten[i]!
+            if (typeof c === "string") continue
+            if (c.name === "table:table-column" || colContainerTags.has(c.name)) {
+              lastColIdx = i
+            } else if (lastColIdx === -1 && preColumnTags.has(c.name)) {
+              afterPreIdx = i + 1
+            }
+          }
+          const insertAt = lastColIdx >= 0 ? lastColIdx + 1 : afterPreIdx
+          return withChildren(node, [
+            ...rewritten.slice(0, insertAt),
+            ...extraCols,
+            ...rewritten.slice(insertAt)
+          ])
+        })
+      ))
+  )
+})
+
+/**
+ * Lists all workbook-level named ranges (`table:named-range`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const namedRanges = (wb: Workbook): ReadonlyArray<NamedRange> => {
+  const exprs = child(getBody(wb.pkg, "office:spreadsheet"), "table:named-expressions")
+  if (exprs === undefined) return []
+  return Arr.map(childrenNamed(exprs, "table:named-range"), (nr): NamedRange => ({
+    name: nr.attributes["table:name"] ?? "",
+    range: nr.attributes["table:cell-range-address"] ?? "",
+    ...(nr.attributes["table:base-cell-address"] !== undefined
+      ? { baseCell: nr.attributes["table:base-cell-address"] }
+      : {})
+  }))
+}
+
+/**
+ * Defines or replaces a workbook-level named range (`table:named-range`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const defineName: {
+  (name: string, range: string, baseCell?: string): (self: Workbook) => Workbook
+  (self: Workbook, name: string, range: string, baseCell?: string): Workbook
+} = dual(
+  (args) => typeof args[0] !== "string",
+  (self: Workbook, name: string, range: string, baseCell?: string): Workbook => {
+    const defaultSheet = formatOdsSheetRef(sheetNames(self)[0] ?? "Sheet1")
+    const nrEl = el("table:named-range", {
+      "table:name": name,
+      "table:cell-range-address": range,
+      "table:base-cell-address": baseCell ?? `$${defaultSheet}.$A$1`
+    })
+    return make(
+      mapBody(self.pkg, "office:spreadsheet", (body) => {
+        const existing = child(body, "table:named-expressions")
+        if (existing === undefined) {
+          return withChildren(body, [...body.children, el("table:named-expressions", {}, [nrEl])])
+        }
+        const filtered = Arr.filter(
+          existing.children,
+          (c) => typeof c === "string" || c.name !== "table:named-range" || c.attributes["table:name"] !== name
+        )
+        return withChildren(
+          body,
+          Arr.map(body.children, (node) =>
+            typeof node !== "string" && node.name === "table:named-expressions"
+              ? withChildren(node, [...filtered, nrEl])
+              : node)
+        )
+      })
+    )
+  }
+)
 
 /**
  * Removes a sheet by name.
@@ -255,8 +1229,8 @@ export const records: {
     const headerRow = grid[headerIndex]!
     const names = new Map<number, string>()
     for (let c = 0; c < headerRow.length; c++) {
-      const h = headerRow[c]
-      if (typeof h === "string" && Str.trim(h).length > 0) names.set(c, h)
+      const name = headerSlotName(headerRow[c]!)
+      if (name !== undefined) names.set(c, name)
     }
     const decodeRow = Schema.decodeUnknownEffect(schema, { errors: "all" })
     const out: Array<S["Type"]> = []
@@ -265,7 +1239,9 @@ export const records: {
       const record: { [column: string]: CellValue } = {}
       for (const [col, name] of names) {
         const val = row[col]
-        if (val !== undefined && val !== null) record[name] = val
+        if (val !== undefined && val !== null) {
+          Object.defineProperty(record, name, { value: val, enumerable: true, writable: true, configurable: true })
+        }
       }
       if (Record.keys(record).length === 0) continue
       const decoded = yield* decodeRow(record)
@@ -274,6 +1250,148 @@ export const records: {
     return out
   })
 )
+
+const parseOdfRepeat = (raw: string | undefined): number => {
+  const parsed = Option.getOrElse(Num.parse(raw ?? "1"), () => 1)
+  return Number.isFinite(parsed) ? Math.max(1, Math.trunc(parsed)) : 1
+}
+
+const headerSlotName = (value: CellValue): string | undefined =>
+  typeof value === "string" && Str.trim(value).length > 0 ? value : undefined
+
+const isEmptyOdfRow = (
+  tr: Xml.Element,
+  budget: OdfExpansionBudget,
+  cache: WeakMap<Xml.Element, boolean>
+): boolean => {
+  const cached = cache.get(tr)
+  if (cached !== undefined) return cached
+  let empty = true
+  for (const tc of elements(tr)) {
+    if (tc.name === "table:covered-table-cell") {
+      empty = false
+      break
+    }
+    if (tc.name !== "table:table-cell") continue
+    const formula = tc.attributes["table:formula"]
+    if (formula !== undefined && formula.length > 0) {
+      empty = false
+      break
+    }
+    if (descendants(tc, "office:annotation").length > 0) {
+      empty = false
+      break
+    }
+    if (readCell(tc, budget) !== null) {
+      empty = false
+      break
+    }
+  }
+  cache.set(tr, empty)
+  return empty
+}
+
+const hasPopulatedRow = (
+  node: string | Xml.Element,
+  budget: OdfExpansionBudget,
+  cache: WeakMap<Xml.Element, boolean>
+): boolean => {
+  if (typeof node === "string") return false
+  if (node.name === "table:table-row") return !isEmptyOdfRow(node, budget, cache)
+  if (rowContainerTags.has(node.name)) {
+    return Arr.some(tableRowElements(node), (tr) => !isEmptyOdfRow(tr, budget, cache))
+  }
+  return false
+}
+
+const consumeLeadingEmptyRows = (
+  nodes: ReadonlyArray<string | Xml.Element>,
+  toConsume: number,
+  budget: OdfExpansionBudget,
+  cache: WeakMap<Xml.Element, boolean>
+): readonly [ReadonlyArray<string | Xml.Element>, number] => {
+  if (toConsume <= 0) return [nodes, 0] as const
+  let remaining = toConsume
+  const out: Array<string | Xml.Element> = []
+  for (const node of nodes) {
+    if (remaining <= 0 || typeof node === "string") {
+      out.push(node)
+      continue
+    }
+    if (node.name === "table:table-row" && isEmptyOdfRow(node, budget, cache)) {
+      const rep = parseOdfRepeat(node.attributes["table:number-rows-repeated"])
+      if (rep <= remaining) {
+        remaining -= rep
+      } else {
+        const nextRep = rep - remaining
+        const baseAttrs = Record.filter(node.attributes, (_v, k) => k !== "table:number-rows-repeated")
+        out.push(
+          el(
+            "table:table-row",
+            nextRep === 1 ? baseAttrs : { ...baseAttrs, "table:number-rows-repeated": String(nextRep) },
+            node.children
+          )
+        )
+        remaining = 0
+      }
+      continue
+    }
+    if (rowContainerTags.has(node.name) && !hasPopulatedRow(node, budget, cache)) {
+      const [nextKids, nextRemaining] = consumeLeadingEmptyRows(node.children, remaining, budget, cache)
+      remaining = nextRemaining
+      if (Arr.some(nextKids, (c) => typeof c !== "string")) {
+        out.push(withChildren(node, nextKids))
+      }
+      continue
+    }
+    out.push(node)
+  }
+  return [out, remaining] as const
+}
+
+const insertRowsIntoChildren = (
+  children: ReadonlyArray<string | Xml.Element>,
+  newRows: ReadonlyArray<Xml.Element>,
+  budget: OdfExpansionBudget,
+  cache: WeakMap<Xml.Element, boolean>
+): readonly [ReadonlyArray<string | Xml.Element>, number] => {
+  let lastPopulatedIdx = -1
+  for (let i = children.length - 1; i >= 0; i--) {
+    if (hasPopulatedRow(children[i]!, budget, cache)) {
+      lastPopulatedIdx = i
+      break
+    }
+  }
+  if (lastPopulatedIdx === -1) {
+    const firstRowIdx = Arr.findFirstIndex(
+      children,
+      (c) => typeof c !== "string" && (c.name === "table:table-row" || rowContainerTags.has(c.name))
+    )
+    const insertAt = Option.getOrElse(firstRowIdx, () => children.length)
+    const [tail, remaining] = consumeLeadingEmptyRows(children.slice(insertAt), newRows.length, budget, cache)
+    return [[...children.slice(0, insertAt), ...newRows, ...tail], remaining] as const
+  }
+  const lastPopulated = children[lastPopulatedIdx]! as Xml.Element
+  if (
+    lastPopulated.name !== "table:table-row" &&
+    lastPopulated.name !== "table:table-header-rows" &&
+    rowContainerTags.has(lastPopulated.name)
+  ) {
+    const [updatedKids, remaining] = insertRowsIntoChildren(lastPopulated.children, newRows, budget, cache)
+    const [tail, finalRemaining] = consumeLeadingEmptyRows(
+      children.slice(lastPopulatedIdx + 1),
+      remaining,
+      budget,
+      cache
+    )
+    return [
+      [...children.slice(0, lastPopulatedIdx), withChildren(lastPopulated, updatedKids), ...tail],
+      finalRemaining
+    ] as const
+  }
+  const [tail, remaining] = consumeLeadingEmptyRows(children.slice(lastPopulatedIdx + 1), newRows.length, budget, cache)
+  return [[...children.slice(0, lastPopulatedIdx + 1), ...newRows, ...tail], remaining] as const
+}
 
 /**
  * Appends typed records to a sheet using an Effect `Schema`, matching fields
@@ -315,36 +1433,68 @@ export const appendRecords: {
         isOfficeError(cause) ? cause : OfficeError.make({ reason: NotFound.make({ message: String(cause) }) })
     })
     const headerRow = Arr.findFirst(existing, (r) => Arr.some(r, (v) => v !== null))
-    const columns = Option.isSome(headerRow)
-      ? Arr.filter(headerRow.value, (v): v is string => typeof v === "string" && Str.trim(v).length > 0)
+    const headerSlots: ReadonlyArray<string | undefined> = Option.isSome(headerRow)
+      ? Arr.map(headerRow.value, headerSlotName)
       : fields
+    const columns = Arr.filter(headerSlots, (name): name is string => name !== undefined)
     const missing = Arr.filter(fields, (f) => !Arr.contains(columns, f))
     if (Arr.isReadonlyArrayNonEmpty(missing)) {
       const message = `${sheet} has no column named ${Arr.join(missing, " or ")}`
       return yield* OfficeError.make({ reason: NotFound.make({ message }) })
     }
-    const toAppend: Array<ReadonlyArray<CellValue>> = [
-      ...(Option.isSome(headerRow) ? [] : [columns]),
-      ...Arr.map(encodedRows, (rec) => Arr.map(columns, (col) => rec[col] ?? null))
+    const namedSlots: Array<readonly [number, string]> = []
+    for (let i = 0; i < headerSlots.length; i++) {
+      const name = headerSlots[i]
+      if (name !== undefined) namedSlots.push([i, name] as const)
+    }
+    const buildSparseRowEl = (rec: { readonly [k: string]: CellValue | undefined }): Xml.Element => {
+      const cells: Array<Xml.Element> = []
+      let cursor = 0
+      for (const [colIdx, colName] of namedSlots) {
+        if (!Record.has(rec, colName)) continue
+        const val = rec[colName]
+        if (val === undefined || val === null) continue
+        const gap = colIdx - cursor
+        if (gap > 0) {
+          cells.push(
+            el("table:table-cell", gap === 1 ? {} : { "table:number-columns-repeated": String(gap) })
+          )
+        }
+        cells.push(makeCellElement(val))
+        cursor = colIdx + 1
+      }
+      return el("table:table-row", {}, cells.length > 0 ? cells : [el("table:table-cell")])
+    }
+    const newRowEls: Array<Xml.Element> = [
+      ...(Option.isSome(headerRow)
+        ? []
+        : [el("table:table-row", {}, Arr.map(columns, (col) => makeCellElement(col)))]),
+      ...Arr.map(encodedRows, buildSparseRowEl)
     ]
     const lower = Str.toLowerCase(sheet)
-    return make(
-      mapBody(self.pkg, "office:spreadsheet", (body) => ({
-        ...body,
-        children: Arr.map(body.children, (node) =>
-          typeof node !== "string" &&
-            node.name === "table:table" &&
-            Str.toLowerCase(node.attributes["table:name"] ?? "") === lower
-            ? {
-              ...node,
-              children: [
-                ...node.children,
-                ...Arr.map(toAppend, (row) => el("table:table-row", {}, Arr.map(row, makeCellElement)))
-              ]
-            }
-            : node)
-      }))
-    )
+    const budget = makeOdfBudget()
+    const rowEmptyCache = new WeakMap<Xml.Element, boolean>()
+    return yield* Effect.try({
+      try: () =>
+        make(
+          mapBody(
+            self.pkg,
+            "office:spreadsheet",
+            (body) => ({
+              ...body,
+              children: Arr.map(body.children, (node) =>
+                typeof node !== "string" &&
+                  node.name === "table:table" &&
+                  Str.toLowerCase(node.attributes["table:name"] ?? "") === lower
+                  ? withChildren(node, insertRowsIntoChildren(node.children, newRowEls, budget, rowEmptyCache)[0])
+                  : node)
+            }),
+            newRowEls
+          )
+        ),
+      catch: (cause) =>
+        isOfficeError(cause) ? cause : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    })
   })
 )
 

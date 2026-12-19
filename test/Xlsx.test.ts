@@ -4,8 +4,10 @@ import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
-import { descendants } from "../src/internal/xml.ts"
+import { descendants, el, ownText } from "../src/internal/xml.ts"
+import { OfficeError } from "../src/OfficeError.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Xlsx from "../src/Xlsx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -149,4 +151,1212 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       ["Idle", null, false]
     ])
   })
+
+  it.effect("supports merges, freeze panes, autoFilter, hyperlinks, comments, and metadata", () =>
+    Effect.gen(function*() {
+      const wb = Xlsx.empty.pipe(
+        Xlsx.setMetadata({ title: "Metrics", author: "Ada Lovelace", subject: "Q4" }),
+        Xlsx.addSheet("Summary", [
+          ["Quarterly Report", null, null],
+          ["Region", "Revenue", "Link"],
+          ["North", 120, null]
+        ]),
+        Xlsx.mergeCells("Summary", "C1:A1"),
+        Xlsx.freezePanes("Summary", { rows: 2, columns: 1 }),
+        Xlsx.setAutoFilter("Summary", "A2:C3"),
+        Xlsx.setHyperlink("Summary", "C3", "https://effect.website", "Effect"),
+        Xlsx.setComment("Summary", "B3", "Verified against ledger", "Grace"),
+        Xlsx.setColumns("Summary", { A: { width: 20 }, C: { width: 14, hidden: true } }),
+        Xlsx.setRows("Summary", { 1: { height: 28 }, 3: { height: 20, hidden: false } })
+      )
+      const reopened = yield* wb.pipe(Xlsx.encode, Effect.flatMap(Xlsx.decode))
+      assert.deepStrictEqual(Xlsx.metadata(reopened), { title: "Metrics", author: "Ada Lovelace", subject: "Q4" })
+      assert.deepStrictEqual(Xlsx.mergedCells(reopened, "Summary"), ["A1:C1"])
+      assert.deepStrictEqual(Xlsx.hyperlinks(reopened, "Summary"), [{ address: "C3", url: "https://effect.website" }])
+      assert.deepStrictEqual(Xlsx.comments(reopened, "Summary"), [{
+        address: "B3",
+        author: "Grace",
+        text: "Verified against ledger"
+      }])
+      const sheetPath = Opc.related(reopened.package, reopened.main, "worksheet")[0]!
+      const sheetXml = Opc.getXml(reopened.package, sheetPath)!
+      assert.strictEqual(descendants(sheetXml, "pane")[0]?.attributes.topLeftCell, "B3")
+      assert.strictEqual(descendants(sheetXml, "autoFilter")[0]?.attributes.ref, "A2:C3")
+      assert.strictEqual(descendants(sheetXml, "col").find((c) => c.attributes.min === "3")?.attributes.hidden, "1")
+      assert.strictEqual(descendants(sheetXml, "row")[0]?.attributes.ht, "28")
+    }))
+
+  it.effect("supports data validation, conditional formatting, print setup, sheet rename/remove, and images", () =>
+    Effect.gen(function*() {
+      const png = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0,
+        0,
+        0,
+        13,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        8,
+        2,
+        0,
+        0,
+        0
+      ])
+      const wb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Draft", [["Status", "Score"], ["Open", 85], ["Done", 42]]),
+        Xlsx.addSheet("Temp", [["x"]]),
+        Xlsx.removeSheet("Temp"),
+        Xlsx.renameSheet("Draft", "Scores"),
+        Xlsx.addDataValidation("Scores", {
+          range: "A2:A10",
+          type: "list",
+          values: ["Open", "In Progress", "Done"],
+          promptTitle: "Status",
+          prompt: "Choose a status"
+        }),
+        Xlsx.addDataValidation("Scores", { range: "B2:B10", type: "whole", min: 0, max: 100 }),
+        Xlsx.addConditionalFormat("Scores", {
+          range: "B2:B10",
+          type: "cellIs",
+          operator: "greaterThan",
+          formula: 80,
+          style: { bold: true, fill: "DCFCE7", color: "166534" }
+        }),
+        Xlsx.addConditionalFormat("Scores", {
+          range: "B2:B10",
+          type: "colorScale",
+          colors: ["FCA5A5", "FDE047", "86EFAC"]
+        }),
+        Xlsx.addConditionalFormat("Scores", { range: "B2:B10", type: "dataBar", color: "2B7CD3" }),
+        Xlsx.setPrintSetup("Scores", {
+          orientation: "landscape",
+          paperSize: "a4",
+          fitToWidth: 1,
+          fitToHeight: 0,
+          margins: { left: 0.5, right: 0.5 }
+        }),
+        Xlsx.addImage("Scores", png, { address: "D2", width: 80, alt: "Chart" })
+      )
+      const reopened = yield* wb.pipe(Xlsx.encode, Effect.flatMap(Xlsx.decode))
+      assert.deepStrictEqual(Xlsx.sheetNames(reopened), ["Scores"])
+      const sheetPath = Opc.related(reopened.package, reopened.main, "worksheet")[0]!
+      const sheetXml = Opc.getXml(reopened.package, sheetPath)!
+      assert.strictEqual(descendants(sheetXml, "dataValidation").length, 2)
+      assert.strictEqual(descendants(sheetXml, "conditionalFormatting").length, 3)
+      assert.strictEqual(descendants(sheetXml, "pageSetup")[0]?.attributes.orientation, "landscape")
+      assert.strictEqual(descendants(sheetXml, "pageSetup")[0]?.attributes.paperSize, "9")
+      const drawingPath = Opc.related(reopened.package, sheetPath, "drawing")[0]!
+      assert.strictEqual(descendants(Opc.getXml(reopened.package, drawingPath)!, "xdr:oneCellAnchor").length, 1)
+    }))
+
+  it.effect("inserts and deletes rows/columns while shifting formulas, merges, and autoFilter", () =>
+    Effect.gen(function*() {
+      const wb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Calc", [
+          ["Header", null],
+          ["A", 10],
+          ["B", 20],
+          ["Total", Xlsx.formula("SUM(B2:B3)+$B$2+Other!B2+\"B2\"")]
+        ]),
+        Xlsx.mergeCells("Calc", "A1:B1"),
+        Xlsx.setAutoFilter("Calc", "A2:B3"),
+        Xlsx.insertRows("Calc", 2, 2),
+        Xlsx.insertColumns("Calc", "A", 1)
+      )
+      const total = wb.pipe(Xlsx.cell("Calc", "C6"), Option.getOrThrow)
+      assert.strictEqual(total.formula, "SUM(C4:C5)+$C$4+Other!B2+\"B2\"")
+      assert.deepStrictEqual(Xlsx.mergedCells(wb, "Calc"), ["B1:C1"])
+
+      const deleted = yield* wb.pipe(
+        Xlsx.deleteRows("Calc", 2, 2),
+        Xlsx.deleteColumns("Calc", "A", 1),
+        Xlsx.encode,
+        Effect.flatMap(Xlsx.decode)
+      )
+      const totalAfter = deleted.pipe(Xlsx.cell("Calc", "B4"), Option.getOrThrow)
+      assert.strictEqual(totalAfter.formula, "SUM(B2:B3)+$B$2+Other!B2+\"B2\"")
+      assert.deepStrictEqual(Xlsx.mergedCells(deleted, "Calc"), ["A1:B1"])
+
+      // Deleting an endpoint of a range shrinks it, ignores other-sheet ranges, and updates cross-sheet refs & sheet renames
+      const rangeWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("S", [
+          ["H", null],
+          ["A", 10],
+          ["B", 20],
+          ["C", 30],
+          ["Sum", Xlsx.formula("SUM(B2:B4)+SUM(Other!A2:A4)+B2")]
+        ]),
+        Xlsx.addSheet("Other", [["Ref", Xlsx.formula("S!B3+SUM(S!B2:B4)")]]),
+        Xlsx.setHyperlink("S", "A3", "https://effect.website"),
+        Xlsx.setComment("S", "A3", "Moved note"),
+        Xlsx.mergeCells("S", "A2:B2"),
+        Xlsx.deleteRows("S", 2, 1)
+      )
+      assert.strictEqual(
+        rangeWb.pipe(Xlsx.cell("S", "B4"), Option.getOrThrow).formula,
+        "SUM(B2:B3)+SUM(Other!A2:A4)+#REF!"
+      )
+      assert.strictEqual(rangeWb.pipe(Xlsx.cell("Other", "B1"), Option.getOrThrow).formula, "S!B2+SUM(S!B2:B3)")
+      assert.deepStrictEqual(Xlsx.mergedCells(rangeWb, "S"), [])
+      assert.strictEqual(Xlsx.hyperlinks(rangeWb, "S")[0]?.address, "A2")
+      assert.strictEqual(Xlsx.comments(rangeWb, "S")[0]?.address, "A2")
+
+      const renamed = Xlsx.renameSheet(rangeWb, "S", "Sales Data")
+      assert.strictEqual(
+        renamed.pipe(Xlsx.cell("Other", "B1"), Option.getOrThrow).formula,
+        "'Sales Data'!B2+SUM('Sales Data'!B2:B3)"
+      )
+      assert.throws(() => Xlsx.removeSheet(Xlsx.empty.pipe(Xlsx.addSheet("Only", [["x"]])), "Only"))
+    }))
+
+  it("protects function names, defined names, Unicode/external sheet refs, whole col/row refs, CF/DV formulas, and removeSheet cleanup", () => {
+    const wb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Calc", [
+        [10, Xlsx.formula("LOG10(A1)+A1_rate+数据!A2+[1]Calc!A2+SUM(A:A)+SUM(2:3)")],
+        [20, null]
+      ]),
+      Xlsx.addSheet("数据", [[1], [2]]),
+      Xlsx.addConditionalFormat("Calc", {
+        range: "A2:A10",
+        type: "expression",
+        formula: "B2>0",
+        style: { fill: "FEF08A" }
+      }),
+      Xlsx.addDataValidation("Calc", {
+        range: "A2:A10",
+        type: "list",
+        values: "=B2:B5"
+      }),
+      Xlsx.insertRows("Calc", 1, 1)
+    )
+    assert.strictEqual(
+      wb.pipe(Xlsx.cell("Calc", "B2"), Option.getOrThrow).formula,
+      "LOG10(A2)+A1_rate+数据!A2+[1]Calc!A2+SUM(A:A)+SUM(3:4)"
+    )
+    // Conditional formatting and data validation formulas shift alongside their ranges
+    const calcSheetPath = Opc.related(wb.package, wb.main, "worksheet")[0]!
+    const calcXml = Opc.getXml(wb.package, calcSheetPath)!
+    const calcXmlText = JSON.stringify(calcXml)
+    assert.include(calcXmlText, "A3:A11")
+    assert.include(calcXmlText, "B3>0")
+    assert.include(calcXmlText, "=B3:B6")
+
+    // Whole-column ref shifts on insertColumns, and Unicode sheet insert/rename updates Calc
+    const shiftedCols = Xlsx.insertColumns(wb, "Calc", "A", 1)
+    assert.strictEqual(
+      shiftedCols.pipe(Xlsx.cell("Calc", "C2"), Option.getOrThrow).formula,
+      "LOG10(B2)+A1_rate+数据!A2+[1]Calc!A2+SUM(B:B)+SUM(3:4)"
+    )
+    const shiftedCjk = shiftedCols.pipe(
+      Xlsx.insertRows("数据", 1, 1),
+      Xlsx.renameSheet("数据", "Data")
+    )
+    assert.strictEqual(
+      shiftedCjk.pipe(Xlsx.cell("Calc", "C2"), Option.getOrThrow).formula,
+      "LOG10(B2)+A1_rate+Data!A3+[1]Calc!A2+SUM(B:B)+SUM(3:4)"
+    )
+
+    // removeSheet cleans up localSheetId definedNames and shifts higher localSheetIds
+    const mainXml = Opc.getXml(shiftedCjk.package, shiftedCjk.main)!
+    const withDn = {
+      ...shiftedCjk,
+      package: Opc.setXml(shiftedCjk.package, shiftedCjk.main, {
+        ...mainXml,
+        children: [
+          ...mainXml.children,
+          el("definedNames", {}, [
+            el("definedName", { name: "_xlnm.Print_Area", localSheetId: "0" }, ["Calc!$A$1:$C$5"]),
+            el("definedName", { name: "_xlnm.Print_Area", localSheetId: "1" }, ["Data!$A$1:$B$5"])
+          ])
+        ]
+      })
+    }
+    const afterRemove = Xlsx.removeSheet(withDn, "Calc")
+    const afterMainText = JSON.stringify(Opc.getXml(afterRemove.package, afterRemove.main))
+    assert.notInclude(afterMainText, "Calc!$A$1:$C$5")
+    assert.include(afterMainText, "Data!$A$1:$B$5")
+    assert.include(afterMainText, "\"localSheetId\":\"0\"")
+    assert.notInclude(afterMainText, "\"localSheetId\":\"1\"")
+
+    // Excel grid bounds (XFE2 / A1048577), lowercase refs (a2 / a:a), structured refs, spaced functions,
+    // external workbook ranges, 3D sheet ranges, and grid-edge range clamping
+    const boundsWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [
+        [
+          1,
+          Xlsx.formula(
+            "XFE2+A1048577+a2+SUM(a:a)+Table1[Sales Q1]+LOG10 (A1)+SUM([1]Data!$A$2:$B$3)+SUM([1]Data!A2:B3)+SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2)+SUM(A2:A1048576)+SUM(A:XFD)"
+          )
+        ],
+        [2, null]
+      ]),
+      Xlsx.insertRows("S", 1, 1),
+      Xlsx.insertColumns("S", "A", 1)
+    )
+    assert.strictEqual(
+      boundsWb.pipe(Xlsx.cell("S", "C2"), Option.getOrThrow).formula,
+      "XFE2+A1048577+B3+SUM(B:B)+Table1[Sales Q1]+LOG10 (B2)+SUM([1]Data!$A$2:$B$3)+SUM([1]Data!A2:B3)+SUM(Q1:Q4!B2)+SUM(Jan:Dec!B2)+SUM(B3:B1048576)+SUM(B:XFD)"
+    )
+
+    // Mixed unquoted + quoted external refs, bounded validation sqref clamping, and cross-sheet CF/DV formula shifting
+    const mixedExt = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1], [2]]),
+      Xlsx.addSheet("Calc", [
+        [Xlsx.formula("[1]Data!A2+'[2]Other Data'!A2:B3+A2")]
+      ]),
+      Xlsx.addDataValidation("Data", { range: "A2:A1048576", type: "list", values: "=B2:B5" }),
+      Xlsx.addConditionalFormat("Calc", {
+        range: "A1:A5",
+        type: "expression",
+        formula: "Data!A2>0",
+        style: { fill: "FEF08A" }
+      }),
+      Xlsx.addDataValidation("Calc", { range: "B1:B5", type: "list", values: "=Data!A2:A4" }),
+      Xlsx.insertRows("Calc", 1, 1),
+      Xlsx.insertRows("Data", 1, 1)
+    )
+    assert.strictEqual(
+      mixedExt.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula,
+      "[1]Data!A2+'[2]Other Data'!A2:B3+A3"
+    )
+    const dataPath = Opc.related(mixedExt.package, mixedExt.main, "worksheet")[0]!
+    const calcPath2 = Opc.related(mixedExt.package, mixedExt.main, "worksheet")[1]!
+    const dataXmlText = JSON.stringify(Opc.getXml(mixedExt.package, dataPath))
+    const calcXmlText2 = JSON.stringify(Opc.getXml(mixedExt.package, calcPath2))
+    assert.include(dataXmlText, "A3:A1048576")
+    assert.notInclude(dataXmlText, "1048577")
+    assert.include(calcXmlText2, "Data!A3>0")
+    assert.include(calcXmlText2, "=Data!A3:A5")
+
+    // renameSheet updates cross-sheet CF/DV formulas and preserves <dataValidations> container attributes
+    const calcXmlObj = Opc.getXml(mixedExt.package, calcPath2)!
+    const withDvAttrs: Xlsx.Workbook = {
+      ...mixedExt,
+      package: Opc.setXml(mixedExt.package, calcPath2, {
+        ...calcXmlObj,
+        children: calcXmlObj.children.map((ch) =>
+          typeof ch !== "string" && ch.name === "dataValidations"
+            ? { ...ch, attributes: { ...ch.attributes, disablePrompts: "1", xWindow: "22" } }
+            : ch
+        )
+      })
+    }
+    const renamedCross = withDvAttrs.pipe(
+      Xlsx.insertRows("Data", 1, 1),
+      Xlsx.renameSheet("Data", "Inputs")
+    )
+    const renamedCalcText = JSON.stringify(Opc.getXml(renamedCross.package, calcPath2))
+    assert.include(renamedCalcText, "Inputs!A4>0")
+    assert.include(renamedCalcText, "=Inputs!A4:A6")
+    assert.include(renamedCalcText, "\"disablePrompts\":\"1\"")
+    assert.include(renamedCalcText, "\"xWindow\":\"22\"")
+
+    // renameSheet leaves structured refs (Table1[[Data!]]) and error literals (#REF!) untouched, and updates extLst xm:f/xm:sqref
+    const structAndRefWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1]]),
+      Xlsx.addSheet("REF", [[2]]),
+      Xlsx.addSheet("Check", [
+        [Xlsx.formula("SUM(Table1[[Data!]])+Data!B1+#REF!+REF!A1")]
+      ])
+    )
+    const checkPath = Opc.related(structAndRefWb.package, structAndRefWb.main, "worksheet")[2]!
+    const checkXml = Opc.getXml(structAndRefWb.package, checkPath)!
+    const wbWithExtLst: Xlsx.Workbook = {
+      ...structAndRefWb,
+      package: Opc.setXml(structAndRefWb.package, checkPath, {
+        ...checkXml,
+        children: [
+          ...checkXml.children,
+          el("extLst", {}, [
+            el("ext", { uri: "{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" }, [
+              el("x14:dataValidations", { count: "1" }, [
+                el("x14:dataValidation", { type: "list" }, [
+                  el("x14:formula1", {}, [el("xm:f", {}, ["Data!$A$1:$A$3"])]),
+                  el("xm:sqref", {}, ["B2"])
+                ])
+              ])
+            ])
+          ])
+        ]
+      })
+    }
+    const renamedExt = wbWithExtLst.pipe(
+      Xlsx.insertRows("Data", 1, 1),
+      Xlsx.insertRows("Check", 1, 1),
+      Xlsx.renameSheet("Data", "Inputs"),
+      Xlsx.renameSheet("REF", "RefSheet")
+    )
+    assert.strictEqual(
+      renamedExt.pipe(Xlsx.cell("Check", "A2"), Option.getOrThrow).formula,
+      "SUM(Table1[[Data!]])+Inputs!B2+#REF!+RefSheet!A1"
+    )
+    const checkExtText = JSON.stringify(Opc.getXml(renamedExt.package, checkPath))
+    assert.include(checkExtText, "Inputs!$A$2:$A$4")
+    assert.include(checkExtText, "\"B3\"")
+
+    // Worksheet table part reconciliation across interior column insert, column delete, and full/header deletion
+    const baseTableWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("T", [["A", "B", "C"], [1, 2, 3]])
+    )
+    const tSheetPath = Opc.related(baseTableWb.package, baseTableWb.main, "worksheet")[0]!
+    const tableXml = el("table", { id: "1", name: "Table1", displayName: "Table1", ref: "A1:C2" }, [
+      el("autoFilter", { ref: "A1:C2" }),
+      el("tableColumns", { count: "3" }, [
+        el("tableColumn", { id: "1", name: "A" }),
+        el("tableColumn", { id: "2", name: "B" }),
+        el("tableColumn", { id: "3", name: "C" })
+      ])
+    ])
+    const pkgWithTable = Opc.addPart(baseTableWb.package, tSheetPath, {
+      path: "xl/tables/table1.xml",
+      type: "table",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+      xml: tableXml
+    })
+    const tableRelId = Opc.relationships(pkgWithTable, tSheetPath).find((r) => r.type === "table")!.id
+    const tSheetXml = Opc.getXml(pkgWithTable, tSheetPath)!
+    const wbWithTable: Xlsx.Workbook = {
+      ...baseTableWb,
+      package: Opc.setXml(pkgWithTable, tSheetPath, {
+        ...tSheetXml,
+        children: [...tSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": tableRelId })])]
+      })
+    }
+
+    const afterColInsert = Xlsx.insertColumns(wbWithTable, "T", "B", 1)
+    const insTable = Opc.getXml(afterColInsert.package, "xl/tables/table1.xml")!
+    assert.strictEqual(insTable.attributes.ref, "A1:D2")
+    assert.strictEqual(descendants(insTable, "tableColumn").length, 4)
+    // Newly inserted table column also populates its matching header cell
+    assert.strictEqual(afterColInsert.pipe(Xlsx.cell("T", "B1"), Option.getOrThrow).value, "Column4")
+
+    const afterColDelete = Xlsx.deleteColumns(wbWithTable, "T", "B", 1)
+    const delTable = Opc.getXml(afterColDelete.package, "xl/tables/table1.xml")!
+    assert.strictEqual(delTable.attributes.ref, "A1:B2")
+    assert.strictEqual(descendants(delTable, "tableColumn").length, 2)
+
+    const afterHeaderDelete = Xlsx.deleteRows(wbWithTable, "T", 1, 1)
+    assert.isUndefined(Opc.getXml(afterHeaderDelete.package, "xl/tables/table1.xml"))
+    assert.strictEqual(Opc.related(afterHeaderDelete.package, tSheetPath, "table").length, 0)
+
+    // Clamped table at grid edge with populated cells trims displaced cells and <tableColumns> cleanly without throwing
+    const edgeTableWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("E", [["x"]]),
+      Xlsx.setCells("E", { XFC1: "C1", XFD1: "C2", XFC2: 1, XFD2: 2 })
+    )
+    const eSheetPath = Opc.related(edgeTableWb.package, edgeTableWb.main, "worksheet")[0]!
+    const edgePkg = Opc.addPart(edgeTableWb.package, eSheetPath, {
+      path: "xl/tables/table1.xml",
+      type: "table",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+      xml: el("table", { id: "1", name: "Edge", displayName: "Edge", ref: "XFC1:XFD2" }, [
+        el("tableColumns", { count: "2" }, [
+          el("tableColumn", { id: "1", name: "C1" }),
+          el("tableColumn", { id: "2", name: "C2" })
+        ])
+      ])
+    })
+    const edgeRelId = Opc.relationships(edgePkg, eSheetPath).find((r) => r.type === "table")!.id
+    const eSheetXml = Opc.getXml(edgePkg, eSheetPath)!
+    const wbWithEdgeTable: Xlsx.Workbook = {
+      ...edgeTableWb,
+      package: Opc.setXml(edgePkg, eSheetPath, {
+        ...eSheetXml,
+        children: [...eSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": edgeRelId })])]
+      })
+    }
+    const clampedEdge = Xlsx.insertColumns(wbWithEdgeTable, "E", "A", 1)
+    const clampedXml = Opc.getXml(clampedEdge.package, "xl/tables/table1.xml")!
+    assert.strictEqual(clampedXml.attributes.ref, "XFD1:XFD2")
+    assert.strictEqual(descendants(clampedXml, "tableColumn").length, 1)
+    assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD1"), Option.getOrThrow).value, "C1")
+    assert.strictEqual(clampedEdge.pipe(Xlsx.cell("E", "XFD2"), Option.getOrThrow).value, 1)
+
+    // 3-D sheet-range renames quote full ranges, distinguish range ':' from 3-D ':',
+    // and preserve external workbook 3-D references
+    const threeDWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1]]),
+      Xlsx.addSheet("Other", [[2]]),
+      Xlsx.addSheet("Last", [[3]]),
+      Xlsx.addSheet("Calc", [[]]),
+      Xlsx.setCells("Calc", {
+        A1: Xlsx.formula("SUM(Data:Last!A1)"),
+        A2: Xlsx.formula("SUM(Other:Data!A1)"),
+        A3: Xlsx.formula("SUM('Data:Other'!A1)"),
+        A4: Xlsx.formula("SUM([1]First:Data!A1)+'[1]First:Data'!A1"),
+        A5: Xlsx.formula("SUM(Data!A1:Data!B2)"),
+        A6: Xlsx.formula("SUM(Data!$A$1:Data!$B$2)"),
+        A7: Xlsx.formula("SUM(INDEX(Data!A:A,2):Data!A10)"),
+        A8: Xlsx.formula("Other!A1:Data!B2"),
+        A9: Xlsx.formula("Data!A:Data!B"),
+        A10: Xlsx.formula("Data!1:Data!2"),
+        A11: Xlsx.formula("SUM(A1:Data!B2)")
+      })
+    )
+    const renamedSimple = Xlsx.renameSheet(threeDWb, "Data", "Input")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula, "SUM(Input:Last!A1)")
+    assert.strictEqual(
+      renamedSimple.pipe(Xlsx.cell("Calc", "A4"), Option.getOrThrow).formula,
+      "SUM([1]First:Data!A1)+'[1]First:Data'!A1"
+    )
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A5"), Option.getOrThrow).formula, "SUM(Input!A1:Input!B2)")
+    assert.strictEqual(
+      renamedSimple.pipe(Xlsx.cell("Calc", "A6"), Option.getOrThrow).formula,
+      "SUM(Input!$A$1:Input!$B$2)"
+    )
+    assert.strictEqual(
+      renamedSimple.pipe(Xlsx.cell("Calc", "A7"), Option.getOrThrow).formula,
+      "SUM(INDEX(Input!A:A,2):Input!A10)"
+    )
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A8"), Option.getOrThrow).formula, "Other!A1:Input!B2")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A9"), Option.getOrThrow).formula, "Input!A:Input!B")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A10"), Option.getOrThrow).formula, "Input!1:Input!2")
+    assert.strictEqual(renamedSimple.pipe(Xlsx.cell("Calc", "A11"), Option.getOrThrow).formula, "SUM(A1:Input!B2)")
+    const renamedSpaced = Xlsx.renameSheet(threeDWb, "Data", "New Name")
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula,
+      "SUM('Other:New Name'!A1)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A3"), Option.getOrThrow).formula,
+      "SUM('New Name:Other'!A1)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A5"), Option.getOrThrow).formula,
+      "SUM('New Name'!A1:'New Name'!B2)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A6"), Option.getOrThrow).formula,
+      "SUM('New Name'!$A$1:'New Name'!$B$2)"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A7"), Option.getOrThrow).formula,
+      "SUM(INDEX('New Name'!A:A,2):'New Name'!A10)"
+    )
+    assert.strictEqual(renamedSpaced.pipe(Xlsx.cell("Calc", "A8"), Option.getOrThrow).formula, "Other!A1:'New Name'!B2")
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A9"), Option.getOrThrow).formula,
+      "'New Name'!A:'New Name'!B"
+    )
+    assert.strictEqual(
+      renamedSpaced.pipe(Xlsx.cell("Calc", "A10"), Option.getOrThrow).formula,
+      "'New Name'!1:'New Name'!2"
+    )
+    assert.strictEqual(renamedSpaced.pipe(Xlsx.cell("Calc", "A11"), Option.getOrThrow).formula, "SUM(A1:'New Name'!B2)")
+
+    // Out-of-grid 3-letter+digit sheet names (e.g. YTD1, where YTD > XFD) are valid bare sheet prefixes,
+    // while leading-zero in-grid names (e.g. A01) must still be quoted.
+    const ytdWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("YTD1", [[10]]),
+      Xlsx.addSheet("Last", [[20]]),
+      Xlsx.addSheet("Calc", [[]]),
+      Xlsx.setCells("Calc", { A1: Xlsx.formula("SUM(YTD1:Last!A1)"), A2: Xlsx.formula("YTD1!A1") })
+    )
+    const renamedYtd = Xlsx.renameSheet(ytdWb, "YTD1", "New Data")
+    assert.strictEqual(
+      renamedYtd.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula,
+      "SUM('New Data:Last'!A1)"
+    )
+    const renamedLeadingZero = Xlsx.renameSheet(ytdWb, "YTD1", "A01")
+    assert.strictEqual(
+      renamedLeadingZero.pipe(Xlsx.cell("Calc", "A1"), Option.getOrThrow).formula,
+      "SUM('A01:Last'!A1)"
+    )
+    assert.strictEqual(renamedLeadingZero.pipe(Xlsx.cell("Calc", "A2"), Option.getOrThrow).formula, "'A01'!A1")
+
+    // Structural shifts handle separately qualified same-sheet range endpoints (unquoted and quoted)
+    const sepWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1, 2], [3, 4]]),
+      Xlsx.addSheet("My Sheet", [[1, 2], [3, 4]]),
+      Xlsx.setCells("Data", {
+        C1: Xlsx.formula("SUM(A1:Data!B2)"),
+        C2: Xlsx.formula("SUM(Data!A1:Data!B2)"),
+        C3: Xlsx.formula("SUM(Data!A:Data!B)"),
+        C4: Xlsx.formula("SUM('My Sheet'!A1:'My Sheet'!B2)")
+      })
+    )
+    const sepRowIns = Xlsx.insertRows(sepWb, "Data", 1, 1)
+    assert.strictEqual(sepRowIns.pipe(Xlsx.cell("Data", "C2"), Option.getOrThrow).formula, "SUM(A2:Data!B3)")
+    const sepRowDel = Xlsx.deleteRows(sepWb, "Data", 1, 1)
+    assert.strictEqual(sepRowDel.pipe(Xlsx.cell("Data", "C1"), Option.getOrThrow).formula, "SUM(Data!A1:Data!B1)")
+    const sepColIns = Xlsx.insertColumns(sepWb, "Data", "A", 1)
+    assert.strictEqual(sepColIns.pipe(Xlsx.cell("Data", "D3"), Option.getOrThrow).formula, "SUM(Data!B:Data!C)")
+    const sepQuotedDel = Xlsx.deleteRows(sepWb, "My Sheet", 1, 1)
+    assert.strictEqual(
+      sepQuotedDel.pipe(Xlsx.cell("Data", "C4"), Option.getOrThrow).formula,
+      "SUM('My Sheet'!A1:'My Sheet'!B1)"
+    )
+
+    // Quoted sheet prefixes and backslash-prefixed defined names are protected during structural edits
+    const quotedDefWb = Xlsx.empty.pipe(
+      Xlsx.addSheet("Data", [[1]]),
+      Xlsx.setCells("Data", {
+        B1: Xlsx.formula("SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+\\A1+'Plan A1 Test'!\\A1+A1")
+      }),
+      Xlsx.insertRows("Data", 1, 1)
+    )
+    assert.strictEqual(
+      quotedDefWb.pipe(Xlsx.cell("Data", "B2"), Option.getOrThrow).formula,
+      "SUM('Plan A1 Test'!Budget)+SUM([1]SheetA1!Budget)+\\A1+'Plan A1 Test'!\\A1+A2"
+    )
+
+    // Deleting a column inside an autoFilter drops deleted filterColumns and realigns surviving colIds
+    const afBase = Xlsx.empty.pipe(
+      Xlsx.addSheet("AF", [["H1", "H2", "H3"], [1, 2, 3]])
+    )
+    const afSheetPath = Opc.related(afBase.package, afBase.main, "worksheet")[0]!
+    const afSheetXml = Opc.getXml(afBase.package, afSheetPath)!
+    const afEl = el("autoFilter", { ref: "A1:C2" }, [
+      el("filterColumn", { colId: "0" }),
+      el("filterColumn", { colId: "1" }),
+      el("filterColumn", { colId: "2" })
+    ])
+    const afWb: Xlsx.Workbook = {
+      ...afBase,
+      package: Opc.setXml(afBase.package, afSheetPath, {
+        ...afSheetXml,
+        children: [...afSheetXml.children, afEl]
+      })
+    }
+    const afterAfDel = Xlsx.deleteColumns(afWb, "AF", "B", 1)
+    const nextAfEl = descendants(Opc.getXml(afterAfDel.package, afSheetPath)!, "autoFilter")[0]!
+    assert.strictEqual(nextAfEl.attributes.ref, "A1:B2")
+    assert.deepStrictEqual(
+      descendants(nextAfEl, "filterColumn").map((fc) => fc.attributes.colId),
+      ["0", "1"]
+    )
+
+    // Sibling worksheet <sortState> and table <sortState> + <calculatedColumnFormula> shift on structural edits
+    const sortBase = Xlsx.empty.pipe(
+      Xlsx.addSheet("Sort", [["H1", "H2", "H3", "H4"], [1, 2, 3, 4], [5, 6, 7, 8]])
+    )
+    const sortPath = Opc.related(sortBase.package, sortBase.main, "worksheet")[0]!
+    const sortSheetXml = Opc.getXml(sortBase.package, sortPath)!
+    const tblWithSortAndCalc = el("table", { id: "1", name: "T1", displayName: "T1", ref: "A1:B3" }, [
+      el("autoFilter", { ref: "A1:B3" }),
+      el("sortState", { ref: "A2:B3" }, [el("sortCondition", { ref: "A2:A3" })]),
+      el("tableColumns", { count: "2" }, [
+        el("tableColumn", { id: "1", name: "H1" }),
+        el("tableColumn", { id: "2", name: "H2" }, [el("calculatedColumnFormula", {}, ["A2*2"])])
+      ])
+    ])
+    const sortPkgWithTbl = Opc.addPart(sortBase.package, sortPath, {
+      path: "xl/tables/table1.xml",
+      type: "table",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+      xml: tblWithSortAndCalc
+    })
+    const sortTblRelId = Opc.relationships(sortPkgWithTbl, sortPath).find((r) => r.type === "table")!.id
+    const sortWb: Xlsx.Workbook = {
+      ...sortBase,
+      package: Opc.setXml(sortPkgWithTbl, sortPath, {
+        ...sortSheetXml,
+        children: [
+          ...sortSheetXml.children,
+          el("sortState", { ref: "A2:D3" }, [el("sortCondition", { ref: "C2:C3" })]),
+          el("tableParts", { count: "1" }, [el("tablePart", { "r:id": sortTblRelId })])
+        ]
+      })
+    }
+    const sortAfterIns = Xlsx.insertColumns(sortWb, "Sort", "A", 1)
+    const shiftedSheetSort = descendants(Opc.getXml(sortAfterIns.package, sortPath)!, "sortState")[0]!
+    assert.strictEqual(shiftedSheetSort.attributes.ref, "B2:E3")
+    assert.strictEqual(descendants(shiftedSheetSort, "sortCondition")[0]?.attributes.ref, "D2:D3")
+    const shiftedTblXml = Opc.getXml(sortAfterIns.package, "xl/tables/table1.xml")!
+    assert.strictEqual(descendants(shiftedTblXml, "sortState")[0]?.attributes.ref, "B2:C3")
+    assert.strictEqual(descendants(shiftedTblXml, "sortCondition")[0]?.attributes.ref, "B2:B3")
+    assert.strictEqual(ownText(descendants(shiftedTblXml, "calculatedColumnFormula")[0]!), "B2*2")
+    const sortAfterDelKey = Xlsx.deleteColumns(sortWb, "Sort", "C", 1)
+    assert.strictEqual(descendants(Opc.getXml(sortAfterDelKey.package, sortPath)!, "sortState").length, 0)
+
+    // Deleting every cell of an extLst x14:dataValidation prunes the rule and empty container cleanly
+    const extWb = Xlsx.empty.pipe(Xlsx.addSheet("Check", [["h"], ["v1"], ["v2"]]))
+    const extSheetPath = Opc.related(extWb.package, extWb.main, "worksheet")[0]!
+    const extSheetXml = Opc.getXml(extWb.package, extSheetPath)!
+    const withOneExtVal: Xlsx.Workbook = {
+      ...extWb,
+      package: Opc.setXml(extWb.package, extSheetPath, {
+        ...extSheetXml,
+        children: [
+          ...extSheetXml.children,
+          el("extLst", {}, [
+            el("ext", { uri: "{CCE6A55A-97BC-4b89-ADB6-D9C93CAAB3DF}" }, [
+              el("x14:dataValidations", { count: "1" }, [
+                el("x14:dataValidation", { type: "list" }, [
+                  el("x14:formula1", {}, [el("xm:f", {}, ["Check!$A$2:$A$3"])]),
+                  el("xm:sqref", {}, ["B2"])
+                ])
+              ])
+            ])
+          ])
+        ]
+      })
+    }
+    const prunedExt = Xlsx.deleteRows(withOneExtVal, "Check", 2, 1)
+    assert.strictEqual(descendants(Opc.getXml(prunedExt.package, extSheetPath)!, "extLst").length, 0)
+
+    const withTwoExtVals: Xlsx.Workbook = {
+      ...extWb,
+      package: Opc.setXml(extWb.package, extSheetPath, {
+        ...extSheetXml,
+        children: [
+          ...extSheetXml.children,
+          el("extLst", {}, [
+            el("ext", { uri: "{CCE6A55A-97BC-4b89-ADB6-D9C93CAAB3DF}" }, [
+              el("x14:dataValidations", { count: "2" }, [
+                el("x14:dataValidation", { type: "list" }, [el("xm:sqref", {}, ["B2"])]),
+                el("x14:dataValidation", { type: "list" }, [el("xm:sqref", {}, ["B3"])])
+              ])
+            ])
+          ])
+        ]
+      })
+    }
+    const partialExt = Xlsx.deleteRows(withTwoExtVals, "Check", 2, 1)
+    const partialSheetXml = Opc.getXml(partialExt.package, extSheetPath)!
+    const dvalsContainer = descendants(partialSheetXml, "x14:dataValidations")[0]!
+    assert.strictEqual(dvalsContainer.attributes.count, "1")
+    assert.deepStrictEqual(descendants(partialSheetXml, "xm:sqref").map(ownText), ["B2"])
+  })
+
+  it.effect("invalidates calcChain on formula deletion, updates table totals and internal hyperlinks, and validates grid counts", () =>
+    Effect.gen(function*() {
+      // Deleting all formula rows removes stale xl/calcChain.xml
+      const foreignBytes = yield* fixture("foreign.xlsx")
+      const foreignWb = yield* Xlsx.decode(foreignBytes)
+      assert.isTrue(foreignWb.package.parts.has("xl/calcChain.xml"))
+      const clearedForeign = Xlsx.deleteRows(foreignWb, "Sales", 2, 999)
+      assert.isFalse(clearedForeign.package.parts.has("xl/calcChain.xml"))
+
+      // Deleting a table's totals row clears totals metadata; deleting all data rows unlinks the table
+      const totBase = Xlsx.empty.pipe(Xlsx.addSheet("Tot", [["H"], [1], [2], [3]]))
+      const totPath = Opc.related(totBase.package, totBase.main, "worksheet")[0]!
+      const totSheetXml = Opc.getXml(totBase.package, totPath)!
+      const totTableXml = el(
+        "table",
+        { id: "1", name: "TotTbl", displayName: "TotTbl", ref: "A1:A4", totalsRowCount: "1" },
+        [
+          el("autoFilter", { ref: "A1:A3" }),
+          el("tableColumns", { count: "1" }, [
+            el("tableColumn", { id: "1", name: "H", totalsRowFunction: "sum" }, [
+              el("totalsRowFormula", {}, ["SUBTOTAL(109,[H])"])
+            ])
+          ])
+        ]
+      )
+      const totPkg = Opc.addPart(totBase.package, totPath, {
+        path: "xl/tables/table1.xml",
+        type: "table",
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+        xml: totTableXml
+      })
+      const totRelId = Opc.relationships(totPkg, totPath).find((r) => r.type === "table")!.id
+      const totWb: Xlsx.Workbook = {
+        ...totBase,
+        package: Opc.setXml(totPkg, totPath, {
+          ...totSheetXml,
+          children: [...totSheetXml.children, el("tableParts", { count: "1" }, [el("tablePart", { "r:id": totRelId })])]
+        })
+      }
+      // Inserting a row immediately before the totals row expands both table ref and its autoFilter data range
+      const afterInsBeforeTotals = Xlsx.insertRows(totWb, "Tot", 4, 1)
+      const insTotTbl = Opc.getXml(afterInsBeforeTotals.package, "xl/tables/table1.xml")!
+      assert.strictEqual(insTotTbl.attributes.ref, "A1:A5")
+      assert.strictEqual(descendants(insTotTbl, "autoFilter")[0]?.attributes.ref, "A1:A4")
+      const afterDelTotals = Xlsx.deleteRows(totWb, "Tot", 4, 1)
+      const nextTotTbl = Opc.getXml(afterDelTotals.package, "xl/tables/table1.xml")!
+      assert.strictEqual(nextTotTbl.attributes.ref, "A1:A3")
+      assert.isUndefined(nextTotTbl.attributes.totalsRowCount)
+      assert.isUndefined(descendants(nextTotTbl, "tableColumn")[0]?.attributes.totalsRowFunction)
+      assert.strictEqual(descendants(nextTotTbl, "totalsRowFormula").length, 0)
+      const afterDelAllData = Xlsx.deleteRows(totWb, "Tot", 2, 2)
+      assert.isUndefined(Opc.getXml(afterDelAllData.package, "xl/tables/table1.xml"))
+
+      // Internal hyperlink locations rewrite across renameSheet and structural edits while external links stay untouched
+      const navBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("T", [["H"], [1]]),
+        Xlsx.addSheet("Nav", [["Jump", "Ext"]]),
+        Xlsx.setHyperlink("Nav", "B1", "https://example.com")
+      )
+      const navPath = Opc.related(navBase.package, navBase.main, "worksheet")[1]!
+      const navXml = Opc.getXml(navBase.package, navPath)!
+      const navHl = descendants(navXml, "hyperlinks")[0]!
+      const navWithInternal: Xlsx.Workbook = {
+        ...navBase,
+        package: Opc.setXml(navBase.package, navPath, {
+          ...navXml,
+          children: navXml.children.map((ch) =>
+            typeof ch !== "string" && ch.name === "hyperlinks"
+              ? { ...navHl, children: [...navHl.children, el("hyperlink", { ref: "A1", location: "'T'!A2" })] }
+              : ch
+          )
+        })
+      }
+      const navAfterRename = Xlsx.renameSheet(navWithInternal, "T", "New")
+      const renamedLinks = descendants(Opc.getXml(navAfterRename.package, navPath)!, "hyperlink")
+      assert.strictEqual(renamedLinks.find((h) => h.attributes.ref === "A1")?.attributes.location, "New!A2")
+      assert.isDefined(renamedLinks.find((h) => h.attributes.ref === "B1")?.attributes["r:id"])
+      const navAfterIns = Xlsx.insertRows(navWithInternal, "T", 2, 1)
+      const shiftedLinks = descendants(Opc.getXml(navAfterIns.package, navPath)!, "hyperlink")
+      assert.strictEqual(shiftedLinks.find((h) => h.attributes.ref === "A1")?.attributes.location, "'T'!A3")
+
+      // Removing a sheet invalidates xl/calcChain.xml and rewrites references to the removed sheet to #REF!
+      const removedForeign = foreignWb.pipe(Xlsx.addSheet("Keep", [["ok"]]), Xlsx.removeSheet("Sales"))
+      assert.isFalse(removedForeign.package.parts.has("xl/calcChain.xml"))
+      const refBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("Data", [[10, 20], [30, 40]]),
+        Xlsx.addSheet("Mid", [[5]]),
+        Xlsx.addSheet("Last", [[6]]),
+        Xlsx.addSheet("Summary", [[]]),
+        Xlsx.setCells("Summary", {
+          A1: Xlsx.formula("Data!A1+SUM(Data!A1:Data!B2)"),
+          A2: Xlsx.formula("SUM(Other!A1:Data!B2)+SUM(A1:Data!B2)"),
+          A3: Xlsx.formula("SUM(Data:Last!A1)+SUM('Data:Last'!A1)"),
+          A4: Xlsx.formula("SUM([1]Data!A1)+\"Data!A1\""),
+          A5: Xlsx.formula("SUM(Data!$A$1 (Data!$A$1:$B$2))"),
+          A6: Xlsx.formula("Data!#REF!+'Data'!#REF!")
+        })
+      )
+      const refMain = Opc.getXml(refBase.package, refBase.main)!
+      const refWithDn: Xlsx.Workbook = {
+        ...refBase,
+        package: Opc.setXml(refBase.package, refBase.main, {
+          ...refMain,
+          children: [
+            ...refMain.children,
+            el("definedNames", {}, [
+              el("definedName", { name: "GlobalData" }, ["Data!$A$1:$B$2"]),
+              el("definedName", { name: "GlobalRefErr" }, ["Data!#REF!"]),
+              el("definedName", { name: "GlobalOther" }, ["Mid!$A$1"])
+            ])
+          ]
+        })
+      }
+      const afterRemoveData = Xlsx.removeSheet(refWithDn, "Data")
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A1"), Option.getOrThrow).formula,
+        "#REF!+SUM(#REF!)"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A2"), Option.getOrThrow).formula,
+        "SUM(Other!A1:#REF!)+SUM(A1:#REF!)"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A3"), Option.getOrThrow).formula,
+        "SUM(Mid:Last!A1)+SUM(Mid:Last!A1)"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A4"), Option.getOrThrow).formula,
+        "SUM([1]Data!A1)+\"Data!A1\""
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A5"), Option.getOrThrow).formula,
+        "SUM(#REF! (#REF!))"
+      )
+      assert.strictEqual(
+        afterRemoveData.pipe(Xlsx.cell("Summary", "A6"), Option.getOrThrow).formula,
+        "#REF!+#REF!"
+      )
+      const remainingDns = descendants(Opc.getXml(afterRemoveData.package, afterRemoveData.main)!, "definedName")
+      assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalData")!), "#REF!")
+      assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalRefErr")!), "#REF!")
+      assert.strictEqual(ownText(remainingDns.find((d) => d.attributes.name === "GlobalOther")!), "Mid!$A$1")
+      // Structural shifts also handle space-intersection references before '(' (both sheet-qualified and bare)
+      // and whitespace around range ':' operators
+      const interShifted = refBase.pipe(
+        Xlsx.setCells("Data", {
+          C1: Xlsx.formula("SUM(A1 (A1:A2))"),
+          D1: Xlsx.formula("SUM(A1 : A3)")
+        }),
+        Xlsx.insertRows("Data", 1, 1)
+      )
+      assert.strictEqual(
+        interShifted.pipe(Xlsx.cell("Summary", "A5"), Option.getOrThrow).formula,
+        "SUM(Data!$A$2 (Data!$A$2:$B$3))"
+      )
+      assert.strictEqual(
+        interShifted.pipe(Xlsx.cell("Data", "C2"), Option.getOrThrow).formula,
+        "SUM(A2 (A2:A3))"
+      )
+      assert.strictEqual(
+        interShifted.pipe(Xlsx.cell("Data", "D2"), Option.getOrThrow).formula,
+        "SUM(A2 : A4)"
+      )
+      const spacedRangeDel = refBase.pipe(
+        Xlsx.setCells("Data", { D2: Xlsx.formula("SUM(A1 : A3)") }),
+        Xlsx.deleteRows("Data", 1, 1)
+      )
+      assert.strictEqual(
+        spacedRangeDel.pipe(Xlsx.cell("Data", "D1"), Option.getOrThrow).formula,
+        "SUM(A1 : A2)"
+      )
+
+      // Partial setColumns updates preserve existing column width, customWidth, style, and visibility
+      const styledColsWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Cols", [["A", "B"]]),
+        Xlsx.setColumns("Cols", { A: 28 }),
+        Xlsx.setColumns("Cols", { A: { hidden: true } }),
+        Xlsx.setColumns("Cols", { A: { hidden: false } })
+      )
+      const colsPath = Opc.related(styledColsWb.package, styledColsWb.main, "worksheet")[0]!
+      const colA = descendants(Opc.getXml(styledColsWb.package, colsPath)!, "col").find(
+        (c) => c.attributes.min === "1"
+      )!
+      assert.strictEqual(colA.attributes.width, "28")
+      assert.strictEqual(colA.attributes.customWidth, "1")
+      assert.isUndefined(colA.attributes.hidden)
+
+      // Replacing or deleting an external hyperlink prunes superseded external relationships
+      const replacedLinkWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Links", [["A", "B"]]),
+        Xlsx.setHyperlink("Links", "A1", "https://old.example.com"),
+        Xlsx.setHyperlink("Links", "A1", "https://new.example.com")
+      )
+      const linksPath = Opc.related(replacedLinkWb.package, replacedLinkWb.main, "worksheet")[0]!
+      const extUrlsAfterReplace = Arr.map(Opc.externalRelationships(replacedLinkWb.package, linksPath), (r) => r.path)
+      assert.deepStrictEqual(extUrlsAfterReplace, ["https://new.example.com"])
+      const deletedLinkWb = Xlsx.deleteRows(replacedLinkWb, "Links", 1, 1)
+      assert.deepStrictEqual(Opc.externalRelationships(deletedLinkWb.package, linksPath), [])
+
+      // Non-finite structural edit counts throw cleanly instead of hanging
+      assert.throws(() => Xlsx.insertColumns(totWb, "Tot", "A", Number.POSITIVE_INFINITY))
+      assert.throws(() => Xlsx.insertRows(totWb, "Tot", 1, Number.NaN))
+
+      // freezePanes validates finite integer bounds and never hangs on Infinity/NaN
+      const paneWb = Xlsx.empty.pipe(Xlsx.addSheet("Panes", [[1]]))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { columns: Number.POSITIVE_INFINITY }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { rows: Number.NaN, columns: 1 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { rows: -1 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { columns: 1.5 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { rows: 1_048_576 }))
+      assert.throws(() => Xlsx.freezePanes(paneWb, "Panes", { columns: 16_384 }))
+      const maxFrozen = Xlsx.freezePanes(paneWb, "Panes", { rows: 1_048_575, columns: 16_383 })
+      const maxFrozenPane = descendants(
+        Opc.getXml(maxFrozen.package, Opc.related(maxFrozen.package, maxFrozen.main, "worksheet")[0]!)!,
+        "pane"
+      )[0]!
+      assert.strictEqual(maxFrozenPane.attributes.topLeftCell, "XFD1048576")
+
+      // mergeCells preserves exact-duplicate idempotence, rejects overlapping rectangles, and tolerates malformed file refs
+      const mergeBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("MergeCheck", [[1]]),
+        Xlsx.mergeCells("MergeCheck", "A1:B2"),
+        Xlsx.mergeCells("MergeCheck", "B2:A1"),
+        Xlsx.mergeCells("MergeCheck", "C1:D2")
+      )
+      assert.deepStrictEqual(Xlsx.mergedCells(mergeBase, "MergeCheck"), ["A1:B2", "C1:D2"])
+      assert.throws(() => Xlsx.mergeCells(mergeBase, "MergeCheck", "B2:C3"))
+      const mergeSheetPath = Opc.related(mergeBase.package, mergeBase.main, "worksheet")[0]!
+      const mergeSheetXml = Opc.getXml(mergeBase.package, mergeSheetPath)!
+      const withMalformedMerge: Xlsx.Workbook = {
+        ...mergeBase,
+        package: Opc.setXml(mergeBase.package, mergeSheetPath, {
+          ...mergeSheetXml,
+          children: mergeSheetXml.children.map((c) =>
+            typeof c !== "string" && c.name === "mergeCells"
+              ? { ...c, children: [el("mergeCell", {}), ...c.children] }
+              : c
+          )
+        })
+      }
+      const afterMalformedMerge = Xlsx.mergeCells(withMalformedMerge, "MergeCheck", "E1:F2")
+      assert.include(Xlsx.mergedCells(afterMalformedMerge, "MergeCheck"), "E1:F2")
+
+      // readRows handles out-of-order <row r> attributes and rejects out-of-bounds row indices with OfficeError
+      const oooBase = Xlsx.empty.pipe(Xlsx.addSheet("OOO", [[1]]))
+      const oooPath = Opc.related(oooBase.package, oooBase.main, "worksheet")[0]!
+      const oooXml = Opc.getXml(oooBase.package, oooPath)!
+      const patchSheetData = (rowsXml: ReadonlyArray<ReturnType<typeof el>>): Xlsx.Workbook => ({
+        ...oooBase,
+        package: Opc.setXml(oooBase.package, oooPath, {
+          ...oooXml,
+          children: oooXml.children.map((c) =>
+            typeof c !== "string" && c.name === "sheetData" ? el("sheetData", {}, rowsXml) : c
+          )
+        })
+      })
+      const oooWb = patchSheetData([
+        el("row", { r: "5" }, [el("c", { r: "A5" }, [el("v", {}, ["50"])])]),
+        el("row", { r: "2" }, [el("c", { r: "A2" }, [el("v", {}, ["20"])])])
+      ])
+      assert.deepStrictEqual(Xlsx.rows(oooWb, "OOO"), [[], [20], [], [], [50]])
+      const oooAppended = Xlsx.appendRows(oooWb, "OOO", [[99]])
+      assert.deepStrictEqual(Xlsx.rows(oooAppended, "OOO"), [[], [20], [], [], [50], [99]])
+      const badRowWb = patchSheetData([
+        el("row", { r: "5000000000" }, [el("c", { r: "A1" }, [el("v", {}, ["1"])])])
+      ])
+      assert.throws(() => Xlsx.rows(badRowWb, "OOO"))
+      const badCsvRes = yield* badRowWb.pipe(Xlsx.toCsv("OOO"), Effect.result)
+      assert.isTrue(Result.isFailure(badCsvRes))
+      if (Result.isFailure(badCsvRes)) assert.isTrue(Schema.is(OfficeError)(badCsvRes.failure))
+
+      // Xlsx.records preserves __proto__ header values as own properties
+      const protoXlsx = Xlsx.empty.pipe(Xlsx.addSheet("ProtoKey", [["__proto__"], ["abc"]]))
+      const protoXlsxRecs = yield* Xlsx.records(protoXlsx, "ProtoKey", Schema.Record(Schema.String, Schema.String))
+      assert.strictEqual(protoXlsxRecs.length, 1)
+      assert.strictEqual(protoXlsxRecs[0]!["__proto__"], "abc")
+
+      // Sparse XFD-only rows fail fast in readRows and Xlsx.toCsv (typed OfficeError), while ordinary tall sparse CSV exports succeed
+      const xfdBombWb = patchSheetData(
+        Arr.makeBy(32, (i) => el("row", { r: String(i + 1) }, [el("c", { r: `XFD${i + 1}` }, [el("v", {}, ["1"])])]))
+      )
+      assert.throws(() => Xlsx.rows(xfdBombWb, "OOO"))
+      const xfdCsvRes = yield* xfdBombWb.pipe(Xlsx.toCsv("OOO"), Effect.result)
+      assert.isTrue(Result.isFailure(xfdCsvRes))
+      if (Result.isFailure(xfdCsvRes)) assert.isTrue(Schema.is(OfficeError)(xfdCsvRes.failure))
+
+      const tallSparseWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Tall", [["id", "note", "error"], ...Arr.makeBy(260_000, (i) => [i])])
+      )
+      const tallCsv = yield* tallSparseWb.pipe(Xlsx.toCsv("Tall"))
+      assert.isTrue(tallCsv.startsWith("id,note,error\r\n0,,\r\n"))
+
+      // Out-of-order rows select the lowest logical index as header and decode records in ascending row order
+      const NameSchema = Schema.Struct({ name: Schema.String })
+      const oooRecWb = patchSheetData([
+        el("row", { r: "3" }, [el("c", { r: "A3", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Carol"])])])]),
+        el("row", { r: "2" }, [el("c", { r: "A2", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Bob"])])])]),
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])])
+      ])
+      const oooDecoded = yield* Xlsx.records(oooRecWb, "OOO", NameSchema)
+      assert.deepStrictEqual(oooDecoded, [{ name: "Bob" }, { name: "Carol" }])
+      const oooRecAppended = yield* Xlsx.appendRecords(oooRecWb, "OOO", NameSchema, [{ name: "Ada" }])
+      const oooAfterAppend = yield* Xlsx.records(oooRecAppended, "OOO", NameSchema)
+      assert.deepStrictEqual(oooAfterAppend, [{ name: "Bob" }, { name: "Carol" }, { name: "Ada" }])
+
+      // Xlsx.records and Xlsx.appendRecords surface invalid addresses and 1,048,576-row overflow as typed OfficeError
+      const badHeaderWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "XFE1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])])
+      ])
+      const badHeaderRes = yield* badHeaderWb.pipe(Xlsx.records("OOO", NameSchema), Effect.result)
+      assert.isTrue(Result.isFailure(badHeaderRes))
+      if (Result.isFailure(badHeaderRes)) assert.isTrue(Schema.is(OfficeError)(badHeaderRes.failure))
+
+      const maxRowWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])]),
+        el("row", { r: "1048576" }, [
+          el("c", { r: "A1048576", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["End"])])])
+        ])
+      ])
+      const maxRowAppendRes = yield* maxRowWb.pipe(
+        Xlsx.appendRecords("OOO", NameSchema, [{ name: "Overflow" }]),
+        Effect.result
+      )
+      assert.isTrue(Result.isFailure(maxRowAppendRes))
+      if (Result.isFailure(maxRowAppendRes)) assert.isTrue(Schema.is(OfficeError)(maxRowAppendRes.failure))
+
+      // Malformed <row r="invalid"> fails in Xlsx.records with typed OfficeError instead of silently dropping rows
+      const invalidRowAttrWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["name"])])])]),
+        el("row", { r: "invalid" }, [el("c", { r: "A2", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Bob"])])])])
+      ])
+      const invalidRowRes = yield* invalidRowAttrWb.pipe(Xlsx.records("OOO", NameSchema), Effect.result)
+      assert.isTrue(Result.isFailure(invalidRowRes))
+      if (Result.isFailure(invalidRowRes)) assert.isTrue(Schema.is(OfficeError)(invalidRowRes.failure))
+
+      // Ordinary tables with blank interior columns and wide vertical row gaps still read cleanly via Xlsx.rows
+      const blankColsWb = Xlsx.empty.pipe(
+        Xlsx.addSheet(
+          "BlankCols",
+          Arr.makeBy(30_000, (i) => [i, ...Arr.makeBy(20, () => null), "x"])
+        )
+      )
+      const blankColsRows = Xlsx.rows(blankColsWb, "BlankCols")
+      assert.strictEqual(blankColsRows.length, 30_000)
+      assert.strictEqual(blankColsRows[29_999]?.[21], "x")
+
+      const gapRowWb = patchSheetData([
+        el("row", { r: "1" }, [el("c", { r: "A1", t: "inlineStr" }, [el("is", {}, [el("t", {}, ["Header"])])])]),
+        el("row", { r: "100005" }, [el("c", { r: "A100005" }, [el("v", {}, ["42"])])])
+      ])
+      const gapRowRead = Xlsx.rows(gapRowWb, "OOO")
+      assert.strictEqual(gapRowRead.length, 100_005)
+      assert.deepStrictEqual(gapRowRead[100_004], [42])
+
+      // Conditional formatting priorities never collide after deleting an earlier rule
+      const cfPrioWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("CFP", [[1], [2]]),
+        Xlsx.addConditionalFormat("CFP", { range: "A1", type: "dataBar", color: "FF0000" }),
+        Xlsx.addConditionalFormat("CFP", { range: "A2", type: "dataBar", color: "00FF00" }),
+        Xlsx.deleteRows("CFP", 1),
+        Xlsx.addConditionalFormat("CFP", { range: "A1", type: "dataBar", color: "0000FF" })
+      )
+      const cfPrioPath = Opc.related(cfPrioWb.package, cfPrioWb.main, "worksheet")[0]!
+      const cfPrioValues = Arr.map(
+        descendants(Opc.getXml(cfPrioWb.package, cfPrioPath)!, "cfRule"),
+        (r) => r.attributes.priority
+      )
+      assert.deepStrictEqual(cfPrioValues, ["2", "3"])
+
+      // Formula-valued <cfvo type="formula" val="..."/> shifts on row insertion and rewrites on sheet rename
+      const cfvoBase = Xlsx.empty.pipe(Xlsx.addSheet("S", [[1], [2]]), Xlsx.addSheet("Other", [[3]]))
+      const cfvoSPath = Opc.related(cfvoBase.package, cfvoBase.main, "worksheet")[0]!
+      const cfvoOtherPath = Opc.related(cfvoBase.package, cfvoBase.main, "worksheet")[1]!
+      const cfvoSXml = Opc.getXml(cfvoBase.package, cfvoSPath)!
+      const cfvoOtherXml = Opc.getXml(cfvoBase.package, cfvoOtherPath)!
+      const cfvoWb: Xlsx.Workbook = {
+        ...cfvoBase,
+        package: Opc.setXml(
+          Opc.setXml(cfvoBase.package, cfvoSPath, {
+            ...cfvoSXml,
+            children: [
+              ...cfvoSXml.children,
+              el("conditionalFormatting", { sqref: "A1" }, [
+                el("cfRule", { type: "dataBar", priority: "1" }, [
+                  el("dataBar", {}, [
+                    el("cfvo", { type: "formula", val: "$A$1" }),
+                    el("cfvo", { type: "num", val: "$A$2" }),
+                    el("color", { rgb: "FFFF0000" })
+                  ])
+                ])
+              ])
+            ]
+          }),
+          cfvoOtherPath,
+          {
+            ...cfvoOtherXml,
+            children: [
+              ...cfvoOtherXml.children,
+              el("conditionalFormatting", { sqref: "A1" }, [
+                el("cfRule", { type: "dataBar", priority: "1" }, [
+                  el("dataBar", {}, [
+                    el("cfvo", { type: "formula", val: "S!$A$1" }),
+                    el("cfvo", { type: "percent", val: "S!$A$2" }),
+                    el("color", { rgb: "FF00FF00" })
+                  ])
+                ])
+              ])
+            ]
+          }
+        )
+      }
+      const cfvoShifted = cfvoWb.pipe(Xlsx.insertRows("S", 1), Xlsx.renameSheet("S", "S2"))
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoSPath)!, "cfvo")[0]?.attributes.val,
+        "$A$2"
+      )
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoSPath)!, "cfvo")[1]?.attributes.val,
+        "$A$3"
+      )
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoOtherPath)!, "cfvo")[0]?.attributes.val,
+        "'S2'!$A$2"
+      )
+      assert.strictEqual(
+        descendants(Opc.getXml(cfvoShifted.package, cfvoOtherPath)!, "cfvo")[1]?.attributes.val,
+        "'S2'!$A$3"
+      )
+
+      // Inline list validation escapes quotes, preserves container attributes, and rejects commas/newlines/empty/>255 chars
+      const dvWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("DV", [[1]]),
+        Xlsx.addDataValidation("DV", { range: "B1", type: "list", values: ["a\"b", "ok"] })
+      )
+      const dvPath = Opc.related(dvWb.package, dvWb.main, "worksheet")[0]!
+      assert.strictEqual(
+        ownText(descendants(Opc.getXml(dvWb.package, dvPath)!, "formula1")[0]!),
+        "\"a\"\"b,ok\""
+      )
+      const dvSheetXml = Opc.getXml(dvWb.package, dvPath)!
+      const dvWithAttrs: Xlsx.Workbook = {
+        ...dvWb,
+        package: Opc.setXml(dvWb.package, dvPath, {
+          ...dvSheetXml,
+          children: dvSheetXml.children.map((ch) =>
+            typeof ch !== "string" && ch.name === "dataValidations"
+              ? { ...ch, attributes: { ...ch.attributes, disablePrompts: "1", xWindow: "42" } }
+              : ch
+          )
+        })
+      }
+      const dvAdded = Xlsx.addDataValidation(dvWithAttrs, "DV", { range: "B3", type: "list", values: ["yes", "no"] })
+      const dvContainer = descendants(Opc.getXml(dvAdded.package, dvPath)!, "dataValidations")[0]!
+      assert.strictEqual(dvContainer.attributes.disablePrompts, "1")
+      assert.strictEqual(dvContainer.attributes.xWindow, "42")
+      assert.strictEqual(dvContainer.attributes.count, "2")
+      assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: ["c,d"] }))
+      assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: ["a\nb"] }))
+      assert.throws(() => Xlsx.addDataValidation(dvWb, "DV", { range: "B2", type: "list", values: [] }))
+      assert.throws(() =>
+        Xlsx.addDataValidation(dvWb, "DV", {
+          range: "B2",
+          type: "list",
+          values: Arr.makeBy(60, (i) => `item${i}`)
+        })
+      )
+
+      // removeSheet rejects removing the last visible sheet when other sheets are hidden or veryHidden
+      const visHiddenBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("Visible", [[1]]),
+        Xlsx.addSheet("Hidden", [[2]]),
+        Xlsx.addSheet("VeryHidden", [[3]])
+      )
+      const wbRoot = Opc.getXml(visHiddenBase.package, visHiddenBase.main)!
+      const markHidden = (node: typeof wbRoot): typeof wbRoot =>
+        node.name === "sheet" && (node.attributes.name === "Hidden" || node.attributes.name === "VeryHidden")
+          ? {
+            ...node,
+            attributes: {
+              ...node.attributes,
+              state: node.attributes.name === "Hidden" ? "hidden" : "veryHidden"
+            }
+          }
+          : { ...node, children: node.children.map((c) => typeof c === "string" ? c : markHidden(c)) }
+      const visHiddenWb: Xlsx.Workbook = {
+        ...visHiddenBase,
+        package: Opc.setXml(visHiddenBase.package, visHiddenBase.main, markHidden(wbRoot))
+      }
+      assert.throws(() => Xlsx.removeSheet(visHiddenWb, "Visible"))
+      // Removing a hidden sheet still succeeds because a visible sheet remains
+      const afterRemoveHidden = Xlsx.removeSheet(visHiddenWb, "Hidden")
+      assert.deepStrictEqual(Xlsx.sheetNames(afterRemoveHidden), ["Visible", "VeryHidden"])
+
+      // Removing sheet 0 when sheet 1 is hidden updates implicit activeTab (omitted or missing bookViews) to visible sheet 2
+      const impTabBase = Xlsx.empty.pipe(
+        Xlsx.addSheet("A", [[1]]),
+        Xlsx.addSheet("B", [[2]]),
+        Xlsx.addSheet("C", [[3]])
+      )
+      const impWbRoot = Opc.getXml(impTabBase.package, impTabBase.main)!
+      const hideB = (node: typeof impWbRoot): typeof impWbRoot =>
+        node.name === "sheet" && node.attributes.name === "B"
+          ? { ...node, attributes: { ...node.attributes, state: "hidden" } }
+          : { ...node, children: node.children.map((c) => typeof c === "string" ? c : hideB(c)) }
+      const impNoViews: Xlsx.Workbook = {
+        ...impTabBase,
+        package: Opc.setXml(impTabBase.package, impTabBase.main, hideB(impWbRoot))
+      }
+      const removedNoViews = Xlsx.removeSheet(impNoViews, "A")
+      const bvNoViews = descendants(Opc.getXml(removedNoViews.package, removedNoViews.main)!, "workbookView")
+      assert.strictEqual(bvNoViews[0]?.attributes.activeTab, "1")
+      const impOmittedAttrRoot = hideB(impWbRoot)
+      const impWithOmittedAttr: Xlsx.Workbook = {
+        ...impTabBase,
+        package: Opc.setXml(impTabBase.package, impTabBase.main, {
+          ...impOmittedAttrRoot,
+          children: [el("bookViews", {}, [el("workbookView", { xWindow: "0" })]), ...impOmittedAttrRoot.children]
+        })
+      }
+      const removedOmittedAttr = Xlsx.removeSheet(impWithOmittedAttr, "A")
+      const bvOmitted = descendants(Opc.getXml(removedOmittedAttr.package, removedOmittedAttr.main)!, "workbookView")
+      assert.strictEqual(bvOmitted[0]?.attributes.activeTab, "1")
+    }))
 })

@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest"
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
 import { columnName, fromSerial, isDateFormat, parseAddress, toSerial } from "../src/internal/cells.ts"
+import { encodeCsvGrid } from "../src/internal/csv.ts"
 import { replaceAcross } from "../src/internal/replace.ts"
 
 describe("replaceAcross", () => {
@@ -42,4 +45,11 @@ describe("cells", () => {
     assert.isFalse(isDateFormat(164, "[Red]0.00"))
     assert.isFalse(isDateFormat(164, "[h]:mm"))
   })
+
+  it.effect("exports dense CSV grids over 5M cells with zero implicit padding", () =>
+    Effect.gen(function*() {
+      const denseRow = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+      const csv = yield* encodeCsvGrid(Arr.makeBy(510_000, () => denseRow))
+      assert.isTrue(csv.startsWith("0,1,2,3,4,5,6,7,8,9\r\n"))
+    }))
 })

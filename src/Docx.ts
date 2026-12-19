@@ -13,9 +13,12 @@ import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
+import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
 import * as Replace from "./internal/replace.ts"
@@ -85,8 +88,8 @@ export interface Link {
 }
 
 /**
- * A dynamic Word field, such as current page number (`"page"`) or total page
- * count (`"pages"`).
+ * A dynamic Word field, such as current page number (`"page"`), total page
+ * count (`"pages"`), `"date"`, `"title"`, `"author"`, or `"toc"`.
  *
  * @stability experimental
  * @category models
@@ -94,18 +97,84 @@ export interface Link {
  */
 export interface Field {
   readonly _tag: "Field"
-  readonly kind: "page" | "pages"
+  readonly kind: "page" | "pages" | "date" | "title" | "author" | "toc"
   readonly style?: TextStyle | undefined
 }
 
 /**
- * Content of one paragraph: plain text, formatted text, links, inline images, fields, or several in a row.
+ * An inline footnote reference and its footnote body.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Footnote {
+  readonly _tag: "Footnote"
+  readonly content: Content
+}
+
+/**
+ * An inline comment anchored to a span of text.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Comment {
+  readonly _tag: "Comment"
+  readonly content: Content
+  readonly text: string
+  readonly author: string
+  readonly date?: string | undefined
+}
+
+/**
+ * A tracked insertion or deletion run (`w:ins` / `w:del`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TrackedChange {
+  readonly _tag: "TrackedChange"
+  readonly kind: "insert" | "delete"
+  readonly text: string
+  readonly author: string
+  readonly date?: string | undefined
+  readonly style?: TextStyle | undefined
+}
+
+/**
+ * A single inline element inside a paragraph.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Inline = string | Text | Link | Image | Field | Footnote | Comment | TrackedChange
+
+/**
+ * Content of one paragraph: plain text, formatted text, links, inline images,
+ * fields, footnotes, comments, tracked changes, or several in a row.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Content = string | Text | Link | Image | Field | ReadonlyArray<string | Text | Link | Image | Field>
+export type Content = Inline | ReadonlyArray<Inline>
+
+/**
+ * A custom tab stop on a paragraph, with `position` in points.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TabStop {
+  readonly position: number
+  readonly align?: "left" | "center" | "right" | "decimal" | undefined
+  readonly leader?: "none" | "dot" | "hyphen" | "underscore" | undefined
+}
 
 /**
  * A border line on one side of a paragraph, in points.
@@ -142,10 +211,15 @@ export interface ParagraphFormat {
   readonly indent?: {
     readonly left?: number | undefined
     readonly right?: number | undefined
+    readonly firstLine?: number | undefined
+    readonly hanging?: number | undefined
   } | undefined
   readonly fill?: string | undefined
+  readonly topBorder?: ParagraphBorder | undefined
   readonly leftBorder?: ParagraphBorder | undefined
   readonly bottomBorder?: ParagraphBorder | undefined
+  readonly rightBorder?: ParagraphBorder | undefined
+  readonly tabs?: ReadonlyArray<TabStop> | undefined
   readonly contextualSpacing?: boolean | undefined
   readonly keepWithNext?: boolean | undefined
   readonly keepLines?: boolean | undefined
@@ -204,12 +278,26 @@ export interface PageBreak {
 }
 
 /**
- * An inline PNG or JPEG image placed in its own paragraph.
+ * Floating positioning options for an anchored Word image (`wp:anchor`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ImageAnchor {
+  readonly horizontal?: number | "left" | "center" | "right" | undefined
+  readonly vertical?: number | "top" | "center" | "bottom" | undefined
+  readonly wrap?: "square" | "tight" | "none" | "topAndBottom" | undefined
+  readonly behindDoc?: boolean | undefined
+}
+
+/**
+ * An inline or floating PNG/JPEG image.
  *
  * **Details**
  *
  * `width` and `height` are in points. When only one is given, the other follows the
- * image's aspect ratio.
+ * image's aspect ratio. Provide `floating` to anchor the image with text wrapping.
  *
  * @stability experimental
  * @category models
@@ -221,7 +309,56 @@ export interface Image extends ParagraphFormat {
   readonly width?: number | undefined
   readonly height?: number | undefined
   readonly alt?: string | undefined
+  readonly floating?: ImageAnchor | undefined
 }
+
+/**
+ * Page dimensions, orientation, margins (in points), columns, and header flags
+ * for a document section (`w:sectPr`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface PageSetup {
+  readonly size?: "letter" | "a4" | "legal" | { readonly width: number; readonly height: number } | undefined
+  readonly orientation?: "portrait" | "landscape" | undefined
+  readonly margins?: {
+    readonly top?: number | undefined
+    readonly right?: number | undefined
+    readonly bottom?: number | undefined
+    readonly left?: number | undefined
+    readonly header?: number | undefined
+    readonly footer?: number | undefined
+  } | undefined
+  readonly columns?: {
+    readonly count: number
+    readonly space?: number | undefined
+  } | undefined
+  readonly differentFirstPage?: boolean | undefined
+}
+
+/**
+ * A section break that ends the preceding section with its own page setup.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface SectionBreak {
+  readonly _tag: "SectionBreak"
+  readonly kind: "nextPage" | "continuous"
+  readonly setup?: PageSetup | undefined
+}
+
+/**
+ * Document core metadata stored in `docProps/core.xml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = CoreMetadata
 
 /**
  * New content for a document.
@@ -230,7 +367,21 @@ export interface Image extends ParagraphFormat {
  * @category models
  * @since 0.1.0
  */
-export type Block = Paragraph | List | Table | Bookmark | PageBreak | Image
+export type Block = Paragraph | List | Table | Bookmark | PageBreak | Image | SectionBreak
+
+/**
+ * An item in a bulleted or numbered list, optionally containing nested sub-items.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type ListItem =
+  | Content
+  | {
+    readonly content: Content
+    readonly items?: ReadonlyArray<ListItem | List> | undefined
+  }
 
 /**
  * A paragraph, with the name of its style.
@@ -255,8 +406,10 @@ export interface Paragraph extends ParagraphFormat {
 export interface List {
   readonly _tag: "List"
   readonly kind: "bullet" | "number"
-  readonly items: ReadonlyArray<Content>
+  readonly items: ReadonlyArray<ListItem>
   readonly style: string
+  readonly start?: number | undefined
+  readonly level?: number | undefined
 }
 
 /**
@@ -286,6 +439,26 @@ export interface TableOptions extends TableFormat {
 }
 
 /**
+ * A table cell with optional span, alignment, shading, and borders.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TableCell {
+  readonly _tag: "TableCell"
+  readonly content: Content
+  readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
+  readonly fill?: string | undefined
+  readonly color?: string | undefined
+  readonly bold?: boolean | undefined
+  readonly align?: ParagraphFormat["align"] | undefined
+  readonly vAlign?: "top" | "center" | "bottom" | undefined
+  readonly border?: TableFormat["border"] | undefined
+}
+
+/**
  * A table.
  *
  * @stability experimental
@@ -294,7 +467,7 @@ export interface TableOptions extends TableFormat {
  */
 export interface Table extends TableOptions {
   readonly _tag: "Table"
-  readonly rows: ReadonlyArray<ReadonlyArray<Content>>
+  readonly rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>
 }
 
 /**
@@ -350,17 +523,112 @@ export const text = (text: string, style?: TextStyle): Text => ({ _tag: "Text", 
 export const link = (content: Link["content"], url: string): Link => ({ _tag: "Link", content, url })
 
 /**
- * Creates a Word field for the current page number (`"page"`) or total page
- * count (`"pages"`), typically used inside headers and footers.
+ * Creates a Word field (`"page"`, `"pages"`, `"date"`, `"title"`, `"author"`, or `"toc"`).
+ * `"date"`, `"title"`, `"author"`, and `"toc"` emit empty cached field values that Word
+ * populates when fields are updated.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const field = (kind: "page" | "pages", style?: TextStyle): Field => ({
+export const field = (kind: Field["kind"], style?: TextStyle): Field => ({
   _tag: "Field",
   kind,
   ...(style === undefined ? {} : { style })
+})
+
+/**
+ * Creates an inline footnote reference whose body is written to `word/footnotes.xml`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const footnote = (content: Content): Footnote => ({ _tag: "Footnote", content })
+
+/**
+ * Wraps inline content in a Word comment written to `word/comments.xml`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const comment = (
+  content: Content,
+  text: string,
+  options: { readonly author: string; readonly date?: string | undefined }
+): Comment => ({
+  _tag: "Comment",
+  content,
+  text,
+  author: options.author,
+  ...(options.date === undefined ? {} : { date: options.date })
+})
+
+/**
+ * Creates a tracked insertion (`w:ins`) inline run.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const inserted = (
+  text: string,
+  options: { readonly author: string; readonly date?: string | undefined; readonly style?: TextStyle | undefined }
+): TrackedChange => ({
+  _tag: "TrackedChange",
+  kind: "insert",
+  text,
+  author: options.author,
+  ...(options.date === undefined ? {} : { date: options.date }),
+  ...(options.style === undefined ? {} : { style: options.style })
+})
+
+/**
+ * Creates a tracked deletion (`w:del`) inline run.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const deleted = (
+  text: string,
+  options: { readonly author: string; readonly date?: string | undefined; readonly style?: TextStyle | undefined }
+): TrackedChange => ({
+  _tag: "TrackedChange",
+  kind: "delete",
+  text,
+  author: options.author,
+  ...(options.date === undefined ? {} : { date: options.date }),
+  ...(options.style === undefined ? {} : { style: options.style })
+})
+
+/**
+ * Creates a styled or spanning table cell (`colSpan` / `rowSpan`).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  content: Content,
+  options?: Omit<TableCell, "_tag" | "content">
+): TableCell => ({ _tag: "TableCell", content, ...options })
+
+/**
+ * Creates a section break with optional page setup for the preceding section.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const sectionBreak = (
+  setup?: PageSetup,
+  kind: "nextPage" | "continuous" = "nextPage"
+): SectionBreak => ({
+  _tag: "SectionBreak",
+  kind,
+  ...(setup === undefined ? {} : { setup })
 })
 
 /**
@@ -391,39 +659,56 @@ export const title = (content: Content): Paragraph => paragraph(content, { style
  * @category constructors
  * @since 0.1.0
  */
-export const heading = (level: 1 | 2 | 3, content: Content, options?: ParagraphFormat): Paragraph =>
+export const heading = (level: 1 | 2 | 3 | 4 | 5 | 6, content: Content, options?: ParagraphFormat): Paragraph =>
   paragraph(content, { ...options, style: `heading ${level}` })
 
 /**
- * Creates a bulleted list.
+ * Creates a bulleted list (supports nested sub-items).
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const bullets = (items: ReadonlyArray<Content>, options?: {
+export const bullets = (items: ReadonlyArray<ListItem>, options?: {
   readonly style?: string | undefined
-}): List => ({ _tag: "List", kind: "bullet", items, style: options?.style ?? "List Paragraph" })
+  readonly level?: number | undefined
+}): List => ({
+  _tag: "List",
+  kind: "bullet",
+  items,
+  style: options?.style ?? "List Paragraph",
+  ...(options?.level === undefined ? {} : { level: options.level })
+})
 
 /**
- * Creates a numbered list, which starts at 1.
+ * Creates a numbered list starting at 1 (supports nested sub-items).
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const numbered = (items: ReadonlyArray<Content>, options?: {
+export const numbered = (items: ReadonlyArray<ListItem>, options?: {
   readonly style?: string | undefined
-}): List => ({ _tag: "List", kind: "number", items, style: options?.style ?? "List Paragraph" })
+  readonly start?: number | undefined
+  readonly level?: number | undefined
+}): List => ({
+  _tag: "List",
+  kind: "number",
+  items,
+  style: options?.style ?? "List Paragraph",
+  ...(options?.start === undefined ? {} : { start: options.start }),
+  ...(options?.level === undefined ? {} : { level: options.level })
+})
 
 /**
- * Creates a table. Short rows are filled with empty cells.
+ * Creates a table. Short rows are filled with empty cells. Cells may be plain
+ * `Content` or `Docx.cell(...)` with `colSpan`, `rowSpan`, fills, and borders.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const table = (rows: ReadonlyArray<ReadonlyArray<Content>>, options?: TableOptions): Table => ({
+export const table = (rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>, options?: TableOptions): Table => ({
   _tag: "Table",
   rows,
   ...options
@@ -451,6 +736,7 @@ export const image = (
     readonly width?: number | undefined
     readonly height?: number | undefined
     readonly alt?: string | undefined
+    readonly floating?: ImageAnchor | undefined
   }
 ): Image => ({ _tag: "Image", bytes, ...options })
 
@@ -542,27 +828,140 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
   })
 }
 
+const tableRowElements = (tbl: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const rows: Array<Xml.Element> = []
+  const walk = (elNode: Xml.Element): void => {
+    for (const ch of elNode.children) {
+      if (typeof ch === "string") continue
+      if (ch.name === "w:tr") {
+        rows.push(ch)
+        continue
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tc" || ch.name === "w:del") continue
+      walk(ch)
+    }
+  }
+  walk(tbl)
+  return rows
+}
+
+const rowCellElements = (tr: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const cells: Array<Xml.Element> = []
+  const walk = (elNode: Xml.Element): void => {
+    for (const ch of elNode.children) {
+      if (typeof ch === "string") continue
+      if (ch.name === "w:tc") {
+        cells.push(ch)
+        continue
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tr" || ch.name === "w:del") continue
+      walk(ch)
+    }
+  }
+  walk(tr)
+  return cells
+}
+
 const textOf = (element: Xml.Element): string => {
   switch (element.name) {
     case "w:t":
       return ownText(element)
+    case "w:del":
+    case "w:delText":
+      return ""
     case "w:tab":
       return "\t"
     case "w:br":
     case "w:cr":
       return "\n"
     case "w:pPr":
+    case "w:rPr":
+    case "w:tblPr":
+    case "w:tcPr":
       return ""
     case "w:tbl":
-      return Arr.join(Arr.map(childrenNamed(element, "w:tr"), textOf), "\n")
+      return Arr.join(Arr.map(tableRowElements(element), textOf), "\n")
     case "w:tr":
-      return Arr.join(Arr.map(childrenNamed(element, "w:tc"), textOf), "\t")
+      return Arr.join(Arr.map(rowCellElements(element), textOf), "\t")
     case "w:tc":
       return Arr.join(Arr.filter(Arr.map(elements(element), textOf), Str.isNonEmpty), "\n")
     default:
       return Arr.join(Arr.map(elements(element), textOf), "")
   }
 }
+
+/**
+ * Reads cell text from a decoded `Table` `Node` as a 2D array of strings.
+ * Returns an empty array for non-table nodes.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const tableRows = (node: Node): ReadonlyArray<ReadonlyArray<string>> =>
+  node.kind !== "Table"
+    ? []
+    : Arr.map(
+      tableRowElements(node.element),
+      (tr) => Arr.map(rowCellElements(tr), textOf)
+    )
+
+const replaceTableCellText = (tcNode: Xml.Element, value: string): Xml.Element => {
+  const tcPr = child(tcNode, "w:tcPr")
+  const firstP = child(tcNode, "w:p")
+  const pPr = firstP === undefined ? undefined : child(firstP, "w:pPr")
+  const firstR = firstP === undefined ? undefined : child(firstP, "w:r")
+  const rPr = firstR === undefined ? undefined : child(firstR, "w:rPr")
+  const runChildren = [
+    ...(rPr === undefined ? [] : [rPr]),
+    ...pipe(
+      Str.split(/(\n|\t)/)(value),
+      Arr.filter(Str.isNonEmpty),
+      Arr.map((part) => part === "\n" ? el("w:br") : part === "\t" ? el("w:tab") : textElement(part))
+    )
+  ]
+  const newP = el("w:p", {}, [
+    ...(pPr === undefined ? [] : [pPr]),
+    el("w:r", {}, runChildren)
+  ])
+  return withChildren(tcNode, [...(tcPr === undefined ? [] : [tcPr]), newP])
+}
+
+/**
+ * Replaces the text of a single cell (`row`, `col`, 0-based) inside an existing
+ * decoded `Table` `Node`, keeping table borders, widths, and all other cells verbatim.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setTableCell: {
+  (row: number, col: number, text: string): (self: Node) => Node
+  (self: Node, row: number, col: number, text: string): Node
+} = dual(4, (self: Node, row: number, col: number, value: string): Node => {
+  if (self.kind !== "Table") return self
+  const editCellInRow = (node: Xml.Element, state: { colIndex: number }): Xml.Element =>
+    mapChildren(node, (ch) => {
+      if (ch.name === "w:tc") {
+        state.colIndex++
+        return state.colIndex === col ? replaceTableCellText(ch, value) : ch
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tr" || ch.name === "w:del") return ch
+      return editCellInRow(ch, state)
+    })
+  let rowIndex = -1
+  const editRowInTable = (node: Xml.Element): Xml.Element =>
+    mapChildren(node, (ch) => {
+      if (ch.name === "w:tr") {
+        rowIndex++
+        return rowIndex === row ? editCellInRow(ch, { colIndex: -1 }) : ch
+      }
+      if (ch.name === "w:tbl" || ch.name === "w:tc" || ch.name === "w:del") return ch
+      return editRowInTable(ch)
+    })
+  const nextElement = editRowInTable(self.element)
+  return { ...self, text: textOf(nextElement), element: nextElement }
+})
 
 const bodyOf = (doc: Document) => {
   const body = child(root(doc), "w:body")!
@@ -662,10 +1061,42 @@ export const header = (doc: Document): string | undefined => readHeaderOrFooter(
  * @category accessors
  * @since 0.1.0
  */
-export const footer = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer")
+export const footer = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer", "default")
 
-const readHeaderOrFooter = (doc: Document, kind: "header" | "footer"): string | undefined => {
-  const path = Opc.related(doc.package, doc.main, kind)[0]
+/**
+ * Reads the plain text of the document's first-page header (`w:type="first"`), if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const firstHeader = (doc: Document): string | undefined => readHeaderOrFooter(doc, "header", "first")
+
+/**
+ * Reads the plain text of the document's first-page footer (`w:type="first"`), if present.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const firstFooter = (doc: Document): string | undefined => readHeaderOrFooter(doc, "footer", "first")
+
+const readHeaderOrFooter = (
+  doc: Document,
+  kind: "header" | "footer",
+  variant: "default" | "first" = "default"
+): string | undefined => {
+  const refTag = kind === "header" ? "w:headerReference" : "w:footerReference"
+  const { end } = bodyOf(doc)
+  const sectPr = end[0]
+  const refs = sectPr === undefined ? [] : childrenNamed(sectPr, refTag)
+  const ref = Arr.filter(refs, (node) => (node.attributes["w:type"] ?? "default") === variant)[0]
+  const relId = ref?.attributes["r:id"]
+  const byRef = relId === undefined
+    ? undefined
+    : Arr.filter(Opc.relationships(doc.package, doc.main), (rel) => rel.id === relId)[0]?.path
+  const path = byRef ??
+    (variant === "default" && refs.length === 0 ? Opc.related(doc.package, doc.main, kind)[0] : undefined)
   const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
   if (xml === undefined) return undefined
   return Arr.join(Arr.filter(Arr.map(elements(xml), textOf), Str.isNonEmpty), "\n")
@@ -681,7 +1112,10 @@ const readHeaderOrFooter = (doc: Document, kind: "header" | "footer"): string | 
 export const setHeader: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "header", blocks))
+} = dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "header", blocks)
+)
 
 /**
  * Sets or replaces the document's default footer (`word/footer1.xml`).
@@ -693,18 +1127,97 @@ export const setHeader: {
 export const setFooter: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
   (self: Document, blocks: ReadonlyArray<Block>): Document
-} = dual(2, (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks))
+} = dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks)
+)
 
-const setHeaderOrFooter = (self: Document, kind: "header" | "footer", blocks: ReadonlyArray<Block>): Document => {
+/**
+ * Sets or replaces the document's first-page header (`word/header*.xml`, with `w:titlePg`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setFirstHeader: {
+  (blocks: ReadonlyArray<Block>): (self: Document) => Document
+  (self: Document, blocks: ReadonlyArray<Block>): Document
+} = dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "header", blocks, "first")
+)
+
+/**
+ * Sets or replaces the document's first-page footer (`word/footer*.xml`, with `w:titlePg`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setFirstFooter: {
+  (blocks: ReadonlyArray<Block>): (self: Document) => Document
+  (self: Document, blocks: ReadonlyArray<Block>): Document
+} = dual(
+  2,
+  (self: Document, blocks: ReadonlyArray<Block>): Document => setHeaderOrFooter(self, "footer", blocks, "first")
+)
+
+const sectPrTrailingAfterTitlePg = new Set([
+  "w:textDirection",
+  "w:bidi",
+  "w:rtlGutter",
+  "w:docGrid",
+  "w:printerSettings",
+  "w:sectPrChange"
+])
+
+const ensureTitlePg = (children: ReadonlyArray<Xml.Element>): ReadonlyArray<Xml.Element> => {
+  if (Arr.some(children, (node) => node.name === "w:titlePg")) return children
+  const insertAt = Arr.findFirstIndex(children, (node) => sectPrTrailingAfterTitlePg.has(node.name))
+  if (Option.isNone(insertAt)) return [...children, el("w:titlePg")]
+  return [...Arr.take(children, insertAt.value), el("w:titlePg"), ...Arr.drop(children, insertAt.value)]
+}
+
+const setHeaderOrFooter = (
+  self: Document,
+  kind: "header" | "footer",
+  blocks: ReadonlyArray<Block>,
+  variant: "default" | "first" = "default"
+): Document => {
   const context = makeContext(self)
   const rendered = renderAll(context, blocks)
   const rootTag = kind === "header" ? "w:hdr" : "w:ftr"
   const refTag = kind === "header" ? "w:headerReference" : "w:footerReference"
   const partXml = el(rootTag, { ...w, ...r }, rendered)
 
-  const existing = Opc.related(context.doc.package, context.doc.main, kind)[0]
-  if (existing !== undefined) {
-    return make(Opc.setXml(context.doc.package, existing, partXml), context.doc.main)
+  const { end: currentEnd } = bodyOf(context.doc)
+  const existingSect = currentEnd[0]
+  const existingRef = existingSect === undefined
+    ? undefined
+    : Arr.filter(
+      childrenNamed(existingSect, refTag),
+      (node) => (node.attributes["w:type"] ?? "default") === variant
+    )[0]
+  const existingRelId = existingRef?.attributes["r:id"]
+  const existingPath = existingRelId === undefined
+    ? undefined
+    : Arr.filter(Opc.relationships(context.doc.package, context.doc.main), (rel) => rel.id === existingRelId)[0]?.path
+
+  if (existingPath !== undefined) {
+    let nextDoc = make(Opc.setXml(context.doc.package, existingPath, partXml), context.doc.main)
+    if (variant === "first") {
+      const { body, content, end } = bodyOf(nextDoc)
+      const sectPr = end[0]
+      if (sectPr !== undefined && !Arr.some(elements(sectPr), (node) => node.name === "w:titlePg")) {
+        const nextSectPr = withChildren(sectPr, ensureTitlePg(elements(sectPr)))
+        const nextRoot = mapChildren(
+          root(nextDoc),
+          (node) => node === body ? withChildren(body, [...content, nextSectPr]) : node
+        )
+        nextDoc = make(Opc.setXml(nextDoc.package, nextDoc.main, nextRoot), nextDoc.main)
+      }
+    }
+    return nextDoc
   }
 
   const partPath = Opc.freePath(context.doc.package, `word/${kind}`)
@@ -719,10 +1232,10 @@ const setHeaderOrFooter = (self: Document, kind: "header" | "footer", blocks: Re
   const { body, content, end } = bodyOf(docWithPart)
   const sectPr = end[0] ?? el("w:sectPr")
   const declared = root(docWithPart).attributes["xmlns:r"] === r["xmlns:r"]
-  const refEl = el(refTag, { ...(declared ? {} : r), "w:type": "default", "r:id": relId })
+  const refEl = el(refTag, { ...(declared ? {} : r), "w:type": variant, "r:id": relId })
   const otherRefs = Arr.filter(
     elements(sectPr),
-    (node) => !(node.name === refTag && node.attributes["w:type"] === "default")
+    (node) => !(node.name === refTag && (node.attributes["w:type"] ?? "default") === variant)
   )
   const existingRefs = Arr.filter(
     otherRefs,
@@ -732,13 +1245,375 @@ const setHeaderOrFooter = (self: Document, kind: "header" | "footer", blocks: Re
     otherRefs,
     (node) => node.name !== "w:headerReference" && node.name !== "w:footerReference"
   )
-  const nextSectPr = withChildren(sectPr, [...existingRefs, refEl, ...rest])
+  const finalRest = variant === "first" ? ensureTitlePg(rest) : rest
+  const nextSectPr = withChildren(sectPr, [...existingRefs, refEl, ...finalRest])
   const nextRoot = mapChildren(
     root(docWithPart),
     (node) => node === body ? withChildren(body, [...content, nextSectPr]) : node
   )
   return make(Opc.setXml(docWithPart.package, docWithPart.main, nextRoot), docWithPart.main)
 }
+
+/**
+ * Reads the document's core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (doc: Document): Metadata => readCoreMetadata(doc.package)
+
+/**
+ * Updates core metadata properties (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (patch: Metadata): (self: Document) => Document
+  (self: Document, patch: Metadata): Document
+} = dual(
+  2,
+  (self: Document, patch: Metadata): Document => make(writeCoreMetadata(self.package, patch), self.main)
+)
+
+const pageSizes = {
+  letter: { width: 612, height: 792 },
+  a4: { width: 595.28, height: 841.89 },
+  legal: { width: 612, height: 1008 }
+} as const
+
+const fromTwips = (value: string | undefined): number | undefined => {
+  if (value === undefined) return undefined
+  const n = Number(value)
+  return Number.isFinite(n) ? n / 20 : undefined
+}
+
+const buildSectPr = (
+  existing: Xml.Element | undefined,
+  setup: PageSetup,
+  kind?: "nextPage" | "continuous"
+): Xml.Element => {
+  const prev = existing === undefined ? [] : elements(existing)
+  const refs = Arr.filter(prev, (n) => n.name === "w:headerReference" || n.name === "w:footerReference")
+  const prevPgSz = child(existing, "w:pgSz")
+  const prevPgMar = child(existing, "w:pgMar")
+  const prevCols = child(existing, "w:cols")
+  const prevTitlePg = child(existing, "w:titlePg")
+  const others = Arr.filter(
+    prev,
+    (n) =>
+      n.name !== "w:headerReference" &&
+      n.name !== "w:footerReference" &&
+      n.name !== "w:type" &&
+      n.name !== "w:pgSz" &&
+      n.name !== "w:pgMar" &&
+      n.name !== "w:cols" &&
+      n.name !== "w:titlePg"
+  )
+
+  const dims = setup.size === undefined
+    ? undefined
+    : typeof setup.size === "string"
+    ? pageSizes[setup.size]
+    : setup.size
+  const orient = setup.orientation ??
+    (prevPgSz?.attributes["w:orient"] === "landscape" ? "landscape" : undefined)
+  const baseW = dims !== undefined ? dims.width : fromTwips(prevPgSz?.attributes["w:w"]) ?? 612
+  const baseH = dims !== undefined ? dims.height : fromTwips(prevPgSz?.attributes["w:h"]) ?? 792
+  const longSide = Math.max(baseW, baseH)
+  const shortSide = Math.min(baseW, baseH)
+  const finalW = orient === "landscape" ? longSide : dims !== undefined ? baseW : shortSide
+  const finalH = orient === "landscape" ? shortSide : dims !== undefined ? baseH : longSide
+
+  const pgSz = el("w:pgSz", {
+    "w:w": twips(finalW),
+    "w:h": twips(finalH),
+    ...(orient === "landscape" ? { "w:orient": "landscape" } : {})
+  })
+
+  const curMar = prevPgMar?.attributes ?? {}
+  const m = setup.margins
+  const pgMar = el("w:pgMar", {
+    "w:top": m?.top !== undefined ? twips(m.top) : curMar["w:top"] ?? "1440",
+    "w:right": m?.right !== undefined ? twips(m.right) : curMar["w:right"] ?? "1440",
+    "w:bottom": m?.bottom !== undefined ? twips(m.bottom) : curMar["w:bottom"] ?? "1440",
+    "w:left": m?.left !== undefined ? twips(m.left) : curMar["w:left"] ?? "1440",
+    "w:header": m?.header !== undefined ? twips(m.header) : curMar["w:header"] ?? "720",
+    "w:footer": m?.footer !== undefined ? twips(m.footer) : curMar["w:footer"] ?? "720",
+    "w:gutter": curMar["w:gutter"] ?? "0"
+  })
+
+  const cols = setup.columns !== undefined
+    ? [
+      el("w:cols", {
+        "w:num": String(Math.max(1, Math.round(setup.columns.count))),
+        "w:space": twips(setup.columns.space ?? 36)
+      })
+    ]
+    : prevCols !== undefined
+    ? [prevCols]
+    : []
+
+  const titlePg = setup.differentFirstPage === true
+    ? [el("w:titlePg")]
+    : setup.differentFirstPage === false
+    ? []
+    : prevTitlePg !== undefined
+    ? [prevTitlePg]
+    : []
+
+  const typeEl = kind === undefined ? [] : [val("w:type", kind)]
+  return el("w:sectPr", {}, [...refs, ...typeEl, pgSz, pgMar, ...cols, ...titlePg, ...others])
+}
+
+/**
+ * Reads the final section's page setup (size, orientation, margins in points,
+ * column count, and `differentFirstPage`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const pageSetup = (doc: Document): PageSetup => {
+  const sectPr = bodyOf(doc).end[0]
+  if (sectPr === undefined) return {}
+  const pgSz = child(sectPr, "w:pgSz")
+  const pgMar = child(sectPr, "w:pgMar")
+  const cols = child(sectPr, "w:cols")
+  const width = fromTwips(pgSz?.attributes["w:w"])
+  const height = fromTwips(pgSz?.attributes["w:h"])
+  const orientation: PageSetup["orientation"] = pgSz?.attributes["w:orient"] === "landscape" ? "landscape" : "portrait"
+  const margins = pgMar === undefined
+    ? undefined
+    : {
+      top: fromTwips(pgMar.attributes["w:top"]),
+      right: fromTwips(pgMar.attributes["w:right"]),
+      bottom: fromTwips(pgMar.attributes["w:bottom"]),
+      left: fromTwips(pgMar.attributes["w:left"]),
+      header: fromTwips(pgMar.attributes["w:header"]),
+      footer: fromTwips(pgMar.attributes["w:footer"])
+    }
+  const colNum = cols?.attributes["w:num"] === undefined ? undefined : Number(cols.attributes["w:num"])
+  return {
+    ...(width !== undefined && height !== undefined ? { size: { width, height } } : {}),
+    orientation,
+    ...(margins === undefined ? {} : { margins }),
+    ...(colNum !== undefined && Number.isFinite(colNum)
+      ? { columns: { count: colNum, space: fromTwips(cols?.attributes["w:space"]) } }
+      : {}),
+    differentFirstPage: child(sectPr, "w:titlePg") !== undefined
+  }
+}
+
+/**
+ * Configures page dimensions, orientation, margins, columns, or first-page
+ * header settings for the document's section (`w:sectPr`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setPageSetup: {
+  (setup: PageSetup): (self: Document) => Document
+  (self: Document, setup: PageSetup): Document
+} = dual(2, (self: Document, setup: PageSetup): Document => {
+  const { body, content, end } = bodyOf(self)
+  const nextSectPr = buildSectPr(end[0], setup)
+  const nextRoot = mapChildren(
+    root(self),
+    (node) => node === body ? withChildren(body, [...content, nextSectPr]) : node
+  )
+  return make(Opc.setXml(self.package, self.main, nextRoot), self.main)
+})
+
+/**
+ * Lists footnotes stored in `word/footnotes.xml` (excluding Word's built-in separator entries).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const footnotes = (doc: Document): ReadonlyArray<{ readonly id: number; readonly text: string }> => {
+  const path = Opc.related(doc.package, doc.main, "footnotes")[0]
+  const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
+  if (xml === undefined) return []
+  return pipe(
+    childrenNamed(xml, "w:footnote"),
+    Arr.filter((fn) => {
+      const id = Number(fn.attributes["w:id"])
+      return Number.isFinite(id) && id > 0 && fn.attributes["w:type"] === undefined
+    }),
+    Arr.map((fn) => ({
+      id: Number(fn.attributes["w:id"]),
+      text: Str.trim(Arr.join(Arr.filter(Arr.map(elements(fn), textOf), Str.isNonEmpty), "\n"))
+    }))
+  )
+}
+
+/**
+ * Lists comments stored in `word/comments.xml`.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const comments = (doc: Document): ReadonlyArray<{
+  readonly id: number
+  readonly author: string
+  readonly date: string | undefined
+  readonly text: string
+}> => {
+  const path = Opc.related(doc.package, doc.main, "comments")[0]
+  const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
+  if (xml === undefined) return []
+  return Arr.map(childrenNamed(xml, "w:comment"), (c) => ({
+    id: Number(c.attributes["w:id"] ?? 0),
+    author: c.attributes["w:author"] ?? "",
+    date: c.attributes["w:date"],
+    text: Arr.join(Arr.filter(Arr.map(elements(c), textOf), Str.isNonEmpty), "\n")
+  }))
+}
+
+/**
+ * Lists tracked insertions (`w:ins`) and deletions (`w:del`) across body, headers, and footers.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const trackedChanges = (doc: Document): ReadonlyArray<{
+  readonly kind: "insert" | "delete"
+  readonly id: string
+  readonly author: string
+  readonly date: string | undefined
+  readonly text: string
+}> =>
+  Arr.flatMap(textParts(doc.package, doc.main), (path) => {
+    const xml = Opc.getXml(doc.package, path)
+    if (xml === undefined) return []
+    const ins = Arr.map(descendants(xml, "w:ins"), (elNode) => ({
+      kind: "insert" as const,
+      id: elNode.attributes["w:id"] ?? "",
+      author: elNode.attributes["w:author"] ?? "",
+      date: elNode.attributes["w:date"],
+      text: textOf(elNode)
+    }))
+    const del = Arr.map(descendants(xml, "w:del"), (elNode) => ({
+      kind: "delete" as const,
+      id: elNode.attributes["w:id"] ?? "",
+      author: elNode.attributes["w:author"] ?? "",
+      date: elNode.attributes["w:date"],
+      text: Arr.join(Arr.map(descendants(elNode, "w:delText"), ownText), "")
+    }))
+    return [...ins, ...del]
+  })
+
+const hasDeletedTableRowMark = (tr: Xml.Element): boolean => {
+  const trPr = child(tr, "w:trPr")
+  return trPr !== undefined && child(trPr, "w:del") !== undefined
+}
+
+const hasDeletedParagraphMark = (p: Xml.Element): boolean => {
+  const pPr = child(p, "w:pPr")
+  const rPr = pPr === undefined ? undefined : child(pPr, "w:rPr")
+  return rPr !== undefined && child(rPr, "w:del") !== undefined
+}
+
+const acceptChangesInXml = (node: Xml.Element): Xml.Element => {
+  const nextChildren: Array<Xml.Element | string> = []
+  let i = 0
+  while (i < node.children.length) {
+    const childNode = node.children[i]!
+    if (typeof childNode === "string") {
+      nextChildren.push(childNode)
+      i++
+      continue
+    }
+    if (childNode.name === "w:del") {
+      // Accepted deletion: drop entirely
+      i++
+      continue
+    }
+    if (childNode.name === "w:ins") {
+      // Accepted insertion: unwrap children into parent
+      for (const inner of acceptChangesInXml(childNode).children) {
+        nextChildren.push(inner)
+      }
+      i++
+      continue
+    }
+    if (childNode.name === "w:tbl") {
+      const hadRows = tableRowElements(childNode).length > 0
+      const acceptedTbl = acceptChangesInXml(childNode)
+      if (!hadRows || tableRowElements(acceptedTbl).length > 0) {
+        nextChildren.push(acceptedTbl)
+      }
+      i++
+      continue
+    }
+    if (childNode.name === "w:tr" && hasDeletedTableRowMark(childNode)) {
+      // Accepted row deletion (w:trPr/w:del): drop the entire table row
+      i++
+      continue
+    }
+    if (childNode.name === "w:p" && hasDeletedParagraphMark(childNode)) {
+      // Accepted deleted paragraph mark (w:pPr/w:rPr/w:del): merge content into the surviving following paragraph
+      const acceptedFirst = acceptChangesInXml(childNode)
+      let survivingPPr = child(acceptedFirst, "w:pPr")
+      const mergedContent: Array<Xml.Element | string> = Arr.filter(
+        acceptedFirst.children,
+        (c) => typeof c === "string" || c.name !== "w:pPr"
+      )
+      let consumedUntil = i + 1
+      let probe = i + 1
+      while (probe < node.children.length) {
+        const following = node.children[probe]!
+        if (typeof following === "string") {
+          probe++
+          continue
+        }
+        if (following.name !== "w:p") break
+        const followingDeleted = hasDeletedParagraphMark(following)
+        const acceptedFollowing = acceptChangesInXml(following)
+        survivingPPr = child(acceptedFollowing, "w:pPr")
+        for (const c of acceptedFollowing.children) {
+          if (typeof c === "string" || c.name !== "w:pPr") mergedContent.push(c)
+        }
+        probe++
+        consumedUntil = probe
+        if (!followingDeleted) break
+      }
+      const mergedChildren = survivingPPr === undefined ? mergedContent : [survivingPPr, ...mergedContent]
+      nextChildren.push(withChildren(acceptedFirst, mergedChildren))
+      i = consumedUntil
+      continue
+    }
+    nextChildren.push(acceptChangesInXml(childNode))
+    i++
+  }
+  return withChildren(node, nextChildren)
+}
+
+/**
+ * Accepts tracked insertions and deletions (`w:ins` unwrapped, `w:del` removed,
+ * deleted table rows `w:trPr/w:del` dropped, and deleted paragraph marks
+ * `w:pPr/w:rPr/w:del` merged into the following paragraph) across body, tables,
+ * headers, and footers. Formatting revisions and move markers are left untouched.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const acceptTrackedChanges = (self: Document): Document =>
+  make(
+    Arr.reduce(textParts(self.package, self.main), self.package, (pkg, path) => {
+      const xml = Opc.getXml(pkg, path)
+      return xml === undefined ? pkg : Opc.setXml(pkg, path, acceptChangesInXml(xml))
+    }),
+    self.main
+  )
 
 /**
  * Replaces text in the body, tables, headers and footers.
@@ -783,11 +1658,14 @@ const markup: Replace.Markup = {
 
 // -- rendering blocks -------------------------------------------------------
 
-/** The document as rendering adds the styles, lists and links that blocks need. */
+/** The document as rendering adds the styles, lists, footnotes, comments and links that blocks need. */
 interface Context {
   doc: Document
   lastBookmark: number
   lastDrawing: number
+  lastFootnote: number
+  lastComment: number
+  lastRevision: number
 }
 
 const makeContext = (doc: Document): Context => ({
@@ -807,6 +1685,16 @@ const makeContext = (doc: Document): Context => ({
       return xml === undefined ? [] : descendants(xml, "wp:docPr")
     }),
     Arr.reduce(0, (max, node) => Math.max(max, Number(node.attributes.id)))
+  ),
+  lastFootnote: doc.pipe(footnotes, Arr.reduce(0, (max, fn) => Math.max(max, fn.id))),
+  lastComment: doc.pipe(comments, Arr.reduce(-1, (max, c) => Math.max(max, c.id))),
+  lastRevision: pipe(
+    textParts(doc.package, doc.main),
+    Arr.flatMap((path) => {
+      const xml = Opc.getXml(doc.package, path)
+      return xml === undefined ? [] : [...descendants(xml, "w:ins"), ...descendants(xml, "w:del")]
+    }),
+    Arr.reduce(0, (max, node) => Math.max(max, Number(node.attributes["w:id"]) || 0))
   )
 })
 
@@ -819,6 +1707,35 @@ const setContent = (doc: Document, content: ReadonlyArray<Xml.Element>): Documen
 const renderAll = (context: Context, blocks: ReadonlyArray<Block | Node>): ReadonlyArray<Xml.Element> =>
   Arr.flatMap(blocks, (block) => render(context, block))
 
+const isNestedList = (item: ListItem | List): item is List =>
+  Predicate.isObject(item) && !Arr.isArray(item) && "_tag" in item && item._tag === "List"
+
+const clampListLevel = (level: number | undefined, fallback: number): number =>
+  level !== undefined && Number.isInteger(level) ? Num.clamp(level, { minimum: 0, maximum: 8 }) : fallback
+
+const renderListItems = (
+  context: Context,
+  items: ReadonlyArray<ListItem | List>,
+  list: number,
+  style: string,
+  level: number
+): ReadonlyArray<Xml.Element> =>
+  Arr.flatMap(items, (item): ReadonlyArray<Xml.Element> => {
+    if (isNestedList(item)) {
+      const subLevel = clampListLevel(item.level, Num.clamp(level, { minimum: 0, maximum: 8 }))
+      const subList = addList(context, item.kind, item.start, subLevel)
+      return renderListItems(context, item.items, subList, item.style, subLevel)
+    }
+    const isNested = Predicate.isObject(item) && !Arr.isArray(item) && !("_tag" in item) && "content" in item
+    if (!isNested) {
+      return [paragraphElement(context, item as Content, { style, list, listLevel: level })]
+    }
+    const nested = item as { readonly content: Content; readonly items?: ReadonlyArray<ListItem | List> | undefined }
+    const head = paragraphElement(context, nested.content, { style, list, listLevel: level })
+    if (nested.items === undefined || nested.items.length === 0) return [head]
+    return [head, ...renderListItems(context, nested.items, list, style, Math.min(8, level + 1))]
+  })
+
 const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Element> => {
   switch (block._tag) {
     case "Node":
@@ -826,8 +1743,9 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
     case "Paragraph":
       return [paragraphElement(context, block.content, block)]
     case "List": {
-      const list = addList(context, block.kind)
-      return Arr.map(block.items, (item) => paragraphElement(context, item, { style: block.style, list }))
+      const baseLevel = clampListLevel(block.level, 0)
+      const list = addList(context, block.kind, block.start, baseLevel)
+      return renderListItems(context, block.items, list, block.style, baseLevel)
     }
     case "Table":
       return [tableElement(context, block)]
@@ -844,6 +1762,10 @@ const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Elemen
       return [el("w:p", {}, [el("w:r", {}, [el("w:br", { "w:type": "page" })])])]
     case "Image":
       return [imageElement(context, block)]
+    case "SectionBreak":
+      return [
+        el("w:p", {}, [el("w:pPr", {}, [buildSectPr(bodyOf(context.doc).end[0], block.setup ?? {}, block.kind)])])
+      ]
   }
 }
 
@@ -875,34 +1797,85 @@ const imageRun = (context: Context, image: Image): Xml.Element => {
   const name = `Image ${id}`
   const descr = image.alt === undefined ? {} : { descr: image.alt }
   const declared = root(context.doc).attributes["xmlns:r"] === r["xmlns:r"]
-  const drawing = el("w:drawing", {}, [
-    el("wp:inline", { distT: "0", distB: "0", distL: "0", distR: "0", "xmlns:wp": wpNs }, [
+  const graphic = el("a:graphic", { "xmlns:a": drawingNs }, [
+    el("a:graphicData", { uri: picNs }, [
+      el("pic:pic", { "xmlns:pic": picNs }, [
+        el("pic:nvPicPr", {}, [
+          el("pic:cNvPr", { id, name, ...descr }),
+          el("pic:cNvPicPr")
+        ]),
+        el("pic:blipFill", {}, [
+          el("a:blip", { ...(declared ? {} : r), "r:embed": relId }),
+          el("a:stretch", {}, [el("a:fillRect")])
+        ]),
+        el("pic:spPr", {}, [
+          el("a:xfrm", {}, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx, cy })]),
+          el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+        ])
+      ])
+    ])
+  ])
+  const wrapDrawing = image.floating === undefined
+    ? el("wp:inline", { distT: "0", distB: "0", distL: "0", distR: "0", "xmlns:wp": wpNs }, [
       el("wp:extent", { cx, cy }),
       el("wp:effectExtent", { l: "0", t: "0", r: "0", b: "0" }),
       el("wp:docPr", { id, name, ...descr }),
       el("wp:cNvGraphicFramePr", {}, [
         el("a:graphicFrameLocks", { "xmlns:a": drawingNs, noChangeAspect: "1" })
       ]),
-      el("a:graphic", { "xmlns:a": drawingNs }, [
-        el("a:graphicData", { uri: picNs }, [
-          el("pic:pic", { "xmlns:pic": picNs }, [
-            el("pic:nvPicPr", {}, [
-              el("pic:cNvPr", { id, name, ...descr }),
-              el("pic:cNvPicPr")
-            ]),
-            el("pic:blipFill", {}, [
-              el("a:blip", { ...(declared ? {} : r), "r:embed": relId }),
-              el("a:stretch", {}, [el("a:fillRect")])
-            ]),
-            el("pic:spPr", {}, [
-              el("a:xfrm", {}, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx, cy })]),
-              el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
-            ])
+      graphic
+    ])
+    : (() => {
+      const anchor = image.floating
+      const posH = typeof anchor.horizontal === "number"
+        ? el("wp:positionH", { relativeFrom: "column" }, [el("wp:posOffset", {}, [ptToEmu(anchor.horizontal)])])
+        : el("wp:positionH", { relativeFrom: "column" }, [el("wp:align", {}, [anchor.horizontal ?? "right"])])
+      const posV = typeof anchor.vertical === "number"
+        ? el("wp:positionV", { relativeFrom: "paragraph" }, [el("wp:posOffset", {}, [ptToEmu(anchor.vertical)])])
+        : el("wp:positionV", { relativeFrom: "paragraph" }, [el("wp:align", {}, [anchor.vertical ?? "top"])])
+      const wrapMode = anchor.wrap ?? "square"
+      const wrapEl = wrapMode === "none"
+        ? el("wp:wrapNone")
+        : wrapMode === "topAndBottom"
+        ? el("wp:wrapTopAndBottom")
+        : wrapMode === "tight"
+        ? el("wp:wrapTight", { wrapText: "bothSides" }, [
+          el("wp:wrapPolygon", { edited: "0" }, [
+            el("wp:start", { x: "0", y: "0" }),
+            el("wp:lineTo", { x: "0", y: "21600" }),
+            el("wp:lineTo", { x: "21600", y: "21600" }),
+            el("wp:lineTo", { x: "21600", y: "0" }),
+            el("wp:lineTo", { x: "0", y: "0" })
           ])
         ])
+        : el("wp:wrapSquare", { wrapText: "bothSides" })
+      return el("wp:anchor", {
+        distT: "0",
+        distB: "0",
+        distL: "114300",
+        distR: "114300",
+        simplePos: "0",
+        relativeHeight: "251658240",
+        behindDoc: anchor.behindDoc === true ? "1" : "0",
+        locked: "0",
+        layoutInCell: "1",
+        allowOverlap: "1",
+        "xmlns:wp": wpNs
+      }, [
+        el("wp:simplePos", { x: "0", y: "0" }),
+        posH,
+        posV,
+        el("wp:extent", { cx, cy }),
+        el("wp:effectExtent", { l: "0", t: "0", r: "0", b: "0" }),
+        wrapEl,
+        el("wp:docPr", { id, name, ...descr }),
+        el("wp:cNvGraphicFramePr", {}, [
+          el("a:graphicFrameLocks", { "xmlns:a": drawingNs, noChangeAspect: "1" })
+        ]),
+        graphic
       ])
-    ])
-  ])
+    })()
+  const drawing = el("w:drawing", {}, [wrapDrawing])
   return el("w:r", {}, [drawing])
 }
 
@@ -919,10 +1892,178 @@ const flag = (name: string, value: boolean | undefined) => optional(value, (on) 
 const group = (name: string, children: ReadonlyArray<Xml.Element>) =>
   children.length === 0 ? [] : [el(name, {}, children)]
 
+const isTableCell = (value: Content | TableCell): value is TableCell => Predicate.isTagged(value, "TableCell")
+
+const cellBorderXml = (border: TableFormat["border"]): ReadonlyArray<Xml.Element> =>
+  optional(border, ({ color, width }) =>
+    el(
+      "w:tcBorders",
+      {},
+      Arr.map(["top", "left", "bottom", "right"], (side) =>
+        el(`w:${side}`, {
+          "w:val": "single",
+          "w:sz": String(Math.round(width * 8)),
+          "w:space": "0",
+          "w:color": color
+        }))
+    ))
+
+const maxTableColSpan = 1024
+const maxTableRowSpan = 100_000
+const maxTableCoveredCells = 500_000
+
+const parseTableSpan = (n: number | undefined, max: number): number => {
+  if (n === undefined) return 1
+  if (!Number.isFinite(n) || n > max) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
+    })
+  }
+  return Math.max(1, Math.trunc(n))
+}
+
+const isColOccupiedByVSpan = (spans: ReadonlyMap<number, { readonly colSpan: number }>, col: number): boolean => {
+  for (const [start, s] of spans.entries()) {
+    if (col >= start && col < start + s.colSpan) return true
+  }
+  return false
+}
+
 const tableElement = (context: Context, table: Table): Xml.Element => {
   const style = styleId(context, "table", table.style ?? "Table Grid")
-  const columns = Math.max(1, table.widths?.length ?? 0, ...Arr.map(table.rows, (row) => row.length))
-  const widths = Arr.makeBy(columns, (column) => table.widths?.[column] ?? Math.floor(468 / columns))
+  // Compute grid column count accounting for non-overlapping colSpan and vertical merge occupancy
+  const occupied = new Set<string>()
+  let maxCols = Math.max(1, table.widths?.length ?? 0)
+  let coveredCount = 0
+  let authoredCells = 0
+  for (let r = 0; r < table.rows.length; r++) {
+    const row = table.rows[r]!
+    authoredCells += row.length
+    let col = 0
+    for (const raw of row) {
+      while (occupied.has(`${r},${col}`)) col++
+      const rawCs = isTableCell(raw) ? parseTableSpan(raw.colSpan, maxTableColSpan) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${col + cs}`)) cs++
+      const rs = isTableCell(raw)
+        ? Num.clamp(parseTableSpan(raw.rowSpan, maxTableRowSpan), { minimum: 1, maximum: table.rows.length - r })
+        : 1
+      const addedCovered = rs * cs - 1
+      if (addedCovered > maxTableCoveredCells - coveredCount) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `Table spans exceed the maximum covered cell limit (${maxTableCoveredCells})`
+          })
+        })
+      }
+      coveredCount += addedCovered
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          if (dr === 0 && dc === 0) continue
+          occupied.add(`${r + dr},${col + dc}`)
+        }
+      }
+      col += cs
+      if (col > maxCols) maxCols = col
+    }
+  }
+  if (table.rows.length > 0 && maxCols > Math.floor((authoredCells + maxTableCoveredCells) / table.rows.length)) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message:
+          `Table grid (${table.rows.length} rows x ${maxCols} columns) exceeds the maximum implicit padding limit (${maxTableCoveredCells} cells)`
+      })
+    })
+  }
+  const widths = Arr.makeBy(maxCols, (column) => table.widths?.[column] ?? Math.floor(468 / maxCols))
+
+  const rowVSpans = new Map<number, { remaining: number; colSpan: number; fill: string | undefined }>()
+  const renderedRows: Array<Xml.Element> = []
+  for (let index = 0; index < table.rows.length; index++) {
+    const row = table.rows[index]!
+    const header = table.header === true && index === 0
+    const stripe = !header && table.stripeFill !== undefined &&
+      (table.header === true ? index % 2 === 0 : index % 2 === 1)
+    const rowFill = header ? table.headerFill : stripe ? table.stripeFill : undefined
+    const base: TextStyle = header
+      ? { bold: true, ...(table.headerColor === undefined ? {} : { color: table.headerColor }) }
+      : {}
+
+    const cells: Array<Xml.Element> = []
+    let col = 0
+    let idx = 0
+    while (col < maxCols) {
+      const active = rowVSpans.get(col)
+      if (active !== undefined) {
+        const spanWidth = Num.sumAll(widths.slice(col, col + active.colSpan))
+        cells.push(
+          el("w:tc", {}, [
+            el("w:tcPr", {}, [
+              el("w:tcW", { "w:w": twips(spanWidth), "w:type": "dxa" }),
+              ...(active.colSpan > 1 ? [val("w:gridSpan", active.colSpan)] : []),
+              el("w:vMerge"),
+              ...optional(active.fill, (f) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": f }))
+            ]),
+            paragraphElement(context, "", table.cell ?? {}, base)
+          ])
+        )
+        if (active.remaining <= 1) rowVSpans.delete(col)
+        else rowVSpans.set(col, { ...active, remaining: active.remaining - 1 })
+        col += active.colSpan
+        continue
+      }
+
+      const raw = row[idx++]
+      const tc: TableCell | undefined = raw !== undefined && isTableCell(raw) ? raw : undefined
+      const content: Content = tc !== undefined ? tc.content : (raw !== undefined && !isTableCell(raw) ? raw : "")
+      const maxCs = Num.clamp(parseTableSpan(tc?.colSpan, maxTableColSpan), { minimum: 1, maximum: maxCols - col })
+      let colSpan = 1
+      while (colSpan < maxCs && !isColOccupiedByVSpan(rowVSpans, col + colSpan)) colSpan++
+      const rowSpan = Num.clamp(parseTableSpan(tc?.rowSpan, maxTableRowSpan), {
+        minimum: 1,
+        maximum: table.rows.length - index
+      })
+      const fill = tc?.fill ?? rowFill
+      const cellBase: TextStyle = {
+        ...base,
+        ...(tc?.bold === undefined ? {} : { bold: tc.bold }),
+        ...(tc?.color === undefined ? {} : { color: tc.color })
+      }
+      const cellParaFormat = {
+        ...table.cell,
+        ...(tc?.align === undefined ? {} : { align: tc.align })
+      }
+      const spanWidth = Num.sumAll(widths.slice(col, col + colSpan))
+      if (rowSpan > 1) {
+        rowVSpans.set(col, { remaining: rowSpan - 1, colSpan, fill })
+      }
+      cells.push(
+        el("w:tc", {}, [
+          el("w:tcPr", {}, [
+            el("w:tcW", { "w:w": twips(spanWidth), "w:type": "dxa" }),
+            ...(colSpan > 1 ? [val("w:gridSpan", colSpan)] : []),
+            ...(rowSpan > 1 ? [val("w:vMerge", "restart")] : []),
+            ...cellBorderXml(tc?.border),
+            ...optional(fill, (f) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": f })),
+            ...optional(tc?.vAlign, (va) => val("w:vAlign", va))
+          ]),
+          paragraphElement(context, content, cellParaFormat, cellBase)
+        ])
+      )
+      col += colSpan
+    }
+
+    renderedRows.push(
+      el("w:tr", {}, [
+        ...group("w:trPr", [
+          ...(table.keepRows === true ? [el("w:cantSplit")] : []),
+          ...(header ? [el("w:tblHeader")] : [])
+        ]),
+        ...cells
+      ])
+    )
+  }
+
   return el("w:tbl", {}, [
     el("w:tblPr", {}, [
       val("w:tblStyle", style),
@@ -934,29 +2075,7 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
       ...tablePadding(table)
     ]),
     el("w:tblGrid", {}, Arr.map(widths, (width) => el("w:gridCol", { "w:w": twips(width) }))),
-    ...Arr.map(table.rows, (row, index) => {
-      const header = table.header === true && index === 0
-      const stripe = !header && table.stripeFill !== undefined &&
-        (table.header === true ? index % 2 === 0 : index % 2 === 1)
-      const fill = header ? table.headerFill : stripe ? table.stripeFill : undefined
-      const base: TextStyle = header
-        ? { bold: true, ...(table.headerColor === undefined ? {} : { color: table.headerColor }) }
-        : {}
-      return el("w:tr", {}, [
-        ...group("w:trPr", [
-          ...(table.keepRows === true ? [el("w:cantSplit")] : []),
-          ...(header ? [el("w:tblHeader")] : [])
-        ]),
-        ...Arr.map(widths, (width, column) =>
-          el("w:tc", {}, [
-            el("w:tcPr", {}, [
-              el("w:tcW", { "w:w": twips(width), "w:type": "dxa" }),
-              ...optional(fill, (fill) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": fill }))
-            ]),
-            paragraphElement(context, row[column] ?? "", table.cell ?? {}, base)
-          ]))
-      ])
-    })
+    ...renderedRows
   ])
 }
 
@@ -987,7 +2106,11 @@ const tablePadding = ({ padding }: TableFormat): ReadonlyArray<Xml.Element> =>
 const paragraphElement = (
   context: Context,
   content: Content,
-  options: ParagraphFormat & { readonly style?: string | undefined; readonly list?: number | undefined },
+  options: ParagraphFormat & {
+    readonly style?: string | undefined
+    readonly list?: number | undefined
+    readonly listLevel?: number | undefined
+  },
   base: TextStyle = {}
 ): Xml.Element =>
   el("w:p", {}, [
@@ -995,35 +2118,144 @@ const paragraphElement = (
       ...optional(options.style, (style) => val("w:pStyle", styleId(context, "paragraph", style))),
       ...paragraphProperties(options)
     ]),
-    ...Arr.map(inlines(content), (part) => inlineElement(context, part, base))
+    ...Arr.flatMap(inlines(content), (part) => inlineElements(context, part, base))
   ])
 
-const inlines = (content: Content): ReadonlyArray<string | Text | Link | Image | Field> =>
+const inlines = (content: Content): ReadonlyArray<Inline> =>
   typeof content === "string" || "_tag" in content ? [content] : content
 
-const inlineElement = (
-  context: Context,
-  part: string | Text | Link | Image | Field,
-  base: TextStyle
-): Xml.Element => {
-  if (typeof part === "string") return runElement(context, { ...base, _tag: "Text", text: part })
-  if (part._tag === "Text") return runElement(context, { ...base, ...part })
-  if (part._tag === "Image") return imageRun(context, part)
-  if (part._tag === "Field") {
-    const instr = part.kind === "page" ? " PAGE " : " NUMPAGES "
-    return el("w:fldSimple", { "w:instr": instr }, [
-      runElement(context, { ...base, ...part.style, _tag: "Text", text: "1" })
+const emptyFootnotes = el("w:footnotes", { ...w, ...r }, [
+  el("w:footnote", { "w:type": "separator", "w:id": "-1" }, [
+    el("w:p", {}, [el("w:r", {}, [el("w:separator")])])
+  ]),
+  el("w:footnote", { "w:type": "continuationSeparator", "w:id": "0" }, [
+    el("w:p", {}, [el("w:r", {}, [el("w:continuationSeparator")])])
+  ])
+])
+
+const addFootnote = (context: Context, content: Content): number => {
+  const id = ++context.lastFootnote
+  const noteRuns = Arr.flatMap(inlines(content), (part) => inlineElements(context, part, {}))
+  const noteEl = el("w:footnote", { "w:id": String(id) }, [
+    el("w:p", {}, [
+      el("w:r", {}, [
+        el("w:rPr", {}, [val("w:vertAlign", "superscript")]),
+        el("w:footnoteRef")
+      ]),
+      el("w:r", {}, [textElement(" ")]),
+      ...noteRuns
     ])
-  }
-  const runs = Arr.map(
-    inlines(part.content),
-    (text) => inlineElement(context, text, { ...base, style: "Hyperlink" })
+  ])
+  context.doc = updatePart(
+    context.doc,
+    "footnotes",
+    emptyFootnotes,
+    (xml) => withChildren(xml, [...xml.children, noteEl])
   )
-  if (Str.startsWith("#")(part.url)) return el("w:hyperlink", { "w:anchor": Str.slice(1)(part.url) }, runs)
+  return id
+}
+
+const addComment = (context: Context, c: Comment): number => {
+  const id = ++context.lastComment
+  const attrs: Record<string, string> = {
+    "w:id": String(id),
+    "w:author": c.author,
+    ...(c.date === undefined ? {} : { "w:date": c.date })
+  }
+  const commentEl = el("w:comment", attrs, [
+    el("w:p", {}, [runElement(context, { _tag: "Text", text: c.text })])
+  ])
+  context.doc = updatePart(
+    context.doc,
+    "comments",
+    el("w:comments", { ...w, ...r }),
+    (xml) => withChildren(xml, [...xml.children, commentEl])
+  )
+  return id
+}
+
+const fieldInstruction = (kind: Field["kind"]): { readonly instr: string; readonly fallback: string } => {
+  switch (kind) {
+    case "page":
+      return { instr: " PAGE ", fallback: "1" }
+    case "pages":
+      return { instr: " NUMPAGES ", fallback: "1" }
+    case "date":
+      return { instr: " DATE ", fallback: "" }
+    case "title":
+      return { instr: " TITLE ", fallback: "" }
+    case "author":
+      return { instr: " AUTHOR ", fallback: "" }
+    case "toc":
+      return { instr: " TOC \\o \"1-3\" \\h \\z \\u ", fallback: "" }
+  }
+}
+
+const inlineElements = (
+  context: Context,
+  part: Inline,
+  base: TextStyle
+): ReadonlyArray<Xml.Element> => {
+  if (typeof part === "string") return [runElement(context, { ...base, _tag: "Text", text: part })]
+  if (part._tag === "Text") return [runElement(context, { ...base, ...part })]
+  if (part._tag === "Image") return [imageRun(context, part)]
+  if (part._tag === "Field") {
+    const { instr, fallback } = fieldInstruction(part.kind)
+    return [
+      el("w:fldSimple", { "w:instr": instr }, [
+        runElement(context, { ...base, ...part.style, _tag: "Text", text: fallback })
+      ])
+    ]
+  }
+  if (part._tag === "Footnote") {
+    const id = addFootnote(context, part.content)
+    return [
+      el("w:r", {}, [
+        el("w:rPr", {}, [val("w:vertAlign", "superscript")]),
+        el("w:footnoteReference", { "w:id": String(id) })
+      ])
+    ]
+  }
+  if (part._tag === "Comment") {
+    const id = String(addComment(context, part))
+    const inner = Arr.flatMap(inlines(part.content), (p) => inlineElements(context, p, base))
+    return [
+      el("w:commentRangeStart", { "w:id": id }),
+      ...inner,
+      el("w:commentRangeEnd", { "w:id": id }),
+      el("w:r", {}, [el("w:commentReference", { "w:id": id })])
+    ]
+  }
+  if (part._tag === "TrackedChange") {
+    const id = String(++context.lastRevision)
+    const attrs: Record<string, string> = {
+      "w:id": id,
+      "w:author": part.author,
+      ...(part.date === undefined ? {} : { "w:date": part.date })
+    }
+    const runStyle = { ...base, ...part.style }
+    const rPr = group("w:rPr", [
+      ...optional(runStyle.style, (style) => val("w:rStyle", styleId(context, "character", style))),
+      ...textProperties(runStyle)
+    ])
+    if (part.kind === "insert") {
+      return [el("w:ins", attrs, [runElement(context, { ...runStyle, _tag: "Text", text: part.text })])]
+    }
+    return [
+      el("w:del", attrs, [
+        el("w:r", {}, [...rPr, el("w:delText", { "xml:space": "preserve" }, [part.text])])
+      ])
+    ]
+  }
+  const runs = Arr.flatMap(
+    inlines(part.content),
+    (text) => inlineElements(context, text, { ...base, style: "Hyperlink" })
+  )
+  if (Str.startsWith("#")(part.url)) return [el("w:hyperlink", { "w:anchor": Str.slice(1)(part.url) }, runs)]
   const [pkg, id] = Opc.relateExternal(context.doc.package, context.doc.main, "hyperlink", part.url)
   context.doc = make(pkg, context.doc.main)
   const declared = root(context.doc).attributes["xmlns:r"] === r["xmlns:r"]
-  return el("w:hyperlink", { ...(declared ? {} : r), "r:id": id }, runs)
+  return [el("w:hyperlink", { ...(declared ? {} : r), "r:id": id }, runs)]
 }
 
 const runElement = (context: Context, run: Text): Xml.Element =>
@@ -1041,7 +2273,7 @@ const runElement = (context: Context, run: Text): Xml.Element =>
 
 // The schema fixes the order of properties
 
-const paragraphBorderSide = (side: "left" | "bottom", border: ParagraphBorder): Xml.Element =>
+const paragraphBorderSide = (side: "top" | "left" | "bottom" | "right", border: ParagraphBorder): Xml.Element =>
   el(`w:${side}`, {
     "w:val": "single",
     "w:sz": String(Math.round(border.width * 8)),
@@ -1050,12 +2282,28 @@ const paragraphBorderSide = (side: "left" | "bottom", border: ParagraphBorder): 
   })
 
 const paragraphProperties = (
-  format: ParagraphFormat & { readonly list?: number | undefined }
+  format: ParagraphFormat & { readonly list?: number | undefined; readonly listLevel?: number | undefined }
 ): ReadonlyArray<Xml.Element> => {
   const borders = [
+    ...optional(format.topBorder, (border) => paragraphBorderSide("top", border)),
     ...optional(format.leftBorder, (border) => paragraphBorderSide("left", border)),
-    ...optional(format.bottomBorder, (border) => paragraphBorderSide("bottom", border))
+    ...optional(format.bottomBorder, (border) => paragraphBorderSide("bottom", border)),
+    ...optional(format.rightBorder, (border) => paragraphBorderSide("right", border))
   ]
+  const tabs = format.tabs === undefined || format.tabs.length === 0
+    ? []
+    : [
+      el(
+        "w:tabs",
+        {},
+        Arr.map(format.tabs, (tab) =>
+          el("w:tab", {
+            "w:val": tab.align ?? "left",
+            "w:pos": twips(tab.position),
+            ...(tab.leader === undefined || tab.leader === "none" ? {} : { "w:leader": tab.leader })
+          }))
+      )
+    ]
   const spacing: { readonly [name: string]: string } = {
     ...(format.spaceBefore === undefined ? {} : { "w:before": twips(format.spaceBefore) }),
     ...(format.spaceAfter === undefined ? {} : { "w:after": twips(format.spaceAfter) }),
@@ -1065,15 +2313,18 @@ const paragraphProperties = (
   }
   const indent: { readonly [name: string]: string } = {
     ...(format.indent?.left === undefined ? {} : { "w:left": twips(format.indent.left) }),
-    ...(format.indent?.right === undefined ? {} : { "w:right": twips(format.indent.right) })
+    ...(format.indent?.right === undefined ? {} : { "w:right": twips(format.indent.right) }),
+    ...(format.indent?.firstLine === undefined ? {} : { "w:firstLine": twips(format.indent.firstLine) }),
+    ...(format.indent?.hanging === undefined ? {} : { "w:hanging": twips(format.indent.hanging) })
   }
   return [
     ...flag("w:keepNext", format.keepWithNext),
     ...flag("w:keepLines", format.keepLines),
     ...flag("w:pageBreakBefore", format.pageBreakBefore),
-    ...optional(format.list, (list) => el("w:numPr", {}, [val("w:ilvl", 0), val("w:numId", list)])),
+    ...optional(format.list, (list) => el("w:numPr", {}, [val("w:ilvl", format.listLevel ?? 0), val("w:numId", list)])),
     ...group("w:pBdr", borders),
     ...optional(format.fill, (fill) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": fill })),
+    ...tabs,
     ...(Record.keys(spacing).length === 0 ? [] : [el("w:spacing", spacing)]),
     ...(Record.keys(indent).length === 0 ? [] : [el("w:ind", indent)]),
     ...flag("w:contextualSpacing", format.contextualSpacing),
@@ -1093,9 +2344,11 @@ const textProperties = (style: TextStyle): ReadonlyArray<Xml.Element> => {
     ...complex(flag("w:bCs", style.bold)),
     ...flag("w:i", style.italic),
     ...complex(flag("w:iCs", style.italic)),
+    ...flag("w:strike", style.strike),
     ...optional(style.color, (color) => val("w:color", color)),
     ...optional(style.size, (size) => val("w:sz", Math.round(size * 2))),
     ...complex(optional(style.size, (size) => val("w:szCs", Math.round(size * 2)))),
+    ...optional(style.highlight, (hl) => val("w:highlight", hl)),
     ...optional(style.underline, (on) => val("w:u", on ? "single" : "none"))
   ]
 }
@@ -1196,6 +2449,9 @@ const defaultStyles: { readonly [name: string]: Style } = {
   "heading 1": heading1,
   "heading 2": { ...heading1, outlineLevel: 1, size: 14 },
   "heading 3": { ...heading1, outlineLevel: 2, size: 12 },
+  "heading 4": { ...heading1, outlineLevel: 3, size: 11, italic: true },
+  "heading 5": { ...heading1, outlineLevel: 4, size: 10.5 },
+  "heading 6": { ...heading1, outlineLevel: 5, size: 10, italic: true },
   "List Paragraph": { basedOn: "Normal", contextualSpacing: true },
   Hyperlink: { type: "character", color: "0563C1", underline: true },
   "Table Grid": {
@@ -1209,40 +2465,60 @@ const defaultStyles: { readonly [name: string]: Style } = {
 // -- lists ------------------------------------------------------------------
 
 /** Finds a plain list definition of the document, so that new lists look like its own. */
-const listDefinition = (numbering: Xml.Element, kind: List["kind"]): Xml.Element | undefined =>
+const listDefinition = (numbering: Xml.Element, kind: List["kind"], targetLevel = 0): Xml.Element | undefined =>
   Arr.filter(childrenNamed(numbering, "w:abstractNum"), (definition) => {
-    const level = child(definition, "w:lvl")
+    const lvls = childrenNamed(definition, "w:lvl")
+    const level = Arr.filter(lvls, (l) => l.attributes["w:ilvl"] === "0")[0]
     const format = child(level, "w:numFmt")?.attributes["w:val"]
     const text = child(level, "w:lvlText")?.attributes["w:val"] ?? ""
     // A level that names a style numbers that style's paragraphs, such as headings
-    if (level?.attributes["w:ilvl"] !== "0" || child(level, "w:pStyle") !== undefined) return false
-    return kind === "bullet"
+    if (level === undefined || child(level, "w:pStyle") !== undefined) return false
+    const matchesLevel0 = kind === "bullet"
       ? format === "bullet" && Str.isNonEmpty(Str.trim(text))
       : format === "decimal" && text === "%1."
+    if (!matchesLevel0) return false
+    if (targetLevel <= 0) return true
+    const sub = Arr.filter(lvls, (l) => l.attributes["w:ilvl"] === String(targetLevel))[0]
+    if (sub === undefined || child(sub, "w:pStyle") !== undefined) return false
+    const subFmt = child(sub, "w:numFmt")?.attributes["w:val"]
+    return kind === "bullet" ? subFmt === "bullet" : subFmt !== undefined && subFmt !== "bullet" && subFmt !== "none"
   })[0]
 
-/** Adds a list with an id of its own, which is what restarts numbering at 1. */
-const addList = (context: Context, kind: List["kind"]): number => {
+const bulletGlyphs = ["•", "◦", "▪"] as const
+const numberFormats = ["decimal", "lowerLetter", "lowerRoman"] as const
+
+const abstractListLevels = (kind: List["kind"]): ReadonlyArray<Xml.Element> =>
+  Arr.makeBy(9, (lvl) =>
+    el("w:lvl", { "w:ilvl": String(lvl) }, [
+      val("w:start", 1),
+      val("w:numFmt", kind === "bullet" ? "bullet" : numberFormats[lvl % 3]!),
+      val("w:lvlText", kind === "bullet" ? bulletGlyphs[lvl % 3]! : `%${lvl + 1}.`),
+      val("w:lvlJc", "left"),
+      el("w:pPr", {}, [el("w:ind", { "w:left": String(720 * (lvl + 1)), "w:hanging": "360" })])
+    ]))
+
+const maxListStart = 2_147_483_647
+
+/** Adds a list with an id of its own, which is what restarts numbering at `start` (default 1). */
+const addList = (context: Context, kind: List["kind"], start = 1, level = 0): number => {
+  const startVal = Number.isInteger(start) && start >= 0 && start <= maxListStart ? start : 1
+  const ilvl = Num.clamp(level, { minimum: 0, maximum: 8 })
   let id = 1
   context.doc = updatePart(context.doc, "numbering", el("w:numbering", w), (xml) => {
     const nextId = (name: string, attribute: string) =>
       Arr.reduce(childrenNamed(xml, name), 0, (max, node) => Math.max(max, Number(node.attributes[attribute]))) + 1
     id = nextId("w:num", "w:numId")
-    const existing = listDefinition(xml, kind)
+    const existing = listDefinition(xml, kind, ilvl)
     const definition = existing ??
       el("w:abstractNum", { "w:abstractNumId": String(nextId("w:abstractNum", "w:abstractNumId")) }, [
         val("w:multiLevelType", "hybridMultilevel"),
-        el("w:lvl", { "w:ilvl": "0" }, [
-          val("w:start", 1),
-          val("w:numFmt", kind === "bullet" ? "bullet" : "decimal"),
-          val("w:lvlText", kind === "bullet" ? "•" : "%1."),
-          val("w:lvlJc", "left"),
-          el("w:pPr", {}, [el("w:ind", { "w:left": "720", "w:hanging": "360" })])
-        ])
+        ...abstractListLevels(kind)
       ])
     const list = el("w:num", { "w:numId": String(id) }, [
       val("w:abstractNumId", definition.attributes["w:abstractNumId"] ?? ""),
-      ...(kind === "bullet" ? [] : [el("w:lvlOverride", { "w:ilvl": "0" }, [val("w:startOverride", 1)])])
+      ...(kind === "bullet"
+        ? []
+        : [el("w:lvlOverride", { "w:ilvl": String(ilvl) }, [val("w:startOverride", startVal)])])
     ])
     // The schema fixes the order: definitions, then lists, then a cleanup marker
     const children = elements(xml)
@@ -1261,7 +2537,7 @@ const addList = (context: Context, kind: List["kind"]): number => {
 
 const updatePart = (
   doc: Document,
-  type: "styles" | "numbering",
+  type: "styles" | "numbering" | "footnotes" | "comments",
   initial: Xml.Element,
   update: (xml: Xml.Element) => Xml.Element
 ): Document =>
@@ -1294,16 +2570,22 @@ export const asDocument = (self: Document): Document =>
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = Effect.fn("Docx.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = Effect.fn(
+  "Docx.decode"
+)(
   function*(bytes: Uint8Array) {
     const doc = yield* openFile("Document", bytes, { root: "w:document", xmlns: "xmlns:w", namespace: w["xmlns:w"] })
     if (child(root(doc), "w:body") === undefined) {
       return yield* OfficeError.make({ reason: Unsupported.make({ message: "The document has no body" }) })
     }
+    const corePath = corePropsPath(doc.package)
     const pkg = yield* Opc.parseParts(doc.package, [
       ...textParts(doc.package, doc.main),
       ...Opc.related(doc.package, doc.main, "styles"),
-      ...Opc.related(doc.package, doc.main, "numbering")
+      ...Opc.related(doc.package, doc.main, "numbering"),
+      ...Opc.related(doc.package, doc.main, "footnotes"),
+      ...Opc.related(doc.package, doc.main, "comments"),
+      ...(corePath === undefined ? [] : [corePath])
     ])
     return make(pkg, doc.main)
   }

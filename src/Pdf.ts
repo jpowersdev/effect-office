@@ -1,10 +1,11 @@
 /**
- * Create, merge, reorder, and edit PDF files.
+ * Create, merge, reorder, inspect, and edit PDF files.
  *
  * A `Document` is an immutable value. Pages decoded from an existing PDF come
  * back as `PageNode` values whose objects and streams stay intact when kept,
- * duplicated, reordered, or merged via `flatMap` and `merge`. New pages are
- * described with plain blocks and laid out using the standard PDF fonts.
+ * duplicated, reordered, rotated, cropped, stamped, or merged via `flatMap`
+ * and `merge`. New pages are laid out from blocks and vector drawings using
+ * standard PDF fonts or subsetted TTF/OTF fonts.
  *
  * @stability experimental
  * @since 0.1.0
@@ -17,26 +18,33 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
+import * as Record from "effect/Record"
 import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
 import {
   collectReachable,
   decodePdfString,
   decodePngForPdf,
+  decodeStreamData,
   deflateZlib,
   isArray,
   isDict,
   isName,
   isRef,
+  isStream,
   isString,
   parsePdf,
   pdfArray,
+  type PdfDict,
   pdfDict,
   pdfName,
   pdfRef,
   pdfStream,
   pdfString,
+  pdfTextString,
   type PdfValue,
   remapRefs,
   writePdf
@@ -85,6 +93,8 @@ export interface ParagraphOptions {
   readonly lineHeight?: number | undefined
   readonly fill?: string | undefined
   readonly leftBorder?: string | undefined
+  /** Optional clickable URL (or `"#page:N"` internal 1-based page target). */
+  readonly link?: string | undefined
 }
 
 /**
@@ -114,6 +124,23 @@ export interface List {
 }
 
 /**
+ * A styled or column-spanning PDF table cell.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TableCell {
+  readonly _tag: "TableCell"
+  readonly text: string
+  readonly colSpan?: number | undefined
+  readonly fill?: string | undefined
+  readonly color?: string | undefined
+  readonly bold?: boolean | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+}
+
+/**
  * A table block.
  *
  * @stability experimental
@@ -122,7 +149,7 @@ export interface List {
  */
 export interface Table {
   readonly _tag: "Table"
-  readonly rows: ReadonlyArray<ReadonlyArray<string>>
+  readonly rows: ReadonlyArray<ReadonlyArray<string | TableCell>>
   readonly header?: boolean | undefined
   readonly headerFill?: string | undefined
   readonly headerColor?: string | undefined
@@ -163,13 +190,184 @@ export interface Rule {
 }
 
 /**
+ * A single vector drawing primitive inside a `Drawing` block or `Stamp`.
+ * Coordinates are local to the drawing box (origin at bottom-left, in points).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type DrawOp =
+  | {
+    readonly op: "rect"
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly radius?: number | undefined
+    readonly fill?: string | undefined
+    readonly stroke?: string | undefined
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "circle"
+    readonly cx: number
+    readonly cy: number
+    readonly r: number
+    readonly fill?: string | undefined
+    readonly stroke?: string | undefined
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "line"
+    readonly x1: number
+    readonly y1: number
+    readonly x2: number
+    readonly y2: number
+    readonly stroke: string
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "path"
+    readonly segments: ReadonlyArray<
+      | { readonly cmd: "M" | "L"; readonly x: number; readonly y: number }
+      | {
+        readonly cmd: "C"
+        readonly x1: number
+        readonly y1: number
+        readonly x2: number
+        readonly y2: number
+        readonly x: number
+        readonly y: number
+      }
+      | { readonly cmd: "Z" }
+    >
+    readonly fill?: string | undefined
+    readonly stroke?: string | undefined
+    readonly lineWidth?: number | undefined
+    readonly dash?: ReadonlyArray<number> | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "text"
+    readonly text: string
+    readonly x: number
+    readonly y: number
+    readonly size?: number | undefined
+    readonly font?: "sans" | "mono" | "serif" | undefined
+    readonly bold?: boolean | undefined
+    readonly italic?: boolean | undefined
+    readonly color?: string | undefined
+    readonly rotate?: number | undefined
+    readonly opacity?: number | undefined
+  }
+
+/**
+ * A vector canvas block rendered at the current flow cursor.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface Drawing {
+  readonly _tag: "Drawing"
+  readonly width: number
+  readonly height: number
+  readonly ops: ReadonlyArray<DrawOp>
+  readonly align?: "left" | "center" | "right" | undefined
+  readonly spaceAfter?: number | undefined
+}
+
+/**
+ * A clickable link annotation rectangle on a page (PDF coordinates, origin bottom-left).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface LinkAnnotation {
+  readonly rect: readonly [number, number, number, number]
+  readonly url: string
+}
+
+/**
+ * A bookmark entry in the PDF document outline (`/Outlines`).
+ * `page` is a 0-based page index.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface OutlineItem {
+  readonly title: string
+  readonly page: number
+  readonly children?: ReadonlyArray<OutlineItem> | undefined
+}
+
+/**
+ * Overlay stamp/watermark specification for `Pdf.stamp`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface StampOptions {
+  readonly text?: string | undefined
+  readonly x?: number | undefined
+  readonly y?: number | undefined
+  readonly size?: number | undefined
+  readonly color?: string | undefined
+  readonly rotate?: number | undefined
+  readonly opacity?: number | undefined
+  readonly ops?: ReadonlyArray<DrawOp> | undefined
+  /** 0-based page indices to stamp (defaults to all pages). */
+  readonly pages?: ReadonlyArray<number> | undefined
+}
+
+/**
+ * An AcroForm field extracted from a decoded PDF.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface FormField {
+  readonly name: string
+  readonly type: "text" | "checkbox" | "radio" | "choice" | "button"
+  readonly value: string | boolean | undefined
+  readonly options?: ReadonlyArray<string> | undefined
+}
+
+/**
+ * An embedded image extracted from a decoded PDF page.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface ExtractedImage {
+  readonly page: number
+  readonly name: string
+  readonly width: number
+  readonly height: number
+  readonly format: "jpeg" | "raw-rgb" | "raw-gray"
+  readonly bytes: Uint8Array
+}
+
+/**
  * Content block for a generated PDF page.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Block = Paragraph | List | Table | Image | Rule
+export type Block = Paragraph | List | Table | Image | Rule | Drawing
 
 /**
  * A new PDF page described by blocks. Dimensions and margin are in points
@@ -186,6 +384,10 @@ export interface Page {
   readonly margin: number
   readonly blocks: ReadonlyArray<Block>
   readonly footer?: string | undefined
+  readonly rotation?: number | undefined
+  readonly cropBox?: readonly [number, number, number, number] | undefined
+  readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
+  readonly stamps?: ReadonlyArray<StampOptions> | undefined
 }
 
 /**
@@ -199,6 +401,8 @@ export interface FlowOptions {
   readonly width?: number | undefined
   readonly height?: number | undefined
   readonly margin?: number | undefined
+  readonly columns?: number | undefined
+  readonly columnGap?: number | undefined
   readonly footer?: string | ((page: number, total: number) => string) | undefined
 }
 
@@ -209,6 +413,9 @@ interface ExistingPageData {
   readonly width: number
   readonly height: number
   readonly rotation: number
+  readonly cropBox?: readonly [number, number, number, number] | undefined
+  readonly inheritedResources?: PdfValue | undefined
+  readonly stamps?: ReadonlyArray<StampOptions> | undefined
 }
 
 type PageItem = Page | ExistingPageData
@@ -230,6 +437,11 @@ export interface PageNode {
   readonly item: PageItem
 }
 
+interface SourceCatalog {
+  readonly objects: ReadonlyMap<number, PdfValue>
+  readonly rootId: number
+}
+
 /**
  * A PDF document.
  *
@@ -242,21 +454,41 @@ export interface Document extends Pipeable.Pipeable {
   readonly items: ReadonlyArray<PageItem>
   readonly metadata: Metadata
   readonly fonts: ReadonlyMap<string, Uint8Array>
+  readonly outlines: ReadonlyArray<OutlineItem>
+  readonly sourceObjects?: ReadonlyMap<number, PdfValue> | undefined
+  readonly sourceRootId?: number | undefined
+  readonly sourceCatalogs?: ReadonlyArray<SourceCatalog> | undefined
 }
 
 const make = (
   items: ReadonlyArray<PageItem>,
   metadata: Metadata = {},
-  fonts: ReadonlyMap<string, Uint8Array> = new Map()
+  fonts: ReadonlyMap<string, Uint8Array> = new Map(),
+  outlines: ReadonlyArray<OutlineItem> = [],
+  sourceObjects?: ReadonlyMap<number, PdfValue>,
+  sourceRootId?: number,
+  sourceCatalogs?: ReadonlyArray<SourceCatalog>
 ): Document => ({
   _tag: "Document",
   items,
   metadata,
   fonts,
+  outlines,
+  ...(sourceObjects === undefined ? {} : { sourceObjects }),
+  ...(sourceRootId === undefined ? {} : { sourceRootId }),
+  ...(sourceCatalogs === undefined ? {} : { sourceCatalogs }),
   pipe() {
     return Pipeable.pipeArguments(this, arguments)
   }
 })
+
+const catalogsOf = (self: Document): ReadonlyArray<SourceCatalog> => {
+  if (self.sourceCatalogs !== undefined && self.sourceCatalogs.length > 0) return self.sourceCatalogs
+  if (self.sourceObjects !== undefined && self.sourceRootId !== undefined) {
+    return [{ objects: self.sourceObjects, rootId: self.sourceRootId }]
+  }
+  return []
+}
 
 /**
  * An empty PDF document with no pages.
@@ -281,6 +513,9 @@ export const page = (
     readonly height?: number | undefined
     readonly margin?: number | undefined
     readonly footer?: string | undefined
+    readonly rotation?: number | undefined
+    readonly cropBox?: readonly [number, number, number, number] | undefined
+    readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
   }
 ): Page => ({
   _tag: "Page",
@@ -288,7 +523,43 @@ export const page = (
   height: options?.height ?? 792,
   margin: options?.margin ?? 54,
   blocks,
-  ...(options?.footer === undefined ? {} : { footer: options.footer })
+  ...(options?.footer === undefined ? {} : { footer: options.footer }),
+  ...(options?.rotation === undefined ? {} : { rotation: options.rotation }),
+  ...(options?.cropBox === undefined ? {} : { cropBox: options.cropBox }),
+  ...(options?.annotations === undefined ? {} : { annotations: options.annotations })
+})
+
+/**
+ * Creates a styled or spanning table cell (`colSpan`, `fill`, `color`, `bold`, `align`).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  text: string,
+  options?: Omit<TableCell, "_tag" | "text">
+): TableCell => ({ _tag: "TableCell", text, ...options })
+
+/**
+ * Creates a vector drawing block rendered at the current flow cursor.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const drawing = (
+  width: number,
+  height: number,
+  ops: ReadonlyArray<DrawOp>,
+  options?: { readonly align?: "left" | "center" | "right" | undefined; readonly spaceAfter?: number | undefined }
+): Drawing => ({
+  _tag: "Drawing",
+  width,
+  height,
+  ops,
+  ...(options?.align === undefined ? {} : { align: options.align }),
+  ...(options?.spaceAfter === undefined ? {} : { spaceAfter: options.spaceAfter })
 })
 
 /**
@@ -301,6 +572,45 @@ export const page = (
  */
 export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): ReadonlyArray<Page> =>
   flowWithFonts(blocks, options, new Map())
+
+const cellTextOf = (c: string | TableCell | undefined): string =>
+  c === undefined ? "" : typeof c === "string" ? c : c.text
+
+const cellColSpan = (c: string | TableCell | undefined): number => {
+  if (c === undefined || typeof c === "string" || c.colSpan === undefined) return 1
+  if (!Number.isFinite(c.colSpan) || c.colSpan > 1024) {
+    throw OfficeError.make({
+      reason: Unsupported.make({ message: `Table colSpan must be a finite number <= 1024, got ${c.colSpan}` })
+    })
+  }
+  return Math.max(1, Math.trunc(c.colSpan))
+}
+
+const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): number => {
+  let cols = Math.max(1, block.widths?.length ?? 0)
+  let authoredSlots = 0
+  for (const r of block.rows) {
+    let rowCols = 0
+    for (const c of r) rowCols += cellColSpan(c)
+    authoredSlots += rowCols
+    if (rowCols > cols) cols = rowCols
+  }
+  if (block.rows.length > 0) {
+    const limit = paddingBudget === undefined ? 500_000 : paddingBudget.remaining
+    if (cols > Math.floor((authoredSlots + limit) / block.rows.length)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `PDF table (${block.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit`
+        })
+      })
+    }
+    if (paddingBudget !== undefined) {
+      const implicitPadding = Math.max(0, block.rows.length * cols - authoredSlots)
+      paddingBudget.remaining -= implicitPadding
+    }
+  }
+  return cols
+}
 
 const flowWithFonts = (
   blocks: ReadonlyArray<Block>,
@@ -317,6 +627,7 @@ const flowWithFonts = (
   const pagesOut: Array<Array<Block>> = []
   let current: Array<Block> = []
   let y = height - margin
+  const tablePaddingBudget = { remaining: 500_000 }
 
   const flushPage = () => {
     pagesOut.push(current)
@@ -427,16 +738,25 @@ const flowWithFonts = (
         break
       }
       case "Table": {
-        const cols = Math.max(1, block.widths?.length ?? 0, ...Arr.map(block.rows, (r) => r.length))
+        const cols = tableColumnCount(block, tablePaddingBudget)
         const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
         const size = 9.2
         const lineHeight = size * 1.3
         const padX = 6
         const padY = 5
-        const rowHeight = (row: ReadonlyArray<string>, isHeader: boolean): number => {
-          const font: FontKey = isHeader ? "F2" : "F1"
-          const wrapped = Arr.map(widths, (w, c) => wrapText(row[c] ?? "", font, size, Math.max(20, w - padX * 2)))
-          const maxLines = Math.max(1, ...Arr.map(wrapped, (l) => l.length))
+        const rowHeight = (row: ReadonlyArray<string | TableCell>, isHeader: boolean): number => {
+          let col = 0
+          let maxLines = 1
+          for (const raw of row) {
+            if (col >= cols) break
+            const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+            const w = Num.sumAll(widths.slice(col, col + span))
+            const bold = isHeader || (typeof raw !== "string" && raw.bold === true)
+            const font: FontKey = bold ? "F2" : "F1"
+            const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
+            maxLines = Math.max(maxLines, lines.length)
+            col += span
+          }
           return maxLines * lineHeight + padY * 2
         }
 
@@ -454,7 +774,7 @@ const flowWithFonts = (
           break
         }
 
-        let chunkRows: Array<ReadonlyArray<string>> = []
+        let chunkRows: Array<ReadonlyArray<string | TableCell>> = []
         const startChunk = () => {
           chunkRows = headerRow === undefined ? [] : [headerRow]
           if (headerRow !== undefined) y -= headerH
@@ -501,6 +821,13 @@ const flowWithFonts = (
         if (y - spaceBefore - 2 < bottomLimit && current.length > 0) flushPage()
         current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
         y -= spaceBefore + spaceAfter
+        break
+      }
+      case "Drawing": {
+        const spaceAfter = block.spaceAfter ?? 10
+        if (y - block.height < bottomLimit && current.length > 0) flushPage()
+        current.push(block)
+        y -= block.height + spaceAfter
         break
       }
     }
@@ -584,7 +911,7 @@ export const numbered = (items: ReadonlyArray<string>): List => ({ _tag: "List",
  * @since 0.1.0
  */
 export const table = (
-  rows: ReadonlyArray<ReadonlyArray<string>>,
+  rows: ReadonlyArray<ReadonlyArray<string | TableCell>>,
   options?: Omit<Table, "_tag" | "rows">
 ): Table => ({ _tag: "Table", rows, ...options })
 
@@ -641,7 +968,12 @@ const extractBlockPageText = (pageSpec: Page): string => {
         break
       }
       case "Table":
-        for (const row of block.rows) lines.push(Arr.join(row, "\t"))
+        for (const row of block.rows) lines.push(Arr.join(Arr.map(row, cellTextOf), "\t"))
+        break
+      case "Drawing":
+        for (const op of block.ops) {
+          if (op.op === "text" && op.text.length > 0) lines.push(op.text)
+        }
         break
       case "Image":
       case "Rule":
@@ -665,20 +997,21 @@ const extractBlockPageText = (pageSpec: Page): string => {
  * @category accessors
  * @since 0.1.0
  */
-export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = Effect.fn(
-  "Pdf.extractText"
-)(function*(self: Document) {
-  const out: Array<string> = []
-  for (const item of self.items) {
-    if (item._tag === "Page") {
-      out.push(extractBlockPageText(item))
-    } else {
-      const pageText = yield* extractExistingPageText(item.objects, item.pageId)
-      out.push(pageText)
+export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string>, OfficeError> = Effect
+  .fn(
+    "Pdf.extractText"
+  )(function*(self: Document) {
+    const out: Array<string> = []
+    for (const item of self.items) {
+      if (item._tag === "Page") {
+        out.push(extractBlockPageText(item))
+      } else {
+        const pageText = yield* extractExistingPageText(item.objects, item.pageId, item.inheritedResources)
+        out.push(pageText)
+      }
     }
-  }
-  return out
-})
+    return out
+  })
 
 /**
  * Extracts all plain text from a PDF document, joining pages with a blank line.
@@ -689,6 +1022,15 @@ export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string
  */
 export const text = (self: Document): Effect.Effect<string, OfficeError> =>
   self.pipe(extractText, Effect.map((perPage) => Arr.join(perPage, "\n\n")))
+
+/**
+ * Reads the document's metadata (`/Info` dictionary).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (self: Document): Metadata => self.metadata
 
 /**
  * Sets document metadata (`/Info` dictionary).
@@ -702,7 +1044,16 @@ export const setMetadata: {
   (self: Document, metadata: Metadata): Document
 } = dual(
   2,
-  (self: Document, metadata: Metadata): Document => make(self.items, { ...self.metadata, ...metadata }, self.fonts)
+  (self: Document, metadata: Metadata): Document =>
+    make(
+      self.items,
+      { ...self.metadata, ...metadata },
+      self.fonts,
+      self.outlines,
+      self.sourceObjects,
+      self.sourceRootId,
+      self.sourceCatalogs
+    )
 )
 
 /**
@@ -720,7 +1071,681 @@ export const registerFont: {
 } = dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
   const nextFonts = new Map(self.fonts)
   nextFonts.set(name, bytes)
-  return make(self.items, self.metadata, nextFonts)
+  return make(
+    self.items,
+    self.metadata,
+    nextFonts,
+    self.outlines,
+    self.sourceObjects,
+    self.sourceRootId,
+    self.sourceCatalogs
+  )
+})
+
+/**
+ * Returns the document's outline bookmarks (`/Outlines`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const outline = (self: Document): ReadonlyArray<OutlineItem> => self.outlines
+
+/**
+ * Sets the document outline bookmarks (`/Outlines`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setOutline: {
+  (items: ReadonlyArray<OutlineItem>): (self: Document) => Document
+  (self: Document, items: ReadonlyArray<OutlineItem>): Document
+} = dual(
+  2,
+  (self: Document, items: ReadonlyArray<OutlineItem>): Document =>
+    make(
+      self.items,
+      self.metadata,
+      self.fonts,
+      items,
+      self.sourceObjects,
+      self.sourceRootId,
+      self.sourceCatalogs
+    )
+)
+
+/**
+ * Returns a copy of a `PageNode` rotated to `degrees` (`0`, `90`, `180`, or `270`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const rotate: {
+  (degrees: 0 | 90 | 180 | 270): (node: PageNode) => PageNode
+  (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode
+} = dual(2, (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode => ({
+  ...node,
+  rotation: degrees,
+  item: { ...node.item, rotation: degrees }
+}))
+
+/**
+ * Sets the `/CropBox` (`[x, y, width, height]` in points) on a `PageNode`.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setCropBox: {
+  (box: readonly [number, number, number, number]): (node: PageNode) => PageNode
+  (node: PageNode, box: readonly [number, number, number, number]): PageNode
+} = dual(2, (node: PageNode, box: readonly [number, number, number, number]): PageNode => ({
+  ...node,
+  item: { ...node.item, cropBox: box }
+}))
+
+/**
+ * Stamps text watermarks or vector drawings onto existing or newly generated pages
+ * without rewriting their original content streams.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const stamp: {
+  (options: StampOptions): (self: Document) => Document
+  (self: Document, options: StampOptions): Document
+} = dual(2, (self: Document, options: StampOptions): Document => {
+  const targetPages = options.pages === undefined ? undefined : new Set(options.pages)
+  const items = Arr.map(self.items, (item, index): PageItem => {
+    if (targetPages !== undefined && !targetPages.has(index)) return item
+    const nextStamps = [...(item.stamps ?? []), options]
+    return { ...item, stamps: nextStamps }
+  })
+  return make(
+    items,
+    self.metadata,
+    self.fonts,
+    self.outlines,
+    self.sourceObjects,
+    self.sourceRootId,
+    self.sourceCatalogs
+  )
+})
+
+const resolveObj = (objects: ReadonlyMap<number, PdfValue>, val: PdfValue | undefined): PdfValue | undefined =>
+  isRef(val) ? objects.get(val.id) : val
+
+/**
+ * Lists AcroForm fields (`/AcroForm /Fields`) from a decoded PDF.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const formFields = (self: Document): ReadonlyArray<FormField> => {
+  const catalogs = catalogsOf(self)
+  if (catalogs.length === 0) return []
+  const out: Array<FormField> = []
+  for (const { objects, rootId } of catalogs) {
+    const catalog = objects.get(rootId)
+    const acroForm = isDict(catalog) ? resolveObj(objects, catalog.entries.get("AcroForm")) : undefined
+    const fieldsVal = isDict(acroForm) ? resolveObj(objects, acroForm.entries.get("Fields")) : undefined
+    if (!isArray(fieldsVal)) continue
+
+    const visited = new Set<number>()
+    const walk = (
+      fieldRef: PdfValue,
+      prefix: string,
+      inheritedFt: string | undefined,
+      inheritedFf: number,
+      depth = 0
+    ) => {
+      if (depth > 64) return
+      if (isRef(fieldRef)) {
+        if (visited.has(fieldRef.id)) return
+        visited.add(fieldRef.id)
+      }
+      const dict = resolveObj(objects, fieldRef)
+      if (!isDict(dict)) return
+      const tVal = dict.entries.get("T")
+      const localName = isString(tVal) ? decodePdfString(tVal) : ""
+      const fullName = prefix.length === 0 ? localName : localName.length === 0 ? prefix : `${prefix}.${localName}`
+      const ftVal = dict.entries.get("FT")
+      const ft = isName(ftVal) ? ftVal.value : inheritedFt
+      const ffVal = dict.entries.get("Ff")
+      const ff = typeof ffVal === "number" ? ffVal : inheritedFf
+      const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
+      if (isArray(kidsVal) && kidsVal.items.length > 0) {
+        const hasChildField = Arr.some(kidsVal.items, (k) => {
+          const kd = resolveObj(objects, k)
+          return isDict(kd) && kd.entries.has("T")
+        })
+        if (hasChildField) {
+          for (const kid of kidsVal.items) walk(kid, fullName, ft, ff, depth + 1)
+          return
+        }
+      }
+      if (fullName.length === 0) return
+      const vVal = resolveObj(objects, dict.entries.get("V"))
+      const type: FormField["type"] = ft === "Tx"
+        ? "text"
+        : ft === "Ch"
+        ? "choice"
+        : ft === "Btn"
+        ? (ff & 0x10000) !== 0
+          ? "button"
+          : (ff & 0x8000) !== 0
+          ? "radio"
+          : "checkbox"
+        : "button"
+      let value: string | boolean | undefined
+      if (type === "checkbox") {
+        if (isName(vVal)) value = vVal.value !== "Off"
+        else value = false
+      } else if (isString(vVal)) {
+        value = decodePdfString(vVal)
+      } else if (isName(vVal)) {
+        value = vVal.value
+      } else if (isArray(vVal)) {
+        const items = Arr.flatMap(vVal.items, (item) => {
+          const resolved = resolveObj(objects, item)
+          if (isString(resolved)) return [decodePdfString(resolved)]
+          if (isName(resolved)) return [resolved.value]
+          return []
+        })
+        if (items.length > 0) value = Arr.join(items, ", ")
+      }
+      const optVal = resolveObj(objects, dict.entries.get("Opt"))
+      const options = isArray(optVal)
+        ? Arr.flatMap(optVal.items, (o) => {
+          if (isString(o)) return [decodePdfString(o)]
+          if (isArray(o) && isString(o.items[0])) return [decodePdfString(o.items[0])]
+          return []
+        })
+        : undefined
+      out.push({ name: fullName, type, value, ...(options === undefined ? {} : { options }) })
+    }
+    for (const fieldRef of fieldsVal.items) walk(fieldRef, "", undefined, 0)
+  }
+  return out
+}
+
+/**
+ * Fills AcroForm text, choice, checkbox, and radio fields on a decoded PDF,
+ * updating `/V` (and `/AS` on button widgets). Non-flattened output sets
+ * `/NeedAppearances` so viewers regenerate appearances; pass `{ flatten: true }`
+ * to draw filled values (Helvetica text / `"X"` for checked boxes) directly onto
+ * page streams and remove interactive widget annotations.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const fillForm: {
+  (
+    values: { readonly [field: string]: string | boolean },
+    options?: { readonly flatten?: boolean | undefined }
+  ): (self: Document) => Document
+  (
+    self: Document,
+    values: { readonly [field: string]: string | boolean },
+    options?: { readonly flatten?: boolean | undefined }
+  ): Document
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document") && "items" in args[0] && Arr.isArray(args[0].items),
+  (
+    self: Document,
+    values: { readonly [field: string]: string | boolean },
+    options?: { readonly flatten?: boolean | undefined }
+  ): Document => {
+    const catalogs = catalogsOf(self)
+    if (catalogs.length === 0) return self
+    const flatten = options?.flatten === true
+    let curItems: ReadonlyArray<PageItem> = self.items
+    const nextCatalogs: Array<{ readonly objects: ReadonlyMap<number, PdfValue>; readonly rootId: number }> = []
+    for (const { objects: srcObjects, rootId: srcRootId } of catalogs) {
+      const objects = new Map(srcObjects)
+      const catalog = objects.get(srcRootId)
+      const acroRef = isDict(catalog) ? catalog.entries.get("AcroForm") : undefined
+      const acroForm = resolveObj(objects, acroRef)
+      const fieldsVal = isDict(acroForm) ? resolveObj(objects, acroForm.entries.get("Fields")) : undefined
+      if (!isArray(fieldsVal)) {
+        nextCatalogs.push({ objects: srcObjects, rootId: srcRootId })
+        continue
+      }
+
+      const flattenedWidgets = new Set<number>()
+      const flattenStampsByPage = new Map<number, Array<DrawOp>>()
+
+      const pageIdToIndices = new Map<number, Array<number>>()
+      Arr.forEach(curItems, (item, idx) => {
+        if (item._tag === "Existing" && item.objects === srcObjects) {
+          const list = pageIdToIndices.get(item.pageId)
+          if (list === undefined) pageIdToIndices.set(item.pageId, [idx])
+          else list.push(idx)
+        }
+      })
+
+      const detectOnState = (widgetDict: PdfDict): string => {
+        const ap = resolveObj(objects, widgetDict.entries.get("AP"))
+        const normal = isDict(ap) ? resolveObj(objects, ap.entries.get("N")) : undefined
+        if (isDict(normal)) {
+          for (const k of normal.entries.keys()) {
+            if (k !== "Off") return k
+          }
+        }
+        return "Yes"
+      }
+
+      const findWidgetPages = (widgetDict: PdfDict, widgetId: number | undefined): ReadonlyArray<number> => {
+        const pRef = widgetDict.entries.get("P")
+        if (isRef(pRef)) {
+          const idxs = pageIdToIndices.get(pRef.id)
+          if (idxs !== undefined && idxs.length > 0) return idxs
+        }
+        if (widgetId !== undefined) {
+          for (const [pid, idxs] of pageIdToIndices) {
+            const pObj = objects.get(pid)
+            const annots = isDict(pObj) ? resolveObj(objects, pObj.entries.get("Annots")) : undefined
+            if (isArray(annots) && Arr.some(annots.items, (a) => isRef(a) && a.id === widgetId)) {
+              return idxs
+            }
+          }
+        }
+        return []
+      }
+
+      const stampWidget = (
+        widgetDict: PdfDict,
+        widgetId: number | undefined,
+        display: string
+      ): boolean => {
+        const pageIndices = findWidgetPages(widgetDict, widgetId)
+        const rect = resolveObj(objects, widgetDict.entries.get("Rect"))
+        if (pageIndices.length === 0 || !isArray(rect) || rect.items.length < 4) return false
+        const [x0, y0, , y1] = rect.items
+        if (typeof x0 !== "number" || typeof y0 !== "number" || typeof y1 !== "number") return false
+        if (widgetId !== undefined) flattenedWidgets.add(widgetId)
+        if (display.length > 0) {
+          const fontSize = Num.clamp((y1 - y0) * 0.65, { minimum: 8, maximum: 14 })
+          const drawOp: DrawOp = {
+            op: "text",
+            text: display,
+            x: x0 + 2,
+            y: y0 + (y1 - y0 - fontSize) / 2 + 2,
+            size: fontSize,
+            color: "0F172A"
+          }
+          for (const pageIdx of pageIndices) {
+            const ops = flattenStampsByPage.get(pageIdx) ?? []
+            ops.push(drawOp)
+            flattenStampsByPage.set(pageIdx, ops)
+          }
+        }
+        return true
+      }
+
+      const visitedFields = new Set<number>()
+      const updateField = (
+        refVal: PdfValue,
+        prefix: string,
+        inheritedFt: string | undefined,
+        inheritedFf: number,
+        depth = 0
+      ): { readonly updatedRef: PdfValue; readonly flattened: boolean } => {
+        if (depth > 64) return { updatedRef: refVal, flattened: false }
+        const objId = isRef(refVal) ? refVal.id : undefined
+        if (objId !== undefined) {
+          if (visitedFields.has(objId)) return { updatedRef: refVal, flattened: false }
+          visitedFields.add(objId)
+        }
+        const dict = resolveObj(objects, refVal)
+        if (!isDict(dict)) return { updatedRef: refVal, flattened: false }
+        const tVal = dict.entries.get("T")
+        const localName = isString(tVal) ? decodePdfString(tVal) : ""
+        const fullName = prefix.length === 0 ? localName : localName.length === 0 ? prefix : `${prefix}.${localName}`
+        const ftVal = dict.entries.get("FT")
+        const ft = isName(ftVal) ? ftVal.value : inheritedFt
+        const ffVal = dict.entries.get("Ff")
+        const ff = typeof ffVal === "number" ? ffVal : inheritedFf
+        const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
+        const hasChildField = isArray(kidsVal) && kidsVal.items.length > 0 && Arr.some(kidsVal.items, (k) => {
+          const kd = resolveObj(objects, k)
+          return isDict(kd) && kd.entries.has("T")
+        })
+        if (hasChildField && isArray(kidsVal)) {
+          const nextKids: Array<PdfValue> = []
+          let allFlattened = true
+          for (const kid of kidsVal.items) {
+            const res = updateField(kid, fullName, ft, ff, depth + 1)
+            if (!res.flattened) {
+              nextKids.push(res.updatedRef)
+              allFlattened = false
+            }
+          }
+          if (allFlattened && flatten) return { updatedRef: refVal, flattened: true }
+          const entries = new Map(dict.entries)
+          entries.set("Kids", pdfArray(nextKids))
+          const updatedDict: PdfDict = { _tag: "Dict", entries }
+          if (objId !== undefined) {
+            objects.set(objId, updatedDict)
+            return { updatedRef: refVal, flattened: false }
+          }
+          return { updatedRef: updatedDict, flattened: false }
+        }
+
+        const separateWidgets: ReadonlyArray<{ readonly id: number | undefined; readonly dict: PdfDict }> =
+          isArray(kidsVal) && kidsVal.items.length > 0
+            ? Arr.flatMap(kidsVal.items, (k) => {
+              const kd = resolveObj(objects, k)
+              return isDict(kd) ? [{ id: isRef(k) ? k.id : undefined, dict: kd }] : []
+            })
+            : []
+        const widgets = separateWidgets.length > 0 ? separateWidgets : [{ id: objId, dict }]
+
+        const hasNewVal = Record.has(values, fullName) && values[fullName] !== undefined
+        if (!hasNewVal && !flatten) return { updatedRef: refVal, flattened: false }
+
+        const isRadio = ft === "Btn" && (ff & 0x8000) !== 0
+        const isPushButton = ft === "Btn" && (ff & 0x10000) !== 0
+        const isCheckbox = (ft === "Btn" && !isRadio && !isPushButton) ||
+          (!isRadio && typeof values[fullName] === "boolean")
+        const radiosInUnison = (ff & 0x2000000) !== 0
+        let resolvedVal: string | boolean | undefined = hasNewVal ? values[fullName] : undefined
+        let updatedFieldDict: PdfDict = dict
+        const apStateNames = (wDict: PdfDict): ReadonlySet<string> => {
+          const ap = resolveObj(objects, wDict.entries.get("AP"))
+          const n = isDict(ap) ? resolveObj(objects, ap.entries.get("N")) : undefined
+          return isDict(n) ? new Set(n.entries.keys()) : new Set()
+        }
+        const resolveButtonStates = (
+          val: string | boolean | undefined,
+          respectExistingAs: boolean
+        ): { readonly fieldState: string; readonly widgetStates: ReadonlyArray<string> } => {
+          if (isRadio) {
+            const targetName = typeof val === "string" && val.length > 0
+              ? val
+              : val === true && widgets.length > 0
+              ? detectOnState(widgets[0]!.dict)
+              : "Off"
+            if (targetName === "Off") {
+              return { fieldState: "Off", widgetStates: Arr.map(widgets, () => "Off") }
+            }
+            const existingSelectedIdx = respectExistingAs
+              ? Option.getOrElse(
+                Arr.findFirstIndex(widgets, (w) => {
+                  const asVal = resolveObj(objects, w.dict.entries.get("AS"))
+                  return isName(asVal) && asVal.value === targetName
+                }),
+                () => -1
+              )
+              : -1
+            let pickedOne = false
+            const widgetStates = Arr.map(widgets, (w, idx) => {
+              const onState = detectOnState(w.dict)
+              if (onState !== targetName) return "Off"
+              if (radiosInUnison) return onState
+              if (existingSelectedIdx >= 0) {
+                return idx === existingSelectedIdx ? onState : "Off"
+              }
+              if (!pickedOne) {
+                pickedOne = true
+                return onState
+              }
+              return "Off"
+            })
+            return { fieldState: targetName, widgetStates }
+          }
+          const checked = val === true || (typeof val === "string" && val.length > 0 && val !== "Off")
+          const allApKeys = new Set<string>()
+          for (const w of widgets) {
+            for (const k of apStateNames(w.dict)) {
+              if (k !== "Off") allApKeys.add(k)
+            }
+          }
+          const onState = widgets.length > 0 ? detectOnState(widgets[0]!.dict) : "Yes"
+          const fieldState = !checked
+            ? "Off"
+            : typeof val === "string" && (allApKeys.size === 0 || allApKeys.has(val))
+            ? val
+            : onState
+          const explicitString = typeof val === "string"
+          if (checked && respectExistingAs) {
+            const existingAsStates = Arr.map(widgets, (w) => {
+              const asVal = resolveObj(objects, w.dict.entries.get("AS"))
+              return isName(asVal) && asVal.value !== "Off" ? asVal.value : "Off"
+            })
+            if (Arr.some(existingAsStates, (s) => s !== "Off")) {
+              return { fieldState, widgetStates: existingAsStates }
+            }
+          }
+          const widgetStates = Arr.map(widgets, (w) => {
+            const wOn = detectOnState(w.dict)
+            const wKeys = apStateNames(w.dict)
+            if (!checked) return "Off"
+            if (explicitString && allApKeys.size > 0) return wKeys.has(fieldState) ? fieldState : "Off"
+            if (explicitString) return fieldState
+            return wOn
+          })
+          return { fieldState, widgetStates }
+        }
+
+        let resolvedMultiVals: ReadonlyArray<string> | undefined = undefined
+        if (!hasNewVal) {
+          const existingV = resolveObj(objects, dict.entries.get("V"))
+          if (isString(existingV)) {
+            resolvedVal = decodePdfString(existingV)
+          } else if (isName(existingV)) {
+            resolvedVal = existingV.value
+          } else if (isArray(existingV)) {
+            const items = Arr.flatMap(existingV.items, (item) => {
+              const resolved = resolveObj(objects, item)
+              if (isString(resolved)) return [decodePdfString(resolved)]
+              if (isName(resolved)) return [resolved.value]
+              return []
+            })
+            if (items.length > 0) resolvedMultiVals = items
+          }
+        }
+
+        const buttonStates = (isRadio || isCheckbox) && resolvedVal !== undefined
+          ? resolveButtonStates(resolvedVal, !hasNewVal)
+          : undefined
+
+        if (hasNewVal) {
+          const entries = new Map(dict.entries)
+          const updateSeparateWidgets = (
+            updateFn: (wDict: PdfDict, idx: number) => PdfDict
+          ): void => {
+            if (!isArray(kidsVal)) return
+            let hasInline = false
+            let wIdx = 0
+            const nextKids: Array<PdfValue> = []
+            for (const k of kidsVal.items) {
+              const kd = resolveObj(objects, k)
+              if (!isDict(kd)) {
+                nextKids.push(k)
+                continue
+              }
+              const updatedW = updateFn(kd, wIdx++)
+              if (isRef(k)) {
+                objects.set(k.id, updatedW)
+                nextKids.push(k)
+              } else {
+                hasInline = true
+                nextKids.push(updatedW)
+              }
+            }
+            if (hasInline) entries.set("Kids", pdfArray(nextKids))
+          }
+          if (buttonStates !== undefined) {
+            entries.set("V", pdfName(buttonStates.fieldState))
+            if (separateWidgets.length === 0) {
+              entries.set("AS", pdfName(buttonStates.widgetStates[0] ?? buttonStates.fieldState))
+            } else {
+              updateSeparateWidgets((wDict, idx) => {
+                const wEntries = new Map(wDict.entries)
+                wEntries.set("AS", pdfName(buttonStates.widgetStates[idx] ?? "Off"))
+                return { _tag: "Dict", entries: wEntries }
+              })
+            }
+          } else {
+            entries.set("V", pdfTextString(String(resolvedVal)))
+            if (ft === "Ch") entries.delete("I")
+            entries.delete("AP")
+            if (separateWidgets.length > 0) {
+              updateSeparateWidgets((wDict) => {
+                const wEntries = new Map(wDict.entries)
+                wEntries.delete("AP")
+                return { _tag: "Dict", entries: wEntries }
+              })
+            }
+          }
+          updatedFieldDict = { _tag: "Dict", entries }
+          if (objId !== undefined) objects.set(objId, updatedFieldDict)
+        }
+
+        if (flatten) {
+          const choiceDisplayMap = new Map<string, string>()
+          if (ft === "Ch") {
+            const optVal = resolveObj(objects, dict.entries.get("Opt"))
+            if (isArray(optVal)) {
+              for (const rawOpt of optVal.items) {
+                const o = resolveObj(objects, rawOpt)
+                if (isArray(o) && o.items.length >= 2) {
+                  const exp = resolveObj(objects, o.items[0])
+                  const disp = resolveObj(objects, o.items[1])
+                  if (isString(exp) && isString(disp)) {
+                    choiceDisplayMap.set(decodePdfString(exp), decodePdfString(disp))
+                  }
+                }
+              }
+            }
+          }
+          const formatChoiceValue = (v: string): string => choiceDisplayMap.get(v) ?? v
+          let anyStamped = false
+          for (let i = 0; i < widgets.length; i++) {
+            const w = widgets[i]!
+            let display = ""
+            if (buttonStates !== undefined) {
+              display = (buttonStates.widgetStates[i] ?? "Off") !== "Off" ? "X" : ""
+            } else if (resolvedMultiVals !== undefined) {
+              display = Arr.join(Arr.map(resolvedMultiVals, formatChoiceValue), ", ")
+            } else if (resolvedVal !== undefined) {
+              const text = String(resolvedVal)
+              display = ft === "Ch" ? formatChoiceValue(text) : text
+            }
+            if (stampWidget(w.dict, w.id, display)) anyStamped = true
+          }
+          return { updatedRef: objId !== undefined ? refVal : updatedFieldDict, flattened: anyStamped }
+        }
+        return { updatedRef: objId !== undefined ? refVal : updatedFieldDict, flattened: false }
+      }
+
+      const remainingFields: Array<PdfValue> = []
+      for (const f of fieldsVal.items) {
+        const res = updateField(f, "", undefined, 0)
+        if (!res.flattened) remainingFields.push(res.updatedRef)
+      }
+
+      if (isDict(acroForm)) {
+        const nextAcro = new Map(acroForm.entries)
+        nextAcro.set("NeedAppearances", true)
+        nextAcro.set("Fields", pdfArray(remainingFields))
+        const updatedAcro: PdfValue = { _tag: "Dict", entries: nextAcro }
+        if (isRef(acroRef)) {
+          objects.set(acroRef.id, updatedAcro)
+        } else if (isDict(catalog)) {
+          const nextCat = new Map(catalog.entries)
+          nextCat.set("AcroForm", updatedAcro)
+          objects.set(srcRootId, { _tag: "Dict", entries: nextCat })
+        }
+      }
+
+      if (flatten && flattenedWidgets.size > 0) {
+        for (const pid of pageIdToIndices.keys()) {
+          const pObj = objects.get(pid)
+          if (!isDict(pObj)) continue
+          const annots = resolveObj(objects, pObj.entries.get("Annots"))
+          if (!isArray(annots)) continue
+          const kept = Arr.filter(annots.items, (a) => !(isRef(a) && flattenedWidgets.has(a.id)))
+          const nextEntries = new Map(pObj.entries)
+          if (kept.length === 0) nextEntries.delete("Annots")
+          else nextEntries.set("Annots", pdfArray(kept))
+          objects.set(pid, { _tag: "Dict", entries: nextEntries })
+        }
+      }
+
+      curItems = Arr.map(curItems, (item, idx): PageItem => {
+        if (item._tag !== "Existing" || item.objects !== srcObjects) return item
+        const extraOps = flattenStampsByPage.get(idx)
+        return {
+          ...item,
+          objects,
+          ...(extraOps === undefined ? {} : { stamps: [...(item.stamps ?? []), { ops: extraOps }] })
+        }
+      })
+      nextCatalogs.push({ objects, rootId: srcRootId })
+    }
+    return make(
+      curItems,
+      self.metadata,
+      self.fonts,
+      self.outlines,
+      nextCatalogs.length === 1 ? nextCatalogs[0]!.objects : undefined,
+      nextCatalogs.length === 1 ? nextCatalogs[0]!.rootId : undefined,
+      nextCatalogs.length > 0 ? nextCatalogs : undefined
+    )
+  }
+)
+
+/**
+ * Extracts embedded images (`/XObject` `/Subtype /Image`) from decoded PDF pages.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const extractImages: (self: Document) => Effect.Effect<ReadonlyArray<ExtractedImage>, OfficeError> = Effect.fn(
+  "Pdf.extractImages"
+)(function*(self: Document) {
+  const out: Array<ExtractedImage> = []
+  for (let pageIndex = 0; pageIndex < self.items.length; pageIndex++) {
+    const item = self.items[pageIndex]!
+    if (item._tag !== "Existing") continue
+    const pageObj = item.objects.get(item.pageId)
+    if (!isDict(pageObj)) continue
+    const resources = resolveObj(item.objects, pageObj.entries.get("Resources") ?? item.inheritedResources)
+    const xObjects = isDict(resources) ? resolveObj(item.objects, resources.entries.get("XObject")) : undefined
+    if (!isDict(xObjects)) continue
+    for (const [name, refVal] of xObjects.entries) {
+      const obj = resolveObj(item.objects, refVal)
+      if (!isStream(obj)) continue
+      const subtype = obj.dict.entries.get("Subtype")
+      if (!isName(subtype) || subtype.value !== "Image") continue
+      const width = obj.dict.entries.get("Width")
+      const height = obj.dict.entries.get("Height")
+      if (typeof width !== "number" || typeof height !== "number") continue
+      const filter = obj.dict.entries.get("Filter")
+      const filterName = isName(filter)
+        ? filter.value
+        : isArray(filter) && isName(filter.items[0])
+        ? filter.items[0].value
+        : undefined
+      if (filterName === "DCTDecode") {
+        out.push({ page: pageIndex, name, width, height, format: "jpeg", bytes: obj.data })
+      } else {
+        const decoded = yield* decodeStreamData(obj)
+        const cs = obj.dict.entries.get("ColorSpace")
+        const format: ExtractedImage["format"] = isName(cs) && cs.value === "DeviceGray" ? "raw-gray" : "raw-rgb"
+        out.push({ page: pageIndex, name, width, height, format, bytes: decoded })
+      }
+    }
+  }
+  return out
 })
 
 /**
@@ -740,7 +1765,11 @@ export const append: {
       ...Arr.map(items, (item) => item._tag === "PageNode" ? item.item : item)
     ],
     self.metadata,
-    self.fonts
+    self.fonts,
+    self.outlines,
+    self.sourceObjects,
+    self.sourceRootId,
+    self.sourceCatalogs
   ))
 
 /**
@@ -762,12 +1791,105 @@ export const appendFlow: {
       const parsed = yield* parseFont(fontBytes)
       parsedFonts.set(name, parsed)
     }
-    return append(self, flowWithFonts(blocks, options, parsedFonts))
+    const flowed = yield* Effect.try({
+      try: () => flowWithFonts(blocks, options, parsedFonts),
+      catch: (cause) =>
+        Schema.is(OfficeError)(cause)
+          ? cause
+          : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+    })
+    return append(self, flowed)
   })
 )
 
+const remapOutlines = (
+  items: ReadonlyArray<OutlineItem>,
+  mapPageIndex: (idx: number) => number | undefined
+): ReadonlyArray<OutlineItem> => {
+  const rootOut: Array<OutlineItem> = []
+  interface Frame {
+    readonly items: ReadonlyArray<OutlineItem>
+    index: number
+    readonly out: Array<OutlineItem>
+    readonly attachTo?: {
+      readonly item: OutlineItem
+      readonly target: Array<OutlineItem>
+      readonly nextPage: number
+    }
+  }
+  const stack: Array<Frame> = [{ items, index: 0, out: rootOut }]
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+    if (frame.index >= frame.items.length) {
+      stack.pop()
+      if (frame.attachTo !== undefined) {
+        frame.attachTo.target.push({
+          title: frame.attachTo.item.title,
+          page: frame.attachTo.nextPage,
+          ...(frame.out.length > 0 ? { children: frame.out } : {})
+        })
+      }
+      continue
+    }
+    const item = frame.items[frame.index++]!
+    const nextPage = mapPageIndex(item.page)
+    const children = item.children
+    if (children !== undefined && children.length > 0) {
+      if (nextPage === undefined) {
+        stack.push({ items: children, index: 0, out: frame.out })
+      } else {
+        stack.push({ items: children, index: 0, out: [], attachTo: { item, target: frame.out, nextPage } })
+      }
+    } else if (nextPage !== undefined) {
+      frame.out.push({ title: item.title, page: nextPage })
+    }
+  }
+  return rootOut
+}
+
+const mapInternalPageUrl = (
+  url: string,
+  mapZeroBased: (pageIdx: number) => number | undefined
+): string | undefined => {
+  const m = /^#page:(\d+)$/.exec(url)
+  if (m === null) return url
+  const pageNum = Number(m[1]!)
+  if (!Number.isInteger(pageNum) || pageNum < 1) return url
+  const nextIdx = mapZeroBased(pageNum - 1)
+  return nextIdx === undefined ? undefined : `#page:${nextIdx + 1}`
+}
+
+const mapPageItemLinks = (
+  item: PageItem,
+  mapZeroBased: (pageIdx: number) => number | undefined
+): PageItem => {
+  if (item._tag !== "Page") return item
+  const nextBlocks = Arr.map(item.blocks, (b): Block => {
+    if (b._tag !== "Paragraph" || b.link === undefined) return b
+    const mapped = mapInternalPageUrl(b.link, mapZeroBased)
+    if (mapped === b.link) return b
+    if (mapped === undefined) {
+      const { link: _dropped, ...rest } = b
+      return rest
+    }
+    return { ...b, link: mapped }
+  })
+  const nextAnnots = item.annotations === undefined
+    ? undefined
+    : Arr.flatMap(item.annotations, (a) => {
+      const mapped = mapInternalPageUrl(a.url, mapZeroBased)
+      return mapped === undefined ? [] : [{ ...a, url: mapped }]
+    })
+  return {
+    ...item,
+    blocks: nextBlocks,
+    ...(nextAnnots === undefined ? {} : { annotations: nextAnnots })
+  }
+}
+
 /**
- * Replaces each page with the pages returned by `f`.
+ * Replaces each page with the pages returned by `f`, remapping document
+ * outlines to their updated page indices.
  *
  * **Details**
  *
@@ -781,15 +1903,93 @@ export const appendFlow: {
 export const flatMap: {
   (f: (page: PageNode) => ReadonlyArray<Page | PageNode>): (self: Document) => Document
   (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document
-} = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document =>
-  make(
-    Arr.flatMap(pages(self), (node) => Arr.map(f(node), (item) => item._tag === "PageNode" ? item.item : item)),
+} = dual(2, (self: Document, f: (page: PageNode) => ReadonlyArray<Page | PageNode>): Document => {
+  const nextItems: Array<PageItem> = []
+  const fromExistingNode: Array<boolean> = []
+  const oldToNew = new Map<number, number>()
+  const records: Array<{
+    readonly nodeIndex: number
+    readonly replacements: ReadonlyArray<Page | PageNode>
+    readonly firstNextIndex: number
+  }> = []
+  for (const node of pages(self)) {
+    const replacements = f(node)
+    const firstNextIndex = nextItems.length
+    records.push({ nodeIndex: node.index, replacements, firstNextIndex })
+    for (const replacement of replacements) {
+      const nextIndex = nextItems.length
+      if (replacement._tag === "PageNode" && !oldToNew.has(replacement.index)) {
+        oldToNew.set(replacement.index, nextIndex)
+      }
+      fromExistingNode.push(replacement._tag === "PageNode")
+      nextItems.push(replacement._tag === "PageNode" ? replacement.item : replacement)
+    }
+  }
+  for (const rec of records) {
+    if (!oldToNew.has(rec.nodeIndex) && Arr.some(rec.replacements, (r) => r._tag === "Page")) {
+      oldToNew.set(rec.nodeIndex, rec.firstNextIndex)
+    }
+  }
+  const originalCount = records.length
+  const countDelta = nextItems.length - originalCount
+  const mapPageIndex = (idx: number): number | undefined => idx >= originalCount ? idx + countDelta : oldToNew.get(idx)
+  const remappedItems = Arr.map(
+    nextItems,
+    (item, i) => fromExistingNode[i] === true ? mapPageItemLinks(item, mapPageIndex) : item
+  )
+  const nextOutlines = self.outlines.length === 0 ? self.outlines : remapOutlines(self.outlines, mapPageIndex)
+  return make(
+    remappedItems,
     self.metadata,
-    self.fonts
-  ))
+    self.fonts,
+    nextOutlines,
+    self.sourceObjects,
+    self.sourceRootId,
+    self.sourceCatalogs
+  )
+})
+
+const shiftOutlines = (items: ReadonlyArray<OutlineItem>, offset: number): ReadonlyArray<OutlineItem> => {
+  if (offset === 0) return items
+  const rootOut: Array<OutlineItem> = []
+  interface Frame {
+    readonly items: ReadonlyArray<OutlineItem>
+    index: number
+    readonly out: Array<OutlineItem>
+    readonly attachTo?: { readonly title: string; readonly page: number; readonly target: Array<OutlineItem> }
+  }
+  const stack: Array<Frame> = [{ items, index: 0, out: rootOut }]
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+    if (frame.index >= frame.items.length) {
+      stack.pop()
+      if (frame.attachTo !== undefined) {
+        frame.attachTo.target.push({
+          title: frame.attachTo.title,
+          page: frame.attachTo.page,
+          children: frame.out
+        })
+      }
+      continue
+    }
+    const item = frame.items[frame.index++]!
+    if (item.children !== undefined) {
+      stack.push({
+        items: item.children,
+        index: 0,
+        out: [],
+        attachTo: { title: item.title, page: item.page + offset, target: frame.out }
+      })
+    } else {
+      frame.out.push({ title: item.title, page: item.page + offset })
+    }
+  }
+  return rootOut
+}
 
 /**
- * Merges multiple PDF documents into one, keeping every page's objects intact.
+ * Merges multiple PDF documents into one, keeping every page's objects and
+ * AcroForm fields intact.
  *
  * @stability experimental
  * @category constructors
@@ -797,13 +1997,34 @@ export const flatMap: {
  */
 export const merge = (documents: ReadonlyArray<Document>): Document => {
   const mergedFonts = new Map<string, Uint8Array>()
+  const mergedOutlines: Array<OutlineItem> = []
+  const mergedItems: Array<PageItem> = []
+  const seenSources = new Set<ReadonlyMap<number, PdfValue>>()
+  const mergedCatalogs: Array<SourceCatalog> = []
+  let pageOffset = 0
   for (const doc of documents) {
     for (const [k, v] of doc.fonts) mergedFonts.set(k, v)
+    for (const o of shiftOutlines(doc.outlines, pageOffset)) mergedOutlines.push(o)
+    const offset = pageOffset
+    for (const item of doc.items) {
+      mergedItems.push(offset === 0 ? item : mapPageItemLinks(item, (idx) => idx + offset))
+    }
+    for (const cat of catalogsOf(doc)) {
+      if (!seenSources.has(cat.objects)) {
+        seenSources.add(cat.objects)
+        mergedCatalogs.push(cat)
+      }
+    }
+    pageOffset += doc.items.length
   }
   return make(
-    Arr.flatMap(documents, (doc) => doc.items),
+    mergedItems,
     documents[0]?.metadata ?? {},
-    mergedFonts
+    mergedFonts,
+    mergedOutlines,
+    mergedCatalogs.length === 1 ? mergedCatalogs[0]!.objects : undefined,
+    mergedCatalogs.length === 1 ? mergedCatalogs[0]!.rootId : undefined,
+    mergedCatalogs.length > 0 ? mergedCatalogs : undefined
   )
 }
 
@@ -818,17 +2039,71 @@ const boxDimensions = (box: PdfValue | undefined): readonly [number, number] | u
   return [Math.abs(x1 - x0), Math.abs(y1 - y0)]
 }
 
+const readOutlines = (
+  objects: ReadonlyMap<number, PdfValue>,
+  rootId: number,
+  pageIdToIndex: ReadonlyMap<number, number>
+): ReadonlyArray<OutlineItem> => {
+  const catalog = objects.get(rootId)
+  const outlinesDict = isDict(catalog) ? resolveObj(objects, catalog.entries.get("Outlines")) : undefined
+  if (!isDict(outlinesDict)) return []
+  const visited = new Set<number>()
+  const rootItems: Array<OutlineItem> = []
+  const stack: Array<{ nextRef: PdfValue | undefined; readonly target: Array<OutlineItem> }> = [
+    { nextRef: outlinesDict.entries.get("First"), target: rootItems }
+  ]
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+    const cur = frame.nextRef
+    if (!isRef(cur) || visited.has(cur.id)) {
+      stack.pop()
+      continue
+    }
+    visited.add(cur.id)
+    const node = objects.get(cur.id)
+    if (!isDict(node)) {
+      stack.pop()
+      continue
+    }
+    frame.nextRef = node.entries.get("Next")
+    const titleVal = node.entries.get("Title")
+    const title = isString(titleVal) ? decodePdfString(titleVal) : ""
+    let pageIdx = 0
+    const dest = resolveObj(objects, node.entries.get("Dest"))
+    if (isArray(dest) && isRef(dest.items[0])) {
+      pageIdx = pageIdToIndex.get(dest.items[0].id) ?? 0
+    } else {
+      const action = resolveObj(objects, node.entries.get("A"))
+      const d = isDict(action) ? resolveObj(objects, action.entries.get("D")) : undefined
+      if (isArray(d) && isRef(d.items[0])) pageIdx = pageIdToIndex.get(d.items[0].id) ?? 0
+    }
+    const firstChild = node.entries.get("First")
+    if (isRef(firstChild) && !visited.has(firstChild.id) && isDict(objects.get(firstChild.id))) {
+      const childArr: Array<OutlineItem> = []
+      frame.target.push({ title, page: pageIdx, children: childArr })
+      stack.push({ nextRef: firstChild, target: childArr })
+    } else {
+      frame.target.push({ title, page: pageIdx })
+    }
+  }
+  return rootItems
+}
+
 /**
  * Reads an existing PDF document so its pages can be inspected, reordered,
- * duplicated, removed, or merged.
+ * duplicated, removed, stamped, form-filled, or merged. Pass `{ password }`
+ * to decrypt standard RC4-40/RC4-128/AES-128 password-protected PDFs.
  *
  * @stability experimental
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError> = Effect.fn("Pdf.decode")(
-  function*(bytes: Uint8Array) {
-    const parsed = yield* parsePdf(bytes)
+export const decode: (
+  bytes: Uint8Array,
+  options?: { readonly password?: string | undefined }
+) => Effect.Effect<Document, OfficeError> = Effect.fn("Pdf.decode")(
+  function*(bytes: Uint8Array, options?: { readonly password?: string | undefined }) {
+    const parsed = yield* parsePdf(bytes, options)
     const root = parsed.objects.get(parsed.rootId)
     const pagesRef = isDict(root) ? root.entries.get("Pages") : undefined
     if (!isRef(pagesRef)) {
@@ -836,31 +2111,54 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
     }
 
     const collected: Array<ExistingPageData> = []
-    const walk = (id: number, inheritedBox: readonly [number, number]): void => {
+    const pageIdToIndex = new Map<number, number>()
+    const visitedPages = new Set<number>()
+    const pageStack: Array<{
+      readonly id: number
+      readonly inheritedBox: readonly [number, number]
+      readonly inheritedRotation: number
+      readonly inheritedResources: PdfValue | undefined
+    }> = [{ id: pagesRef.id, inheritedBox: [612, 792], inheritedRotation: 0, inheritedResources: undefined }]
+    while (pageStack.length > 0) {
+      const { id, inheritedBox, inheritedResources, inheritedRotation } = pageStack.pop()!
+      if (visitedPages.has(id)) continue
+      visitedPages.add(id)
       const obj = parsed.objects.get(id)
-      if (!isDict(obj)) return
+      if (!isDict(obj)) continue
       const type = obj.entries.get("Type")
       const box = boxDimensions(obj.entries.get("MediaBox")) ?? inheritedBox
+      const rotVal = obj.entries.get("Rotate")
+      const rotation = typeof rotVal === "number" ? rotVal : inheritedRotation
+      const resources = obj.entries.get("Resources") ?? inheritedResources
       if (isName(type) && type.value === "Pages") {
         const kids = obj.entries.get("Kids")
         if (isArray(kids)) {
-          for (const kid of kids.items) {
-            if (isRef(kid)) walk(kid.id, box)
+          for (let i = kids.items.length - 1; i >= 0; i--) {
+            const kid = kids.items[i]
+            if (isRef(kid)) {
+              pageStack.push({
+                id: kid.id,
+                inheritedBox: box,
+                inheritedRotation: rotation,
+                inheritedResources: resources
+              })
+            }
           }
         }
       } else if (isName(type) && type.value === "Page") {
-        const rot = obj.entries.get("Rotate")
+        pageIdToIndex.set(id, collected.length)
+        const ownResources = obj.entries.get("Resources")
         collected.push({
           _tag: "Existing",
           objects: parsed.objects,
           pageId: id,
           width: box[0],
           height: box[1],
-          rotation: typeof rot === "number" ? rot : 0
+          rotation,
+          ...(ownResources === undefined && inheritedResources !== undefined ? { inheritedResources } : {})
         })
       }
     }
-    walk(pagesRef.id, [612, 792])
 
     const info = parsed.infoId === undefined ? undefined : parsed.objects.get(parsed.infoId)
     const readInfo = (key: string): string | undefined => {
@@ -872,7 +2170,8 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
       ...(readInfo("Author") === undefined ? {} : { author: readInfo("Author") }),
       ...(readInfo("Subject") === undefined ? {} : { subject: readInfo("Subject") })
     }
-    return make(collected, metadata)
+    const outlines = readOutlines(parsed.objects, parsed.rootId, pageIdToIndex)
+    return make(collected, metadata, new Map(), outlines, parsed.objects, parsed.rootId)
   }
 )
 
@@ -997,6 +2296,217 @@ interface EncoderState {
   readonly fontIds: Map<FontKey, number>
   readonly customFonts: Map<string, CustomFontState>
   readonly imageCache: Array<{ readonly bytes: Uint8Array; readonly id: number }>
+  readonly extGStates: Map<string, { readonly name: string; readonly id: number }>
+  readonly pendingInternalLinks: Array<{ readonly annotId: number; readonly targetPage: number }>
+  readonly tablePaddingBudget: { remaining: number }
+}
+
+const ensureOpacity = (
+  state: EncoderState,
+  opacity: number,
+  usedGs: Map<string, number>,
+  gsPrefix = "GS"
+): string => {
+  const clamped = Num.clamp(opacity, { minimum: 0, maximum: 1 })
+  const key = `${gsPrefix}:${clamped.toFixed(3)}`
+  let entry = state.extGStates.get(key)
+  if (entry === undefined) {
+    const name = `${gsPrefix}${state.extGStates.size + 1}`
+    const id = alloc(
+      state,
+      pdfDict([
+        ["Type", pdfName("ExtGState")],
+        ["ca", Number(clamped.toFixed(3))],
+        ["CA", Number(clamped.toFixed(3))]
+      ])
+    )
+    entry = { name, id }
+    state.extGStates.set(key, entry)
+  }
+  usedGs.set(entry.name, entry.id)
+  return entry.name
+}
+
+const renderDrawOp = (
+  state: EncoderState,
+  drawOp: DrawOp,
+  originX: number,
+  originY: number,
+  usedFonts: Set<FontKey>,
+  usedGs: Map<string, number>,
+  fontNameFor?: (fk: FontKey) => string,
+  gsPrefix?: string
+): string => {
+  const parts: Array<string> = ["q"]
+  if (drawOp.opacity !== undefined && drawOp.opacity < 1) {
+    parts.push(`/${ensureOpacity(state, drawOp.opacity, usedGs, gsPrefix)} gs`)
+  }
+  const paintOp = (fill: string | undefined, stroke: string | undefined): string =>
+    fill !== undefined && stroke !== undefined ? "B" : fill !== undefined ? "f" : stroke !== undefined ? "S" : "n"
+  switch (drawOp.op) {
+    case "rect": {
+      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
+      if (drawOp.stroke !== undefined) {
+        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+        }
+      }
+      const x = originX + drawOp.x
+      const y = originY + drawOp.y
+      const w = drawOp.width
+      const h = drawOp.height
+      const rad = drawOp.radius === undefined
+        ? 0
+        : Num.clamp(drawOp.radius, { minimum: 0, maximum: Math.min(w, h) / 2 })
+      if (rad <= 0) {
+        parts.push(`${num(x)} ${num(y)} ${num(w)} ${num(h)} re ${paintOp(drawOp.fill, drawOp.stroke)}`)
+      } else {
+        const k = rad * 0.55228475
+        parts.push(
+          `${num(x + rad)} ${num(y)} m`,
+          `${num(x + w - rad)} ${num(y)} l`,
+          `${num(x + w - rad + k)} ${num(y)} ${num(x + w)} ${num(y + rad - k)} ${num(x + w)} ${num(y + rad)} c`,
+          `${num(x + w)} ${num(y + h - rad)} l`,
+          `${num(x + w)} ${num(y + h - rad + k)} ${num(x + w - rad + k)} ${num(y + h)} ${num(x + w - rad)} ${
+            num(y + h)
+          } c`,
+          `${num(x + rad)} ${num(y + h)} l`,
+          `${num(x + rad - k)} ${num(y + h)} ${num(x)} ${num(y + h - rad + k)} ${num(x)} ${num(y + h - rad)} c`,
+          `${num(x)} ${num(y + rad)} l`,
+          `${num(x)} ${num(y + rad - k)} ${num(x + rad - k)} ${num(y)} ${num(x + rad)} ${num(y)} c`,
+          `h ${paintOp(drawOp.fill, drawOp.stroke)}`
+        )
+      }
+      break
+    }
+    case "circle": {
+      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
+      if (drawOp.stroke !== undefined) {
+        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+        }
+      }
+      const cx = originX + drawOp.cx
+      const cy = originY + drawOp.cy
+      const r = drawOp.r
+      const k = r * 0.55228475
+      parts.push(
+        `${num(cx + r)} ${num(cy)} m`,
+        `${num(cx + r)} ${num(cy + k)} ${num(cx + k)} ${num(cy + r)} ${num(cx)} ${num(cy + r)} c`,
+        `${num(cx - k)} ${num(cy + r)} ${num(cx - r)} ${num(cy + k)} ${num(cx - r)} ${num(cy)} c`,
+        `${num(cx - r)} ${num(cy - k)} ${num(cx - k)} ${num(cy - r)} ${num(cx)} ${num(cy - r)} c`,
+        `${num(cx + k)} ${num(cy - r)} ${num(cx + r)} ${num(cy - k)} ${num(cx + r)} ${num(cy)} c`,
+        `h ${paintOp(drawOp.fill, drawOp.stroke)}`
+      )
+      break
+    }
+    case "line": {
+      parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+      if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+        parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+      }
+      parts.push(
+        `${num(originX + drawOp.x1)} ${num(originY + drawOp.y1)} m ${num(originX + drawOp.x2)} ${
+          num(originY + drawOp.y2)
+        } l S`
+      )
+      break
+    }
+    case "path": {
+      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
+      if (drawOp.stroke !== undefined) {
+        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
+        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
+          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
+        }
+      }
+      for (const seg of drawOp.segments) {
+        if (seg.cmd === "M") parts.push(`${num(originX + seg.x)} ${num(originY + seg.y)} m`)
+        else if (seg.cmd === "L") parts.push(`${num(originX + seg.x)} ${num(originY + seg.y)} l`)
+        else if (seg.cmd === "C") {
+          parts.push(
+            `${num(originX + seg.x1)} ${num(originY + seg.y1)} ${num(originX + seg.x2)} ${num(originY + seg.y2)} ${
+              num(originX + seg.x)
+            } ${num(originY + seg.y)} c`
+          )
+        } else {
+          parts.push("h")
+        }
+      }
+      parts.push(paintOp(drawOp.fill, drawOp.stroke))
+      break
+    }
+    case "text": {
+      const font = pickFont({ font: drawOp.font, bold: drawOp.bold, italic: drawOp.italic })
+      usedFonts.add(font)
+      const fontResName = fontNameFor === undefined ? font : fontNameFor(font)
+      const size = drawOp.size ?? 10
+      const color = drawOp.color ?? "0F172A"
+      const x = originX + drawOp.x
+      const y = originY + drawOp.y
+      const rad = ((drawOp.rotate ?? 0) * Math.PI) / 180
+      const cos = Math.cos(rad)
+      const sin = Math.sin(rad)
+      parts.push(
+        `BT /${fontResName} ${num(size)} Tf ${hexToRgb(color)} rg ${cos.toFixed(4)} ${sin.toFixed(4)} ${
+          (-sin).toFixed(4)
+        } ${cos.toFixed(4)} ${num(x)} ${num(y)} Tm (${toWinAnsi(drawOp.text)}) Tj ET`
+      )
+      break
+    }
+  }
+  parts.push("Q")
+  return Arr.join(parts, " ")
+}
+
+const renderStamps = (
+  state: EncoderState,
+  stamps: ReadonlyArray<StampOptions>,
+  pageWidth: number,
+  pageHeight: number,
+  usedFonts: Set<FontKey>,
+  usedGs: Map<string, number>,
+  fontNameFor?: (fk: FontKey) => string,
+  gsPrefix?: string
+): ReadonlyArray<string> => {
+  const out: Array<string> = []
+  for (const s of stamps) {
+    if (s.text !== undefined && s.text.length > 0) {
+      const size = s.size ?? 42
+      const x = s.x ?? pageWidth * 0.22
+      const y = s.y ?? pageHeight * 0.42
+      out.push(
+        renderDrawOp(
+          state,
+          {
+            op: "text",
+            text: s.text,
+            x,
+            y,
+            size,
+            bold: true,
+            color: s.color ?? "64748B",
+            rotate: s.rotate ?? 0,
+            opacity: s.opacity ?? 0.3
+          },
+          0,
+          0,
+          usedFonts,
+          usedGs,
+          fontNameFor,
+          gsPrefix
+        )
+      )
+    }
+    if (s.ops !== undefined) {
+      for (const op of s.ops) {
+        out.push(renderDrawOp(state, op, 0, 0, usedFonts, usedGs, fontNameFor, gsPrefix))
+      }
+    }
+  }
+  return out
 }
 
 const alloc = (state: EncoderState, value: PdfValue): number => {
@@ -1213,6 +2723,41 @@ const finalizeCustomFont = (
     )
   })
 
+const encodePdfUri = (url: string): string => {
+  let ascii = true
+  for (let i = 0; i < url.length; i++) {
+    if (Option.getOrElse(Str.charCodeAt(i)(url), () => 0) > 0x7f) {
+      ascii = false
+      break
+    }
+  }
+  if (ascii) return url
+  try {
+    return new URL(url).href
+  } catch {
+    // Percent-encode only non-ASCII UTF-8 bytes so relative URLs preserve existing %XX escapes and lone surrogates never throw
+    let out = ""
+    for (const ch of url) {
+      const cp = Option.getOrElse(Str.codePointAt(0)(ch), () => 0)
+      if (cp <= 0x7f) {
+        out += ch
+      } else {
+        for (const b of utf8Encode(ch)) {
+          out += `%${Str.padStart(2, "0")(Str.toUpperCase(b.toString(16)))}`
+        }
+      }
+    }
+    return out
+  }
+}
+
+const cropBoxToPdfRect = ([x, y, width, height]: readonly [number, number, number, number]): ReadonlyArray<number> => [
+  x,
+  y,
+  x + width,
+  y + height
+]
+
 const renderNewPage = (
   state: EncoderState,
   pageSpec: Page,
@@ -1223,6 +2768,8 @@ const renderNewPage = (
     const usedFonts = new Set<FontKey>()
     const usedCustomFonts = new Set<string>()
     const usedImages: Array<readonly [string, number]> = []
+    const usedGs = new Map<string, number>()
+    const linkAnnots: Array<LinkAnnotation> = [...(pageSpec.annotations ?? [])]
     const contentWidth = pageSpec.width - pageSpec.margin * 2
     let y = pageSpec.height - pageSpec.margin
 
@@ -1274,6 +2821,12 @@ const renderNewPage = (
             : wrapText(block.text, font, size, contentWidth - padX * 2)
           const boxHeight = lines.length * lineHeight + padY * 2
           const boxBottom = y - boxHeight
+          if (block.link !== undefined) {
+            linkAnnots.push({
+              rect: [pageSpec.margin, boxBottom, pageSpec.margin + contentWidth, y],
+              url: block.link
+            })
+          }
           if (block.fill !== undefined) {
             drawRect(pageSpec.margin, boxBottom, contentWidth, boxHeight, block.fill)
           }
@@ -1321,7 +2874,7 @@ const renderNewPage = (
           break
         }
         case "Table": {
-          const cols = Math.max(1, block.widths?.length ?? 0, ...Arr.map(block.rows, (r) => r.length))
+          const cols = tableColumnCount(block, state.tablePaddingBudget)
           const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
           const totalWidth = Num.sumAll(widths)
           const borderColor = block.borderColor ?? "CBD5E1"
@@ -1331,30 +2884,65 @@ const renderNewPage = (
           const padY = 5
           for (const [rowIndex, row] of block.rows.entries()) {
             const isHeader = block.header === true && rowIndex === 0
-            const font: FontKey = isHeader ? "F2" : "F1"
-            const textColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
-            const wrapped = Arr.map(widths, (w, c) => wrapText(row[c] ?? "", font, size, Math.max(20, w - padX * 2)))
-            const maxLines = Math.max(1, ...Arr.map(wrapped, (l) => l.length))
-            const rowHeight = maxLines * lineHeight + padY * 2
-            const rowBottom = y - rowHeight
-            const fill = isHeader
+            const defaultFont: FontKey = isHeader ? "F2" : "F1"
+            const defaultColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
+            const rowFill = isHeader
               ? block.headerFill ?? "0F172A"
               : block.stripeFill !== undefined && (block.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
               ? block.stripeFill
               : undefined
-            if (fill !== undefined) drawRect(pageSpec.margin, rowBottom, totalWidth, rowHeight, fill)
-            let x = pageSpec.margin
-            for (let c = 0; c < cols; c++) {
-              const colW = widths[c]!
+
+            const cellInfos: Array<{
+              readonly x: number
+              readonly w: number
+              readonly lines: ReadonlyArray<string>
+              readonly font: FontKey
+              readonly color: string
+              readonly fill: string | undefined
+              readonly align: "left" | "center" | "right"
+            }> = []
+            let col = 0
+            let cx = pageSpec.margin
+            let maxLines = 1
+            for (let idx = 0; col < cols; idx++) {
+              const raw = row[idx]
+              const tc = raw !== undefined && typeof raw !== "string" ? raw : undefined
+              const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+              const w = Num.sumAll(widths.slice(col, col + span))
+              const font: FontKey = tc?.bold === true ? "F2" : defaultFont
+              const color = tc?.color ?? defaultColor
+              const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
+              if (lines.length > maxLines) maxLines = lines.length
+              cellInfos.push({
+                x: cx,
+                w,
+                lines,
+                font,
+                color,
+                fill: tc?.fill ?? rowFill,
+                align: tc?.align ?? "left"
+              })
+              cx += w
+              col += span
+            }
+            const rowHeight = maxLines * lineHeight + padY * 2
+            const rowBottom = y - rowHeight
+            for (const ci of cellInfos) {
+              if (ci.fill !== undefined) drawRect(ci.x, rowBottom, ci.w, rowHeight, ci.fill)
               let lineY = y - padY - size * 0.85
-              for (const cellLine of wrapped[c]!) {
-                drawTextLine(cellLine, x + padX, lineY, font, size, textColor)
+              for (const cellLine of ci.lines) {
+                const lw = measureText(cellLine, ci.font, size)
+                const tx = ci.align === "center"
+                  ? ci.x + (ci.w - lw) / 2
+                  : ci.align === "right"
+                  ? ci.x + ci.w - padX - lw
+                  : ci.x + padX
+                drawTextLine(cellLine, tx, lineY, ci.font, size, ci.color)
                 lineY -= lineHeight
               }
-              drawLine(x, y, x, rowBottom, borderColor)
-              x += colW
+              drawLine(ci.x, y, ci.x, rowBottom, borderColor)
             }
-            drawLine(x, y, x, rowBottom, borderColor)
+            drawLine(pageSpec.margin + totalWidth, y, pageSpec.margin + totalWidth, rowBottom, borderColor)
             drawLine(pageSpec.margin, y, pageSpec.margin + totalWidth, y, borderColor)
             drawLine(pageSpec.margin, rowBottom, pageSpec.margin + totalWidth, rowBottom, borderColor)
             y = rowBottom
@@ -1387,6 +2975,19 @@ const renderNewPage = (
           y -= block.spaceAfter ?? 10
           break
         }
+        case "Drawing": {
+          const x = block.align === "center"
+            ? pageSpec.margin + (contentWidth - block.width) / 2
+            : block.align === "right"
+            ? pageSpec.margin + contentWidth - block.width
+            : pageSpec.margin
+          const bottomY = y - block.height
+          for (const op of block.ops) {
+            ops.push(renderDrawOp(state, op, x, bottomY, usedFonts, usedGs))
+          }
+          y = bottomY - (block.spaceAfter ?? 10)
+          break
+        }
       }
     }
 
@@ -1398,12 +2999,56 @@ const renderNewPage = (
       drawTextLine(pageSpec.footer, footerX, footerY, "F1", footerSize, "64748B")
     }
 
+    if (pageSpec.stamps !== undefined && pageSpec.stamps.length > 0) {
+      for (const sOp of renderStamps(state, pageSpec.stamps, pageSpec.width, pageSpec.height, usedFonts, usedGs)) {
+        ops.push(sOp)
+      }
+    }
+
     const contentRaw = utf8Encode(Arr.join(ops, "\n"))
     const contentCompressed = yield* deflateZlib(contentRaw)
     const contentId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], contentCompressed))
 
+    const annotIds: Array<number> = []
+    for (const annot of linkAnnots) {
+      const pageMatch = /^#page:(\d+)$/.exec(annot.url)
+      if (pageMatch !== null) {
+        const annotId = alloc(
+          state,
+          pdfDict([
+            ["Type", pdfName("Annot")],
+            ["Subtype", pdfName("Link")],
+            ["Rect", pdfArray([...annot.rect])],
+            ["Border", pdfArray([0, 0, 0])]
+          ])
+        )
+        state.pendingInternalLinks.push({ annotId, targetPage: Math.max(0, Number(pageMatch[1]) - 1) })
+        annotIds.push(annotId)
+      } else {
+        annotIds.push(
+          alloc(
+            state,
+            pdfDict([
+              ["Type", pdfName("Annot")],
+              ["Subtype", pdfName("Link")],
+              ["Rect", pdfArray([...annot.rect])],
+              ["Border", pdfArray([0, 0, 0])],
+              [
+                "A",
+                pdfDict([
+                  ["Type", pdfName("Action")],
+                  ["S", pdfName("URI")],
+                  ["URI", pdfString(encodePdfUri(annot.url))]
+                ])
+              ]
+            ])
+          )
+        )
+      }
+    }
+
     const fontDictEntries: Array<readonly [string, PdfValue]> = Arr.map(
-      Arr.fromIterable(usedFonts).sort(),
+      Arr.sort(Arr.fromIterable(usedFonts), Str.Order),
       (k): readonly [string, PdfValue] => [k, pdfRef(ensureFont(state, k))]
     )
     for (const custom of state.customFonts.values()) {
@@ -1416,40 +3061,445 @@ const renderNewPage = (
     if (usedImages.length > 0) {
       resourceEntries.push(["XObject", pdfDict(Arr.map(usedImages, ([n, id]) => [n, pdfRef(id)] as const))])
     }
+    if (usedGs.size > 0) {
+      resourceEntries.push(["ExtGState", pdfDict(Arr.map([...usedGs], ([n, id]) => [n, pdfRef(id)] as const))])
+    }
 
-    return alloc(
-      state,
-      pdfDict([
-        ["Type", pdfName("Page")],
-        ["Parent", pdfRef(pagesId)],
-        ["MediaBox", pdfArray([0, 0, pageSpec.width, pageSpec.height])],
-        ["Resources", pdfDict(resourceEntries)],
-        ["Contents", pdfRef(contentId)]
-      ])
-    )
+    const pageEntries: Array<readonly [string, PdfValue]> = [
+      ["Type", pdfName("Page")],
+      ["Parent", pdfRef(pagesId)],
+      ["MediaBox", pdfArray([0, 0, pageSpec.width, pageSpec.height])],
+      ...(pageSpec.cropBox === undefined ? [] : [["CropBox", pdfArray(cropBoxToPdfRect(pageSpec.cropBox))] as const]),
+      ...(pageSpec.rotation === undefined || pageSpec.rotation === 0 ? [] : [["Rotate", pageSpec.rotation] as const]),
+      ["Resources", pdfDict(resourceEntries)],
+      ["Contents", pdfRef(contentId)],
+      ...(annotIds.length === 0 ? [] : [["Annots", pdfArray(Arr.map(annotIds, (id) => pdfRef(id)))] as const])
+    ]
+    return alloc(state, pdfDict(pageEntries))
   })
 
-const importExistingPage = (state: EncoderState, existing: ExistingPageData, pagesId: number): number => {
-  const reachable = collectReachable(existing.objects, [existing.pageId])
-  const idMap = new Map<number, number>()
-  for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
-    idMap.set(oldId, state.nextId++)
-  }
-  for (const [oldId, newId] of idMap) {
-    const raw = existing.objects.get(oldId)
-    if (raw === undefined) continue
-    let remapped = remapRefs(raw, idMap)
-    if (oldId === existing.pageId && isDict(remapped)) {
-      const entries = new Map(remapped.entries)
+const importExistingPage = (
+  state: EncoderState,
+  existing: ExistingPageData,
+  pagesId: number,
+  sharedIdMap?: Map<number, number>
+): Effect.Effect<number, OfficeError> =>
+  Effect.gen(function*() {
+    const startIds: Array<number> = [existing.pageId]
+    if (existing.inheritedResources !== undefined) {
+      const resObj = existing.inheritedResources
+      if (isRef(resObj)) startIds.push(resObj.id)
+      else if (isDict(resObj)) {
+        const tmpObjects = new Map(existing.objects)
+        tmpObjects.set(-1, resObj)
+        for (const id of collectReachable(tmpObjects, [-1])) {
+          if (id !== -1) startIds.push(id)
+        }
+      }
+    }
+    const reachable = collectReachable(existing.objects, startIds)
+    const idMap = sharedIdMap ?? new Map<number, number>()
+    const toCopy: Array<number> = []
+    for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
+      if (!idMap.has(oldId)) {
+        idMap.set(oldId, state.nextId++)
+        toCopy.push(oldId)
+      } else if (!state.objects.has(idMap.get(oldId)!)) {
+        toCopy.push(oldId)
+      }
+    }
+    for (const oldId of toCopy) {
+      const newId = idMap.get(oldId)!
+      const raw = existing.objects.get(oldId)
+      if (raw === undefined) continue
+      const remapped = remapRefs(raw, idMap)
+      state.objects.set(newId, remapped)
+    }
+
+    const newPageId = idMap.get(existing.pageId)!
+    const pageObj = state.objects.get(newPageId)
+    if (isDict(pageObj)) {
+      const entries = new Map(pageObj.entries)
       entries.set("Parent", pdfRef(pagesId))
       if (!entries.has("MediaBox")) {
         entries.set("MediaBox", pdfArray([0, 0, existing.width, existing.height]))
       }
-      remapped = { _tag: "Dict", entries }
+      if (!entries.has("Resources") && existing.inheritedResources !== undefined) {
+        entries.set("Resources", remapRefs(existing.inheritedResources, idMap))
+      }
+      if (existing.rotation !== 0) {
+        entries.set("Rotate", existing.rotation)
+      } else {
+        entries.delete("Rotate")
+      }
+      if (existing.cropBox !== undefined) {
+        entries.set("CropBox", pdfArray(cropBoxToPdfRect(existing.cropBox)))
+      }
+      if (existing.stamps !== undefined && existing.stamps.length > 0) {
+        const existingRes = resolveObj(state.objects, entries.get("Resources"))
+        const resEntries = new Map<string, PdfValue>(isDict(existingRes) ? existingRes.entries : [])
+        const existingFont = resolveObj(state.objects, resEntries.get("Font"))
+        const fontMap = new Map<string, PdfValue>(isDict(existingFont) ? existingFont.entries : [])
+        const existingGs = resolveObj(state.objects, resEntries.get("ExtGState"))
+        const gsMap = new Map<string, PdfValue>(isDict(existingGs) ? existingGs.entries : [])
+
+        let fontPrefix = "EoF_"
+        while (Arr.some(["F1", "F2", "F3", "F4", "F5", "F6", "F7"], (k) => fontMap.has(`${fontPrefix}${k}`))) {
+          fontPrefix = `_${fontPrefix}`
+        }
+        let gsPrefix = "EoGS"
+        while (Arr.some([...gsMap.keys()], (k) => Str.startsWith(gsPrefix)(k))) {
+          gsPrefix = `_${gsPrefix}`
+        }
+
+        const stampFonts = new Set<FontKey>()
+        const stampGs = new Map<string, number>()
+        const stampOps = renderStamps(
+          state,
+          existing.stamps,
+          existing.width,
+          existing.height,
+          stampFonts,
+          stampGs,
+          (fk) => `${fontPrefix}${fk}`,
+          gsPrefix
+        )
+        if (stampOps.length > 0) {
+          const qId = alloc(state, pdfStream([], utf8Encode("q\n")))
+          const QId = alloc(state, pdfStream([], utf8Encode("\nQ\n")))
+          const overlayCompressed = yield* deflateZlib(utf8Encode(Arr.join(stampOps, "\n")))
+          const overlayId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], overlayCompressed))
+          const prevContents = entries.get("Contents")
+          const resolvedContents = resolveObj(state.objects, prevContents)
+          const prevList: Array<PdfValue> = prevContents === undefined
+            ? []
+            : isArray(resolvedContents)
+            ? [...resolvedContents.items]
+            : [prevContents]
+          entries.set("Contents", pdfArray([pdfRef(qId), ...prevList, pdfRef(QId), pdfRef(overlayId)]))
+
+          if (stampFonts.size > 0) {
+            for (const fk of stampFonts) {
+              fontMap.set(`${fontPrefix}${fk}`, pdfRef(ensureFont(state, fk)))
+            }
+            resEntries.set("Font", { _tag: "Dict", entries: fontMap })
+          }
+          if (stampGs.size > 0) {
+            for (const [n, id] of stampGs) gsMap.set(n, pdfRef(id))
+            resEntries.set("ExtGState", { _tag: "Dict", entries: gsMap })
+          }
+          entries.set("Resources", { _tag: "Dict", entries: resEntries })
+        }
+      }
+      state.objects.set(newPageId, { _tag: "Dict", entries })
     }
-    state.objects.set(newId, remapped)
+    return newPageId
+  })
+
+const buildOutlines = (
+  state: EncoderState,
+  items: ReadonlyArray<OutlineItem>,
+  pageIds: ReadonlyArray<number>
+): number | undefined => {
+  if (items.length === 0 || pageIds.length === 0) return undefined
+  const rootId = state.nextId++
+  interface LevelFrame {
+    readonly nodes: ReadonlyArray<OutlineItem>
+    readonly ids: ReadonlyArray<number>
+    readonly parentId: number
+    index: number
+    totalCount: number
+    readonly subCounts: Array<number>
+    readonly subFirsts: Array<number | undefined>
+    readonly subLasts: Array<number | undefined>
   }
-  return idMap.get(existing.pageId)!
+  const makeFrame = (nodes: ReadonlyArray<OutlineItem>, parentId: number): LevelFrame => ({
+    nodes,
+    ids: Arr.map(nodes, () => state.nextId++),
+    parentId,
+    index: 0,
+    totalCount: 0,
+    subCounts: Arr.map(nodes, () => 0),
+    subFirsts: Arr.map(nodes, () => undefined),
+    subLasts: Arr.map(nodes, () => undefined)
+  })
+  const rootFrame = makeFrame(items, rootId)
+  const stack: Array<LevelFrame> = [rootFrame]
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+    if (frame.index < frame.nodes.length) {
+      const i = frame.index++
+      const item = frame.nodes[i]!
+      const id = frame.ids[i]!
+      if (item.children !== undefined && item.children.length > 0) {
+        const childFrame = makeFrame(item.children, id)
+        frame.subFirsts[i] = childFrame.ids[0]
+        frame.subLasts[i] = childFrame.ids[childFrame.ids.length - 1]
+        stack.push(childFrame)
+      }
+      continue
+    }
+    stack.pop()
+    let totalCount = 0
+    for (let i = 0; i < frame.nodes.length; i++) {
+      const item = frame.nodes[i]!
+      const id = frame.ids[i]!
+      const targetPage = pageIds[Num.clamp(item.page, { minimum: 0, maximum: pageIds.length - 1 })]!
+      const subCount = frame.subCounts[i]!
+      const subFirst = frame.subFirsts[i]
+      const subLast = frame.subLasts[i]
+      totalCount += 1 + subCount
+      const entries: Array<readonly [string, PdfValue]> = [
+        ["Title", pdfTextString(item.title)],
+        ["Parent", pdfRef(frame.parentId)],
+        ["Dest", pdfArray([pdfRef(targetPage), pdfName("Fit")])],
+        ...(i > 0 ? [["Prev", pdfRef(frame.ids[i - 1]!)] as const] : []),
+        ...(i + 1 < frame.nodes.length ? [["Next", pdfRef(frame.ids[i + 1]!)] as const] : []),
+        ...(subFirst === undefined || subLast === undefined
+          ? []
+          : [
+            ["First", pdfRef(subFirst)] as const,
+            ["Last", pdfRef(subLast)] as const,
+            ["Count", subCount] as const
+          ])
+      ]
+      state.objects.set(id, pdfDict(entries))
+    }
+    frame.totalCount = totalCount
+    if (stack.length > 0) {
+      const parent = stack[stack.length - 1]!
+      parent.subCounts[parent.index - 1] = totalCount
+    }
+  }
+  state.objects.set(
+    rootId,
+    pdfDict([
+      ["Type", pdfName("Outlines")],
+      ["First", pdfRef(rootFrame.ids[0]!)],
+      ["Last", pdfRef(rootFrame.ids[rootFrame.ids.length - 1]!)],
+      ["Count", rootFrame.totalCount]
+    ])
+  )
+  return rootId
+}
+
+const sanitizeSourceGraphForRetainedPages = (
+  srcObjects: ReadonlyMap<number, PdfValue>,
+  retainedPageIds: ReadonlySet<number>,
+  srcRootId?: number
+): {
+  readonly objects: ReadonlyMap<number, PdfValue>
+  readonly droppedPageIds: ReadonlySet<number>
+  readonly droppedWidgetIds: ReadonlySet<number>
+  readonly prunedAcroForm: PdfValue | undefined
+} => {
+  const droppedPageIds = new Set<number>()
+  for (const [id, val] of srcObjects) {
+    if (isDict(val)) {
+      const typeVal = val.entries.get("Type")
+      if (isName(typeVal) && typeVal.value === "Page" && !retainedPageIds.has(id)) {
+        droppedPageIds.add(id)
+      }
+    }
+  }
+  const catalogId = srcRootId ?? (() => {
+    for (const [id, val] of srcObjects) {
+      if (isDict(val)) {
+        const typeVal = val.entries.get("Type")
+        if (isName(typeVal) && typeVal.value === "Catalog") return id
+      }
+    }
+    return undefined
+  })()
+  const rawCatalog = catalogId === undefined ? undefined : srcObjects.get(catalogId)
+  const rawAcroForm = isDict(rawCatalog) ? rawCatalog.entries.get("AcroForm") : undefined
+  if (droppedPageIds.size === 0) {
+    return { objects: srcObjects, droppedPageIds, droppedWidgetIds: new Set(), prunedAcroForm: rawAcroForm }
+  }
+
+  const retainedAnnotIds = new Set<number>()
+  for (const pageId of retainedPageIds) {
+    const pageObj = srcObjects.get(pageId)
+    if (!isDict(pageObj)) continue
+    const annots = resolveObj(srcObjects, pageObj.entries.get("Annots"))
+    if (isArray(annots)) {
+      for (const a of annots.items) {
+        if (isRef(a)) retainedAnnotIds.add(a.id)
+      }
+    }
+  }
+
+  const droppedWidgetIds = new Set<number>()
+  for (const pageId of droppedPageIds) {
+    const pageObj = srcObjects.get(pageId)
+    if (!isDict(pageObj)) continue
+    const annots = resolveObj(srcObjects, pageObj.entries.get("Annots"))
+    if (isArray(annots)) {
+      for (const a of annots.items) {
+        if (isRef(a) && !retainedAnnotIds.has(a.id)) droppedWidgetIds.add(a.id)
+      }
+    }
+  }
+  for (const [id, val] of srcObjects) {
+    if (isDict(val)) {
+      const pVal = val.entries.get("P")
+      if (isRef(pVal) && droppedPageIds.has(pVal.id)) {
+        droppedWidgetIds.add(id)
+      }
+    }
+  }
+
+  const isDroppedWidget = (val: PdfValue): boolean => {
+    if (isRef(val)) return droppedWidgetIds.has(val.id)
+    if (isDict(val)) {
+      const pVal = val.entries.get("P")
+      return isRef(pVal) && droppedPageIds.has(pVal.id)
+    }
+    return false
+  }
+
+  const stripDroppedRefs = (val: PdfValue): PdfValue => {
+    if (val === null || typeof val !== "object") return val
+    switch (val._tag) {
+      case "Ref":
+        return droppedPageIds.has(val.id) ? null : val
+      case "Array":
+        return pdfArray(Arr.map(val.items, stripDroppedRefs))
+      case "Dict": {
+        const nextEntries = new Map<string, PdfValue>()
+        for (const [k, v] of val.entries) {
+          if (k === "P" && isRef(v) && droppedPageIds.has(v.id)) continue
+          if (k === "Dest") {
+            if (isRef(v) && droppedPageIds.has(v.id)) continue
+            if (isArray(v) && isRef(v.items[0]) && droppedPageIds.has(v.items[0].id)) continue
+          }
+          if (k === "Kids" && isArray(v)) {
+            const kept = Arr.filter(v.items, (kid) => !isDroppedWidget(kid))
+            nextEntries.set(k, pdfArray(Arr.map(kept, stripDroppedRefs)))
+            continue
+          }
+          nextEntries.set(k, stripDroppedRefs(v))
+        }
+        return { _tag: "Dict", entries: nextEntries }
+      }
+      case "Stream": {
+        const nextDict = stripDroppedRefs(val.dict)
+        return isDict(nextDict) ? { _tag: "Stream", dict: nextDict, data: val.data } : val
+      }
+      default:
+        return val
+    }
+  }
+
+  const sanitized = new Map<number, PdfValue>()
+  for (const [id, val] of srcObjects) {
+    if (droppedPageIds.has(id) || droppedWidgetIds.has(id)) continue
+    sanitized.set(id, stripDroppedRefs(val))
+  }
+
+  // Prune any AcroForm field containers whose widgets/children all disappeared BEFORE importing any pages
+  // so surviving sibling widgets cannot pull removed child field values (/V) via /Parent -> /Kids
+  const prunedFieldIds = new Set<number>()
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [id, val] of sanitized) {
+      if (!isDict(val)) continue
+      const typeVal = val.entries.get("Type")
+      if (isName(typeVal) && (typeVal.value === "Pages" || typeVal.value === "Catalog")) continue
+      const orig = srcObjects.get(id)
+      const origKids = isDict(orig) ? resolveObj(srcObjects, orig.entries.get("Kids")) : undefined
+      if (!isArray(origKids) || origKids.items.length === 0) continue
+      const curKids = val.entries.get("Kids")
+      if (!isArray(curKids)) continue
+      const filteredKids = Arr.filter(curKids.items, (kid) => !(isRef(kid) && prunedFieldIds.has(kid.id)))
+      if (filteredKids.length === 0) {
+        prunedFieldIds.add(id)
+        sanitized.delete(id)
+        changed = true
+      } else if (filteredKids.length !== curKids.items.length) {
+        const nextEntries = new Map(val.entries)
+        nextEntries.set("Kids", pdfArray(filteredKids))
+        sanitized.set(id, { _tag: "Dict", entries: nextEntries })
+        changed = true
+      }
+    }
+  }
+
+  const allDroppedWidgetsAndFields = new Set<number>([...droppedWidgetIds, ...prunedFieldIds])
+  const sanitizedCatalog = catalogId === undefined ? undefined : sanitized.get(catalogId)
+  const sanitizedAcroRef = isDict(sanitizedCatalog) ? sanitizedCatalog.entries.get("AcroForm") : undefined
+  const prunedAcroForm = sanitizedAcroRef === undefined
+    ? undefined
+    : pruneAcroFormFields(sanitized, sanitizedAcroRef, droppedPageIds, allDroppedWidgetsAndFields)
+  return { objects: sanitized, droppedPageIds, droppedWidgetIds: allDroppedWidgetsAndFields, prunedAcroForm }
+}
+
+const pruneAcroFormFields = (
+  objects: Map<number, PdfValue>,
+  acroRef: PdfValue,
+  droppedPageIds: ReadonlySet<number>,
+  droppedWidgetIds: ReadonlySet<number>
+): PdfValue | undefined => {
+  const isDroppedWidget = (val: PdfValue): boolean => {
+    if (isRef(val)) return droppedWidgetIds.has(val.id)
+    if (isDict(val)) {
+      const pVal = val.entries.get("P")
+      return isRef(pVal) && droppedPageIds.has(pVal.id)
+    }
+    return false
+  }
+  const visitedPrune = new Set<number>()
+  const pruneNode = (refVal: PdfValue, depth = 0): PdfValue | undefined => {
+    if (isDroppedWidget(refVal)) return undefined
+    if (depth > 64) return refVal
+    if (isRef(refVal)) {
+      if (visitedPrune.has(refVal.id)) return undefined
+      visitedPrune.add(refVal.id)
+    }
+    const dict = resolveObj(objects, refVal)
+    if (!isDict(dict)) return undefined
+    const kidsVal = resolveObj(objects, dict.entries.get("Kids"))
+    if (isArray(kidsVal)) {
+      const prunedKids: Array<PdfValue> = []
+      for (const kid of kidsVal.items) {
+        const kept = pruneNode(kid, depth + 1)
+        if (kept !== undefined) prunedKids.push(kept)
+      }
+      if (prunedKids.length === 0) {
+        if (isRef(refVal)) objects.delete(refVal.id)
+        return undefined
+      }
+      const entries = new Map(dict.entries)
+      entries.set("Kids", pdfArray(prunedKids))
+      const updated: PdfDict = { _tag: "Dict", entries }
+      if (isRef(refVal)) {
+        objects.set(refVal.id, updated)
+        return refVal
+      }
+      return updated
+    }
+    return refVal
+  }
+
+  const acroDict = resolveObj(objects, acroRef)
+  if (!isDict(acroDict)) return undefined
+  const fieldsVal = resolveObj(objects, acroDict.entries.get("Fields"))
+  if (!isArray(fieldsVal)) return acroRef
+  const keptFields: Array<PdfValue> = []
+  for (const f of fieldsVal.items) {
+    const kept = pruneNode(f)
+    if (kept !== undefined) keptFields.push(kept)
+  }
+  if (keptFields.length === 0) return undefined
+  const nextAcroEntries = new Map(acroDict.entries)
+  nextAcroEntries.set("Fields", pdfArray(keptFields))
+  const updatedAcro: PdfDict = { _tag: "Dict", entries: nextAcroEntries }
+  if (isRef(acroRef)) {
+    objects.set(acroRef.id, updatedAcro)
+    return acroRef
+  }
+  return updatedAcro
 }
 
 /**
@@ -1466,7 +3516,10 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       objects: new Map(),
       fontIds: new Map(),
       customFonts: new Map(),
-      imageCache: []
+      imageCache: [],
+      extGStates: new Map(),
+      pendingInternalLinks: [],
+      tablePaddingBudget: { remaining: 500_000 }
     }
     let customFontIndex = 1
     for (const [name, fontBytes] of self.fonts) {
@@ -1481,12 +3534,89 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     }
     const pagesId = 2
     const pageIds: Array<number> = []
+    // Pre-compute retained pages per source object graph so removed pages can never leak via /P, /Dest, or AcroForm
+    const retainedBySource = new Map<ReadonlyMap<number, PdfValue>, Set<number>>()
     for (const item of self.items) {
       if (item._tag === "Existing") {
-        pageIds.push(importExistingPage(state, item, pagesId))
+        let set = retainedBySource.get(item.objects)
+        if (set === undefined) {
+          set = new Set<number>()
+          retainedBySource.set(item.objects, set)
+        }
+        set.add(item.pageId)
+      }
+    }
+    const sourceCatalogs = catalogsOf(self)
+    const sourceRootByObjects = new Map(Arr.map(sourceCatalogs, (c) => [c.objects, c.rootId] as const))
+    const sanitizedBySource = new Map<
+      ReadonlyMap<number, PdfValue>,
+      {
+        readonly objects: ReadonlyMap<number, PdfValue>
+        readonly droppedPageIds: ReadonlySet<number>
+        readonly droppedWidgetIds: ReadonlySet<number>
+        readonly prunedAcroForm: PdfValue | undefined
+      }
+    >()
+    const getSanitized = (src: ReadonlyMap<number, PdfValue>) => {
+      let cached = sanitizedBySource.get(src)
+      if (cached === undefined) {
+        const rootId = sourceRootByObjects.get(src)
+        cached = sanitizeSourceGraphForRetainedPages(src, retainedBySource.get(src) ?? new Set(), rootId)
+        sanitizedBySource.set(src, cached)
+      }
+      return cached
+    }
+
+    // Pre-allocate destination IDs for every retained page per source so forward links (/Dest, /GoTo) remap cleanly
+    const sharedMaps = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
+    for (const [src, retainedPages] of retainedBySource) {
+      const m = new Map<number, number>()
+      for (const oldPageId of Arr.sort(Arr.fromIterable(retainedPages), Num.Order)) {
+        m.set(oldPageId, state.nextId++)
+      }
+      sharedMaps.set(src, m)
+    }
+
+    const pageUseCount = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
+    for (const item of self.items) {
+      if (item._tag === "Existing") {
+        const sanitized = getSanitized(item.objects)
+        let sourceCounts = pageUseCount.get(item.objects)
+        if (sourceCounts === undefined) {
+          sourceCounts = new Map<number, number>()
+          pageUseCount.set(item.objects, sourceCounts)
+        }
+        const seenCount = sourceCounts.get(item.pageId) ?? 0
+        sourceCounts.set(item.pageId, seenCount + 1)
+        const sourceShared = sharedMaps.get(item.objects)!
+        let idMapForPage: Map<number, number>
+        if (seenCount === 0) {
+          idMapForPage = sourceShared
+        } else {
+          // Seed duplicate page with retained page mappings (excluding itself) so cross-page links stay valid
+          idMapForPage = new Map<number, number>()
+          const retainedPages = retainedBySource.get(item.objects)!
+          for (const pid of retainedPages) {
+            if (pid !== item.pageId) idMapForPage.set(pid, sourceShared.get(pid)!)
+          }
+        }
+        const sanitizedItem: ExistingPageData = sanitized.objects === item.objects
+          ? item
+          : { ...item, objects: sanitized.objects }
+        const importedId = yield* importExistingPage(state, sanitizedItem, pagesId, idMapForPage)
+        pageIds.push(importedId)
       } else {
         const renderedId = yield* renderNewPage(state, item, pagesId)
         pageIds.push(renderedId)
+      }
+    }
+    for (const pending of state.pendingInternalLinks) {
+      const annot = state.objects.get(pending.annotId)
+      if (isDict(annot) && pageIds.length > 0) {
+        const target = pageIds[Num.clamp(pending.targetPage, { minimum: 0, maximum: pageIds.length - 1 })]!
+        const entries = new Map(annot.entries)
+        entries.set("Dest", pdfArray([pdfRef(target), pdfName("Fit")]))
+        state.objects.set(pending.annotId, { _tag: "Dict", entries })
       }
     }
     for (const custom of state.customFonts.values()) {
@@ -1494,13 +3624,209 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
         yield* finalizeCustomFont(state, custom)
       }
     }
-    state.objects.set(
-      1,
-      pdfDict([
-        ["Type", pdfName("Catalog")],
-        ["Pages", pdfRef(pagesId)]
-      ])
-    )
+
+    const outlinesId = buildOutlines(state, self.outlines, pageIds)
+
+    let acroFormVal: PdfValue | undefined
+    const importedAcroForms: Array<PdfValue> = []
+    for (const { objects: srcObjects } of sourceCatalogs) {
+      if (!retainedBySource.has(srcObjects)) continue
+      const sanitized = getSanitized(srcObjects)
+      const prunedAcroRef = sanitized.prunedAcroForm
+      if (prunedAcroRef === undefined) continue
+      const idMap = sharedMaps.get(srcObjects) ?? new Map<number, number>()
+      let reachable: ReadonlySet<number>
+      if (isRef(prunedAcroRef)) {
+        reachable = collectReachable(sanitized.objects, [prunedAcroRef.id])
+      } else {
+        const tmpObjects = new Map(sanitized.objects)
+        tmpObjects.set(-1, prunedAcroRef)
+        const all = collectReachable(tmpObjects, [-1])
+        const filtered = new Set<number>()
+        for (const id of all) {
+          if (id !== -1) filtered.add(id)
+        }
+        reachable = filtered
+      }
+      const toCopy: Array<number> = []
+      for (const oldId of Arr.sort(Arr.fromIterable(reachable), Num.Order)) {
+        if (!idMap.has(oldId)) {
+          idMap.set(oldId, state.nextId++)
+          toCopy.push(oldId)
+        } else if (!state.objects.has(idMap.get(oldId)!)) {
+          toCopy.push(oldId)
+        }
+      }
+      for (const oldId of toCopy) {
+        const raw = sanitized.objects.get(oldId)
+        if (raw !== undefined) state.objects.set(idMap.get(oldId)!, remapRefs(raw, idMap))
+      }
+      importedAcroForms.push(remapRefs(prunedAcroRef, idMap))
+    }
+    if (importedAcroForms.length === 1) {
+      acroFormVal = importedAcroForms[0]
+    } else if (importedAcroForms.length > 1) {
+      const mergedFields: Array<PdfValue> = []
+      const mergedDrFonts = new Map<string, PdfValue>()
+      const rewriteDaFonts = (da: string, renames: ReadonlyMap<string, string>): string => {
+        if (renames.size === 0) return da
+        const re = /\/([^\s/<>()[\]{}%]+)(\s+[-+]?(?:\d+\.?\d*|\.\d+)\s+Tf\b)/g
+        let out = ""
+        let last = 0
+        for (let m = re.exec(da); m !== null; m = re.exec(da)) {
+          out += Str.slice(last, m.index)(da)
+          const next = renames.get(m[1]!)
+          out += next === undefined ? m[0] : `/${next}${m[2]!}`
+          last = m.index + m[0].length
+        }
+        return out + Str.slice(last)(da)
+      }
+      let needAppearances = false
+      let defaultDa: PdfValue | undefined
+      for (const formVal of importedAcroForms) {
+        const formDict = resolveObj(state.objects, formVal)
+        if (!isDict(formDict)) continue
+        const fontRenameMap = new Map<string, string>()
+        const dr = resolveObj(state.objects, formDict.entries.get("DR"))
+        const drFont = isDict(dr) ? resolveObj(state.objects, dr.entries.get("Font")) : undefined
+        if (isDict(drFont)) {
+          for (const [k, v] of drFont.entries) {
+            if (!mergedDrFonts.has(k)) {
+              mergedDrFonts.set(k, v)
+            } else {
+              let suffix = 2
+              let candidate = `${k}_${suffix}`
+              while (mergedDrFonts.has(candidate) || drFont.entries.has(candidate)) {
+                suffix++
+                candidate = `${k}_${suffix}`
+              }
+              mergedDrFonts.set(candidate, v)
+              fontRenameMap.set(k, candidate)
+            }
+          }
+        }
+        const rawFormDa = resolveObj(state.objects, formDict.entries.get("DA"))
+        const formDaStr = isString(rawFormDa) ? rewriteDaFonts(decodePdfString(rawFormDa), fontRenameMap) : undefined
+        const formQVal = formDict.entries.get("Q")
+        if (formDict.entries.get("NeedAppearances") === true) needAppearances = true
+        if (defaultDa === undefined && formDaStr !== undefined) defaultDa = pdfTextString(formDaStr)
+        const fArr = resolveObj(state.objects, formDict.entries.get("Fields"))
+        if (isArray(fArr)) {
+          const needsFieldUpdate = fontRenameMap.size > 0 || formDaStr !== undefined || formQVal !== undefined
+          const visitedFieldIds = new Set<number>()
+          const updateSubtree = (rootFieldVal: PdfValue): PdfValue => {
+            if (!needsFieldUpdate) return rootFieldVal
+            interface FieldFrame {
+              readonly val: PdfValue
+              readonly isRoot: boolean
+              readonly targetId: number | undefined
+              readonly dict: PdfDict
+              readonly kids: ReadonlyArray<PdfValue> | undefined
+              kidIndex: number
+              readonly nextKids: Array<PdfValue>
+              kidsChanged: boolean
+            }
+            const makeFrame = (val: PdfValue, isRoot: boolean): FieldFrame | undefined => {
+              const targetId = isRef(val) ? val.id : undefined
+              if (targetId !== undefined) {
+                if (visitedFieldIds.has(targetId)) return undefined
+                visitedFieldIds.add(targetId)
+              }
+              const dict = resolveObj(state.objects, val)
+              if (!isDict(dict)) return undefined
+              const kidsVal = resolveObj(state.objects, dict.entries.get("Kids"))
+              return {
+                val,
+                isRoot,
+                targetId,
+                dict,
+                kids: isArray(kidsVal) ? kidsVal.items : undefined,
+                kidIndex: 0,
+                nextKids: [],
+                kidsChanged: false
+              }
+            }
+            const rootFrame = makeFrame(rootFieldVal, true)
+            if (rootFrame === undefined) return rootFieldVal
+            const stack: Array<FieldFrame> = [rootFrame]
+            let result: PdfValue = rootFieldVal
+            while (stack.length > 0) {
+              const frame = stack[stack.length - 1]!
+              if (frame.kids !== undefined && frame.kidIndex < frame.kids.length) {
+                const kid = frame.kids[frame.kidIndex++]!
+                const childFrame = makeFrame(kid, false)
+                if (childFrame === undefined) {
+                  frame.nextKids.push(kid)
+                } else {
+                  stack.push(childFrame)
+                }
+                continue
+              }
+              stack.pop()
+              let changed = frame.kidsChanged
+              const nextEntries = new Map(frame.dict.entries)
+              const ownDa = resolveObj(state.objects, frame.dict.entries.get("DA"))
+              if (isString(ownDa) && fontRenameMap.size > 0) {
+                const origDa = decodePdfString(ownDa)
+                const nextDa = rewriteDaFonts(origDa, fontRenameMap)
+                if (nextDa !== origDa) {
+                  nextEntries.set("DA", pdfTextString(nextDa))
+                  changed = true
+                }
+              } else if (frame.isRoot && ownDa === undefined && formDaStr !== undefined) {
+                nextEntries.set("DA", pdfTextString(formDaStr))
+                changed = true
+              }
+              if (frame.isRoot && !frame.dict.entries.has("Q") && formQVal !== undefined) {
+                nextEntries.set("Q", formQVal)
+                changed = true
+              }
+              if (frame.kidsChanged) {
+                nextEntries.set("Kids", pdfArray(frame.nextKids))
+              }
+              let updatedVal: PdfValue = frame.val
+              if (changed) {
+                const updatedDict: PdfDict = { _tag: "Dict", entries: nextEntries }
+                if (frame.targetId !== undefined) {
+                  state.objects.set(frame.targetId, updatedDict)
+                } else {
+                  updatedVal = updatedDict
+                }
+              }
+              if (stack.length > 0) {
+                const parent = stack[stack.length - 1]!
+                if (updatedVal !== frame.val) parent.kidsChanged = true
+                parent.nextKids.push(updatedVal)
+              } else {
+                result = updatedVal
+              }
+            }
+            return result
+          }
+          for (const f of fArr.items) mergedFields.push(updateSubtree(f))
+        }
+        if (isRef(formVal)) state.objects.delete(formVal.id)
+      }
+      if (mergedFields.length > 0) {
+        const entries: Array<readonly [string, PdfValue]> = [
+          ["Fields", pdfArray(mergedFields)],
+          ...(needAppearances ? [["NeedAppearances", true] as const] : []),
+          ...(defaultDa === undefined ? [] : [["DA", defaultDa] as const]),
+          ...(mergedDrFonts.size === 0
+            ? []
+            : [["DR", pdfDict([["Font", { _tag: "Dict", entries: mergedDrFonts }]])] as const])
+        ]
+        acroFormVal = pdfRef(alloc(state, pdfDict(entries)))
+      }
+    }
+
+    const catalogEntries: Array<readonly [string, PdfValue]> = [
+      ["Type", pdfName("Catalog")],
+      ["Pages", pdfRef(pagesId)],
+      ...(outlinesId === undefined ? [] : [["Outlines", pdfRef(outlinesId)] as const]),
+      ...(acroFormVal === undefined ? [] : [["AcroForm", acroFormVal] as const])
+    ]
+    state.objects.set(1, pdfDict(catalogEntries))
     state.objects.set(
       pagesId,
       pdfDict([
@@ -1510,10 +3836,11 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       ])
     )
     const infoEntries: Array<readonly [string, PdfValue]> = [["Producer", pdfString("effect-office")]]
-    if (self.metadata.title !== undefined) infoEntries.push(["Title", pdfString(self.metadata.title)])
-    if (self.metadata.author !== undefined) infoEntries.push(["Author", pdfString(self.metadata.author)])
-    if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfString(self.metadata.subject)])
+    if (self.metadata.title !== undefined) infoEntries.push(["Title", pdfTextString(self.metadata.title)])
+    if (self.metadata.author !== undefined) infoEntries.push(["Author", pdfTextString(self.metadata.author)])
+    if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfTextString(self.metadata.subject)])
     const infoId = alloc(state, pdfDict(infoEntries))
     return writePdf(state.objects, 1, infoId)
-  }
+  },
+  Effect.catchDefect((cause) => Schema.is(OfficeError)(cause) ? Effect.fail(cause) : Effect.die(cause))
 )

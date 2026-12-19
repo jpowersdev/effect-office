@@ -1,13 +1,14 @@
 /**
  * Cross-format document conversions across Markdown, HTML, Word (`.docx`),
- * PowerPoint (`.pptx`), Excel (`.xlsx`), and PDF.
+ * PowerPoint (`.pptx`), Excel (`.xlsx`), EPUB (`.epub`), OpenDocument
+ * (`.odt`, `.ods`, `.odp`), CSV, and PDF.
  *
  * Conversions pass through an internal semantic document representation
  * (headings, paragraphs, bold, italic, strikethrough, inline code, links,
- * images, code blocks, blockquotes, lists, tables, and rules). Unlike native
- * format edits (`Docx.flatMap`, `Pdf.flatMap`, etc.), cross-format conversion
- * is inherently lossy: format-specific layout, custom styles, headers/footers,
- * comments, and arbitrary HTML wrappers/CSS are not preserved.
+ * images, code blocks, blockquotes, nested lists, tables, rules, and metadata).
+ * Unlike native format edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format
+ * conversion is lossy: page layout, custom styles, headers/footers, comments,
+ * and arbitrary CSS are not preserved.
  *
  * @stability experimental
  * @since 0.1.0
@@ -15,22 +16,34 @@
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import { dual } from "effect/Function"
+import * as Predicate from "effect/Predicate"
 import type * as Docx from "./Docx.ts"
 import type * as Epub from "./Epub.ts"
 import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readEpub, writeEpub } from "./internal/epubIr.ts"
-import { readHtml, writeHtml } from "./internal/html.ts"
+import { type HtmlTheme as InternalHtmlTheme, readHtml, writeHtml } from "./internal/html.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
-import { readOdt, writeOdt } from "./internal/odfIr.ts"
+import { readOdp, readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
 import { readCsv, readOdsSheet, readXlsxSheet } from "./internal/tabularIr.ts"
 import type * as Markdown from "./Markdown.ts"
+import type * as Odp from "./Odp.ts"
 import type * as Ods from "./Ods.ts"
 import type * as Odt from "./Odt.ts"
+import type { OfficeError } from "./OfficeError.ts"
 import type * as Pdf from "./Pdf.ts"
 import type * as Pptx from "./Pptx.ts"
 import type * as Xlsx from "./Xlsx.ts"
+
+/**
+ * Custom styling tokens for email-safe inline HTML emitted by `Convert.*ToHtml`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type HtmlTheme = InternalHtmlTheme
 
 /**
  * Options for HTML output in `Convert.*ToHtml`.
@@ -43,6 +56,7 @@ export interface HtmlOptions {
   readonly standalone?: boolean | undefined
   readonly styled?: boolean | undefined
   readonly title?: string | undefined
+  readonly theme?: HtmlTheme | undefined
 }
 
 /**
@@ -104,9 +118,9 @@ export const appendMarkdownToDocx: {
  * **Details**
  *
  * Lossy conversion: maps semantic blocks onto auto-paginated PDF layout
- * primitives using standard built-in fonts (`WinAnsiEncoding`). Inline link
- * targets and mixed inline styles within a single paragraph flatten to plain
- * text, and URL-only images render as alt text.
+ * primitives using standard built-in fonts (`WinAnsiEncoding`). Standalone
+ * link paragraphs emit clickable URI annotations; mixed inline styles within
+ * a paragraph flatten to plain text, and URL-only images render as alt text.
  *
  * @stability experimental
  * @category Markdown
@@ -128,8 +142,13 @@ export const markdownToPdf = (doc: Markdown.Document): Pdf.Document => doc.pipe(
  * @category Markdown
  * @since 0.1.0
  */
-export const markdownToHtml = (doc: Markdown.Document, options?: HtmlOptions): string =>
-  writeHtml(readMarkdown(doc), options)
+export const markdownToHtml: {
+  (options: HtmlOptions): (doc: Markdown.Document) => string
+  (doc: Markdown.Document, options?: HtmlOptions): string
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Markdown"),
+  (doc: Markdown.Document, options?: HtmlOptions): string => writeHtml(readMarkdown(doc), options)
+)
 
 // -- From Docx --------------------------------------------------------------
 
@@ -165,7 +184,13 @@ export const docxToMarkdown = (doc: Docx.Document): Markdown.Document => doc.pip
  * @category Docx
  * @since 0.1.0
  */
-export const docxToHtml = (doc: Docx.Document, options?: HtmlOptions): string => writeHtml(readDocx(doc), options)
+export const docxToHtml: {
+  (options: HtmlOptions): (doc: Docx.Document) => string
+  (doc: Docx.Document, options?: HtmlOptions): string
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  (doc: Docx.Document, options?: HtmlOptions): string => writeHtml(readDocx(doc), options)
+)
 
 /**
  * Converts a Word (`Docx.Document`) into a paginated `Pdf.Document`.
@@ -284,8 +309,13 @@ export const pptxToMarkdown = (presentation: Pptx.Presentation): Markdown.Docume
  * @category Pptx
  * @since 0.1.0
  */
-export const pptxToHtml = (presentation: Pptx.Presentation, options?: HtmlOptions): string =>
-  writeHtml(readPptx(presentation), options)
+export const pptxToHtml: {
+  (options: HtmlOptions): (presentation: Pptx.Presentation) => string
+  (presentation: Pptx.Presentation, options?: HtmlOptions): string
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Presentation"),
+  (presentation: Pptx.Presentation, options?: HtmlOptions): string => writeHtml(readPptx(presentation), options)
+)
 
 /**
  * Converts one worksheet of an Excel workbook into a Markdown table document.
@@ -346,8 +376,13 @@ export const xlsxSheetToHtml: {
  * @category EPUB
  * @since 0.1.0
  */
-export const markdownToEpub = (doc: Markdown.Document, options?: EpubOptions): Epub.Book =>
-  writeEpub(readMarkdown(doc), options)
+export const markdownToEpub: {
+  (options: EpubOptions): (doc: Markdown.Document) => Epub.Book
+  (doc: Markdown.Document, options?: EpubOptions): Epub.Book
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Markdown"),
+  (doc: Markdown.Document, options?: EpubOptions): Epub.Book => writeEpub(readMarkdown(doc), options)
+)
 
 /**
  * Converts a Word (`Docx.Document`) into an EPUB 3 `Epub.Book`, bundling
@@ -362,7 +397,13 @@ export const markdownToEpub = (doc: Markdown.Document, options?: EpubOptions): E
  * @category EPUB
  * @since 0.1.0
  */
-export const docxToEpub = (doc: Docx.Document, options?: EpubOptions): Epub.Book => writeEpub(readDocx(doc), options)
+export const docxToEpub: {
+  (options: EpubOptions): (doc: Docx.Document) => Epub.Book
+  (doc: Docx.Document, options?: EpubOptions): Epub.Book
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  (doc: Docx.Document, options?: EpubOptions): Epub.Book => writeEpub(readDocx(doc), options)
+)
 
 /**
  * Converts an EPUB `Epub.Book` into a Markdown document, separating chapters
@@ -393,7 +434,22 @@ export const epubToMarkdown = (book: Epub.Book): Markdown.Document => book.pipe(
  * @category EPUB
  * @since 0.1.0
  */
-export const epubToHtml = (book: Epub.Book, options?: HtmlOptions): string => writeHtml(readEpub(book), options)
+export const epubToHtml: {
+  (options: HtmlOptions): (book: Epub.Book) => string
+  (book: Epub.Book, options?: HtmlOptions): string
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Book"),
+  (book: Epub.Book, options?: HtmlOptions): string => writeHtml(readEpub(book), options)
+)
+
+/**
+ * Converts an EPUB `Epub.Book` into a paginated `Pdf.Document`.
+ *
+ * @stability experimental
+ * @category EPUB
+ * @since 0.2.0
+ */
+export const epubToPdf = (book: Epub.Book): Pdf.Document => book.pipe(readEpub, writePdf)
 
 // -- OpenDocument bridges ---------------------------------------------------
 
@@ -402,8 +458,9 @@ export const epubToHtml = (book: Epub.Book, options?: HtmlOptions): string => wr
  *
  * **Details**
  *
- * Lossy conversion: maps headings, paragraphs, lists, and tables to ODF text
- * blocks; inline formatting and code languages flatten to plain text.
+ * Lossy conversion: maps headings, paragraphs, nested lists, header tables,
+ * and metadata to ODF text blocks; inline formatting and code languages
+ * flatten to plain text.
  *
  * @stability experimental
  * @category OpenDocument
@@ -437,7 +494,48 @@ export const odtToMarkdown = (doc: Odt.Document): Markdown.Document => doc.pipe(
  * @category OpenDocument
  * @since 0.1.0
  */
-export const odtToHtml = (doc: Odt.Document, options?: HtmlOptions): string => writeHtml(readOdt(doc), options)
+export const odtToHtml: {
+  (options: HtmlOptions): (doc: Odt.Document) => string
+  (doc: Odt.Document, options?: HtmlOptions): string
+} = dual(
+  (args) => Predicate.isTagged(args[0], "OdtDocument"),
+  (doc: Odt.Document, options?: HtmlOptions): string => writeHtml(readOdt(doc), options)
+)
+
+/**
+ * Converts an OpenDocument Text (`Odt.Document`) into a paginated `Pdf.Document`.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.2.0
+ */
+export const odtToPdf = (doc: Odt.Document): Pdf.Document => doc.pipe(readOdt, writePdf)
+
+/**
+ * Extracts slide titles, content, and speaker notes from an OpenDocument
+ * Presentation (`Odp.Presentation`) into a Markdown document.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.2.0
+ */
+export const odpToMarkdown = (deck: Odp.Presentation): Markdown.Document => deck.pipe(readOdp, writeMarkdown)
+
+/**
+ * Extracts slide titles, content, and speaker notes from an OpenDocument
+ * Presentation (`Odp.Presentation`) into escaped semantic HTML.
+ *
+ * @stability experimental
+ * @category OpenDocument
+ * @since 0.2.0
+ */
+export const odpToHtml: {
+  (options: HtmlOptions): (deck: Odp.Presentation) => string
+  (deck: Odp.Presentation, options?: HtmlOptions): string
+} = dual(
+  (args) => Predicate.isTagged(args[0], "OdpPresentation"),
+  (deck: Odp.Presentation, options?: HtmlOptions): string => writeHtml(readOdp(deck), options)
+)
 
 /**
  * Converts one worksheet of an OpenDocument Spreadsheet (`Ods.Workbook`) into
@@ -455,7 +553,10 @@ export const odtToHtml = (doc: Odt.Document, options?: HtmlOptions): string => w
 export const odsSheetToMarkdown: {
   (sheet: string): (workbook: Ods.Workbook) => Markdown.Document
   (workbook: Ods.Workbook, sheet: string): Markdown.Document
-} = dual(2, (workbook: Ods.Workbook, sheet: string): Markdown.Document => writeMarkdown(readOdsSheet(workbook, sheet)))
+} = dual(
+  2,
+  (workbook: Ods.Workbook, sheet: string): Markdown.Document => writeMarkdown(readOdsSheet(workbook, sheet))
+)
 
 /**
  * Converts one worksheet of an OpenDocument Spreadsheet (`Ods.Workbook`) into
@@ -493,10 +594,21 @@ export const odsSheetToHtml: {
  * @category CSV
  * @since 0.1.0
  */
-export const csvToMarkdown = (
-  csv: string,
-  options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
-): Effect.Effect<Markdown.Document, Csv.CsvError> => Effect.map(readCsv(csv, options), writeMarkdown)
+export const csvToMarkdown: {
+  (options: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }): (
+    csv: string
+  ) => Effect.Effect<Markdown.Document, Csv.CsvError | OfficeError>
+  (
+    csv: string,
+    options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+  ): Effect.Effect<Markdown.Document, Csv.CsvError | OfficeError>
+} = dual(
+  (args) => typeof args[0] === "string",
+  (
+    csv: string,
+    options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+  ): Effect.Effect<Markdown.Document, Csv.CsvError | OfficeError> => Effect.map(readCsv(csv, options), writeMarkdown)
+)
 
 /**
  * Converts CSV (or TSV) text parsed with `effect/encoding/Csv` into an escaped
@@ -511,14 +623,31 @@ export const csvToMarkdown = (
  * @category CSV
  * @since 0.1.0
  */
-export const csvToHtml = (
-  csv: string,
-  options?: HtmlOptions & {
-    readonly delimiter?: string | undefined
-    readonly ignoreEmptyLines?: boolean | undefined
-  }
-): Effect.Effect<string, Csv.CsvError> =>
-  Effect.map(
-    readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
-    (ir) => writeHtml(ir, options)
-  )
+export const csvToHtml: {
+  (
+    options: HtmlOptions & {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+    }
+  ): (csv: string) => Effect.Effect<string, Csv.CsvError | OfficeError>
+  (
+    csv: string,
+    options?: HtmlOptions & {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+    }
+  ): Effect.Effect<string, Csv.CsvError | OfficeError>
+} = dual(
+  (args) => typeof args[0] === "string",
+  (
+    csv: string,
+    options?: HtmlOptions & {
+      readonly delimiter?: string | undefined
+      readonly ignoreEmptyLines?: boolean | undefined
+    }
+  ): Effect.Effect<string, Csv.CsvError | OfficeError> =>
+    Effect.map(
+      readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
+      (ir) => writeHtml(ir, options)
+    )
+)

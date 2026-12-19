@@ -29,6 +29,7 @@ editUrl: false
       <a class="eo-format-pill" href="/effect-office/api/epub/"><span class="eo-dot" style="background: #84cc16;"></span>.epub</a>
       <a class="eo-format-pill" href="/effect-office/api/odt/"><span class="eo-dot" style="background: #38bdf8;"></span>.odt</a>
       <a class="eo-format-pill" href="/effect-office/api/ods/"><span class="eo-dot" style="background: #10b981;"></span>.ods</a>
+      <a class="eo-format-pill" href="/effect-office/api/odp/"><span class="eo-dot" style="background: #f97316;"></span>.odp</a>
       <a class="eo-format-pill" href="/effect-office/api/ical/"><span class="eo-dot" style="background: #f59e0b;"></span>.ics</a>
       <a class="eo-format-pill" href="/effect-office/api/vcard/"><span class="eo-dot" style="background: #2dd4bf;"></span>.vcf</a>
       <a class="eo-format-pill" href="/effect-office/api/eml/"><span class="eo-dot" style="background: #a78bfa;"></span>.eml</a>
@@ -112,7 +113,7 @@ const program = Effect.gen(function*() {
         <div class="eo-card-title">Microsoft Office (OOXML)</div>
         <div class="eo-card-ext">.docx · .xlsx · .pptx</div>
       </div>
-      <p class="eo-card-desc">Templates, macros, headers and footers, split-run text replacement, tables, <code>Schema</code>-validated rows, CSV/TSV, and slide layouts.</p>
+      <p class="eo-card-desc">Templates, macros, page setup, merged tables, comments, tracked changes, <code>Schema</code> rows, conditional formatting, speaker notes, and slide transitions.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/docx/">Docx</a>
         <a href="/effect-office/api/xlsx/">Xlsx</a>
@@ -126,7 +127,7 @@ const program = Effect.gen(function*() {
         <div class="eo-card-title">Publishing &amp; OpenDocument</div>
         <div class="eo-card-ext">.md · .epub · .odt · .ods · .odp</div>
       </div>
-      <p class="eo-card-desc">CommonMark/GFM with YAML and TOML frontmatter, EPUB 3 packages, and OpenDocument text, spreadsheets, and presentations.</p>
+      <p class="eo-card-desc">CommonMark/GFM with YAML/TOML frontmatter, math, and footnotes; EPUB 3 with covers and fonts; OpenDocument text, sheets, and decks.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/markdown/">Markdown</a>
         <a href="/effect-office/api/epub/">Epub</a>
@@ -141,7 +142,7 @@ const program = Effect.gen(function*() {
         <div class="eo-card-title">PDF</div>
         <div class="eo-card-ext">PDF 1.4 · 1.5+ /XRef</div>
       </div>
-      <p class="eo-card-desc">Auto-paginated <code>Pdf.flow</code> with repeated table headers, TTF/OTF font subsetting, <code>/ToUnicode</code> text extraction, and lossless page merging.</p>
+      <p class="eo-card-desc">Auto-paginated <code>Pdf.flow</code>, vector drawings, TTF/OTF subsetting, AcroForm filling, stamps, outlines, <code>/ToUnicode</code> extraction, and RC4/AES-128 decryption.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/pdf/">Pdf</a>
         <a href="/effect-office/guides/pdf-and-fonts/">
@@ -158,7 +159,7 @@ const program = Effect.gen(function*() {
         <div class="eo-card-title">Mail, calendar, contacts &amp; convert</div>
         <div class="eo-card-ext">.eml · .mbox · .ics · .vcf</div>
       </div>
-      <p class="eo-card-desc">Multipart MIME and RFC 2047 email, streaming <code>Mbox</code>, RFC 5545 calendars, vCard 2.1–4.0, semantic <code>Convert</code>, and <code>Detect</code>.</p>
+      <p class="eo-card-desc">Multipart MIME, RFC 2231, inline <code>cid:</code>, streaming <code>Mbox</code> + byte index, RFC 5545 <code>RRule</code> expansion, vCard 2.1–4.0, <code>Convert</code>, and <code>Detect</code>.</p>
       <div class="eo-card-links">
         <a href="/effect-office/api/eml/">Eml</a>
         <a href="/effect-office/api/mime/">Mime</a>

@@ -9,21 +9,26 @@ sidebar:
 
 ## Word (`Docx`)
 
-Build documents from blocks, replace placeholders across split runs, tables, and headers/footers, or transform paragraphs with `flatMap`:
+Build documents with page setup, section breaks, headers/footers (including different first-page headers via `setFirstHeader`/`setFirstFooter`), merged table cells (`Docx.cell`), nested lists, footnotes, comments, tracked changes (`inserted`/`deleted`/`acceptTrackedChanges`), and core metadata:
 
 ```ts
 import { Docx } from "@jpowersdev/effect-office"
 
 const doc = Docx.empty.pipe(
+  Docx.setMetadata({ title: "Proposal", author: "Effect Team" }),
+  Docx.setPageSetup({ size: "letter", margins: { top: 72, right: 72, bottom: 72, left: 72 } }),
   Docx.setHeader([Docx.paragraph("Acme Corp — Confidential")]),
   Docx.setFooter([Docx.paragraph(["Page ", Docx.field("page"), " of ", Docx.field("pages")])]),
   Docx.append([
     Docx.title("Proposal"),
     Docx.heading(1, "Summary"),
     Docx.paragraph(["Prepared for ", Docx.text("{{client}}", { bold: true }), "."]),
-    Docx.bullets(["Zero dependencies beyond Effect", "Preserves template styles and macros"]),
+    Docx.bullets([{ content: "OOXML fidelity", items: ["Preserves template styles and macros"] }]),
     Docx.table(
-      [["Item", "Cost"], ["Implementation", "$12,000"]],
+      [
+        [Docx.cell("Pricing", { colSpan: 2, bold: true })],
+        ["Implementation", "$12,000"]
+      ],
       { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
     )
   ]),
@@ -35,7 +40,7 @@ Call `Docx.asDocument` on a decoded `.dotx` template to switch its content type 
 
 ## Excel (`Xlsx`) & OpenDocument Spreadsheets (`Ods`)
 
-`Xlsx` and `Ods` support cell arrays, `Schema`-validated rows, and CSV/TSV via `effect/encoding/Csv`:
+`Xlsx` supports styled cells, formulas, merged cells, freeze panes, auto-filters, hyperlinks, comments, data validations, conditional formatting, print setup, formula-aware row/column insertion & deletion (`insertRows`/`deleteRows`/`insertColumns`/`deleteColumns`), embedded images, `Schema`-validated rows, and CSV/TSV via `effect/encoding/Csv`:
 
 ```ts
 import { Xlsx } from "@jpowersdev/effect-office"
@@ -54,28 +59,43 @@ const program = Effect.gen(function*() {
       { Service: "worker", LatencyMs: 4.1 }
     ])
   )
-  // Export UTF-8 CSV with Excel-friendly BOM
-  const csv = yield* Xlsx.toCsv(wb, "Metrics", { bom: true })
-  // Read typed rows back (errors identify exact cells, e.g. Metrics!B3)
-  const records = yield* Xlsx.records(wb, "Metrics", Row)
+  const formatted = wb.pipe(
+    Xlsx.freezePanes("Metrics", { rows: 1 }),
+    Xlsx.setAutoFilter("Metrics", "A1:B3"),
+    Xlsx.addConditionalFormat("Metrics", {
+      range: "B2:B3",
+      type: "cellIs",
+      operator: "greaterThan",
+      formula: 10,
+      style: { fill: "FEE2E2", color: "991B1B", bold: true }
+    })
+  )
+  const csv = yield* Xlsx.toCsv(formatted, "Metrics", { bom: true })
+  const records = yield* Xlsx.records(formatted, "Metrics", Row)
   return { csv, records }
 })
 ```
 
-[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API.
+[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API, plus OpenFormula cells, styled/merged cells, column widths, named ranges, and `meta.xml` metadata.
 
 ## PowerPoint (`Pptx`) & OpenDocument (`Odt` / `Odp`)
 
-Populate slide layouts, embed deduplicated PNG/JPEG images, add tables, and reorder or drop slides with `Pptx.flatMap`:
+Populate slide layouts, add preset geometry shapes with rotation/opacity/links, embed images and merged tables, attach speaker notes (`notes`/`setNotes`), configure slide transitions, and reorder slides with `Pptx.flatMap`:
 
 ```ts
 import { Pptx } from "@jpowersdev/effect-office"
 
 const deck = Pptx.empty.pipe(
+  Pptx.setMetadata({ title: "Q4 Review", author: "Product" }),
   Pptx.append([
-    Pptx.slide("Title Slide", { title: "Q4 Review", body: ["Engineering & Product"] }),
+    Pptx.slide("Title Slide", {
+      title: "Q4 Review",
+      body: ["Engineering & Product"],
+      notes: "Highlight uptime improvements."
+    }),
     Pptx.slide("Title and Content", {
       title: "Metrics",
+      transition: { kind: "fade", speed: "fast" },
       shapes: [
         Pptx.table(
           { x: 0.75, y: 2.2, width: 11.5, height: 2.4, header: true },
@@ -87,4 +107,4 @@ const deck = Pptx.empty.pipe(
 )
 ```
 
-See [`Odt`](/effect-office/api/odt/) and [`Odp`](/effect-office/api/odp/) for OpenDocument text and presentations.
+[`Odt`](/effect-office/api/odt/) supports headers/footers, links, footnotes, images, nested lists, merged tables, and metadata; [`Odp`](/effect-office/api/odp/) supports positioned text boxes, images, tables, speaker notes, and metadata.

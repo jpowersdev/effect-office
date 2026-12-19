@@ -22,6 +22,8 @@ export interface TextStyle {
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
   readonly underline?: boolean | undefined
+  readonly strike?: boolean | undefined
+  readonly highlight?: string | undefined
   readonly font?: string | undefined
   readonly color?: string | undefined
   readonly size?: number | undefined

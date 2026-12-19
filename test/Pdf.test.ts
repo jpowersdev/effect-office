@@ -3,18 +3,28 @@ import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as fs from "node:fs"
+import { computeEncryptionKey, computeObjectKey, computeUserEntry, rc4 } from "../src/internal/pdfCrypto.ts"
 import {
   deflateZlib,
+  isArray,
+  isDict,
+  isRef,
+  parsePdf,
+  pdfArray,
   pdfDict,
   pdfName,
   pdfRef,
   pdfStream,
+  pdfString,
   type PdfValue,
   writePdf
 } from "../src/internal/pdfObjects.ts"
 import { parseFont, subsetTrueType } from "../src/internal/ttf.ts"
+import { OfficeError } from "../src/OfficeError.ts"
 import * as Pdf from "../src/Pdf.ts"
 
 it.effect("generates, decodes, duplicates, removes, and merges PDF pages", () =>
@@ -355,4 +365,1352 @@ it.effect("rejects non-PDF bytes", () =>
   Effect.gen(function*() {
     const error = yield* Effect.flip(Pdf.decode(new TextEncoder().encode("not a pdf")))
     assert.strictEqual(error.reason._tag, "Unsupported")
+  }))
+
+it.effect("renders vector drawings, opacity, table colSpan, link annotations, and outline bookmarks", () =>
+  Effect.gen(function*() {
+    const doc = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.title("Vector & Links"),
+          Pdf.paragraph("Visit Effect", { link: "https://effect.website", color: "185ABD" }),
+          Pdf.paragraph("Jump to page 2", { link: "#page:2" }),
+          Pdf.table(
+            [
+              [Pdf.cell("Wide Banner", { colSpan: 2, align: "center", fill: "185ABD", color: "FFFFFF", bold: true })],
+              ["Left", Pdf.cell("Right", { align: "right" })]
+            ],
+            { widths: [180, 180] }
+          ),
+          Pdf.drawing(200, 90, [
+            {
+              op: "rect",
+              x: 5,
+              y: 5,
+              width: 80,
+              height: 40,
+              radius: 6,
+              fill: "DBEAFE",
+              stroke: "185ABD",
+              opacity: 0.7
+            },
+            { op: "circle", cx: 140, cy: 45, r: 25, fill: "107C41", stroke: "0F172A", dash: [4, 2] },
+            { op: "line", x1: 0, y1: 0, x2: 200, y2: 0, stroke: "CBD5E1", lineWidth: 1.5 },
+            {
+              op: "path",
+              segments: [
+                { cmd: "M", x: 10, y: 60 },
+                { cmd: "L", x: 40, y: 85 },
+                { cmd: "L", x: 70, y: 60 },
+                { cmd: "Z" }
+              ],
+              fill: "C43E1C"
+            },
+            { op: "text", text: "Diagram", x: 10, y: 70, size: 9, bold: true, rotate: 15 }
+          ])
+        ]),
+        Pdf.page([Pdf.heading(1, "Appendix"), Pdf.paragraph("Second page content.")])
+      ]),
+      Pdf.setOutline([
+        {
+          title: "Overview",
+          page: 0,
+          children: [{ title: "Appendix", page: 1 }]
+        }
+      ])
+    )
+    const bytes = yield* Pdf.encode(doc)
+    const raw = new TextDecoder("latin1").decode(bytes)
+    assert.include(raw, "/ExtGState")
+    assert.include(raw, "/URI (https://effect.website)")
+    assert.include(raw, "/Outlines")
+
+    const reopened = yield* Pdf.decode(bytes)
+    assert.deepStrictEqual(Pdf.outline(reopened), [
+      { title: "Overview", page: 0, children: [{ title: "Appendix", page: 1 }] }
+    ])
+    const extracted = yield* Pdf.text(reopened)
+    assert.include(extracted, "Wide Banner")
+    assert.include(extracted, "Diagram")
+  }))
+
+it.effect("rotates, crops, and stamps watermarks onto existing decoded PDF pages", () =>
+  Effect.gen(function*() {
+    const baseBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Original invoice body")])]),
+      Pdf.encode
+    )
+    const reopened = yield* Pdf.decode(baseBytes)
+    const edited = reopened.pipe(
+      Pdf.flatMap((p) => [Pdf.setCropBox(Pdf.rotate(p, 90), [18, 18, 576, 756])]),
+      Pdf.stamp({ text: "CONFIDENTIAL", rotate: 35, opacity: 0.25, color: "B91C1C" })
+    )
+    const saved = yield* Pdf.encode(edited)
+    assert.include(new TextDecoder("latin1").decode(saved), "/CropBox [18 18 594 774]")
+    const croppedGenBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Cropped")], { cropBox: [10, 20, 100, 120] })]),
+      Pdf.encode
+    )
+    assert.include(new TextDecoder("latin1").decode(croppedGenBytes), "/CropBox [10 20 110 140]")
+    const finalDoc = yield* Pdf.decode(saved)
+    assert.strictEqual(Pdf.pages(finalDoc)[0]?.rotation, 90)
+    const txt = yield* Pdf.text(finalDoc)
+    assert.include(txt, "Original invoice body")
+    assert.include(txt, "CONFIDENTIAL")
+  }))
+
+it.effect("inspects, fills, and flattens AcroForm text and checkbox fields", () =>
+  Effect.gen(function*() {
+    // Minimal PDF with AcroForm text field ("customer.name") and checkbox ("agree")
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(6)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([])],
+          ["Contents", pdfRef(4)],
+          ["Annots", pdfArray([pdfRef(8), pdfRef(9)])]
+        ])
+      ],
+      [4, pdfStream([], new TextEncoder().encode(""))],
+      [6, pdfDict([["Fields", pdfArray([pdfRef(7), pdfRef(9)])]])],
+      [7, pdfDict([["T", pdfString("customer")], ["Kids", pdfArray([pdfRef(8)])]])],
+      [
+        8,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("name")],
+          ["V", pdfString("")],
+          ["Rect", pdfArray([72, 700, 300, 720])],
+          ["P", pdfRef(3)]
+        ])
+      ],
+      [
+        9,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Btn")],
+          ["T", pdfString("agree")],
+          ["V", pdfName("Off")],
+          ["AS", pdfName("Off")],
+          ["Rect", pdfArray([72, 660, 88, 676])],
+          ["P", pdfRef(3)]
+        ])
+      ]
+    ])
+    const formPdf = yield* Pdf.decode(writePdf(objs, 1))
+    assert.deepStrictEqual(Pdf.formFields(formPdf), [
+      { name: "customer.name", type: "text", value: "" },
+      { name: "agree", type: "checkbox", value: false }
+    ])
+
+    const filledBytes = yield* formPdf.pipe(
+      Pdf.fillForm({ "customer.name": "Ada Lovelace", agree: true }),
+      Pdf.encode
+    )
+    const filledDoc = yield* Pdf.decode(filledBytes)
+    assert.deepStrictEqual(Pdf.formFields(filledDoc), [
+      { name: "customer.name", type: "text", value: "Ada Lovelace" },
+      { name: "agree", type: "checkbox", value: true }
+    ])
+
+    const flattenedBytes = yield* formPdf.pipe(
+      Pdf.fillForm({ "customer.name": "Ada Lovelace", agree: true }, { flatten: true }),
+      Pdf.encode
+    )
+    const flattenedDoc = yield* Pdf.decode(flattenedBytes)
+    assert.deepStrictEqual(Pdf.formFields(flattenedDoc), [])
+    const flatText = yield* Pdf.text(flattenedDoc)
+    assert.include(flatText, "Ada Lovelace")
+
+    // Separate field & unnamed widget dictionaries + data-last fillForm({ _tag: "Document" })
+    const sepObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(6)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([])],
+          ["Contents", pdfRef(4)],
+          ["Annots", pdfArray([pdfRef(8)])]
+        ])
+      ],
+      [4, pdfStream([], new TextEncoder().encode(""))],
+      [6, pdfDict([["Fields", pdfArray([pdfRef(7)])]])],
+      [7, pdfDict([["FT", pdfName("Tx")], ["T", pdfString("Name")], ["Kids", pdfArray([pdfRef(8)])]])],
+      [
+        8,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(7)],
+          ["Rect", pdfArray([72, 700, 300, 720])],
+          ["P", pdfRef(3)]
+        ])
+      ]
+    ])
+    const sepPdf = yield* Pdf.decode(writePdf(sepObjs, 1))
+    const sepFlatBytes = yield* sepPdf.pipe(
+      Pdf.fillForm({ Name: "Grace Hopper" }, { flatten: true }),
+      Pdf.encode
+    )
+    const sepFlatDoc = yield* Pdf.decode(sepFlatBytes)
+    assert.deepStrictEqual(Pdf.formFields(sepFlatDoc), [])
+    const sepFlatText = yield* Pdf.text(sepFlatDoc)
+    assert.include(sepFlatText, "Grace Hopper")
+    assert.strictEqual(typeof Pdf.fillForm({ _tag: "Document" }), "function")
+
+    // Pdf.flatMap remaps outline page indices when earlier pages are dropped
+    const bookmarked = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("P0")]), Pdf.page([Pdf.paragraph("P1")]), Pdf.page([Pdf.paragraph("P2")])]),
+      Pdf.setOutline([{ title: "Second", page: 1 }, { title: "Third", page: 2 }]),
+      Pdf.flatMap((p) => p.index === 0 ? [] : [p])
+    )
+    assert.deepStrictEqual(Pdf.outline(bookmarked), [{ title: "Second", page: 0 }, { title: "Third", page: 1 }])
+  }))
+
+it.effect("extracts embedded JPEG and PNG images from decoded PDFs", () =>
+  Effect.gen(function*() {
+    // Minimal 1x1 JPEG header + EOI
+    const fakeJpeg = new Uint8Array([
+      0xff,
+      0xd8,
+      0xff,
+      0xc0,
+      0x00,
+      0x11,
+      0x08,
+      0x00,
+      0x02,
+      0x00,
+      0x03,
+      0x03,
+      0x01,
+      0x11,
+      0x00,
+      0x02,
+      0x11,
+      0x01,
+      0x03,
+      0x11,
+      0x01,
+      0xff,
+      0xd9
+    ])
+    const pdfBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.image(fakeJpeg, { width: 60 })])]),
+      Pdf.encode
+    )
+    const decoded = yield* Pdf.decode(pdfBytes)
+    const imgs = yield* Pdf.extractImages(decoded)
+    assert.strictEqual(imgs.length, 1)
+    assert.strictEqual(imgs[0]?.format, "jpeg")
+    assert.strictEqual(imgs[0]?.width, 3)
+    assert.strictEqual(imgs[0]?.height, 2)
+    assert.deepStrictEqual(imgs[0]?.bytes, fakeJpeg)
+  }))
+
+it.effect("decrypts standard RC4-128 password-protected PDFs and rejects wrong/missing passwords", () =>
+  Effect.gen(function*() {
+    const fileId = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    const ownerEntry = new Uint8Array(32).fill(0x41)
+    const perms = -4
+    const baseInfo = {
+      v: 2,
+      r: 3,
+      keyLengthBytes: 16,
+      o: ownerEntry,
+      p: perms,
+      fileId,
+      encryptMetadata: true,
+      aes: false
+    }
+    const fileKey = computeEncryptionKey({ ...baseInfo, u: new Uint8Array(32) }, "secret")
+    const userEntry = computeUserEntry(baseInfo, fileKey)
+    const bytesToLatin1 = (b: Uint8Array) => Arr.join(Arr.map(Arr.fromIterable(b), (c) => String.fromCharCode(c)), "")
+
+    const plainStream = new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (Top Secret Text) Tj ET")
+    const encStream = rc4(computeObjectKey(fileKey, 5, 0, false), plainStream)
+    const encTitle = rc4(computeObjectKey(fileKey, 6, 0, false), new TextEncoder().encode("Vault"))
+
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])],
+          ["Contents", pdfRef(5)]
+        ])
+      ],
+      [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [5, pdfStream([], encStream)],
+      [6, pdfDict([["Title", pdfString(bytesToLatin1(encTitle))]])],
+      [
+        7,
+        pdfDict([
+          ["Filter", pdfName("Standard")],
+          ["V", 2],
+          ["R", 3],
+          ["Length", 128],
+          ["P", perms],
+          ["O", pdfString(bytesToLatin1(ownerEntry))],
+          ["U", pdfString(bytesToLatin1(userEntry))]
+        ])
+      ]
+    ])
+    // Write PDF and patch trailer with /Encrypt 7 0 R and /ID without disturbing binary stream bytes
+    const rawBytes = writePdf(objs, 1, 6)
+    const idHex = Arr.join(Arr.map(Arr.fromIterable(fileId), (b) => b.toString(16).padStart(2, "0")), "")
+    let rawStr = ""
+    for (let i = 0; i < rawBytes.length; i++) rawStr += String.fromCharCode(rawBytes[i]!)
+    const patched = Str.replace(
+      "/Root 1 0 R",
+      `/Root 1 0 R /Encrypt 7 0 R /ID [<${idHex}> <${idHex}>]`
+    )(rawStr)
+    const encBytes = new Uint8Array(patched.length)
+    for (let i = 0; i < patched.length; i++) encBytes[i] = Option.getOrElse(Str.charCodeAt(i)(patched), () => 0)
+
+    const noPass = yield* Effect.flip(Pdf.decode(encBytes))
+    assert.strictEqual(noPass.reason._tag, "Unsupported")
+    const badPass = yield* Effect.flip(Pdf.decode(encBytes, { password: "wrong" }))
+    assert.strictEqual(badPass.reason._tag, "Unsupported")
+
+    const decrypted = yield* Pdf.decode(encBytes, { password: "secret" })
+    assert.strictEqual(decrypted.metadata.title, "Vault")
+    const extracted = yield* Pdf.text(decrypted)
+    assert.strictEqual(Str.trim(extracted), "Top Secret Text")
+  }))
+
+it.effect("Pdf.stamp preserves existing page /GS1 ExtGState resources without collision", () =>
+  Effect.gen(function*() {
+    const baseBytes = yield* Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.drawing(100, 60, [{ op: "rect", x: 0, y: 0, width: 100, height: 60, fill: "#2563EB", opacity: 0.5 }])
+        ])
+      ]),
+      Pdf.encode
+    )
+    const decoded = yield* Pdf.decode(baseBytes)
+    const stampedBytes = yield* decoded.pipe(
+      Pdf.stamp({ text: "CONFIDENTIAL", x: 100, y: 400, size: 24, opacity: 0.25, pages: [0] }),
+      Pdf.encode
+    )
+    const raw = new TextDecoder("latin1").decode(stampedBytes)
+    // Original page /GS1 (0.5) must stay intact alongside the newly allocated stamp /EoGS* (0.25)
+    assert.include(raw, "/ca 0.5")
+    assert.include(raw, "/ca 0.25")
+    assert.include(raw, "/EoGS")
+  }))
+
+it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arrays on stamp, inherits /Ff and /Resources, and keeps outlines on replacement pages", () =>
+  Effect.gen(function*() {
+    // 1. Separate widget (/Parent -> field) + inherited /Ff 32768 (radio) + checkbox /AP /N /On + indirect /Contents array + inherited /Resources on /Pages
+    const streamBytes = new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (Inherited Res Text) Tj ET")
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(60)]])],
+      [
+        2,
+        pdfDict([
+          ["Type", pdfName("Pages")],
+          ["Kids", pdfArray([pdfRef(3)])],
+          ["Count", 1],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])]
+        ])
+      ],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Contents", pdfRef(50)],
+          ["Annots", pdfArray([pdfRef(71), pdfRef(72), pdfRef(73)])]
+        ])
+      ],
+      [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [5, pdfStream([], streamBytes)],
+      [50, pdfArray([pdfRef(5)])],
+      [60, pdfDict([["Fields", pdfArray([pdfRef(70), pdfRef(73)])]])],
+      // Parent radio container with /FT /Btn /Ff 32768 and named child field inheriting /FT and /Ff
+      [
+        70,
+        pdfDict([
+          ["FT", pdfName("Btn")],
+          ["Ff", 32768],
+          ["T", pdfString("ColorGroup")],
+          ["Kids", pdfArray([pdfRef(74)])]
+        ])
+      ],
+      [
+        74,
+        pdfDict([
+          ["T", pdfString("Choice")],
+          ["V", pdfName("Blue")],
+          ["Parent", pdfRef(70)],
+          ["Kids", pdfArray([pdfRef(71), pdfRef(72)])]
+        ])
+      ],
+      [
+        71,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Rect", pdfArray([72, 650, 90, 668])],
+          ["Parent", pdfRef(74)],
+          ["AS", pdfName("Blue")],
+          ["AP", pdfDict([["N", pdfDict([["Blue", pdfRef(5)], ["Off", pdfRef(5)]])]])]
+        ])
+      ],
+      [
+        72,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Rect", pdfArray([100, 650, 118, 668])],
+          ["Parent", pdfRef(74)],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["Red", pdfRef(5)], ["Off", pdfRef(5)]])]])]
+        ])
+      ],
+      [
+        73,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Btn")],
+          ["T", pdfString("Agree")],
+          ["Rect", pdfArray([72, 600, 90, 618])],
+          ["V", pdfName("Off")],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["On", pdfRef(5)], ["Off", pdfRef(5)]])]])]
+        ])
+      ]
+    ])
+    const bytes = writePdf(objs, 1)
+    const doc = yield* Pdf.decode(bytes)
+
+    // Inherited /Resources & indirect /Contents array work in Pdf.text
+    const extracted = yield* Pdf.text(doc)
+    assert.strictEqual(Str.trim(extracted), "Inherited Res Text")
+
+    // formFields inherits /Ff 32768 from parent radio group
+    const fields = Pdf.formFields(doc)
+    const radio = Arr.findFirst(fields, (f) => f.name === "ColorGroup.Choice")
+    assert.isTrue(Option.isSome(radio))
+    if (Option.isSome(radio)) {
+      assert.strictEqual(radio.value.type, "radio")
+      assert.strictEqual(radio.value.value, "Blue")
+    }
+
+    // fillForm maps "Yes" to the checkbox's actual /AP /N on-state ("On") and stamps cleanly without nested /Contents arrays
+    const updatedBytes = yield* doc.pipe(
+      Pdf.fillForm({ "ColorGroup.Choice": "Red", Agree: "Yes" }),
+      Pdf.stamp({ text: "STAMP", x: 100, y: 500, size: 14 }),
+      Pdf.encode
+    )
+    const redecoded = yield* Pdf.decode(updatedBytes)
+    const updatedRaw = new TextDecoder("latin1").decode(updatedBytes)
+    // No dangling /Parent 74 0 R or /Parent 70 0 R left over
+    assert.notInclude(updatedRaw, "/Parent 74 0 R")
+    assert.notInclude(updatedRaw, "/Parent 70 0 R")
+    // Checkbox received /On rather than bogus /Yes
+    assert.include(updatedRaw, "/V /On")
+    assert.notInclude(updatedRaw, "/V /Yes")
+    // Indirect /Contents array was unpacked (not nested) so original + stamp text both extract cleanly
+    const reText = yield* Pdf.text(redecoded)
+    assert.include(reText, "Inherited Res Text")
+    assert.include(reText, "STAMP")
+
+    // 2. Pdf.flatMap preserves outlines when replacing a PageNode with a new Pdf.page(...)
+    const withOutline = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Page 1")]), Pdf.page([Pdf.paragraph("Page 2")])]),
+      Pdf.setOutline([{ title: "Second", page: 1 }])
+    )
+    const replaced = Pdf.flatMap(
+      withOutline,
+      (n) => n.index === 1 ? [Pdf.page([Pdf.paragraph("Rebuilt Page 2")])] : [n]
+    )
+    assert.deepStrictEqual(Pdf.outline(replaced), [{ title: "Second", page: 1 }])
+
+    // 3. Reordering pages with flatMap swaps outline destinations accurately
+    const swapSrc = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("A")]), Pdf.page([Pdf.paragraph("B")])]),
+      Pdf.setOutline([{ title: "A", page: 0 }, { title: "B", page: 1 }])
+    )
+    const allNodes = Pdf.pages(swapSrc)
+    const swapped = Pdf.flatMap(swapSrc, (n) => [allNodes[1 - n.index]!])
+    assert.deepStrictEqual(Pdf.outline(swapped), [{ title: "A", page: 1 }, { title: "B", page: 0 }])
+
+    // 4. Multi-widget checkbox with distinct on-states (/A and /B) writes /V /B and ticks only the matching widget
+    const multiBoxObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Annots", pdfArray([pdfRef(12), pdfRef(13)])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11)])]])],
+      [11, pdfDict([["FT", pdfName("Btn")], ["T", pdfString("Pick")], ["Kids", pdfArray([pdfRef(12), pdfRef(13)])]])],
+      [
+        12,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(11)],
+          ["Rect", pdfArray([10, 10, 20, 20])],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["A", pdfRef(14)], ["Off", pdfRef(14)]])]])]
+        ])
+      ],
+      [
+        13,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(11)],
+          ["Rect", pdfArray([30, 10, 40, 20])],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["B", pdfRef(14)], ["Off", pdfRef(14)]])]])]
+        ])
+      ],
+      [14, pdfStream([], new Uint8Array(0))]
+    ])
+    const multiDoc = yield* Pdf.decode(writePdf(multiBoxObjs, 1))
+    const filledMultiBytes = yield* multiDoc.pipe(Pdf.fillForm({ Pick: "B" }), Pdf.encode)
+    const filledMultiRaw = new TextDecoder("latin1").decode(filledMultiBytes)
+    assert.include(filledMultiRaw, "/V /B")
+    assert.include(filledMultiRaw, "/AS /B")
+    assert.include(filledMultiRaw, "/AS /Off")
+    assert.notInclude(filledMultiRaw, "/AS /A")
+
+    // 4b. Flattening a radio group with boolean true selects only the first option, not every widget
+    const radioFlattenObjs = new Map<number, PdfValue>([
+      ...multiBoxObjs,
+      [
+        11,
+        pdfDict([
+          ["FT", pdfName("Btn")],
+          ["Ff", 32768],
+          ["T", pdfString("Pick")],
+          ["V", pdfName("Off")],
+          ["Kids", pdfArray([pdfRef(12), pdfRef(13)])]
+        ])
+      ]
+    ])
+    const radioFlattenDoc = yield* Pdf.decode(writePdf(radioFlattenObjs, 1))
+    const flattenedRadioBytes = yield* radioFlattenDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode
+    )
+    const flattenedRadioDoc = yield* Pdf.decode(flattenedRadioBytes)
+    const flattenedRadioText = (yield* Pdf.extractText(flattenedRadioDoc)).join("\n")
+    assert.strictEqual(flattenedRadioText.split("X").length - 1, 1)
+
+    // 4c. Radio widgets sharing an on-state select only one widget unless RadiosInUnison (1 << 25) is set
+    const sharedRadioObjs = new Map<number, PdfValue>([
+      ...radioFlattenObjs,
+      [
+        13,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(11)],
+          ["Rect", pdfArray([30, 10, 40, 20])],
+          ["AS", pdfName("Off")],
+          ["AP", pdfDict([["N", pdfDict([["A", pdfRef(14)], ["Off", pdfRef(14)]])]])]
+        ])
+      ]
+    ])
+    const sharedRadioDoc = yield* Pdf.decode(writePdf(sharedRadioObjs, 1))
+    const sharedRadioFlat = yield* sharedRadioDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(sharedRadioFlat)).join("\n").split("X").length - 1, 1)
+
+    const unisonRadioObjs = new Map<number, PdfValue>([
+      ...sharedRadioObjs,
+      [
+        11,
+        pdfDict([
+          ["FT", pdfName("Btn")],
+          ["Ff", 32768 | 0x2000000],
+          ["T", pdfString("Pick")],
+          ["V", pdfName("Off")],
+          ["Kids", pdfArray([pdfRef(12), pdfRef(13)])]
+        ])
+      ]
+    ])
+    const unisonRadioDoc = yield* Pdf.decode(writePdf(unisonRadioObjs, 1))
+    const unisonRadioFlat = yield* unisonRadioDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(unisonRadioFlat)).join("\n").split("X").length - 1, 2)
+
+    // 4d. Flattening a multi-widget checkbox stamps only the widget(s) matching the resolved on-state
+    const multiFlatB = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: "B" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFlatB)).join("\n").split("X").length - 1, 1)
+
+    const multiFilledThenFlat = yield* (yield* Pdf.decode(filledMultiBytes)).pipe(
+      Pdf.fillForm({}, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFilledThenFlat)).join("\n").split("X").length - 1, 1)
+
+    const multiFlatFallback = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: "Nope" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFlatFallback)).join("\n").split("X").length - 1, 1)
+
+    const multiFlatTrue = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: true }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiFlatTrue)).join("\n").split("X").length - 1, 2)
+
+    // Filling multi-widget checkbox with true, encoding, decoding, then flattening preserves both checkmarks
+    const multiSavedTrueThenFlat = yield* multiDoc.pipe(
+      Pdf.fillForm({ Pick: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode),
+      Effect.map(Pdf.fillForm({}, { flatten: true })),
+      Effect.flatMap(Pdf.encode),
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual((yield* Pdf.extractText(multiSavedTrueThenFlat)).join("\n").split("X").length - 1, 2)
+
+    // 4e. Cyclic AcroForm /Kids do not cause infinite recursion in formFields or fillForm
+    const cyclicObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [3, pdfDict([["Type", pdfName("Page")], ["Parent", pdfRef(2)], ["MediaBox", pdfArray([0, 0, 200, 200])]])],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11)])]])],
+      [11, pdfDict([["FT", pdfName("Tx")], ["T", pdfString("Loop")], ["Kids", pdfArray([pdfRef(11)])]])]
+    ])
+    const cyclicDoc = yield* Pdf.decode(writePdf(cyclicObjs, 1))
+    assert.deepStrictEqual(Pdf.formFields(cyclicDoc), [])
+    const cyclicFilled = cyclicDoc.pipe(Pdf.fillForm({ Loop: "Safe" }))
+    assert.strictEqual(Pdf.pages(cyclicFilled).length, 1)
+
+    // 4f. Flattening choice fields renders /Opt display labels and preserves array-valued multi-select /V
+    const choiceObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 400, 200])],
+          ["Annots", pdfArray([pdfRef(11), pdfRef(12)])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11), pdfRef(12)])]])],
+      [
+        11,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Ch")],
+          ["T", pdfString("Country")],
+          ["Rect", pdfArray([10, 100, 200, 120])],
+          [
+            "Opt",
+            pdfArray([
+              pdfArray([pdfString("US"), pdfString("United States")]),
+              pdfArray([pdfString("CA"), pdfString("Canada")])
+            ])
+          ]
+        ])
+      ],
+      [
+        12,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Ch")],
+          ["Ff", 1 << 21],
+          ["T", pdfString("Regions")],
+          ["Rect", pdfArray([10, 60, 200, 80])],
+          ["V", pdfArray([pdfString("US"), pdfString("CA")])],
+          [
+            "Opt",
+            pdfArray([
+              pdfArray([pdfString("US"), pdfString("United States")]),
+              pdfArray([pdfString("CA"), pdfString("Canada")])
+            ])
+          ]
+        ])
+      ]
+    ])
+    const choiceDoc = yield* Pdf.decode(writePdf(choiceObjs, 1))
+    const choiceFlattened = yield* choiceDoc.pipe(
+      Pdf.fillForm({ Country: "US" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    const choiceText = (yield* Pdf.extractText(choiceFlattened)).join("\n")
+    assert.include(choiceText, "United States")
+    assert.include(choiceText, "United States, Canada")
+    assert.notInclude(choiceText, "US")
+
+    // 4g. Cyclic /Pages trees and deeply nested objects terminate cleanly instead of overflowing stack/memory
+    const cyclicPagesObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3), pdfRef(2)])], ["Count", 1]])],
+      [3, pdfDict([["Type", pdfName("Page")], ["Parent", pdfRef(2)], ["MediaBox", pdfArray([0, 0, 200, 200])]])]
+    ])
+    const cyclicPagesDoc = yield* Pdf.decode(writePdf(cyclicPagesObjs, 1))
+    assert.strictEqual(Pdf.pages(cyclicPagesDoc).length, 1)
+
+    const deepDictBody = `${"<< /A ".repeat(200)}null${" >>".repeat(200)}`
+    const deepPdfStr =
+      `%PDF-1.4\n1 0 obj\n${deepDictBody}\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n${
+        9 + `1 0 obj\n${deepDictBody}\nendobj\n`.length
+      }\n%%EOF`
+    const deepErr = yield* Effect.flip(Pdf.decode(new TextEncoder().encode(deepPdfStr)))
+    assert.strictEqual(deepErr.reason._tag, "Unsupported")
+
+    // 4h. Malformed array `[)` terminates, 75-level acyclic /Pages and 200-level /First outlines decode iteratively,
+    // Unicode form values round-trip via UTF-16BE BOM, and updating a choice field clears stale /I
+    const badArrPdf =
+      "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Bad [) >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000066 00000 n \n0000000123 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n194\n%%EOF"
+    const badArrDoc = yield* Pdf.decode(new TextEncoder().encode(badArrPdf))
+    assert.strictEqual(Pdf.pages(badArrDoc).length, 1)
+
+    const deepPagesObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["Outlines", pdfRef(1000)]])]
+    ])
+    for (let lvl = 2; lvl <= 76; lvl++) {
+      deepPagesObjs.set(
+        lvl,
+        pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(lvl + 1)])], ["Count", 1]])
+      )
+    }
+    deepPagesObjs.set(
+      77,
+      pdfDict([["Type", pdfName("Page")], ["Parent", pdfRef(76)], ["MediaBox", pdfArray([0, 0, 200, 200])]])
+    )
+    deepPagesObjs.set(1000, pdfDict([["Type", pdfName("Outlines")], ["First", pdfRef(1001)], ["Last", pdfRef(1001)]]))
+    for (let o = 1001; o <= 1200; o++) {
+      deepPagesObjs.set(
+        o,
+        pdfDict([
+          ["Title", pdfString(`Level ${o - 1000}`)],
+          ["Dest", pdfArray([pdfRef(77), pdfName("Fit")])],
+          ...(o < 1200 ? [["First", pdfRef(o + 1)] as const, ["Last", pdfRef(o + 1)] as const] : [])
+        ])
+      )
+    }
+    const deepTreeDoc = yield* Pdf.decode(writePdf(deepPagesObjs, 1))
+    assert.strictEqual(Pdf.pages(deepTreeDoc).length, 1)
+    assert.strictEqual(Pdf.outline(deepTreeDoc)[0]?.title, "Level 1")
+
+    const unicodeFormObjs = new Map<number, PdfValue>([
+      ...choiceObjs,
+      [
+        12,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Ch")],
+          ["Ff", 1 << 21],
+          ["T", pdfString("Regions")],
+          ["Rect", pdfArray([10, 60, 200, 80])],
+          ["V", pdfArray([pdfString("US"), pdfString("CA")])],
+          ["I", pdfArray([0, 1])],
+          [
+            "Opt",
+            pdfArray([
+              pdfArray([pdfString("US"), pdfString("United States")]),
+              pdfArray([pdfString("CA"), pdfString("Canada")])
+            ])
+          ]
+        ])
+      ],
+      [
+        13,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Note")],
+          ["Rect", pdfArray([10, 20, 200, 40])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11), pdfRef(12), pdfRef(13)])]])]
+    ])
+    const unicodeFormDoc = yield* Pdf.decode(writePdf(unicodeFormObjs, 1))
+    const unicodeFilledBytes = yield* unicodeFormDoc.pipe(
+      Pdf.fillForm({ Note: "東京 €", Regions: "CA" }),
+      Pdf.encode
+    )
+    const unicodeFilledRaw = new TextDecoder("latin1").decode(unicodeFilledBytes)
+    assert.notInclude(unicodeFilledRaw, "/I [0 1]")
+    const unicodeReopened = yield* Pdf.decode(unicodeFilledBytes)
+    const noteField = unicodeReopened.pipe(Pdf.formFields, Arr.findFirst((f) => f.name === "Note"))
+    assert.isTrue(Option.isSome(noteField))
+    if (Option.isSome(noteField)) assert.strictEqual(noteField.value.value, "東京 €")
+
+    // 4i. Deep bookmarks survive flatMap, merge, and encode iteratively, and Pdf.merge preserves AcroForm fields
+    let deepOutline: Pdf.OutlineItem = { title: "Leaf", page: 0 }
+    for (let i = 1999; i >= 1; i--) {
+      deepOutline = { title: `Node ${i}`, page: 0, children: [deepOutline] }
+    }
+    const deepOutlineDoc = Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("Deep outline body")])]),
+      Pdf.setOutline([deepOutline]),
+      Pdf.flatMap((p) => [p])
+    )
+    const deepOutlineMerged = Pdf.merge([deepOutlineDoc])
+    const deepOutlineRoundTrip = yield* deepOutlineMerged.pipe(Pdf.encode, Effect.flatMap(Pdf.decode))
+    assert.strictEqual(Pdf.outline(deepOutlineRoundTrip)[0]?.title, "Node 1")
+
+    const mergedSingleForm = yield* Pdf.merge([unicodeReopened]).pipe(Pdf.encode, Effect.flatMap(Pdf.decode))
+    assert.strictEqual(Pdf.formFields(mergedSingleForm).length, 3)
+
+    const secondFormObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 400, 200])],
+          ["Annots", pdfArray([pdfRef(11)])]
+        ])
+      ],
+      [10, pdfDict([["Fields", pdfArray([pdfRef(11)])]])],
+      [
+        11,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Extra")],
+          ["V", pdfString("Hello")],
+          ["Rect", pdfArray([10, 20, 200, 40])]
+        ])
+      ]
+    ])
+    const secondFormDoc = yield* Pdf.decode(writePdf(secondFormObjs, 1))
+    const mergedTwoForms = yield* Pdf.merge([unicodeReopened, secondFormDoc]).pipe(
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    assert.strictEqual(Pdf.formFields(mergedTwoForms).length, 4)
+
+    // 4j. Flattening duplicated form pages stamps every occurrence, merge shifts generated #page:N links,
+    // non-ASCII /URI links are percent-encoded, conflicting AcroForm /DR /Font names are renamed + /DA preserved,
+    // and collectReachable handles 20,000-object indirect chains iteratively
+    const dupFlattened = yield* Pdf.merge([secondFormDoc, secondFormDoc]).pipe(
+      Pdf.fillForm({ Extra: "Stamped" }, { flatten: true }),
+      Pdf.encode,
+      Effect.flatMap(Pdf.decode)
+    )
+    const dupTexts = yield* Pdf.extractText(dupFlattened)
+    assert.strictEqual(dupTexts.length, 2)
+    assert.include(dupTexts[0]!, "Stamped")
+    assert.include(dupTexts[1]!, "Stamped")
+
+    const coverDoc = Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Cover")])]))
+    const mergedLinkedSrc = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("Jump", { link: "#page:2" }),
+          Pdf.paragraph("Unicode Link", { link: "https://example.com/東京?q=é" })
+        ]),
+        Pdf.page([Pdf.paragraph("Target page")])
+      ])
+    )
+    const mergedLinkedBytes = yield* Pdf.merge([coverDoc, mergedLinkedSrc]).pipe(Pdf.encode)
+    const mergedLinkedRaw = new TextDecoder("latin1").decode(mergedLinkedBytes)
+    assert.include(mergedLinkedRaw, "/URI (https://example.com/%E6%9D%B1%E4%BA%AC?q=%C3%A9)")
+    const mergedLinkedParsed = yield* parsePdf(mergedLinkedBytes)
+    const mergedPagesDict = mergedLinkedParsed.objects.get(2)
+    assert.isTrue(isDict(mergedPagesDict))
+    if (isDict(mergedPagesDict)) {
+      const kids = mergedPagesDict.entries.get("Kids")
+      assert.isTrue(isArray(kids) && kids.items.length === 3)
+      if (isArray(kids)) {
+        const page2Ref = kids.items[1]
+        const page3Ref = kids.items[2]
+        assert.isTrue(isRef(page2Ref) && isRef(page3Ref))
+        if (isRef(page2Ref) && isRef(page3Ref)) {
+          const page2Dict = mergedLinkedParsed.objects.get(page2Ref.id)
+          assert.isTrue(isDict(page2Dict))
+          if (isDict(page2Dict)) {
+            const annots = page2Dict.entries.get("Annots")
+            assert.isTrue(isArray(annots))
+            if (isArray(annots)) {
+              const firstAnnotRef = annots.items[0]
+              assert.isTrue(isRef(firstAnnotRef))
+              if (isRef(firstAnnotRef)) {
+                const annotDict = mergedLinkedParsed.objects.get(firstAnnotRef.id)
+                assert.isTrue(isDict(annotDict))
+                if (isDict(annotDict)) {
+                  const dest = annotDict.entries.get("Dest")
+                  assert.isTrue(isArray(dest) && isRef(dest.items[0]) && dest.items[0].id === page3Ref.id)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const makeStyledForm = (fieldName: string, baseFont: string, da: string, q: number) =>
+      Pdf.decode(
+        writePdf(
+          new Map<number, PdfValue>([
+            [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+            [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+            [
+              3,
+              pdfDict([
+                ["Type", pdfName("Page")],
+                ["Parent", pdfRef(2)],
+                ["MediaBox", pdfArray([0, 0, 400, 200])],
+                ["Annots", pdfArray([pdfRef(11)])]
+              ])
+            ],
+            [
+              10,
+              pdfDict([
+                ["Fields", pdfArray([pdfRef(11)])],
+                ["DA", pdfString(da)],
+                ["Q", q],
+                ["DR", pdfDict([["Font", pdfDict([["F1", pdfRef(12)]])]])]
+              ])
+            ],
+            [
+              11,
+              pdfDict([
+                ["Type", pdfName("Annot")],
+                ["Subtype", pdfName("Widget")],
+                ["FT", pdfName("Tx")],
+                ["T", pdfString(fieldName)],
+                ["Rect", pdfArray([10, 20, 200, 40])]
+              ])
+            ],
+            [12, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName(baseFont)]])]
+          ]),
+          1
+        )
+      )
+    const formHelv = yield* makeStyledForm("FHelv", "Helvetica", "/F1 12 Tf 0 g", 0)
+    const formCour = yield* makeStyledForm("FCour", "Courier", "/F1 10 Tf 0 g", 2)
+    const mergedStyledBytes = yield* Pdf.merge([formHelv, formCour]).pipe(Pdf.encode)
+    const mergedStyledRaw = new TextDecoder("latin1").decode(mergedStyledBytes)
+    assert.include(mergedStyledRaw, "/BaseFont /Helvetica")
+    assert.include(mergedStyledRaw, "/BaseFont /Courier")
+    assert.include(mergedStyledRaw, "/F1_2 10 Tf 0 g")
+    assert.include(mergedStyledRaw, "/Q 2")
+
+    // Long indirect object chain (20,000 linked dicts) encodes cleanly via iterative collectReachable
+    const chainObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 200, 200])],
+          ["B", pdfRef(4)]
+        ])
+      ]
+    ])
+    for (let id = 4; id < 20004; id++) {
+      chainObjs.set(id, pdfDict([["N", pdfRef(id + 1)]]))
+    }
+    chainObjs.set(20004, pdfDict([["End", true]]))
+    const chainDoc = yield* Pdf.decode(writePdf(chainObjs, 1))
+    const chainReencoded = yield* Pdf.encode(chainDoc)
+    assert.isTrue(chainReencoded.length > 0)
+
+    // 4k. Removing a target page in flatMap drops dead #page:N links, relative Unicode/lone-surrogate URIs encode
+    // cleanly without double-encoding or throwing, and merging deep 12,000-level AcroForm /Kids is iterative
+    const threePageLinks = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("To P2", { link: "#page:2" }),
+          Pdf.paragraph("Rel", { link: "../é%20a" }),
+          Pdf.paragraph("Surr", { link: "/rel/\uD800" })
+        ]),
+        Pdf.page([Pdf.paragraph("Page 2")]),
+        Pdf.page([Pdf.paragraph("Page 3")])
+      ]),
+      Pdf.flatMap((p) => p.index === 1 ? [] : [p])
+    )
+    const prunedLinksBytes = yield* Pdf.encode(threePageLinks)
+    const prunedLinksRaw = new TextDecoder("latin1").decode(prunedLinksBytes)
+    assert.notInclude(prunedLinksRaw, "/Dest [")
+    assert.include(prunedLinksRaw, "/URI (../%C3%A9%20a)")
+    assert.include(prunedLinksRaw, "/URI (/rel/%EF%BF%BD)")
+
+    // flatMap shifts forward #page:N links and forward outlines by page-count delta
+    const forwardAfterFlatMap = Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("To existing p3", { link: "#page:3" }),
+          Pdf.paragraph("To future p4", { link: "#page:4" })
+        ]),
+        Pdf.page([Pdf.paragraph("p2")]),
+        Pdf.page([Pdf.paragraph("p3")])
+      ]),
+      Pdf.setOutline([{ title: "p1", page: 0 }, { title: "fwd", page: 3 }]),
+      Pdf.flatMap((p) => p.index === 0 ? [p, p] : [p])
+    )
+    const p0Item = forwardAfterFlatMap.items[0]
+    assert.isTrue(p0Item !== undefined && p0Item._tag === "Page")
+    if (p0Item !== undefined && p0Item._tag === "Page") {
+      const b0 = p0Item.blocks[0]
+      const b1 = p0Item.blocks[1]
+      assert.strictEqual(b0?._tag === "Paragraph" ? b0.link : undefined, "#page:4")
+      assert.strictEqual(b1?._tag === "Paragraph" ? b1.link : undefined, "#page:5")
+    }
+    assert.deepStrictEqual(Pdf.outline(forwardAfterFlatMap), [{ title: "p1", page: 0 }, { title: "fwd", page: 4 }])
+    const forwardFlatBytes = yield* forwardAfterFlatMap.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("p5")])]),
+      Pdf.encode
+    )
+    assert.include(new TextDecoder("latin1").decode(forwardFlatBytes), "/Dest [")
+
+    const deepKidsObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(10)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 200, 200])],
+          ["Annots", pdfArray([pdfRef(12011)])]
+        ])
+      ],
+      [
+        10,
+        pdfDict([
+          ["Fields", pdfArray([pdfRef(11)])],
+          ["DA", pdfString("/F1 9 Tf 0 g")],
+          ["DR", pdfDict([["Font", pdfDict([["F1", pdfRef(9)]])]])]
+        ])
+      ],
+      [9, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Courier")]])]
+    ])
+    for (let id = 11; id < 12011; id++) {
+      deepKidsObjs.set(id, pdfDict([["T", pdfString(`G${id}`)], ["Kids", pdfArray([pdfRef(id + 1)])]]))
+    }
+    deepKidsObjs.set(
+      12011,
+      pdfDict([
+        ["Type", pdfName("Annot")],
+        ["Subtype", pdfName("Widget")],
+        ["FT", pdfName("Tx")],
+        ["T", pdfString("Leaf")],
+        ["Rect", pdfArray([10, 10, 100, 30])]
+      ])
+    )
+    const deepKidsForm = yield* Pdf.decode(writePdf(deepKidsObjs, 1))
+    const mergedDeepKids = yield* Pdf.merge([formHelv, deepKidsForm]).pipe(Pdf.encode)
+    assert.isTrue(mergedDeepKids.length > 0)
+
+    // 5. Removing a page via Pdf.flatMap prunes its AcroForm widgets and does NOT leak removed page bytes
+    const leakObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(30)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3), pdfRef(4)])], ["Count", 2]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(5)]])]])],
+          ["Contents", pdfRef(6)],
+          ["Annots", pdfArray([pdfRef(32)])]
+        ])
+      ],
+      [
+        4,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(5)]])]])],
+          ["Contents", pdfRef(7)],
+          ["Annots", pdfArray([pdfRef(33), pdfRef(34)])]
+        ])
+      ],
+      [5, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [6, pdfStream([], new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (PUBLIC PAGE ONE) Tj ET"))],
+      [7, pdfStream([], new TextEncoder().encode("BT /F1 12 Tf 72 720 Td (SECRET PAGE TWO) Tj ET"))],
+      [30, pdfDict([["Fields", pdfArray([pdfRef(31), pdfRef(34)])]])],
+      [31, pdfDict([["FT", pdfName("Tx")], ["T", pdfString("Shared")], ["Kids", pdfArray([pdfRef(32), pdfRef(33)])]])],
+      [
+        32,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(31)],
+          ["P", pdfRef(3)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ],
+      [
+        33,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(31)],
+          ["P", pdfRef(4)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ],
+      [
+        34,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("SecretField")],
+          ["V", pdfString("TOPSECRET")],
+          ["P", pdfRef(4)],
+          ["Rect", pdfArray([10, 50, 100, 70])]
+        ])
+      ]
+    ])
+    const leakDoc = yield* Pdf.decode(writePdf(leakObjs, 1))
+    const trimmedBytes = yield* leakDoc.pipe(
+      Pdf.flatMap((n) => n.index === 0 ? [n] : []),
+      Pdf.encode
+    )
+    const trimmedRaw = new TextDecoder("latin1").decode(trimmedBytes)
+    assert.include(trimmedRaw, "PUBLIC PAGE ONE")
+    assert.notInclude(trimmedRaw, "SECRET PAGE TWO")
+    assert.notInclude(trimmedRaw, "TOPSECRET")
+    const trimmedDoc = yield* Pdf.decode(trimmedBytes)
+    assert.deepStrictEqual(
+      trimmedDoc.pipe(Pdf.formFields, Arr.map((f) => f.name)),
+      ["Shared"]
+    )
+
+    // 6. Parent field with sibling child text fields on different pages prunes removed child's /V before page import
+    const siblingObjs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(40)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3), pdfRef(4)])], ["Count", 2]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Annots", pdfArray([pdfRef(43)])]
+        ])
+      ],
+      [
+        4,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Annots", pdfArray([pdfRef(45)])]
+        ])
+      ],
+      [40, pdfDict([["Fields", pdfArray([pdfRef(41)])]])],
+      [41, pdfDict([["T", pdfString("Group")], ["Kids", pdfArray([pdfRef(42), pdfRef(44)])]])],
+      [
+        42,
+        pdfDict([
+          ["Parent", pdfRef(41)],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Pub")],
+          ["V", pdfString("OPEN")],
+          ["Kids", pdfArray([pdfRef(43)])]
+        ])
+      ],
+      [
+        43,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(42)],
+          ["P", pdfRef(3)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ],
+      [
+        44,
+        pdfDict([
+          ["Parent", pdfRef(41)],
+          ["FT", pdfName("Tx")],
+          ["T", pdfString("Priv")],
+          ["V", pdfString("SIBLING_SECRET")],
+          ["Kids", pdfArray([pdfRef(45)])]
+        ])
+      ],
+      [
+        45,
+        pdfDict([
+          ["Type", pdfName("Annot")],
+          ["Subtype", pdfName("Widget")],
+          ["Parent", pdfRef(44)],
+          ["P", pdfRef(4)],
+          ["Rect", pdfArray([10, 10, 100, 30])]
+        ])
+      ]
+    ])
+    const siblingDoc = yield* Pdf.decode(writePdf(siblingObjs, 1))
+    const siblingTrimmedBytes = yield* siblingDoc.pipe(
+      Pdf.flatMap((n) => n.index === 0 ? [n] : []),
+      Pdf.encode
+    )
+    const siblingTrimmedRaw = new TextDecoder("latin1").decode(siblingTrimmedBytes)
+    assert.include(siblingTrimmedRaw, "OPEN")
+    assert.notInclude(siblingTrimmedRaw, "SIBLING_SECRET")
+
+    // 7. Forward links between retained pages stay valid when prepending a page or dropping a middle page
+    const linkedBytes = yield* Pdf.empty.pipe(
+      Pdf.append([
+        Pdf.page([Pdf.paragraph("Jump to page 3", { link: "#page:3" })]),
+        Pdf.page([Pdf.paragraph("Middle page")]),
+        Pdf.page([Pdf.paragraph("Target page 3")])
+      ]),
+      Pdf.encode
+    )
+    const linkedDoc = yield* Pdf.decode(linkedBytes)
+    const prependedBytes = yield* linkedDoc.pipe(
+      Pdf.flatMap((n) => n.index === 0 ? [Pdf.page([Pdf.paragraph("Cover")]), n] : [n]),
+      Pdf.encode
+    )
+    const prependedDoc = yield* Pdf.decode(prependedBytes)
+    // Page at index 1 (original page 1) must have its link /Dest pointing to page at index 3 (original page 3), not a stream
+    const prependedPage1 = prependedDoc.items[1]!
+    const prependedPage3 = prependedDoc.items[3]!
+    assert.strictEqual(prependedPage1._tag, "Existing")
+    assert.strictEqual(prependedPage3._tag, "Existing")
+    if (prependedPage1._tag === "Existing" && prependedPage3._tag === "Existing") {
+      const p1Dict = prependedPage1.objects.get(prependedPage1.pageId)
+      const annots = p1Dict !== null && typeof p1Dict === "object" && p1Dict._tag === "Dict"
+        ? p1Dict.entries.get("Annots")
+        : undefined
+      const firstAnnotRef = annots !== null && typeof annots === "object" && annots._tag === "Array"
+        ? annots.items[0]
+        : undefined
+      const annotDict = firstAnnotRef !== null && typeof firstAnnotRef === "object" && firstAnnotRef._tag === "Ref"
+        ? prependedPage1.objects.get(firstAnnotRef.id)
+        : undefined
+      const dest = annotDict !== null && typeof annotDict === "object" && annotDict._tag === "Dict"
+        ? annotDict.entries.get("Dest")
+        : undefined
+      const destTarget = dest !== null && typeof dest === "object" && dest._tag === "Array"
+        ? dest.items[0]
+        : undefined
+      assert.isTrue(
+        destTarget !== null && typeof destTarget === "object" && destTarget._tag === "Ref" &&
+          destTarget.id === prependedPage3.pageId
+      )
+    }
+
+    // 8. Merging two independently decoded PDFs with overlapping source page IDs keeps each doc's internal links valid
+    const docABytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("A1 -> A2", { link: "#page:2" })]), Pdf.page([Pdf.paragraph("A2")])]),
+      Pdf.encode
+    )
+    const docBBytes = yield* Pdf.empty.pipe(
+      Pdf.append([Pdf.page([Pdf.paragraph("B1 -> B2", { link: "#page:2" })]), Pdf.page([Pdf.paragraph("B2")])]),
+      Pdf.encode
+    )
+    const mergedBytes = yield* Pdf.merge([yield* Pdf.decode(docABytes), yield* Pdf.decode(docBBytes)]).pipe(Pdf.encode)
+    const mergedDoc = yield* Pdf.decode(mergedBytes)
+    assert.strictEqual(mergedDoc.items.length, 4)
+    const getFirstLinkDestId = (item: typeof mergedDoc.items[number]): number | undefined => {
+      if (item._tag !== "Existing") return undefined
+      const pDict = item.objects.get(item.pageId)
+      const annots = pDict !== null && typeof pDict === "object" && pDict._tag === "Dict"
+        ? pDict.entries.get("Annots")
+        : undefined
+      const firstRef = annots !== null && typeof annots === "object" && annots._tag === "Array"
+        ? annots.items[0]
+        : undefined
+      const aDict = firstRef !== null && typeof firstRef === "object" && firstRef._tag === "Ref"
+        ? item.objects.get(firstRef.id)
+        : undefined
+      const dest = aDict !== null && typeof aDict === "object" && aDict._tag === "Dict"
+        ? aDict.entries.get("Dest")
+        : undefined
+      const target = dest !== null && typeof dest === "object" && dest._tag === "Array"
+        ? dest.items[0]
+        : undefined
+      return target !== null && typeof target === "object" && target._tag === "Ref" ? target.id : undefined
+    }
+    const mergedP2 = mergedDoc.items[1]!
+    const mergedP4 = mergedDoc.items[3]!
+    assert.strictEqual(mergedP2._tag, "Existing")
+    assert.strictEqual(mergedP4._tag, "Existing")
+    if (mergedP2._tag === "Existing" && mergedP4._tag === "Existing") {
+      assert.strictEqual(getFirstLinkDestId(mergedDoc.items[0]!), mergedP2.pageId)
+      assert.strictEqual(getFirstLinkDestId(mergedDoc.items[2]!), mergedP4.pageId)
+    }
+
+    // Excessive table colSpan and implicit rectangular padding fail in the typed OfficeError channel (not defects)
+    const hugeSpanTable = Pdf.table([[Pdf.cell("X", { colSpan: 1_000_000_000 })]])
+    const encodeSpanRes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([hugeSpanTable])]), Pdf.encode, Effect.result)
+    assert.isTrue(Result.isFailure(encodeSpanRes))
+    if (Result.isFailure(encodeSpanRes)) assert.isTrue(Schema.is(OfficeError)(encodeSpanRes.failure))
+    const flowSpanRes = yield* Pdf.empty.pipe(Pdf.appendFlow([hugeSpanTable]), Effect.result)
+    assert.isTrue(Result.isFailure(flowSpanRes))
+    if (Result.isFailure(flowSpanRes)) assert.isTrue(Schema.is(OfficeError)(flowSpanRes.failure))
+
+    const padBombTable = Pdf.table([[Pdf.cell("X", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])])
+    const encodePadRes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([padBombTable])]), Pdf.encode, Effect.result)
+    assert.isTrue(Result.isFailure(encodePadRes))
+    if (Result.isFailure(encodePadRes)) assert.isTrue(Schema.is(OfficeError)(encodePadRes.failure))
+    const flowPadRes = yield* Pdf.empty.pipe(Pdf.appendFlow([padBombTable]), Effect.result)
+    assert.isTrue(Result.isFailure(flowPadRes))
+    if (Result.isFailure(flowPadRes)) assert.isTrue(Schema.is(OfficeError)(flowPadRes.failure))
+
+    // Fully spanned tables with zero implicit padding are NOT rejected by the implicit padding budget
+    const spannedTable = Pdf.table(
+      Arr.makeBy(55_000, () => [Pdf.cell("a", { colSpan: 6 }), Pdf.cell("b", { colSpan: 6 })])
+    )
+    const spannedPages = Pdf.flow([spannedTable])
+    assert.isAbove(spannedPages.length, 100)
+
+    // Wide table with >150,000 padded cells does not overflow the JS argument stack in Math.max
+    const wideSpanTable = Pdf.table([Arr.makeBy(150, () => Pdf.cell("x", { colSpan: 1024 })), []])
+    const wideSpanBytes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([wideSpanTable])]), Pdf.encode)
+    assert.isAbove(wideSpanBytes.length, 0)
   }))

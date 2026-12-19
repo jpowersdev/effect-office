@@ -12,9 +12,13 @@ import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
+import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
 import * as Replace from "./internal/replace.ts"
@@ -72,12 +76,52 @@ export interface ShapeBorder {
 }
 
 /**
- * Text at a fixed place on a slide, measured in inches from the top left.
+ * Preset DrawingML shape geometry for slide shapes.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type ShapeGeometry =
+  | "rect"
+  | "roundRect"
+  | "ellipse"
+  | "triangle"
+  | "diamond"
+  | "rightArrow"
+  | "leftArrow"
+  | "line"
+  | "wedgeRoundRectCallout"
+
+/**
+ * Slide transition effect.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface SlideTransition {
+  readonly kind: "fade" | "push" | "wipe" | "split" | "cut"
+  readonly speed?: "slow" | "med" | "fast" | undefined
+}
+
+/**
+ * Presentation core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export type Metadata = CoreMetadata
+
+/**
+ * Text or vector shape at a fixed place on a slide, measured in inches from the top left.
  *
  * **Details**
  *
  * `fill` is a hex RGB background color, `padding` is in inches, `lineSpacing` is
- * a multiple of single spacing, and `spaceAfter` is in points.
+ * a multiple of single spacing, `spaceAfter` is in points, `rotation` is in
+ * degrees, `opacity` is `0..1`, and `link` attaches a click hyperlink URL.
  *
  * @stability experimental
  * @category models
@@ -89,9 +133,13 @@ export interface TextBox {
   readonly y: number
   readonly width: number
   readonly height: number
+  readonly geometry?: ShapeGeometry | undefined
   readonly fill?: string | undefined
+  readonly opacity?: number | undefined
+  readonly rotation?: number | undefined
   readonly border?: ShapeBorder | undefined
   readonly rounded?: boolean | undefined
+  readonly link?: string | undefined
   readonly align?: "left" | "center" | "right" | undefined
   readonly valign?: "top" | "middle" | "bottom" | undefined
   readonly padding?: number | undefined
@@ -122,6 +170,24 @@ export interface Image {
 }
 
 /**
+ * A styled or spanning table cell (`colSpan` / `rowSpan`) for `Pptx.table`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface TableCell {
+  readonly _tag: "TableCell"
+  readonly content: RichText.Content
+  readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
+  readonly fill?: string | undefined
+  readonly color?: string | undefined
+  readonly bold?: boolean | undefined
+  readonly align?: "left" | "center" | "right" | undefined
+}
+
+/**
  * A table placed on a slide, measured in inches from the top left.
  *
  * @stability experimental
@@ -134,7 +200,7 @@ export interface Table {
   readonly y: number
   readonly width: number
   readonly height: number
-  readonly rows: ReadonlyArray<ReadonlyArray<RichText.Content>>
+  readonly rows: ReadonlyArray<ReadonlyArray<RichText.Content | TableCell>>
   readonly header?: boolean | undefined
   readonly headerFill?: string | undefined
   readonly headerColor?: string | undefined
@@ -172,6 +238,8 @@ export interface Slide {
   readonly title?: RichText.Content | undefined
   readonly body?: ReadonlyArray<RichText.Content> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
+  readonly notes?: string | undefined
+  readonly transition?: SlideTransition | undefined
 }
 
 /**
@@ -214,30 +282,31 @@ export const slide = (layout: string, options: {
   readonly title?: RichText.Content | undefined
   readonly body?: ReadonlyArray<RichText.Content> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
+  readonly notes?: string | undefined
+  readonly transition?: SlideTransition | undefined
 }): Slide => ({ _tag: "Slide", layout, ...options })
 
 /**
- * Creates a text box. Positions, sizes and padding are in inches.
+ * Creates a styled or spanning table cell for `Pptx.table`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.2.0
+ */
+export const cell = (
+  content: RichText.Content,
+  options?: Omit<TableCell, "_tag" | "content">
+): TableCell => ({ _tag: "TableCell", content, ...options })
+
+/**
+ * Creates a text box or preset geometry shape. Positions, sizes and padding are in inches.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
 export const textBox = (
-  box: {
-    readonly x: number
-    readonly y: number
-    readonly width: number
-    readonly height: number
-    readonly fill?: string | undefined
-    readonly border?: ShapeBorder | undefined
-    readonly rounded?: boolean | undefined
-    readonly align?: "left" | "center" | "right" | undefined
-    readonly valign?: "top" | "middle" | "bottom" | undefined
-    readonly padding?: number | undefined
-    readonly lineSpacing?: number | undefined
-    readonly spaceAfter?: number | undefined
-  },
+  box: Omit<TextBox, "_tag" | "paragraphs">,
   paragraphs: ReadonlyArray<RichText.Content>
 ): TextBox => ({ _tag: "TextBox", ...box, paragraphs })
 
@@ -267,19 +336,8 @@ export const image = (
  * @since 0.1.0
  */
 export const table = (
-  box: {
-    readonly x: number
-    readonly y: number
-    readonly width: number
-    readonly height: number
-    readonly header?: boolean | undefined
-    readonly headerFill?: string | undefined
-    readonly headerColor?: string | undefined
-    readonly stripeFill?: string | undefined
-    readonly borderColor?: string | undefined
-    readonly columnWidths?: ReadonlyArray<number> | undefined
-  },
-  rows: ReadonlyArray<ReadonlyArray<RichText.Content>>
+  box: Omit<Table, "_tag" | "rows">,
+  rows: ReadonlyArray<ReadonlyArray<RichText.Content | TableCell>>
 ): Table => ({ _tag: "Table", ...box, rows })
 
 // -- empty presentation -----------------------------------------------------
@@ -397,6 +455,18 @@ const layoutsOf = (presentation: Presentation): ReadonlyArray<Layout> =>
   )
 
 /**
+ * Metadata about a slide layout and its placeholders.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.2.0
+ */
+export interface LayoutInfo {
+  readonly name: string
+  readonly placeholders: ReadonlyArray<string>
+}
+
+/**
  * Lists the names of the layouts that slides can use.
  *
  * @stability experimental
@@ -405,6 +475,195 @@ const layoutsOf = (presentation: Presentation): ReadonlyArray<Layout> =>
  */
 export const layouts = (presentation: Presentation): ReadonlyArray<string> =>
   presentation.pipe(layoutsOf, Arr.map((layout) => layout.name))
+
+/**
+ * Lists each slide layout along with its placeholder types.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const layoutInfo = (presentation: Presentation): ReadonlyArray<LayoutInfo> =>
+  presentation.pipe(
+    layoutsOf,
+    Arr.map((layout): LayoutInfo => ({
+      name: layout.name,
+      placeholders: Arr.flatMap(shapesOf(layout.xml), (s) => {
+        const ph = placeholderOf(s)
+        return ph === undefined ? [] : [ph.attributes.type ?? "obj"]
+      })
+    }))
+  )
+
+/**
+ * Reads the presentation's core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const metadata = (presentation: Presentation): Metadata => readCoreMetadata(presentation.package)
+
+/**
+ * Updates the presentation's core metadata (`docProps/core.xml`).
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setMetadata: {
+  (meta: Metadata): (self: Presentation) => Presentation
+  (self: Presentation, meta: Metadata): Presentation
+} = dual(
+  2,
+  (self: Presentation, meta: Metadata): Presentation => make(writeCoreMetadata(self.package, meta), self.main)
+)
+
+const notesBodyShape = (id: string, text: string): Xml.Element =>
+  el("p:sp", {}, [
+    el("p:nvSpPr", {}, [
+      el("p:cNvPr", { id, name: "Notes Placeholder 1" }),
+      el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+      el("p:nvPr", {}, [el("p:ph", { type: "body", idx: "1" })])
+    ]),
+    el("p:spPr"),
+    el("p:txBody", {}, [
+      el("a:bodyPr"),
+      el("a:lstStyle"),
+      ...Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+    ])
+  ])
+
+const nextShapeId = (xml: Xml.Element): number => {
+  let maxId = 1
+  for (const cNvPr of descendants(xml, "p:cNvPr")) {
+    const n = Number(cNvPr.attributes.id)
+    if (Number.isInteger(n) && n > maxId) maxId = n
+  }
+  return maxId + 1
+}
+
+const notesSlideXml = (text: string): Xml.Element =>
+  el("p:notes", Theme.xmlns, [
+    el("p:cSld", {}, [
+      el("p:spTree", {}, [
+        el("p:nvGrpSpPr", {}, [
+          el("p:cNvPr", { id: "1", name: "" }),
+          el("p:cNvGrpSpPr"),
+          el("p:nvPr")
+        ]),
+        el("p:grpSpPr", {}, [
+          el("a:xfrm", {}, [
+            el("a:off", { x: "0", y: "0" }),
+            el("a:ext", { cx: "0", cy: "0" }),
+            el("a:chOff", { x: "0", y: "0" }),
+            el("a:chExt", { cx: "0", cy: "0" })
+          ])
+        ]),
+        notesBodyShape("2", text)
+      ])
+    ]),
+    el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
+  ])
+
+const isNotesBody = (shape: Xml.Element): boolean => placeholderOf(shape)?.attributes.type === "body"
+
+const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element => {
+  const newParagraphs = Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+  let updated = false
+  const mapped = mapChildren(existingXml, (node) => {
+    if (node.name !== "p:cSld") return node
+    return mapChildren(node, (cSldChild) => {
+      if (cSldChild.name !== "p:spTree") return cSldChild
+      return mapChildren(cSldChild, (sp) => {
+        if (updated || sp.name !== "p:sp" || !isNotesBody(sp)) return sp
+        updated = true
+        return updateChild(sp, "p:txBody", [], (txBody) => {
+          const bodyPr = child(txBody, "a:bodyPr") ?? el("a:bodyPr")
+          const lstStyle = child(txBody, "a:lstStyle") ?? el("a:lstStyle")
+          return el("p:txBody", {}, [bodyPr, lstStyle, ...newParagraphs])
+        })
+      })
+    })
+  })
+  if (updated) return mapped
+  // Preserve existing shapes (footers, headers, slide thumbnails) and insert before trailing p:extLst
+  let appended = false
+  const bodyShape = notesBodyShape(String(nextShapeId(existingXml)), text)
+  const withAppended = mapChildren(existingXml, (node) => {
+    if (node.name !== "p:cSld") return node
+    return mapChildren(node, (cSldChild) => {
+      if (cSldChild.name !== "p:spTree") return cSldChild
+      appended = true
+      const extIdx = Arr.findFirstIndex(cSldChild.children, (ch) => typeof ch !== "string" && ch.name === "p:extLst")
+      const nextChildren = Option.isNone(extIdx)
+        ? [...cSldChild.children, bodyShape]
+        : [
+          ...cSldChild.children.slice(0, extIdx.value),
+          bodyShape,
+          ...cSldChild.children.slice(extIdx.value)
+        ]
+      return withChildren(cSldChild, nextChildren)
+    })
+  })
+  return appended ? withAppended : notesSlideXml(text)
+}
+
+const attachNotesPart = (pkg: Opc.Package, slidePath: string, text: string): Opc.Package => {
+  const existing = Opc.related(pkg, slidePath, "notesSlide")[0]
+  if (existing !== undefined) {
+    const existingXml = Opc.getXml(pkg, existing)
+    return Opc.setXml(
+      pkg,
+      existing,
+      existingXml === undefined ? notesSlideXml(text) : updateNotesBodyXml(existingXml, text)
+    )
+  }
+  const xml = notesSlideXml(text)
+  const notesPath = Opc.freePath(pkg, "ppt/notesSlides/notesSlide")
+  const withNotes = Opc.addPart(pkg, slidePath, {
+    path: notesPath,
+    type: "notesSlide",
+    contentType: slideType("notesSlide"),
+    xml
+  })
+  return Opc.relate(withNotes, notesPath, "slide", slidePath)
+}
+
+/**
+ * Reads the speaker notes text attached to a slide, or `undefined` if none exist.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.2.0
+ */
+export const notes: {
+  (slide: Node): (self: Presentation) => string | undefined
+  (self: Presentation, slide: Node): string | undefined
+} = dual(2, (self: Presentation, slide: Node): string | undefined => {
+  const notesPath = Opc.related(self.package, slide.path, "notesSlide")[0]
+  if (notesPath === undefined) return undefined
+  const xml = Opc.getXml(self.package, notesPath)
+  if (xml === undefined) return undefined
+  const body = Arr.filter(shapesOf(xml), isNotesBody)[0]
+  return body === undefined ? undefined : textOf(body)
+})
+
+/**
+ * Sets or replaces the speaker notes on an existing slide.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.2.0
+ */
+export const setNotes: {
+  (slide: Node, text: string): (self: Presentation) => Presentation
+  (self: Presentation, slide: Node, text: string): Presentation
+} = dual(
+  3,
+  (self: Presentation, slide: Node, text: string): Presentation =>
+    make(attachNotesPart(self.package, slide.path, text), self.main)
+)
 
 const shapesOf = (xml: Xml.Element): ReadonlyArray<Xml.Element> =>
   childrenNamed(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree"), "p:sp")
@@ -668,23 +927,117 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       )
     } else if (item._tag === "Table") {
       const tbl = item
-      const cols = Math.max(1, tbl.columnWidths?.length ?? 0, ...Arr.map(tbl.rows, (r) => r.length))
+      const isTableCell = (c: RichText.Content | TableCell): c is TableCell => Predicate.isTagged(c, "TableCell")
+      const maxPptxColSpan = 1024
+      const maxPptxRowSpan = 100_000
+      const maxPptxCoveredCells = 500_000
+      const parsePptxSpan = (n: number | undefined, max: number): number => {
+        if (n === undefined) return 1
+        if (!Number.isFinite(n) || n > max) {
+          throw OfficeError.make({
+            reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
+          })
+        }
+        return Math.max(1, Math.trunc(n))
+      }
+      const occupied = new Set<string>()
+      let cols = Math.max(1, tbl.columnWidths?.length ?? 0)
+      let coveredCount = 0
+      let authoredCells = 0
+      for (let r = 0; r < tbl.rows.length; r++) {
+        const row = tbl.rows[r]!
+        authoredCells += row.length
+        let c = 0
+        for (const entry of row) {
+          while (occupied.has(`${r},${c}`)) c++
+          const rawCs = isTableCell(entry) ? parsePptxSpan(entry.colSpan, maxPptxColSpan) : 1
+          let cs = 1
+          while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
+          const rs = isTableCell(entry)
+            ? Num.clamp(parsePptxSpan(entry.rowSpan, maxPptxRowSpan), { minimum: 1, maximum: tbl.rows.length - r })
+            : 1
+          const addedCovered = rs * cs - 1
+          if (addedCovered > maxPptxCoveredCells - coveredCount) {
+            throw OfficeError.make({
+              reason: Unsupported.make({
+                message: `Table spans exceed the maximum covered cell limit (${maxPptxCoveredCells})`
+              })
+            })
+          }
+          coveredCount += addedCovered
+          for (let dr = 0; dr < rs; dr++) {
+            for (let dc = 0; dc < cs; dc++) {
+              if (dr === 0 && dc === 0) continue
+              occupied.add(`${r + dr},${c + dc}`)
+            }
+          }
+          c += cs
+          if (c > cols) cols = c
+        }
+      }
+      if (tbl.rows.length > 0 && cols > Math.floor((authoredCells + maxPptxCoveredCells) / tbl.rows.length)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message:
+              `Table grid (${tbl.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxPptxCoveredCells} cells)`
+          })
+        })
+      }
       const colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
       const rowHeight = tbl.rows.length > 0 ? tbl.height / tbl.rows.length : tbl.height
       const borderColor = tbl.borderColor ?? "CBD5E1"
       const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
         el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
+      const covered = new Set<string>()
       const rowElements = Arr.map(tbl.rows, (row, rowIndex) => {
         const isHeader = tbl.header === true && rowIndex === 0
         const isStripe = !isHeader && tbl.stripeFill !== undefined &&
           (tbl.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
-        const fill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
-        const cells = Arr.makeBy(cols, (c) => {
-          const raw = row[c] ?? ""
-          const runs = Arr.map(RichText.toTexts(raw), (run) =>
-            isHeader
-              ? { ...run, bold: run.bold ?? true, color: run.color ?? (tbl.headerColor ?? "FFFFFF") }
-              : run)
+        const defaultFill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
+        const cells: Array<Xml.Element> = []
+        let srcIndex = 0
+        for (let c = 0; c < cols; c++) {
+          const key = `${rowIndex},${c}`
+          if (covered.has(key)) {
+            const isVertical = covered.has(`v:${key}`)
+            const isHorizontal = covered.has(`h:${key}`)
+            const mergeAttrs: { readonly [name: string]: string } = {
+              ...(isHorizontal ? { hMerge: "1" } : {}),
+              ...(isVertical ? { vMerge: "1" } : {})
+            }
+            cells.push(
+              el("a:tc", mergeAttrs, [
+                el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
+                el("a:tcPr", {}, [cellBorder("lnL"), cellBorder("lnR"), cellBorder("lnT"), cellBorder("lnB")])
+              ])
+            )
+            continue
+          }
+          const rawEntry = row[srcIndex++] ?? ""
+          const cellObj = isTableCell(rawEntry) ? rawEntry : undefined
+          const rawContent: RichText.Content = cellObj === undefined ? (rawEntry as RichText.Content) : cellObj.content
+          const maxCs = Num.clamp(parsePptxSpan(cellObj?.colSpan, maxPptxColSpan), { minimum: 1, maximum: cols - c })
+          let colSpan = 1
+          while (colSpan < maxCs && !covered.has(`${rowIndex},${c + colSpan}`)) colSpan++
+          const rowSpan = Num.clamp(parsePptxSpan(cellObj?.rowSpan, maxPptxRowSpan), {
+            minimum: 1,
+            maximum: tbl.rows.length - rowIndex
+          })
+          for (let dr = 0; dr < rowSpan; dr++) {
+            for (let dc = 0; dc < colSpan; dc++) {
+              if (dr === 0 && dc === 0) continue
+              const k = `${rowIndex + dr},${c + dc}`
+              covered.add(k)
+              if (dc > 0) covered.add(`h:${k}`)
+              if (dr > 0) covered.add(`v:${k}`)
+            }
+          }
+          const fill = cellObj?.fill ?? defaultFill
+          const runs = Arr.map(RichText.toTexts(rawContent), (run) => ({
+            ...run,
+            bold: run.bold ?? cellObj?.bold ?? (isHeader ? true : undefined),
+            color: run.color ?? cellObj?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
+          }))
           const tcPrChildren = [
             cellBorder("lnL"),
             cellBorder("lnR"),
@@ -692,15 +1045,21 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
             cellBorder("lnB"),
             ...(fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: fill })])])
           ]
-          return el("a:tc", {}, [
-            el("a:txBody", {}, [
-              el("a:bodyPr"),
-              el("a:lstStyle"),
-              paragraphElement(runs)
-            ]),
-            el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
-          ])
-        })
+          const spanAttrs: { readonly [name: string]: string } = {
+            ...(colSpan > 1 ? { gridSpan: String(colSpan) } : {}),
+            ...(rowSpan > 1 ? { rowSpan: String(rowSpan) } : {})
+          }
+          cells.push(
+            el("a:tc", spanAttrs, [
+              el("a:txBody", {}, [
+                el("a:bodyPr"),
+                el("a:lstStyle"),
+                paragraphElement(runs, cellObj?.align === undefined ? {} : { align: cellObj.align })
+              ]),
+              el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
+            ])
+          )
+        }
         return el("a:tr", { h: Theme.emu(rowHeight) }, cells)
       })
       shapeMakers.push((id) =>
@@ -727,21 +1086,35 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       )
     } else {
       const box = item
-      const geometry = box.rounded === true
+      const prst = box.geometry ?? (box.rounded === true ? "roundRect" : "rect")
+      const geometry = prst === "roundRect" && box.geometry === undefined
         ? el("a:prstGeom", { prst: "roundRect" }, [
           el("a:avLst", {}, [el("a:gd", { name: "adj", fmla: "val 5000" })])
         ])
-        : el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
+        : el("a:prstGeom", { prst }, [el("a:avLst")])
+      const alphaChildren = box.opacity === undefined
+        ? []
+        : [el("a:alpha", { val: String(Math.round(Num.clamp(box.opacity, { minimum: 0, maximum: 1 }) * 100_000)) })]
       const boxFill = box.fill === undefined
         ? el("a:noFill")
-        : el("a:solidFill", {}, [el("a:srgbClr", { val: box.fill })])
+        : el("a:solidFill", {}, [el("a:srgbClr", { val: box.fill }, alphaChildren)])
       const line = box.border === undefined
         ? []
         : [
           el("a:ln", { w: String(Math.round((box.border.width ?? 1) * 12_700)) }, [
-            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color })])
+            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color }, alphaChildren)])
           ])
         ]
+      const xfrmBase = Theme.transform(box)
+      const xfrm = box.rotation === undefined || box.rotation === 0
+        ? xfrmBase
+        : el("a:xfrm", { ...xfrmBase.attributes, rot: String(Math.round(box.rotation * 60_000)) }, xfrmBase.children)
+      let linkRelId: string | undefined
+      if (box.link !== undefined) {
+        const [updated, relId] = Opc.relateExternal(nextPkg, path, "hyperlink", box.link)
+        nextPkg = updated
+        linkRelId = relId
+      }
       const inset = box.padding === undefined ? undefined : Theme.emu(box.padding)
       const bodyAttributes: { readonly [name: string]: string } = {
         ...(inset === undefined ? {} : { lIns: inset, tIns: inset, rIns: inset, bIns: inset }),
@@ -749,16 +1122,18 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           ? {}
           : { anchor: box.valign === "top" ? "t" : box.valign === "middle" ? "ctr" : "b" })
       }
+      const cNvPrChildren = linkRelId === undefined ? [] : [el("a:hlinkClick", { "r:id": linkRelId })]
       shapeMakers.push((id) =>
         shape(
           id,
           "text box",
           el("p:cNvSpPr", { txBox: "1" }),
           [],
-          [Theme.transform(box), geometry, boxFill, ...line],
+          [xfrm, geometry, boxFill, ...line],
           box.paragraphs,
           bodyAttributes,
-          { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
+          { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter },
+          cNvPrChildren
         )
       )
     }
@@ -770,11 +1145,22 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         el("p:bgPr", {}, [el("a:solidFill", {}, [el("a:srgbClr", { val: slide.background })]), el("a:effectLst")])
       ])
     ]
+  const transition = slide.transition === undefined
+    ? []
+    : [
+      el(
+        "p:transition",
+        slide.transition.speed === undefined ? {} : { spd: slide.transition.speed },
+        [el(`p:${slide.transition.kind}`)]
+      )
+    ]
   const xml = el("p:sld", Theme.xmlns, [
     el("p:cSld", {}, [...background, Theme.shapeTree(Arr.map(shapeMakers, (make, index) => make(index + 2)))]),
-    el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
+    el("p:clrMapOvr", {}, [el("a:masterClrMapping")]),
+    ...transition
   ])
-  return Opc.relate(addSlidePart(nextPkg, presentation.main, path, xml), path, "slideLayout", layout.path)
+  const withSlide = Opc.relate(addSlidePart(nextPkg, presentation.main, path, xml), path, "slideLayout", layout.path)
+  return slide.notes === undefined ? withSlide : attachNotesPart(withSlide, path, slide.notes)
 }
 
 interface ParagraphOptions {
@@ -791,11 +1177,12 @@ const shape = (
   properties: ReadonlyArray<Xml.Element>,
   paragraphs: ReadonlyArray<RichText.Content>,
   bodyAttributes: { readonly [name: string]: string } = {},
-  paragraphOptions: ParagraphOptions = {}
+  paragraphOptions: ParagraphOptions = {},
+  cNvPrChildren: ReadonlyArray<Xml.Element> = []
 ): Xml.Element =>
   el("p:sp", {}, [
     el("p:nvSpPr", {}, [
-      el("p:cNvPr", { id: String(id), name: `${Str.capitalize(name)} ${id - 1}` }),
+      el("p:cNvPr", { id: String(id), name: `${Str.capitalize(name)} ${id - 1}` }, cNvPrChildren),
       locks,
       el("p:nvPr", {}, placeholder)
     ]),
@@ -831,7 +1218,8 @@ const paragraphElement = (content: RichText.Content, options: ParagraphOptions =
           ...(run.size === undefined ? {} : { sz: String(Math.round(run.size * 100)) }),
           ...(run.bold === true ? { b: "1" } : {}),
           ...(run.italic === true ? { i: "1" } : {}),
-          ...(run.underline === true ? { u: "sng" } : {})
+          ...(run.underline === true ? { u: "sng" } : {}),
+          ...(run.strike === true ? { strike: "sngStrike" } : {})
         }, [
           ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
           ...(run.font === undefined ? [] : [el("a:latin", { typeface: run.font })])
@@ -866,7 +1254,9 @@ export const asPresentation = (self: Presentation): Presentation =>
  * @category decoding
  * @since 0.1.0
  */
-export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeError> = Effect.fn("Pptx.decode")(
+export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeError> = Effect.fn(
+  "Pptx.decode"
+)(
   function*(bytes: Uint8Array) {
     const presentation = yield* openFile("Presentation", bytes, {
       root: "p:presentation",
@@ -874,9 +1264,11 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeEr
       namespace: Theme.presentation
     })
     const masters = Opc.related(presentation.package, presentation.main, "slideMaster")
+    const core = corePropsPath(presentation.package)
     const pkg = yield* Opc.parseParts(presentation.package, [
       ...textParts(presentation),
-      ...Arr.flatMap(masters, (path) => Opc.related(presentation.package, path, "slideLayout"))
+      ...Arr.flatMap(masters, (path) => Opc.related(presentation.package, path, "slideLayout")),
+      ...(core === undefined ? [] : [core])
     ])
     return make(pkg, presentation.main)
   }

@@ -78,6 +78,7 @@ export interface IrBlockquote {
 export interface IrList {
   readonly _tag: "List"
   readonly ordered: boolean
+  readonly start?: number | undefined
   readonly items: ReadonlyArray<ReadonlyArray<IrBlock>>
   readonly checked?: ReadonlyArray<boolean | undefined> | undefined
 }

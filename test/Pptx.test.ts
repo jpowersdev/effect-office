@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
-import { descendants } from "../src/internal/xml.ts"
+import { descendants, el, ownText } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -158,5 +158,259 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       assert.include(node.text, "Ready")
       const edited = reopened.pipe(Pptx.replaceText("Ready", "Shipped"))
       assert.include(Pptx.nodes(edited)[0]!.text, "Shipped")
+    }))
+
+  it.effect("reads, writes, updates, and replaces text inside speaker notes", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Agenda {{quarter}}",
+            notes: "Remind team about {{quarter}} targets.\nKeep under 5 minutes."
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const node = Pptx.nodes(reopened)[0]!
+      assert.strictEqual(Pptx.notes(reopened, node), "Remind team about {{quarter}} targets.\nKeep under 5 minutes.")
+
+      const replaced = Pptx.replaceText(reopened, "{{quarter}}", "Q4")
+      assert.strictEqual(Pptx.nodes(replaced)[0]!.title, "Agenda Q4")
+      assert.strictEqual(
+        Pptx.notes(replaced, Pptx.nodes(replaced)[0]!),
+        "Remind team about Q4 targets.\nKeep under 5 minutes."
+      )
+
+      const updated = Pptx.setNotes(replaced, Pptx.nodes(replaced)[0]!, "Updated speaker notes")
+      const updatedBytes = yield* Pptx.encode(updated)
+      const reopened2 = yield* Pptx.decode(updatedBytes)
+      assert.strictEqual(Pptx.notes(reopened2, Pptx.nodes(reopened2)[0]!), "Updated speaker notes")
+    }))
+
+  it.effect("supports preset shape geometry, rotation, opacity, click hyperlinks, and transitions", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Blank", {
+            transition: { kind: "fade", speed: "fast" },
+            shapes: [
+              Pptx.textBox(
+                {
+                  x: 1,
+                  y: 1,
+                  width: 3,
+                  height: 1.5,
+                  geometry: "rightArrow",
+                  fill: "2563EB",
+                  opacity: 0.75,
+                  rotation: 15,
+                  link: "https://effect.website"
+                },
+                [[Pptx.text("Next ", { bold: true }), Pptx.text("old", { strike: true })]]
+              )
+            ]
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const slidePath = Pptx.nodes(reopened)[0]!.path
+      const xml = Opc.getXml(reopened.package, slidePath)!
+      assert.strictEqual(descendants(xml, "a:prstGeom")[0]?.attributes.prst, "rightArrow")
+      assert.strictEqual(descendants(xml, "a:xfrm")[0]?.attributes.rot, "900000")
+      assert.strictEqual(descendants(xml, "a:alpha")[0]?.attributes.val, "75000")
+      assert.strictEqual(descendants(xml, "a:hlinkClick").length, 1)
+      const tr = descendants(xml, "p:transition")[0]!
+      assert.strictEqual(tr.attributes.spd, "fast")
+      assert.strictEqual(descendants(tr, "p:fade").length, 1)
+      assert.isTrue(descendants(xml, "a:rPr").some((r) => r.attributes.strike === "sngStrike"))
+    }))
+
+  it.effect("writes spanning table cells (colSpan and rowSpan), layoutInfo, and core metadata", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.setMetadata({ title: "Q4 Review", author: "Team", keywords: "finance, q4" }),
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Summary",
+            shapes: [
+              Pptx.table(
+                { x: 0.5, y: 1.5, width: 12, height: 3, header: true },
+                [
+                  [Pptx.cell("Region", { rowSpan: 2 }), Pptx.cell("H2", { colSpan: 2, align: "center" })],
+                  ["Q3", "Q4"],
+                  ["North", Pptx.cell("120", { fill: "DBEAFE", bold: true }), "140"]
+                ]
+              )
+            ]
+          })
+        ])
+      )
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const meta = Pptx.metadata(reopened)
+      assert.strictEqual(meta.title, "Q4 Review")
+      assert.strictEqual(meta.author, "Team")
+      assert.strictEqual(meta.keywords, "finance, q4")
+
+      const info = Pptx.layoutInfo(reopened)
+      const titleContent = info.find((l) => l.name === "Title and Content")
+      assert.isDefined(titleContent)
+      assert.include(titleContent!.placeholders, "title")
+
+      const slideXml = Opc.getXml(reopened.package, Pptx.nodes(reopened)[0]!.path)!
+      const tcs = descendants(slideXml, "a:tc")
+      assert.isTrue(tcs.some((c) => c.attributes.rowSpan === "2"))
+      assert.isTrue(tcs.some((c) => c.attributes.gridSpan === "2"))
+      assert.isTrue(tcs.some((c) => c.attributes.hMerge === "1"))
+      assert.isTrue(tcs.some((c) => c.attributes.vMerge === "1"))
+
+      // Footer/obj-only notes slide returns undefined from Pptx.notes, preserves non-body shapes,
+      // and inserts the appended body placeholder before trailing p:extLst
+      const footerSlide = Pptx.nodes(reopened)[0]!
+      const footerNotesXml = el("p:notes", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", {}, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [
+              el("p:cNvPr", { id: "1", name: "" }),
+              el("p:cNvGrpSpPr"),
+              el("p:nvPr")
+            ]),
+            el("p:grpSpPr", {}, [el("a:xfrm")]),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "3", name: "Footer Placeholder 1" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "ftr", idx: "10" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [
+                el("a:bodyPr"),
+                el("a:lstStyle"),
+                el("a:p", {}, [el("a:r", {}, [el("a:t", {}, ["Confidential Footer"])])])
+              ])
+            ]),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "4", name: "Custom Object" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "2" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [
+                el("a:bodyPr"),
+                el("a:lstStyle"),
+                el("a:p", {}, [el("a:r", {}, [el("a:t", {}, ["Custom"])])])
+              ])
+            ]),
+            el("p:extLst", {}, [el("p:ext", { uri: "{00000000-0000-0000-0000-000000000000}" })])
+          ])
+        ])
+      ])
+      const pkgWithFooterNotes = Opc.relate(
+        Opc.addPart(reopened.package, footerSlide.path, {
+          path: "ppt/notesSlides/notesSlide1.xml",
+          type: "notesSlide",
+          contentType: "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
+          xml: footerNotesXml
+        }),
+        "ppt/notesSlides/notesSlide1.xml",
+        "slide",
+        footerSlide.path
+      )
+      const deckWithFooterOnly: Pptx.Presentation = { ...reopened, package: pkgWithFooterNotes }
+      assert.isUndefined(Pptx.notes(deckWithFooterOnly, footerSlide))
+      const withSpeakerNotes = Pptx.setNotes(deckWithFooterOnly, footerSlide, "Talk track")
+      assert.strictEqual(Pptx.notes(withSpeakerNotes, footerSlide), "Talk track")
+      const updatedNotesXml = Opc.getXml(withSpeakerNotes.package, "ppt/notesSlides/notesSlide1.xml")!
+      const allNotesTexts = descendants(updatedNotesXml, "a:t").map(ownText)
+      assert.include(allNotesTexts, "Confidential Footer")
+      assert.include(allNotesTexts, "Custom")
+      assert.include(allNotesTexts, "Talk track")
+      const spTree = descendants(updatedNotesXml, "p:spTree")[0]!
+      const spTreeElChildren = spTree.children.filter((c) => typeof c !== "string")
+      assert.strictEqual(spTreeElChildren[spTreeElChildren.length - 1]?.name, "p:extLst")
+
+      // Vertical merge widening, overlapping merge clamping, and fractional span truncation in Pptx.table
+      const wideTblDeck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Title Only", {
+            title: "Merged",
+            shapes: [
+              Pptx.table(
+                { x: 0.5, y: 1.5, width: 9, height: 2 },
+                [[Pptx.cell("A", { rowSpan: 2 })], ["B", "C"]]
+              ),
+              Pptx.table(
+                { x: 0.5, y: 4, width: 9, height: 2 },
+                [["A", Pptx.cell("B", { rowSpan: 2 })], [Pptx.cell("C", { colSpan: 2 }), "D"]]
+              ),
+              Pptx.table(
+                { x: 0.5, y: 6.2, width: 9, height: 1 },
+                [[Pptx.cell("Frac", { colSpan: 1.5 }), "AfterFrac"]]
+              )
+            ]
+          })
+        ])
+      )
+      const wideSlideXml = Opc.getXml(wideTblDeck.package, Pptx.nodes(wideTblDeck)[0]!.path)!
+      const wideCellTexts = descendants(wideSlideXml, "a:t").map(ownText)
+      assert.include(wideCellTexts, "A")
+      assert.include(wideCellTexts, "B")
+      assert.include(wideCellTexts, "C")
+      assert.include(wideCellTexts, "D")
+      assert.include(wideCellTexts, "Frac")
+      assert.include(wideCellTexts, "AfterFrac")
+      assert.isFalse(descendants(wideSlideXml, "a:tc").some((tc) => tc.attributes.gridSpan === "1.5"))
+      assert.isFalse(descendants(wideSlideXml, "a:tc").some((tc) => tc.attributes.gridSpan === "2"))
+      assert.throws(() =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "Inf",
+              shapes: [
+                Pptx.table(
+                  { x: 0.5, y: 1.5, width: 9, height: 2 },
+                  [[Pptx.cell("X", { colSpan: Number.POSITIVE_INFINITY })]]
+                )
+              ]
+            })
+          ])
+        )
+      )
+      assert.throws(() =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "Huge",
+              shapes: [
+                Pptx.table(
+                  { x: 0.5, y: 1.5, width: 9, height: 2 },
+                  [[Pptx.cell("X", { colSpan: 1_000_000_000 })]]
+                )
+              ]
+            })
+          ])
+        )
+      )
+      assert.throws(() =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "PadBomb",
+              shapes: [
+                Pptx.table(
+                  { x: 0.5, y: 1.5, width: 9, height: 2 },
+                  [[Pptx.cell("X", { colSpan: 1024 })], ...Arr.makeBy(1000, () => [])]
+                )
+              ]
+            })
+          ])
+        )
+      )
     }))
 })

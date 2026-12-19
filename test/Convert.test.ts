@@ -1,11 +1,21 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import { pipe } from "effect/Function"
+import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
 import * as fs from "node:fs"
 import * as Convert from "../src/Convert.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
+import * as Epub from "../src/Epub.ts"
+import { descendants, el } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
+import * as Odp from "../src/Odp.ts"
+import * as Ods from "../src/Ods.ts"
+import * as Odt from "../src/Odt.ts"
+import { OfficeError } from "../src/OfficeError.ts"
+import * as Opc from "../src/Opc.ts"
 import * as Pdf from "../src/Pdf.ts"
 import * as Pptx from "../src/Pptx.ts"
 import * as Xlsx from "../src/Xlsx.ts"
@@ -126,7 +136,8 @@ it.effect("converts Markdown to Docx, Pdf, and escaped HTML", () =>
     assert.strictEqual(Pdf.pages(reopenedPdf).length, 1)
     assert.strictEqual(reopenedPdf.metadata.title, "Hello Effect")
 
-    const html = Convert.markdownToHtml(doc)
+    const html = doc.pipe(Convert.markdownToHtml)
+    assert.include(doc.pipe(Convert.markdownToHtml({ styled: true })), "style=")
     assert.include(html, "<h1>Hello <strong>Effect</strong></h1>")
     assert.include(
       html,
@@ -258,6 +269,10 @@ it.effect("converts semantic HTML to Markdown, Docx, and Pdf while stripping scr
     const texts = reopenedDocx.pipe(Docx.nodes, Arr.map((n) => n.text))
     assert.include(texts, "Effect & Friends")
     assert.include(texts, "Untouched parts stay verbatim.")
+    assert.strictEqual(Docx.metadata(reopenedDocx).title, "Release Notes")
+    const roundTrippedHtml = Convert.docxToHtml(reopenedDocx)
+    assert.include(roundTrippedHtml, "<del>old</del>")
+    assert.include(roundTrippedHtml, "<ul>\n<li>Nested item</li>\n</ul>")
 
     const pdfBytes = yield* Convert.htmlToPdf(html).pipe(Pdf.encode)
     const reopenedPdf = yield* Pdf.decode(pdfBytes)
@@ -288,6 +303,15 @@ it.effect("escapes HTML in Convert.markdownToHtml and round-trips through Eml", 
 
     const roundTripped = Convert.htmlToMarkdown(Eml.html(reopened) ?? "")
     assert.include(Markdown.encodeString(roundTripped), "Ada & Grace")
+
+    // Styled HTML table cells escape theme CSS to prevent attribute injection
+    const styledTblHtml = Convert.markdownToHtml(Markdown.decodeString("| A | B |\n| --- | --- |\n| 1 | 2 |\n"), {
+      styled: true,
+      theme: { borderColor: "red\" data-test=\"changed" }
+    })
+    assert.include(styledTblHtml, "<th style=")
+    assert.notInclude(styledTblHtml, "data-test=\"changed\"")
+    assert.include(styledTblHtml, "&quot; data-test=&quot;changed")
   }))
 
 it.effect("converts examples/why-effect.docx cleanly to Markdown and HTML", () =>
@@ -359,6 +383,10 @@ it.effect("flows YAML frontmatter metadata into Pdf, Epub, and standalone HTML, 
     const html = Convert.markdownToHtml(md, { standalone: true })
     assert.include(html, "<title>Annual Report</title>")
 
+    const docx = Convert.markdownToDocx(md)
+    assert.strictEqual(Docx.metadata(docx).title, "Annual Report")
+    assert.strictEqual(Docx.metadata(docx).author, "Ada Lovelace")
+
     const csv = "Module,Tests\nDocx,15\nPdf,6\n"
     const csvMd = yield* Convert.csvToMarkdown(csv)
     const csvMdText = Markdown.encodeString(csvMd)
@@ -366,4 +394,429 @@ it.effect("flows YAML frontmatter metadata into Pdf, Epub, and standalone HTML, 
     assert.include(csvMdText, "----:")
     const csvHtml = yield* Convert.csvToHtml(csv, { styled: true })
     assert.include(csvHtml, "text-align:right;")
+  }))
+
+it("annotates built Convert exports with /*#__PURE__*/ via babel-plugin-annotate-pure-calls", () => {
+  const pkg = JSON.parse(fs.readFileSync(`${import.meta.dirname}/../package.json`, "utf8")) as {
+    readonly scripts?: { readonly build?: string }
+  }
+  assert.include(pkg.scripts?.build ?? "", "annotate-pure-calls")
+  const distPath = `${import.meta.dirname}/../dist/Convert.js`
+  if (fs.existsSync(distPath)) {
+    const built = fs.readFileSync(distPath, "utf8")
+    const unannotated = built.match(/=\s*dual\(/g) ?? []
+    assert.deepStrictEqual(unannotated, [])
+    assert.include(built, "/*#__PURE__*/dual(")
+  }
+})
+
+it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and epubToPdf", () =>
+  Effect.gen(function*() {
+    const md = Markdown.decodeString("# Branded\n\nSee [docs](https://effect.website) and `code`.\n")
+    const themed = Convert.markdownToHtml(md, {
+      theme: {
+        accentColor: "#7c3aed",
+        headingColor: "#111827",
+        backgroundColor: "#fafafa"
+      }
+    })
+    assert.include(themed, "color:#7c3aed;")
+    assert.include(themed, "color:#111827;")
+    assert.include(themed, "background:#fafafa;")
+
+    const deck = Odp.empty.pipe(
+      Odp.append([
+        Odp.slide({
+          title: "Intro",
+          body: ["First bullet"],
+          notes: "Speaker tip",
+          shapes: [Odp.table({ x: 1, y: 8, width: 18, height: 5 }, [["Metric", "Value"], ["Latency", "12ms"]])]
+        }),
+        Odp.slide({ title: "Next", body: ["Second bullet"] })
+      ])
+    )
+    const deckMd = deck.pipe(Convert.odpToMarkdown, Markdown.encodeString)
+    assert.include(deckMd, "## Intro")
+    assert.include(deckMd, "| Metric  | Value |")
+    assert.include(deckMd, "| Latency | 12ms  |")
+    assert.include(deckMd, "> Speaker tip")
+    assert.include(deckMd, "---")
+    const deckHtml = Convert.odpToHtml(deck)
+    assert.include(deckHtml, "<blockquote>")
+    assert.include(deckHtml, "<table>")
+
+    // Data-last dual forms for csvToMarkdown / csvToHtml and escaped HtmlTheme quotes
+    const pipedCsvHtml = yield* pipe("A;B\n1;2\n", Convert.csvToHtml({ delimiter: ";", styled: true }))
+    assert.include(pipedCsvHtml, "<table style=")
+    const pipedCsvMd = yield* pipe("A;B\n1;2\n", Convert.csvToMarkdown({ delimiter: ";" }))
+    assert.include(Markdown.encodeString(pipedCsvMd), "| A   | B   |")
+    const quotedTheme = Convert.markdownToHtml(md, {
+      theme: { fontFamily: "\"Inter\", sans-serif" }
+    })
+    assert.include(quotedTheme, "&quot;Inter&quot;")
+
+    // Executable URL schemes in reference links / images are stripped in HTML output while safe URLs (including cid:) stay
+    const unsafeMd = Markdown.decodeString(
+      "See [click][x], [ok][y], ![bad](data:text/html,<script>alert(1)</script>), ![cid](cid:logo123), and ![dot](" +
+        tinyPngDataUrl +
+        ").\n\n[x]: javascript:void(0)\n[y]: https://effect.website\n"
+    )
+    const safeHtml = Convert.markdownToHtml(unsafeMd)
+    assert.notInclude(safeHtml, "javascript:")
+    assert.notInclude(safeHtml, "data:text/html")
+    assert.include(safeHtml, "<a>click</a>")
+    assert.include(safeHtml, "<a href=\"https://effect.website\">ok</a>")
+    assert.include(safeHtml, "<img src=\"cid:logo123\" alt=\"cid\">")
+    assert.include(safeHtml, `src="${tinyPngDataUrl}"`)
+
+    // LibreOffice-style nested text:list > text:list-item > text:p inside ODP slides survives conversion
+    const loOdpBytes = yield* Odp.empty.pipe(
+      Odp.append([Odp.slide({ title: "LO Deck", body: ["Direct"] })]),
+      Odp.encode
+    )
+    const loDeck = yield* Odp.decode(loOdpBytes)
+    const loContentPart = loDeck.pkg.parts.get("content.xml")!
+    const loXml = loContentPart.xml!
+    const patchLoList = (node: typeof loXml): typeof loXml =>
+      node.name === "draw:text-box" && JSON.stringify(node).includes("Direct")
+        ? {
+          ...node,
+          children: [el("text:list", {}, [el("text:list-item", {}, [el("text:p", {}, ["Nested LO Bullet"])])])]
+        }
+        : { ...node, children: node.children.map((c) => typeof c === "string" ? c : patchLoList(c)) }
+    const patchedParts = new Map(loDeck.pkg.parts)
+    patchedParts.set("content.xml", { ...loContentPart, xml: patchLoList(loXml) })
+    const loDeckPatched: Odp.Presentation = { ...loDeck, pkg: { ...loDeck.pkg, parts: patchedParts } }
+    assert.include(loDeckPatched.pipe(Convert.odpToMarkdown, Markdown.encodeString), "Nested LO Bullet")
+    assert.include(Convert.odpToHtml(loDeckPatched), "Nested LO Bullet")
+
+    const odtDoc = Odt.empty.pipe(Odt.append([Odt.heading(1, "ODT PDF"), Odt.paragraph("Hello PDF")]))
+    const odtPdf = yield* odtDoc.pipe(Convert.odtToPdf, Pdf.encode)
+    const decodedOdtPdf = yield* Pdf.decode(odtPdf)
+    const odtText = yield* Pdf.extractText(decodedOdtPdf)
+    assert.include(Arr.join(odtText, "\n"), "ODT PDF")
+
+    const epubBook = Epub.empty.pipe(
+      Epub.append([
+        Epub.chapter("Ch 1", "<h1>Book PDF</h1><p>Content</p>", "ch-1", [
+          Epub.chapter("Sec 1.1", "<h2>Nested Section</h2><p>Child content</p>", "sec-1")
+        ])
+      ])
+    )
+    const epubMd = epubBook.pipe(Convert.epubToMarkdown, Markdown.encodeString)
+    assert.include(epubMd, "Nested Section")
+    const epubPdf = yield* epubBook.pipe(Convert.epubToPdf, Pdf.encode)
+    const decodedEpubPdf = yield* Pdf.decode(epubPdf)
+    const epubText = yield* Pdf.extractText(decodedEpubPdf)
+    assert.include(Arr.join(epubText, "\n"), "Book PDF")
+    assert.include(Arr.join(epubText, "\n"), "Nested Section")
+
+    const nestedOdt = Odt.empty.pipe(
+      Odt.setMetadata({ title: "Nested ODT" }),
+      Odt.append([Odt.bullets([{ text: "Parent", items: ["Child A", "Child B"] }])])
+    )
+    const nestedOdtHtml = Convert.odtToHtml(nestedOdt, { standalone: true })
+    assert.include(nestedOdtHtml, "<title>Nested ODT</title>")
+    assert.include(nestedOdtHtml, "<p>Parent</p>")
+    assert.include(nestedOdtHtml, "<ul>\n<li>Child A</li>")
+
+    // ODT and ODP grouped table rows (table:table-row-group) survive text extraction and conversion
+    const groupedOdtBase = Odt.empty.pipe(Odt.append([Odt.table([["H"], ["Body"]], { header: true })]))
+    const groupedOdtPart = groupedOdtBase.pkg.parts.get("content.xml")!
+    const groupedOdtXml = groupedOdtPart.xml!
+    const wrapRowInGroup = (node: typeof groupedOdtXml): typeof groupedOdtXml =>
+      node.name === "table:table"
+        ? {
+          ...node,
+          children: node.children.map((c) =>
+            typeof c !== "string" && c.name === "table:table-row" ? el("table:table-row-group", {}, [c]) : c
+          )
+        }
+        : { ...node, children: node.children.map((c) => typeof c === "string" ? c : wrapRowInGroup(c)) }
+    const groupedOdt: Odt.Document = {
+      ...groupedOdtBase,
+      pkg: {
+        ...groupedOdtBase.pkg,
+        parts: new Map([...groupedOdtBase.pkg.parts, ["content.xml", {
+          ...groupedOdtPart,
+          xml: wrapRowInGroup(groupedOdtXml)
+        }]])
+      }
+    }
+    assert.include(Odt.nodes(groupedOdt)[0]!.text, "Body")
+    assert.include(groupedOdt.pipe(Convert.odtToMarkdown, Markdown.encodeString), "Body")
+    assert.include(Convert.odtToHtml(groupedOdt), "<td>Body</td>")
+
+    const groupedOdpBase = Odp.empty.pipe(
+      Odp.append([Odp.slide({ shapes: [Odp.table({ x: 1, y: 1, width: 10, height: 4 }, [["H"], ["SlideBody"]])] })])
+    )
+    const groupedOdpPart = groupedOdpBase.pkg.parts.get("content.xml")!
+    const groupedOdpXml = groupedOdpPart.xml!
+    const groupedOdp: Odp.Presentation = {
+      ...groupedOdpBase,
+      pkg: {
+        ...groupedOdpBase.pkg,
+        parts: new Map([...groupedOdpBase.pkg.parts, ["content.xml", {
+          ...groupedOdpPart,
+          xml: wrapRowInGroup(groupedOdpXml)
+        }]])
+      }
+    }
+    assert.include(groupedOdp.pipe(Convert.odpToMarkdown, Markdown.encodeString), "SlideBody")
+
+    // ODT table extraction expands repeated rows & >64 repeated columns and fails cleanly on repeat bombs
+    const repeatOdtBase = Odt.empty.pipe(Odt.append([Odt.table([["H"], ["Body"]], { header: true })]))
+    const repeatOdtPart = repeatOdtBase.pkg.parts.get("content.xml")!
+    const repeatOdtXml = repeatOdtPart.xml!
+    const addRowRepeat = (node: typeof repeatOdtXml, count: string): typeof repeatOdtXml =>
+      node.name === "table:table"
+        ? {
+          ...node,
+          children: node.children.map((c) =>
+            typeof c !== "string" && c.name === "table:table-row"
+              ? { ...c, attributes: { ...c.attributes, "table:number-rows-repeated": count } }
+              : c
+          )
+        }
+        : { ...node, children: node.children.map((c) => typeof c === "string" ? c : addRowRepeat(c, count)) }
+    const repeatOdt: Odt.Document = {
+      ...repeatOdtBase,
+      pkg: {
+        ...repeatOdtBase.pkg,
+        parts: new Map([...repeatOdtBase.pkg.parts, ["content.xml", {
+          ...repeatOdtPart,
+          xml: addRowRepeat(repeatOdtXml, "3")
+        }]])
+      }
+    }
+    assert.strictEqual(Odt.nodes(repeatOdt)[0]!.text, "H\nBody\nBody\nBody")
+    assert.strictEqual(Convert.odtToHtml(repeatOdt).match(/<td>Body<\/td>/g)?.length, 3)
+    const bombOdt: Odt.Document = {
+      ...repeatOdtBase,
+      pkg: {
+        ...repeatOdtBase.pkg,
+        parts: new Map([...repeatOdtBase.pkg.parts, ["content.xml", {
+          ...repeatOdtPart,
+          xml: addRowRepeat(repeatOdtXml, "1000000")
+        }]])
+      }
+    }
+    assert.throws(() => Odt.nodes(bombOdt))
+    assert.throws(() => Convert.odtToHtml(bombOdt))
+
+    // Sparse ODS rectangular conversion enforces cell budget before allocating
+    const sparseConvXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:spreadsheet><table:table table:name=\"WideSparse\">",
+      "<table:table-row table:number-rows-repeated=\"99999\"><table:table-cell/></table:table-row>",
+      "<table:table-row><table:table-cell table:number-columns-repeated=\"16383\"/><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>",
+      "</table:table></office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const sparseConvWb = yield* Ods.empty.pipe(
+      Ods.addSheet("WideSparse", [[1]]),
+      Ods.encode,
+      Effect.flatMap(Ods.decode),
+      Effect.flatMap((decoded) =>
+        Ods.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", { bytes: new TextEncoder().encode(sparseConvXml) }]])
+          }
+        })
+      ),
+      Effect.flatMap(Ods.decode)
+    )
+    assert.strictEqual(Ods.rows(sparseConvWb, "WideSparse").length, 100_000)
+    assert.throws(() => Convert.odsSheetToHtml(sparseConvWb, "WideSparse"))
+    assert.throws(() => Convert.odsSheetToMarkdown(sparseConvWb, "WideSparse"))
+
+    // Oversized CSV conversions fail in the typed error channel with OfficeError (not a defect)
+    const oversizedCsv = `${"x,".repeat(999)}x${"\nx".repeat(500)}`
+    const csvHtmlResult = yield* Effect.result(Convert.csvToHtml(oversizedCsv))
+    assert.isTrue(Result.isFailure(csvHtmlResult))
+    if (Result.isFailure(csvHtmlResult)) {
+      assert.isTrue(Schema.is(OfficeError)(csvHtmlResult.failure))
+    }
+    const csvMdResult = yield* Effect.result(Convert.csvToMarkdown(oversizedCsv))
+    assert.isTrue(Result.isFailure(csvMdResult))
+    if (Result.isFailure(csvMdResult)) {
+      assert.isTrue(Schema.is(OfficeError)(csvMdResult.failure))
+    }
+
+    // ODT expanded-text budget rejects 6,000-char cell repeated 100,000 times with Unsupported instead of RangeError
+    const bigTextOdtBase = Odt.empty.pipe(Odt.append([Odt.table([["H"], ["a".repeat(6000)]], { header: true })]))
+    const bigTextOdtPart = bigTextOdtBase.pkg.parts.get("content.xml")!
+    const bigTextOdt: Odt.Document = {
+      ...bigTextOdtBase,
+      pkg: {
+        ...bigTextOdtBase.pkg,
+        parts: new Map([...bigTextOdtBase.pkg.parts, ["content.xml", {
+          ...bigTextOdtPart,
+          xml: addRowRepeat(bigTextOdtPart.xml!, "100000")
+        }]])
+      }
+    }
+    assert.throws(() => Odt.nodes(bigTextOdt))
+    assert.throws(() => Convert.odtToHtml(bigTextOdt))
+
+    // ODT conversion enforces a cumulative rectangular cell budget across multiple tables
+    const multiRectOdtXml = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">",
+      "<office:body><office:text>",
+      ...Arr.makeBy(
+        2,
+        () =>
+          "<table:table><table:table-row><table:table-cell table:number-columns-repeated=\"600\"><text:p>h</text:p></table:table-cell></table:table-row><table:table-row table:number-rows-repeated=\"499\"><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row></table:table>"
+      ),
+      "</office:text></office:body></office:document-content>"
+    ].join("")
+    const multiRectOdt = yield* Odt.empty.pipe(
+      Odt.encode,
+      Effect.flatMap(Odt.decode),
+      Effect.flatMap((decoded) =>
+        Odt.encode({
+          ...decoded,
+          pkg: {
+            ...decoded.pkg,
+            parts: new Map([...decoded.pkg.parts, ["content.xml", {
+              bytes: new TextEncoder().encode(multiRectOdtXml)
+            }]])
+          }
+        })
+      ),
+      Effect.flatMap(Odt.decode)
+    )
+    assert.throws(() => Convert.odtToMarkdown(multiRectOdt))
+
+    // Markdown table serialization falls back to compact GFM instead of amplifying a single wide cell across all rows
+    const wideMdWb = Ods.empty.pipe(
+      Ods.addSheet("WideMd", [[`a${" ".repeat(10_000)}z`], ...Arr.makeBy(1000, () => ["x"])])
+    )
+    const wideMdOut = wideMdWb.pipe(Convert.odsSheetToMarkdown("WideMd"), Markdown.encodeString)
+    assert.isBelow(wideMdOut.length, 50_000)
+    assert.include(wideMdOut, "| --- |\n| x |")
+
+    // Compact Markdown table preserves short body rows without quadratic expansion
+    const sparseWideMdInput = `${"|h".repeat(1000)}|\n${"|---".repeat(1000)}|\n${"|x|\n".repeat(1000)}`
+    const sparseWideMdOut = Markdown.encodeString(Markdown.decodeString(sparseWideMdInput))
+    assert.isBelow(sparseWideMdOut.length, 50_000)
+
+    // HTML-to-DOCX and HTML-to-ODT preserve multi-paragraph list items and blocks following nested lists in source order
+    const richListHtml = "<ul><li><p>alpha</p><p>beta</p><ul><li>gamma</li></ul><p>delta</p></li></ul>"
+    const richListDocx = Convert.htmlToDocx(richListHtml)
+    assert.deepStrictEqual(
+      richListDocx.pipe(Docx.nodes, Arr.map((n) => n.text)),
+      ["alpha", "beta", "gamma", "delta"]
+    )
+    const richListOdt = Convert.htmlToMarkdown(richListHtml).pipe(Convert.markdownToOdt)
+    const richListOdtText = richListOdt.pipe(Odt.nodes, Arr.map((n) => n.text), Arr.join("\n"))
+    assert.include(richListOdtText, "alpha")
+    assert.include(richListOdtText, "beta")
+    assert.include(richListOdtText, "gamma")
+    assert.include(richListOdtText, "delta")
+
+    // Merged DOCX table headers (w:gridSpan) expand logical columns so body cells are not dropped in Markdown conversion
+    const mergedHdrDocx = Docx.empty.pipe(
+      Docx.append([
+        Docx.table([[Docx.cell("Combined", { colSpan: 2 })], ["alpha", "beta"]])
+      ])
+    )
+    const mergedHdrMd = mergedHdrDocx.pipe(Convert.docxToMarkdown, Markdown.encodeString)
+    assert.include(mergedHdrMd, "Combined")
+    assert.include(mergedHdrMd, "alpha")
+    assert.include(mergedHdrMd, "beta")
+
+    // Rich ordered lists continue numbering after multi-block items and preserve leading tables inside list items
+    const richOlDocx = Convert.htmlToDocx("<ol><li><p>A</p><p>B</p></li><li>C</li></ol>")
+    assert.deepStrictEqual(richOlDocx.pipe(Docx.nodes, Arr.map((n) => n.text)), ["A", "B", "C"])
+    const richOlNumXml = Opc.getXml(richOlDocx.package, "word/numbering.xml")!
+    assert.deepStrictEqual(
+      Arr.map(descendants(richOlNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
+      ["1", "2"]
+    )
+
+    const tblInLiDocx = Convert.htmlToDocx(
+      "<ol><li><table><tr><th>h</th></tr><tr><td>v</td></tr></table></li><li>last</li></ol>"
+    )
+    const tblInLiNodes = Docx.nodes(tblInLiDocx)
+    assert.strictEqual(tblInLiNodes[0]?.kind, "Paragraph")
+    assert.strictEqual(tblInLiNodes[0]!.text, "")
+    assert.strictEqual(tblInLiNodes[1]?.kind, "Table")
+    assert.include(tblInLiNodes[1]!.text, "h")
+    assert.include(tblInLiNodes[1]!.text, "v")
+    assert.strictEqual(tblInLiNodes[2]?.text, "last")
+    const tblInLiNumXml = Opc.getXml(tblInLiDocx.package, "word/numbering.xml")!
+    assert.deepStrictEqual(
+      Arr.map(descendants(tblInLiNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
+      ["1", "2"]
+    )
+    const tblInLiHtml = Convert.docxToHtml(tblInLiDocx)
+    assert.include(tblInLiHtml, "<ol>\n<li></li>\n</ol>\n<table>")
+    assert.include(tblInLiHtml, "<ol start=\"2\">\n<li>last</li>\n</ol>")
+
+    // Mixed nested lists preserve nested bullet vs ordered marker types across HTML <-> DOCX round-trip
+    const mixedNestedDocx = Convert.htmlToDocx("<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>")
+    const mixedNestedHtml = Convert.docxToHtml(mixedNestedDocx)
+    assert.include(mixedNestedHtml, "<ol>")
+    assert.include(mixedNestedHtml, "<ul>\n<li>B</li>\n</ul>")
+    assert.include(mixedNestedHtml, "<li>C</li>")
+
+    // DOCX reading preserves w:startOverride and independent numId boundaries when converting to HTML
+    const splitListsDocx = Docx.empty.pipe(
+      Docx.append([
+        Docx.numbered(["A"], { start: 7 }),
+        Docx.numbered(["B"])
+      ])
+    )
+    const splitListsHtml = Convert.docxToHtml(splitListsDocx)
+    assert.strictEqual(splitListsHtml, "<ol start=\"7\">\n<li>A</li>\n</ol>\n<ol>\n<li>B</li>\n</ol>")
+    // Round-tripping HTML <ol start="7"> back through DOCX preserves startOverride="7"
+    const startRoundTrip = Convert.htmlToDocx(splitListsHtml)
+    assert.strictEqual(Convert.docxToHtml(startRoundTrip), splitListsHtml)
+    // Rich ordered list continuation also preserves resumed start="2" on HTML read-back
+    assert.include(Convert.docxToHtml(richOlDocx), "<ol start=\"2\">\n<li>C</li>\n</ol>")
+
+    // Empty numbered items survive HTML <-> DOCX conversion without shifting subsequent item numbers
+    const emptyItemDocx = Docx.empty.pipe(Docx.append([Docx.numbered(["", "B"], { start: 7 })]))
+    const emptyItemHtml = Convert.docxToHtml(emptyItemDocx)
+    assert.strictEqual(emptyItemHtml, "<ol start=\"7\">\n<li></li>\n<li>B</li>\n</ol>")
+    assert.strictEqual(Convert.docxToHtml(Convert.htmlToDocx(emptyItemHtml)), emptyItemHtml)
+
+    // Nested lists containing multi-paragraph items preserve their nesting level in DOCX
+    const richNestedDocx = Convert.htmlToDocx("<ol><li>A<ul><li><p>B</p><p>C</p></li></ul></li><li>D</li></ol>")
+    const richNestedDocXml = Opc.getXml(richNestedDocx.package, richNestedDocx.main)!
+    assert.deepStrictEqual(
+      Arr.map(descendants(richNestedDocXml, "w:ilvl"), (el) => el.attributes["w:val"]),
+      ["0", "1", "0"]
+    )
+    assert.deepStrictEqual(richNestedDocx.pipe(Docx.nodes, Arr.map((n) => n.text)), ["A", "B", "C", "D"])
+
+    // Oversized list start values fall back to 1 rather than emitting scientific notation or >32-bit ST_DecimalNumber
+    const hugeStartDocx = Convert.htmlToDocx("<ol start=\"99999999999999999999999\"><li>A</li></ol>")
+    const hugeStartNumXml = Opc.getXml(hugeStartDocx.package, "word/numbering.xml")!
+    assert.deepStrictEqual(
+      Arr.map(descendants(hugeStartNumXml, "w:startOverride"), (s) => s.attributes["w:val"]),
+      ["1"]
+    )
+    assert.strictEqual(Convert.docxToHtml(hugeStartDocx), "<ol>\n<li>A</li>\n</ol>")
+    const bigDirectDocx = Docx.empty.pipe(Docx.append([Docx.numbered(["A"], { start: 3_000_000_000 })]))
+    assert.deepStrictEqual(
+      Arr.map(
+        descendants(Opc.getXml(bigDirectDocx.package, "word/numbering.xml")!, "w:startOverride"),
+        (s) => s.attributes["w:val"]
+      ),
+      ["1"]
+    )
+
+    // List item containing only a nested list preserves its parent marker across HTML <-> DOCX round-trip
+    const nestedOnlyDocx = Convert.htmlToDocx("<ol><li><ul><li>child</li></ul></li><li>B</li></ol>")
+    const nestedOnlyHtml = Convert.docxToHtml(nestedOnlyDocx)
+    assert.strictEqual(nestedOnlyHtml, "<ol>\n<li>\n<ul>\n<li>child</li>\n</ul>\n</li>\n<li>B</li>\n</ol>")
+
+    // ODT reader preserves empty list items so ordered numbering is not shifted
+    const emptyOdtList = Odt.empty.pipe(Odt.append([Odt.numbered(["A", "", "C"])]))
+    assert.strictEqual(Convert.odtToHtml(emptyOdtList), "<ol>\n<li>A</li>\n<li></li>\n<li>C</li>\n</ol>")
   }))
