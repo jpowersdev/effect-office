@@ -84,7 +84,7 @@ export interface DetectedFormat {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface DetectOptions {
   readonly filename?: string | undefined
@@ -248,7 +248,7 @@ const mimeMap: ReadonlyMap<string, FormatId> = new Map<string, FormatId>([
  *
  * @stability experimental
  * @category detection
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const info = (format: FormatId): DetectedFormat => formats[format]
 
@@ -258,7 +258,7 @@ export const info = (format: FormatId): DetectedFormat => formats[format]
  *
  * @stability experimental
  * @category detection
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const fromExtension = (filenameOrExt: string): Option.Option<DetectedFormat> => {
   const trimmed = Str.trim(filenameOrExt)
@@ -281,7 +281,7 @@ export const fromExtension = (filenameOrExt: string): Option.Option<DetectedForm
  *
  * @stability experimental
  * @category detection
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const fromMimeType = (mimeType: string): Option.Option<DetectedFormat> => {
   const semi = Option.getOrElse(Str.indexOf(";")(mimeType), () => -1)

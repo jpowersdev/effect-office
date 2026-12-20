@@ -11,7 +11,7 @@
  * out of `Document` in O(N) adapters instead of O(N²) pairwise converters.
  *
  * @stability experimental
- * @since 0.4.0
+ * @since 0.3.0
  */
 import * as Arr from "effect/Array"
 import { dual } from "effect/Function"
@@ -24,7 +24,7 @@ import * as Str from "effect/String"
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Text {
   readonly _tag: "Text"
@@ -36,7 +36,7 @@ export interface Text {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Strong {
   readonly _tag: "Strong"
@@ -48,7 +48,7 @@ export interface Strong {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Emphasis {
   readonly _tag: "Emphasis"
@@ -60,7 +60,7 @@ export interface Emphasis {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Underline {
   readonly _tag: "Underline"
@@ -72,7 +72,7 @@ export interface Underline {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Strike {
   readonly _tag: "Strike"
@@ -84,7 +84,7 @@ export interface Strike {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Superscript {
   readonly _tag: "Superscript"
@@ -96,7 +96,7 @@ export interface Superscript {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Subscript {
   readonly _tag: "Subscript"
@@ -108,7 +108,7 @@ export interface Subscript {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Code {
   readonly _tag: "Code"
@@ -120,7 +120,7 @@ export interface Code {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Link {
   readonly _tag: "Link"
@@ -134,7 +134,7 @@ export interface Link {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Image {
   readonly _tag: "Image"
@@ -150,7 +150,7 @@ export interface Image {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface HardBreak {
   readonly _tag: "HardBreak"
@@ -161,7 +161,7 @@ export interface HardBreak {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type Inline =
   | Text
@@ -181,7 +181,7 @@ export type Inline =
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type InlineInput = string | Inline | ReadonlyArray<string | Inline>
 
@@ -190,7 +190,7 @@ export type InlineInput = string | Inline | ReadonlyArray<string | Inline>
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
@@ -199,7 +199,7 @@ export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type CalloutKind = "note" | "tip" | "important" | "warning" | "caution"
 
@@ -208,7 +208,7 @@ export type CalloutKind = "note" | "tip" | "important" | "warning" | "caution"
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type Align = "left" | "center" | "right" | undefined
 
@@ -217,7 +217,7 @@ export type Align = "left" | "center" | "right" | undefined
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Heading {
   readonly _tag: "Heading"
@@ -230,7 +230,7 @@ export interface Heading {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Paragraph {
   readonly _tag: "Paragraph"
@@ -242,7 +242,7 @@ export interface Paragraph {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface CodeBlock {
   readonly _tag: "CodeBlock"
@@ -255,7 +255,7 @@ export interface CodeBlock {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Blockquote {
   readonly _tag: "Blockquote"
@@ -268,7 +268,7 @@ export interface Blockquote {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface List {
   readonly _tag: "List"
@@ -283,7 +283,7 @@ export interface List {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Table {
   readonly _tag: "Table"
@@ -297,7 +297,7 @@ export interface Table {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Rule {
   readonly _tag: "Rule"
@@ -308,7 +308,7 @@ export interface Rule {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type Block =
   | Heading
@@ -324,7 +324,7 @@ export type Block =
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Metadata {
   readonly title?: string | undefined
@@ -341,7 +341,7 @@ export interface Metadata {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface Document extends Pipeable.Pipeable {
   readonly _tag: "SemanticDocument"
@@ -354,7 +354,7 @@ export interface Document extends Pipeable.Pipeable {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface HeadingEntry {
   readonly level: HeadingLevel
@@ -366,7 +366,7 @@ export interface HeadingEntry {
  *
  * @stability experimental
  * @category models
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface LinkEntry {
   readonly url: string
@@ -381,7 +381,7 @@ export interface LinkEntry {
  *
  * @stability experimental
  * @category refinements
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const isDocument = (u: unknown): u is Document =>
   Predicate.isTagged(u, "SemanticDocument") &&
@@ -407,7 +407,7 @@ const toInlines = (input: InlineInput): ReadonlyArray<Inline> => {
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const make = (blocks: ReadonlyArray<Block>, metadata?: Metadata): Document => ({
   _tag: "SemanticDocument",
@@ -423,7 +423,7 @@ export const make = (blocks: ReadonlyArray<Block>, metadata?: Metadata): Documen
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const empty: Document = make([])
 
@@ -432,7 +432,7 @@ export const empty: Document = make([])
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const text = (value: string): Text => ({ _tag: "Text", text: value })
 
@@ -441,7 +441,7 @@ export const text = (value: string): Text => ({ _tag: "Text", text: value })
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const strong = (content: InlineInput): Strong => ({ _tag: "Strong", children: toInlines(content) })
 
@@ -450,7 +450,7 @@ export const strong = (content: InlineInput): Strong => ({ _tag: "Strong", child
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const emphasis = (content: InlineInput): Emphasis => ({ _tag: "Emphasis", children: toInlines(content) })
 
@@ -459,7 +459,7 @@ export const emphasis = (content: InlineInput): Emphasis => ({ _tag: "Emphasis",
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const underline = (content: InlineInput): Underline => ({ _tag: "Underline", children: toInlines(content) })
 
@@ -468,7 +468,7 @@ export const underline = (content: InlineInput): Underline => ({ _tag: "Underlin
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const strike = (content: InlineInput): Strike => ({ _tag: "Strike", children: toInlines(content) })
 
@@ -477,7 +477,7 @@ export const strike = (content: InlineInput): Strike => ({ _tag: "Strike", child
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const superscript = (content: InlineInput): Superscript => ({
   _tag: "Superscript",
@@ -489,7 +489,7 @@ export const superscript = (content: InlineInput): Superscript => ({
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const subscript = (content: InlineInput): Subscript => ({ _tag: "Subscript", children: toInlines(content) })
 
@@ -498,7 +498,7 @@ export const subscript = (content: InlineInput): Subscript => ({ _tag: "Subscrip
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const code = (value: string): Code => ({ _tag: "Code", code: value })
 
@@ -507,7 +507,7 @@ export const code = (value: string): Code => ({ _tag: "Code", code: value })
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const link = (
   content: InlineInput,
@@ -525,7 +525,7 @@ export const link = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const image = (
   url: string,
@@ -549,7 +549,7 @@ export const image = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const hardBreak: HardBreak = { _tag: "HardBreak" }
 
@@ -558,7 +558,7 @@ export const hardBreak: HardBreak = { _tag: "HardBreak" }
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const heading = (level: HeadingLevel, content: InlineInput): Heading => ({
   _tag: "Heading",
@@ -571,7 +571,7 @@ export const heading = (level: HeadingLevel, content: InlineInput): Heading => (
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const paragraph = (content: InlineInput): Paragraph => ({
   _tag: "Paragraph",
@@ -583,7 +583,7 @@ export const paragraph = (content: InlineInput): Paragraph => ({
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const codeBlock = (value: string, language?: string): CodeBlock => ({
   _tag: "CodeBlock",
@@ -596,7 +596,7 @@ export const codeBlock = (value: string, language?: string): CodeBlock => ({
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const blockquote = (
   blocks: ReadonlyArray<Block>,
@@ -612,7 +612,7 @@ export const blockquote = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const list = (
   items: ReadonlyArray<ReadonlyArray<Block>>,
@@ -634,7 +634,7 @@ export const list = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const bulletList = (items: ReadonlyArray<InlineInput>): List => ({
   _tag: "List",
@@ -647,7 +647,7 @@ export const bulletList = (items: ReadonlyArray<InlineInput>): List => ({
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const orderedList = (items: ReadonlyArray<InlineInput>, start?: number): List => ({
   _tag: "List",
@@ -661,7 +661,7 @@ export const orderedList = (items: ReadonlyArray<InlineInput>, start?: number): 
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const table = (
   headers: ReadonlyArray<InlineInput>,
@@ -679,7 +679,7 @@ export const table = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const rule: Rule = { _tag: "Rule" }
 
@@ -690,7 +690,7 @@ export const rule: Rule = { _tag: "Rule" }
  *
  * @stability experimental
  * @category accessors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const inlinesText = (inlines: ReadonlyArray<Inline>): string =>
   Arr.join(
@@ -766,7 +766,7 @@ const mergeNormalizedInto = (target: Array<Inline>, incoming: ReadonlyArray<Inli
  *
  * @stability experimental
  * @category normalization
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const normalizeInlines = (inlines: ReadonlyArray<Inline>): ReadonlyArray<Inline> => {
   const out: Array<Inline> = []
@@ -899,7 +899,7 @@ const normalizeBlock = (block: Block): Block => {
  *
  * @stability experimental
  * @category normalization
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const normalize = (doc: Document): Document => make(Arr.map(doc.blocks, normalizeBlock), doc.metadata)
 
@@ -939,7 +939,7 @@ const renderBlockText = (block: Block): string => {
  *
  * @stability experimental
  * @category accessors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const blocksText = (blocks: ReadonlyArray<Block>): string =>
   Arr.join(Arr.filter(Arr.map(blocks, renderBlockText), Str.isNonEmpty), "\n")
@@ -949,7 +949,7 @@ export const blocksText = (blocks: ReadonlyArray<Block>): string =>
  *
  * @stability experimental
  * @category accessors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const plainText = (doc: Document): string => blocksText(doc.blocks)
 
@@ -960,7 +960,7 @@ export const plainText = (doc: Document): string => blocksText(doc.blocks)
  *
  * @stability experimental
  * @category accessors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const headings = (doc: Document): ReadonlyArray<HeadingEntry> => {
   const out: Array<HeadingEntry> = []
@@ -1032,7 +1032,7 @@ const visitAllInlines = (blocks: ReadonlyArray<Block>, onNode: (node: Inline) =>
  *
  * @stability experimental
  * @category accessors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const links = (doc: Document): ReadonlyArray<LinkEntry> => {
   const out: Array<LinkEntry> = []
@@ -1053,7 +1053,7 @@ export const links = (doc: Document): ReadonlyArray<LinkEntry> => {
  *
  * @stability experimental
  * @category accessors
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const images = (doc: Document): ReadonlyArray<Image> => {
   const out: Array<Image> = []
@@ -1070,7 +1070,7 @@ export const images = (doc: Document): ReadonlyArray<Image> => {
  *
  * @stability experimental
  * @category transformations
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const setMetadata: {
   (metadata: Metadata): (self: Document) => Document
@@ -1082,7 +1082,7 @@ export const setMetadata: {
  *
  * @stability experimental
  * @category transformations
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const append: {
   (blocks: ReadonlyArray<Block>): (self: Document) => Document
@@ -1098,7 +1098,7 @@ export const append: {
  *
  * @stability experimental
  * @category transformations
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const concat: {
   (that: Document): (self: Document) => Document
@@ -1115,7 +1115,7 @@ export const concat: {
  *
  * @stability experimental
  * @category transformations
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const mapBlocks: {
   (f: (block: Block, index: number) => Block): (self: Document) => Document
@@ -1130,7 +1130,7 @@ export const mapBlocks: {
  *
  * @stability experimental
  * @category transformations
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const flatMapBlocks: {
   (f: (block: Block, index: number) => ReadonlyArray<Block>): (self: Document) => Document
@@ -1188,7 +1188,7 @@ const mapBlockInlines = (block: Block, f: (node: Inline) => Inline): Block => {
  *
  * @stability experimental
  * @category transformations
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const mapInlines: {
   (f: (node: Inline) => Inline): (self: Document) => Document

@@ -674,7 +674,7 @@ export const csvToHtml: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type DocumentInputFormat =
   | "docx"
@@ -701,7 +701,7 @@ export type DocumentInputFormat =
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type DocumentOutputFormat =
   | "docx"
@@ -717,7 +717,7 @@ export type DocumentOutputFormat =
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface DecodeDocumentOptions {
   /** Explicit input format override; skips auto-detection when provided. */
@@ -738,7 +738,7 @@ export interface DecodeDocumentOptions {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface EncodeDocumentOptions {
   readonly html?: HtmlOptions | undefined
@@ -750,7 +750,7 @@ export interface EncodeDocumentOptions {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export interface ConvertOptions extends DecodeDocumentOptions, EncodeDocumentOptions {}
 
@@ -760,7 +760,7 @@ export interface ConvertOptions extends DecodeDocumentOptions, EncodeDocumentOpt
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export type ConvertibleDocument =
   | Document.Document
@@ -786,7 +786,7 @@ const tryOfficeSync = <A>(thunk: () => A): Effect.Effect<A, OfficeError> =>
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const docxToDocument = (doc: Docx.Document): Document.Document => readDocx(doc)
 
@@ -795,7 +795,7 @@ export const docxToDocument = (doc: Docx.Document): Document.Document => readDoc
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const markdownToDocument = (doc: Markdown.Document): Document.Document => readMarkdown(doc)
 
@@ -804,7 +804,7 @@ export const markdownToDocument = (doc: Markdown.Document): Document.Document =>
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const htmlToDocument = (html: string): Document.Document => readHtml(html)
 
@@ -813,7 +813,7 @@ export const htmlToDocument = (html: string): Document.Document => readHtml(html
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const epubToDocument = (book: Epub.Book): Document.Document => readEpub(book)
 
@@ -823,7 +823,7 @@ export const epubToDocument = (book: Epub.Book): Document.Document => readEpub(b
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const odtToDocument = (doc: Odt.Document): Document.Document => readOdt(doc)
 
@@ -832,7 +832,7 @@ export const odtToDocument = (doc: Odt.Document): Document.Document => readOdt(d
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const pptxToDocument = (presentation: Pptx.Presentation): Document.Document => readPptx(presentation)
 
@@ -842,7 +842,7 @@ export const pptxToDocument = (presentation: Pptx.Presentation): Document.Docume
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const odpToDocument = (deck: Odp.Presentation): Document.Document => readOdp(deck)
 
@@ -853,7 +853,7 @@ export const odpToDocument = (deck: Odp.Presentation): Document.Document => read
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const emlToDocument = (email: Eml.Email): Document.Document => {
   const subj = Eml.subject(email)
@@ -930,7 +930,7 @@ export const emlToDocument = (email: Eml.Email): Document.Document => {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const pdfToDocument = (doc: Pdf.Document): Effect.Effect<Document.Document, OfficeError> =>
   doc.pipe(
@@ -962,7 +962,7 @@ export const pdfToDocument = (doc: Pdf.Document): Effect.Effect<Document.Documen
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const xlsxSheetToDocument: {
   (sheet: string): (workbook: Xlsx.Workbook) => Document.Document
@@ -975,7 +975,7 @@ export const xlsxSheetToDocument: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const odsSheetToDocument: {
   (sheet: string): (workbook: Ods.Workbook) => Document.Document
@@ -987,7 +987,7 @@ export const odsSheetToDocument: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const csvToDocument: {
   (options: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }): (
@@ -1011,7 +1011,7 @@ export const csvToDocument: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const toDocument = (input: ConvertibleDocument): Document.Document => {
   switch (input._tag) {
@@ -1044,7 +1044,7 @@ export const toDocument = (input: ConvertibleDocument): Document.Document => {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const documentToDocx = (doc: Document.Document): Docx.Document => writeDocx(doc)
 
@@ -1054,7 +1054,7 @@ export const documentToDocx = (doc: Document.Document): Docx.Document => writeDo
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const appendDocumentToDocx: {
   (doc: Document.Document): (target: Docx.Document) => Docx.Document
@@ -1066,7 +1066,7 @@ export const appendDocumentToDocx: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const documentToMarkdown = (doc: Document.Document): Markdown.Document => writeMarkdown(doc)
 
@@ -1075,7 +1075,7 @@ export const documentToMarkdown = (doc: Document.Document): Markdown.Document =>
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const documentToHtml: {
   (options: HtmlOptions): (doc: Document.Document) => string
@@ -1090,7 +1090,7 @@ export const documentToHtml: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const documentToPdf = (doc: Document.Document): Pdf.Document => writePdf(doc)
 
@@ -1099,7 +1099,7 @@ export const documentToPdf = (doc: Document.Document): Pdf.Document => writePdf(
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const documentToEpub: {
   (options: EpubOptions): (doc: Document.Document) => Epub.Book
@@ -1115,7 +1115,7 @@ export const documentToEpub: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const documentToOdt = (doc: Document.Document): Odt.Document => writeOdt(doc)
 
@@ -1182,7 +1182,7 @@ const readAllWorkbookSheets = (
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const decodeDocument = (
   bytes: Uint8Array,
@@ -1301,7 +1301,7 @@ export const decodeDocument = (
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const encodeDocument: {
   (format: DocumentOutputFormat, options?: EncodeDocumentOptions): (
@@ -1342,7 +1342,7 @@ export const encodeDocument: {
  *
  * @stability experimental
  * @category Document IR
- * @since 0.4.0
+ * @since 0.3.0
  */
 export const convert: {
   (to: DocumentOutputFormat, options?: ConvertOptions): (

@@ -25,7 +25,7 @@ export * as Detect from "./Detect.ts"
  * Format-agnostic semantic document intermediate representation.
  *
  * @stability experimental
- * @since 0.4.0
+ * @since 0.3.0
  */
 export * as Document from "./Document.ts"
 
