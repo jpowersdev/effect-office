@@ -1965,6 +1965,17 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       )
       assert.strictEqual(afterUnrelatedInsert.pipe(Xlsx.cell("Lit", "A1"), Option.getOrUndefined)?.value, "#REF!")
 
+      // - Unicode case-equivalent sheet names (İ vs i\u0307) still shift cross-sheet references
+      const dottedWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("İ", [[1, 2]]),
+        Xlsx.addSheet("Ref", [[Xlsx.formula("'İ'!B1")]])
+      )
+      const afterDottedInsert = Xlsx.insertRows(dottedWb, "i\u0307", 1, 1)
+      assert.strictEqual(
+        afterDottedInsert.pipe(Xlsx.cell("Ref", "A1"), Option.getOrUndefined)?.formula,
+        "'İ'!B2"
+      )
+
       // - Namespace reset `<v xmlns="">42</v><v>1</v>` inside a namespaced worksheet ignores the empty-namespace `<v>`
       const nsResetXml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v xmlns=\"\">42</v><v>1</v></c></row></sheetData></worksheet>"

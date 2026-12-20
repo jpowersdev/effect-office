@@ -347,6 +347,42 @@ export const streamLogicalLines = <E = never, R = never>(
     let qpContinuation = false
     let failed = false
 
+    const maxFlushCandidateLen = 32
+    let candidate = ""
+    let candidateTrailingWs = false
+    let candidateFailed = false
+    let candidateChanged = false
+
+    const resetCandidate = (frag: string): void => {
+      candidate = ""
+      candidateTrailingWs = false
+      candidateFailed = shouldFlushImmediately === undefined
+      candidateChanged = false
+      feedCandidate(frag)
+    }
+
+    const feedCandidate = (frag: string): void => {
+      if (candidateFailed || frag.length === 0) return
+      const t = Str.trim(frag)
+      if (t.length === 0) {
+        if (candidate.length > 0) candidateTrailingWs = true
+        return
+      }
+      const startsWs = frag[0] !== t[0]
+      const endsWs = frag[frag.length - 1] !== t[t.length - 1]
+      if (candidate.length > 0 && (candidateTrailingWs || startsWs)) {
+        candidateFailed = true
+        return
+      }
+      if (candidate.length + t.length > maxFlushCandidateLen) {
+        candidateFailed = true
+        return
+      }
+      candidate += t
+      candidateTrailingWs = endsWs
+      candidateChanged = true
+    }
+
     const stripTrailingEqFromCurrent = (): void => {
       for (let i = currentParts.length - 1; i >= 0; i--) {
         const p = currentParts[i]!
@@ -365,20 +401,34 @@ export const streamLogicalLines = <E = never, R = never>(
       currentLen = 0
       hasCurrent = false
       qpContinuation = false
+      candidate = ""
+      candidateTrailingWs = false
+      candidateFailed = true
+      candidateChanged = false
     }
 
     const maybeFlushImmediate = (
       chunks: Array<Array<Result.Result<string, OfficeError>>>,
       cur: Array<Result.Result<string, OfficeError>>
     ): Array<Result.Result<string, OfficeError>> => {
-      if (hasCurrent && !qpContinuation && shouldFlushImmediately !== undefined && currentLen <= 256) {
-        const joined = currentParts.length === 1 ? currentParts[0]! : Arr.join(currentParts, "")
-        if (shouldFlushImmediately(joined)) {
-          cur.push(Result.succeed(joined))
+      if (
+        hasCurrent &&
+        !qpContinuation &&
+        shouldFlushImmediately !== undefined &&
+        !candidateFailed &&
+        candidateChanged &&
+        candidate.length > 0
+      ) {
+        candidateChanged = false
+        if (shouldFlushImmediately(candidate)) {
+          cur.push(Result.succeed(currentParts.length === 1 ? currentParts[0]! : Arr.join(currentParts, "")))
           chunks.push(cur)
           currentParts = []
           currentLen = 0
           hasCurrent = false
+          candidate = ""
+          candidateTrailingWs = false
+          candidateFailed = true
           return []
         }
       }
@@ -415,8 +465,9 @@ export const streamLogicalLines = <E = never, R = never>(
           currentParts.push(phys)
           currentLen += phys.length
         }
+        candidateFailed = true
         qpContinuation = Str.endsWith("=")(phys)
-        return maybeFlushImmediate(chunks, cur)
+        return cur
       }
       if ((Str.startsWith(" ")(phys) || Str.startsWith("\t")(phys)) && hasCurrent) {
         const cont = Str.slice(1)(phys)
@@ -427,6 +478,7 @@ export const streamLogicalLines = <E = never, R = never>(
         if (cont.length > 0) {
           currentParts.push(cont)
           currentLen += cont.length
+          feedCandidate(cont)
         }
         return maybeFlushImmediate(chunks, cur)
       }
@@ -438,6 +490,11 @@ export const streamLogicalLines = <E = never, R = never>(
         currentLen = phys.length
         hasCurrent = true
         qpContinuation = isQuotedPrintableLine(phys) && Str.endsWith("=")(phys)
+        if (qpContinuation) {
+          candidateFailed = true
+          return cur
+        }
+        resetCandidate(phys)
         return maybeFlushImmediate(chunks, cur)
       }
       return cur

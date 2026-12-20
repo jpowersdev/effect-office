@@ -772,4 +772,16 @@ it.effect("streams iCalendar items via decodeStream, encodeStream, decodeChannel
       Stream.runCollect
     )
     assert.strictEqual(errTaken.length, 1)
+
+    const paddedEventBytes = new TextEncoder().encode(
+      `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:pad@example.com\r\nDTSTART:20260601T100000Z\r\nSUMMARY:Padded\r\nEND:VEVENT${
+        " ".repeat(300)
+      }\r\n`
+    )
+    const paddedEventTaken = yield* Stream.concat(Stream.make(paddedEventBytes), Stream.fail("upstream-err")).pipe(
+      Ical.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(paddedEventTaken.length, 1)
   }))

@@ -3709,12 +3709,15 @@ const shiftSheetGrid = (
   }
 
   // Shift cross-sheet formula references on all other sheets (cells, data validations, conditional formatting) targeting `sheet`
+  const sheetLower = Str.toLowerCase(sheet)
+  const sheetQuotedLower = Str.replaceAll("'", "''")(sheetLower)
   const escapeRegExp = (s: string): string => Str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")(s)
   const sheetRefHint = new RegExp(
-    `(?:(?<![\\p{L}\\p{N}_.])${escapeRegExp(sheet)}|'${escapeRegExp(Str.replaceAll("'", "''")(sheet))}')!`,
-    "iu"
+    `(?:(?<![\\p{L}\\p{N}_.])${escapeRegExp(sheetLower)}|'${escapeRegExp(sheetQuotedLower)}')!`,
+    "u"
   )
-  const mayReferenceSheet = (formula: string): boolean => sheetRefHint.test(formula)
+  const mayReferenceSheet = (formula: string): boolean =>
+    Str.includes("!")(formula) && sheetRefHint.test(Str.toLowerCase(formula))
   for (const otherName of allSheetNames) {
     if (isNamed(sheet)(otherName)) continue
     const other = getSheet(self, otherName)

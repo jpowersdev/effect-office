@@ -528,4 +528,16 @@ it.effect("streams vCards via decodeStream, encodeStream, decodeChannel, and enc
     const foldedOut = yield* Stream.make(enc.encode(foldedCard)).pipe(Vcard.decodeStream, Stream.runCollect)
     assert.strictEqual(foldedOut.length, 1)
     assert.strictEqual(foldedOut[0]?.note?.length, 280_000)
+
+    // - Long whitespace-padded END:VCARD still flushes immediately before an upstream error
+    const paddedEndBytes = enc.encode(
+      `BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Padded\r\nEND:VCARD${" ".repeat(300)}\r\n`
+    )
+    const paddedTaken = yield* Stream.concat(Stream.make(paddedEndBytes), Stream.fail("upstream")).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(paddedTaken.length, 1)
+    assert.strictEqual(paddedTaken[0]?.fullName, "Padded")
   }))
