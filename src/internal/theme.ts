@@ -119,8 +119,29 @@ export const layouts = [
     { name: "Subtitle", type: "subTitle", index: "1", center: true, x: 1.5, y: 3.9, width: 10.33, height: 1.2 }
   ]),
   layout("Title and Content", "obj", [title, content]),
+  layout("Section Header", "secHead", [
+    { name: "Title", type: "title", center: true, x: 1.2, y: 2.3, width: 10.93, height: 1.5 },
+    { name: "Subtitle", type: "body", index: "1", center: true, x: 1.2, y: 4.0, width: 10.93, height: 1.2 }
+  ]),
+  layout("Two Content", "twoObj", [
+    title,
+    { name: "Left Content", type: "obj", index: "1", x: 0.75, y: 1.8, width: 5.75, height: 5 },
+    { name: "Right Content", type: "obj", index: "2", x: 6.83, y: 1.8, width: 5.75, height: 5 }
+  ]),
+  layout("Comparison", "twoTxTwoObj", [
+    title,
+    { name: "Left Heading", type: "body", index: "1", x: 0.75, y: 1.7, width: 5.75, height: 0.65 },
+    { name: "Left Content", type: "obj", index: "2", x: 0.75, y: 2.45, width: 5.75, height: 4.35 },
+    { name: "Right Heading", type: "body", index: "3", x: 6.83, y: 1.7, width: 5.75, height: 0.65 },
+    { name: "Right Content", type: "obj", index: "4", x: 6.83, y: 2.45, width: 5.75, height: 4.35 }
+  ]),
   layout("Title Only", "titleOnly", [title]),
-  layout("Blank", "blank", [])
+  layout("Blank", "blank", []),
+  layout("Picture with Caption", "picTx", [
+    { name: "Title", type: "title", x: 0.75, y: 0.4, width: 11.83, height: 1.1 },
+    { name: "Picture", type: "pic", index: "1", x: 0.75, y: 1.7, width: 7.4, height: 5.1 },
+    { name: "Caption", type: "body", index: "2", x: 8.45, y: 1.7, width: 4.13, height: 5.1 }
+  ])
 ]
 
 const textLevel = (level: number, size: number, bullet: boolean, bold = false) =>

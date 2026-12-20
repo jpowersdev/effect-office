@@ -219,13 +219,104 @@ export interface Table {
 export type Shape = TextBox | Image | Table
 
 /**
+ * Bounding box of a placeholder in inches from the top-left corner of the slide.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.0
+ */
+export interface PlaceholderBox {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/**
+ * Structured metadata about a single placeholder slot in a slide layout.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.0
+ */
+export interface PlaceholderInfo {
+  readonly name: string
+  readonly type: string
+  readonly idx?: number | undefined
+  readonly box?: PlaceholderBox | undefined
+}
+
+/**
+ * A PNG or JPEG image placed into a slide layout placeholder.
+ *
+ * **Details**
+ *
+ * `fit` defaults to `"contain"` (preserves aspect ratio centered inside the
+ * placeholder box when the layout or master defines its bounds). `"cover"`
+ * center-crops via DrawingML `a:srcRect` to fill the placeholder box without
+ * distortion, and `"stretch"` fills the placeholder bounds directly.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.0
+ */
+export interface PlaceholderImage {
+  readonly _tag: "PlaceholderImage"
+  readonly bytes: Uint8Array
+  readonly alt?: string | undefined
+  readonly fit?: "contain" | "cover" | "stretch" | undefined
+}
+
+/**
+ * A table placed into a slide layout placeholder, automatically sized to the
+ * placeholder's bounding box.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.0
+ */
+export interface PlaceholderTable {
+  readonly _tag: "PlaceholderTable"
+  readonly rows: ReadonlyArray<ReadonlyArray<RichText.Content | TableCell>>
+  readonly header?: boolean | undefined
+  readonly headerFill?: string | undefined
+  readonly headerColor?: string | undefined
+  readonly stripeFill?: string | undefined
+  readonly borderColor?: string | undefined
+  readonly columnWidths?: ReadonlyArray<number> | undefined
+}
+
+/**
+ * Content accepted when filling a layout placeholder via `Slide.placeholders`.
+ *
+ * **Details**
+ *
+ * Pass a `string` or `RichText.Text` for a single paragraph, an array of
+ * `RichText.Content` for multiple paragraphs (each element is one paragraph,
+ * matching `Slide.body`), or `placeholderImage` / `placeholderTable` for media
+ * and tabular placeholders.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.0
+ */
+export type PlaceholderContent =
+  | string
+  | RichText.Text
+  | ReadonlyArray<RichText.Content>
+  | PlaceholderImage
+  | PlaceholderTable
+
+/**
  * A new slide.
  *
  * **Details**
  *
- * `title` and `body` fill the placeholders of the layout, which decides where they
- * go and how they look. Each item of `body` is a paragraph. `background` is a hex
- * RGB color that covers the slide.
+ * `title`, `body`, and `placeholders` fill the placeholders of the layout, which
+ * decides where they go and how they look. Each item of `body` is a paragraph.
+ * Keys in `placeholders` match a layout slot by exact shape name, numeric `idx`,
+ * or unique placeholder `type` (inspectable via `layoutInfo`). `background` is a
+ * hex RGB color that covers the slide.
  *
  * @stability experimental
  * @category models
@@ -237,6 +328,7 @@ export interface Slide {
   readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
   readonly body?: ReadonlyArray<RichText.Content> | undefined
+  readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
   readonly transition?: SlideTransition | undefined
@@ -281,10 +373,38 @@ export const slide = (layout: string, options: {
   readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
   readonly body?: ReadonlyArray<RichText.Content> | undefined
+  readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
   readonly transition?: SlideTransition | undefined
 }): Slide => ({ _tag: "Slide", layout, ...options })
+
+/**
+ * Creates an image payload for a layout placeholder in `Slide.placeholders`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.4.0
+ */
+export const placeholderImage = (
+  bytes: Uint8Array,
+  options?: {
+    readonly alt?: string | undefined
+    readonly fit?: "contain" | "cover" | "stretch" | undefined
+  }
+): PlaceholderImage => ({ _tag: "PlaceholderImage", bytes, ...options })
+
+/**
+ * Creates a table payload for a layout placeholder in `Slide.placeholders`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.4.0
+ */
+export const placeholderTable = (
+  rows: ReadonlyArray<ReadonlyArray<RichText.Content | TableCell>>,
+  options?: Omit<PlaceholderTable, "_tag" | "rows">
+): PlaceholderTable => ({ _tag: "PlaceholderTable", rows, ...options })
 
 /**
  * Creates a styled or spanning table cell for `Pptx.table`.
@@ -357,8 +477,9 @@ const masterPath = "ppt/slideMasters/slideMaster1.xml"
  *
  * **Details**
  *
- * Its layouts are `"Title Slide"`, `"Title and Content"`, `"Title Only"` and
- * `"Blank"`.
+ * Its built-in layouts are `"Title Slide"`, `"Title and Content"`,
+ * `"Section Header"`, `"Two Content"`, `"Comparison"`, `"Title Only"`,
+ * `"Blank"`, and `"Picture with Caption"`.
  *
  * @stability experimental
  * @category constructors
@@ -441,18 +562,134 @@ const relationshipId = (element: Xml.Element): string =>
 interface Layout {
   readonly name: string
   readonly path: string
+  readonly masterPath: string
   readonly xml: Xml.Element
+}
+
+interface InternalSlot extends PlaceholderInfo {
+  readonly rawType: string | undefined
+  readonly rawIdx: string | undefined
 }
 
 const layoutsOf = (presentation: Presentation): ReadonlyArray<Layout> =>
   pipe(
     Opc.related(presentation.package, presentation.main, "slideMaster"),
-    Arr.flatMap((master) => Opc.related(presentation.package, master, "slideLayout")),
-    Arr.flatMap((path) => {
-      const xml = Opc.getXml(presentation.package, path)
-      return xml === undefined ? [] : [{ name: child(xml, "p:cSld")?.attributes.name ?? "", path, xml }]
-    })
+    Arr.flatMap((masterPath) =>
+      Arr.flatMap(Opc.related(presentation.package, masterPath, "slideLayout"), (path) => {
+        const xml = Opc.getXml(presentation.package, path)
+        return xml === undefined ? [] : [{ name: child(xml, "p:cSld")?.attributes.name ?? "", path, masterPath, xml }]
+      })
+    )
   )
+
+const emusPerInch = 914_400
+
+const parseXfrmBox = (xfrm: Xml.Element | undefined): PlaceholderBox | undefined => {
+  if (xfrm === undefined) return undefined
+  const off = child(xfrm, "a:off")
+  const ext = child(xfrm, "a:ext")
+  if (off === undefined || ext === undefined) return undefined
+  const x = Number(off.attributes.x)
+  const y = Number(off.attributes.y)
+  const cx = Number(ext.attributes.cx)
+  const cy = Number(ext.attributes.cy)
+  if (
+    !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(cx) || !Number.isFinite(cy) || cx <= 0 || cy <= 0
+  ) {
+    return undefined
+  }
+  return {
+    x: x / emusPerInch,
+    y: y / emusPerInch,
+    width: cx / emusPerInch,
+    height: cy / emusPerInch
+  }
+}
+
+const parsePlaceholderIdx = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !/^\d+$/.test(raw)) return undefined
+  const n = Number(raw)
+  return Number.isSafeInteger(n) ? n : undefined
+}
+
+const rawSlotsOf = (xml: Xml.Element): ReadonlyArray<InternalSlot> => {
+  const spTree = descend(xml, "p:cSld", "p:spTree")
+  if (spTree === undefined) return []
+  const out: Array<InternalSlot> = []
+  for (const node of elements(spTree)) {
+    let cNvPr: Xml.Element | undefined
+    let ph: Xml.Element | undefined
+    let xfrm: Xml.Element | undefined
+    if (node.name === "p:sp") {
+      cNvPr = descend(node, "p:nvSpPr", "p:cNvPr")
+      ph = descend(node, "p:nvSpPr", "p:nvPr", "p:ph")
+      xfrm = descend(node, "p:spPr", "a:xfrm")
+    } else if (node.name === "p:pic") {
+      cNvPr = descend(node, "p:nvPicPr", "p:cNvPr")
+      ph = descend(node, "p:nvPicPr", "p:nvPr", "p:ph")
+      xfrm = descend(node, "p:spPr", "a:xfrm")
+    } else if (node.name === "p:graphicFrame") {
+      cNvPr = descend(node, "p:nvGraphicFramePr", "p:cNvPr")
+      ph = descend(node, "p:nvGraphicFramePr", "p:nvPr", "p:ph")
+      xfrm = child(node, "p:xfrm")
+    } else {
+      continue
+    }
+    if (ph === undefined) continue
+    const rawType = ph.attributes.type
+    const rawIdx = ph.attributes.idx
+    const idx = parsePlaceholderIdx(rawIdx)
+    const box = parseXfrmBox(xfrm)
+    out.push({
+      name: cNvPr?.attributes.name ?? "",
+      type: rawType ?? "obj",
+      rawType,
+      rawIdx,
+      ...(idx === undefined ? {} : { idx }),
+      ...(box === undefined ? {} : { box })
+    })
+  }
+  return out
+}
+
+const chromePlaceholderTypes: ReadonlyArray<string> = ["dt", "ftr", "sldNum", "hdr"]
+
+const inheritMasterBox = (
+  slot: InternalSlot,
+  masterSlots: ReadonlyArray<InternalSlot>
+): PlaceholderBox | undefined => {
+  if (slot.box !== undefined) return slot.box
+  if (slot.type === "title" || slot.type === "ctrTitle") {
+    return Arr.filter(masterSlots, (m) => (m.type === "title" || m.type === "ctrTitle") && m.box !== undefined)[0]?.box
+  }
+  if (Arr.contains(chromePlaceholderTypes, slot.type)) {
+    return Arr.filter(masterSlots, (m) => m.type === slot.type && m.box !== undefined)[0]?.box
+  }
+  if (slot.type !== "obj") {
+    const exactType = Arr.filter(masterSlots, (m) => m.type === slot.type && m.box !== undefined)
+    const exactWithIdx = slot.idx === undefined ? undefined : Arr.filter(exactType, (m) => m.idx === slot.idx)[0]
+    if (exactWithIdx?.box !== undefined) return exactWithIdx.box
+    if (exactType[0]?.box !== undefined) return exactType[0].box
+  }
+  if (slot.idx !== undefined) {
+    const byIdx = Arr.filter(
+      masterSlots,
+      (m) => m.idx === slot.idx && !Arr.contains(chromePlaceholderTypes, m.type) && m.box !== undefined
+    )[0]
+    if (byIdx?.box !== undefined) return byIdx.box
+  }
+  return Arr.filter(masterSlots, (m) => (m.type === "body" || m.type === "obj") && m.box !== undefined)[0]?.box
+}
+
+const slotsOfLayout = (presentation: Presentation, layout: Layout): ReadonlyArray<InternalSlot> => {
+  const masterPath = Opc.related(presentation.package, layout.path, "slideMaster")[0] ?? layout.masterPath
+  const masterXml = Opc.getXml(presentation.package, masterPath)
+  const masterSlots = masterXml === undefined ? [] : rawSlotsOf(masterXml)
+  return Arr.map(rawSlotsOf(layout.xml), (slot): InternalSlot => {
+    const box = inheritMasterBox(slot, masterSlots)
+    return box === undefined ? slot : { ...slot, box }
+  })
+}
 
 /**
  * Metadata about a slide layout and its placeholders.
@@ -464,6 +701,7 @@ const layoutsOf = (presentation: Presentation): ReadonlyArray<Layout> =>
 export interface LayoutInfo {
   readonly name: string
   readonly placeholders: ReadonlyArray<string>
+  readonly slots: ReadonlyArray<PlaceholderInfo>
 }
 
 /**
@@ -477,7 +715,8 @@ export const layouts = (presentation: Presentation): ReadonlyArray<string> =>
   presentation.pipe(layoutsOf, Arr.map((layout) => layout.name))
 
 /**
- * Lists each slide layout along with its placeholder types.
+ * Lists each slide layout along with its placeholder types and structured slot
+ * metadata (`name`, `type`, `idx`, and resolved `box` in inches).
  *
  * @stability experimental
  * @category accessors
@@ -486,13 +725,19 @@ export const layouts = (presentation: Presentation): ReadonlyArray<string> =>
 export const layoutInfo = (presentation: Presentation): ReadonlyArray<LayoutInfo> =>
   presentation.pipe(
     layoutsOf,
-    Arr.map((layout): LayoutInfo => ({
-      name: layout.name,
-      placeholders: Arr.flatMap(shapesOf(layout.xml), (s) => {
-        const ph = placeholderOf(s)
-        return ph === undefined ? [] : [ph.attributes.type ?? "obj"]
-      })
-    }))
+    Arr.map((layout): LayoutInfo => {
+      const slots = slotsOfLayout(presentation, layout)
+      return {
+        name: layout.name,
+        placeholders: Arr.map(slots, (slot) => slot.type),
+        slots: Arr.map(slots, ({ name, type, idx, box }): PlaceholderInfo => ({
+          name,
+          type,
+          ...(idx === undefined ? {} : { idx }),
+          ...(box === undefined ? {} : { box })
+        }))
+      }
+    })
   )
 
 /**
@@ -672,11 +917,6 @@ const placeholderOf = (shape: Xml.Element): Xml.Element | undefined => descend(s
 
 const isTitle = (shape: Xml.Element): boolean =>
   Arr.contains(["title", "ctrTitle"], placeholderOf(shape)?.attributes.type ?? "")
-
-// A placeholder without a type holds any content
-const isBody = (shape: Xml.Element): boolean =>
-  placeholderOf(shape) !== undefined &&
-  Arr.contains(["body", "subTitle", "obj"], placeholderOf(shape)?.attributes.type ?? "obj")
 
 const textOf = (element: Xml.Element): string =>
   pipe(
@@ -865,38 +1105,395 @@ const copySlide = (pkg: Opc.Package, main: string, from: string, to: string): Op
 
 const notFound = (message: string) => OfficeError.make({ reason: NotFound.make({ message }) })
 
+const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
+
+const titleSlotTypes: ReadonlyArray<string> = ["title", "ctrTitle"]
+const bodySlotTypes: ReadonlyArray<string> = ["body", "subTitle", "obj"]
+const imageSlotTypes: ReadonlyArray<string> = ["pic", "obj", "body"]
+const tableSlotTypes: ReadonlyArray<string> = ["tbl", "obj", "body"]
+const nonTextSlotTypes: ReadonlyArray<string> = ["pic", "tbl", "chart", "dgm", "media", "clipArt"]
+
+const formatSlot = (slot: InternalSlot): string => {
+  const parts = [`type: ${slot.type}`, ...(slot.idx === undefined ? [] : [`idx: ${slot.idx}`])]
+  return slot.name.length > 0 ? `"${slot.name}" (${Arr.join(", ")(parts)})` : `(${Arr.join(", ")(parts)})`
+}
+
+const placeholderRef = (slot: InternalSlot): Xml.Element =>
+  el("p:ph", {
+    ...(slot.rawType === undefined ? {} : { type: slot.rawType }),
+    ...(slot.rawIdx === undefined ? {} : { idx: slot.rawIdx })
+  })
+
+const fallbackSlideBox = (presentation: Presentation): PlaceholderBox => {
+  const sldSz = child(root(presentation), "p:sldSz")
+  const cx = Number(sldSz?.attributes.cx)
+  const cy = Number(sldSz?.attributes.cy)
+  if (Number.isFinite(cx) && Number.isFinite(cy) && cx > 0 && cy > 0) {
+    const slideW = cx / emusPerInch
+    const slideH = cy / emusPerInch
+    const x = Math.min(0.75, slideW * 0.08)
+    const y = Math.min(1.8, slideH * 0.24)
+    return {
+      x,
+      y,
+      width: Math.max(1, slideW - x * 2),
+      height: Math.max(1, slideH - y - Math.min(0.75, slideH * 0.1))
+    }
+  }
+  return { x: 0.75, y: 1.8, width: 11.83, height: 5 }
+}
+
+const buildTableShape = (
+  tbl: Table,
+  placeholder: ReadonlyArray<Xml.Element>,
+  exactName?: string
+): (id: number) => Xml.Element => {
+  const isTableCell = (c: RichText.Content | TableCell): c is TableCell => Predicate.isTagged(c, "TableCell")
+  const maxPptxColSpan = 1024
+  const maxPptxRowSpan = 100_000
+  const maxPptxCoveredCells = 500_000
+  const parsePptxSpan = (n: number | undefined, max: number): number => {
+    if (n === undefined) return 1
+    if (!Number.isFinite(n) || n > max) {
+      throw unsupported(`Table span must be a finite number <= ${max}, got ${n}`)
+    }
+    return Math.max(1, Math.trunc(n))
+  }
+  const occupied = new Set<string>()
+  let cols = Math.max(1, tbl.columnWidths?.length ?? 0)
+  let coveredCount = 0
+  let authoredCells = 0
+  for (let r = 0; r < tbl.rows.length; r++) {
+    const row = tbl.rows[r]!
+    authoredCells += row.length
+    let c = 0
+    for (const entry of row) {
+      while (occupied.has(`${r},${c}`)) c++
+      const rawCs = isTableCell(entry) ? parsePptxSpan(entry.colSpan, maxPptxColSpan) : 1
+      let cs = 1
+      while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
+      const rs = isTableCell(entry)
+        ? Num.clamp(parsePptxSpan(entry.rowSpan, maxPptxRowSpan), { minimum: 1, maximum: tbl.rows.length - r })
+        : 1
+      const addedCovered = rs * cs - 1
+      if (addedCovered > maxPptxCoveredCells - coveredCount) {
+        throw unsupported(`Table spans exceed the maximum covered cell limit (${maxPptxCoveredCells})`)
+      }
+      coveredCount += addedCovered
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          if (dr === 0 && dc === 0) continue
+          occupied.add(`${r + dr},${c + dc}`)
+        }
+      }
+      c += cs
+      if (c > cols) cols = c
+    }
+  }
+  if (tbl.rows.length > 0 && cols > Math.floor((authoredCells + maxPptxCoveredCells) / tbl.rows.length)) {
+    throw unsupported(
+      `Table grid (${tbl.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxPptxCoveredCells} cells)`
+    )
+  }
+  const colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
+  const rowHeight = tbl.rows.length > 0 ? tbl.height / tbl.rows.length : tbl.height
+  const borderColor = tbl.borderColor ?? "CBD5E1"
+  const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
+    el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
+  const covered = new Set<string>()
+  const rowElements = Arr.map(tbl.rows, (row, rowIndex) => {
+    const isHeader = tbl.header === true && rowIndex === 0
+    const isStripe = !isHeader && tbl.stripeFill !== undefined &&
+      (tbl.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
+    const defaultFill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
+    const cells: Array<Xml.Element> = []
+    let srcIndex = 0
+    for (let c = 0; c < cols; c++) {
+      const key = `${rowIndex},${c}`
+      if (covered.has(key)) {
+        const isVertical = covered.has(`v:${key}`)
+        const isHorizontal = covered.has(`h:${key}`)
+        const mergeAttrs: { readonly [name: string]: string } = {
+          ...(isHorizontal ? { hMerge: "1" } : {}),
+          ...(isVertical ? { vMerge: "1" } : {})
+        }
+        cells.push(
+          el("a:tc", mergeAttrs, [
+            el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
+            el("a:tcPr", {}, [cellBorder("lnL"), cellBorder("lnR"), cellBorder("lnT"), cellBorder("lnB")])
+          ])
+        )
+        continue
+      }
+      const rawEntry = row[srcIndex++] ?? ""
+      const cellObj = isTableCell(rawEntry) ? rawEntry : undefined
+      const rawContent: RichText.Content = cellObj === undefined ? (rawEntry as RichText.Content) : cellObj.content
+      const maxCs = Num.clamp(parsePptxSpan(cellObj?.colSpan, maxPptxColSpan), { minimum: 1, maximum: cols - c })
+      let colSpan = 1
+      while (colSpan < maxCs && !covered.has(`${rowIndex},${c + colSpan}`)) colSpan++
+      const rowSpan = Num.clamp(parsePptxSpan(cellObj?.rowSpan, maxPptxRowSpan), {
+        minimum: 1,
+        maximum: tbl.rows.length - rowIndex
+      })
+      for (let dr = 0; dr < rowSpan; dr++) {
+        for (let dc = 0; dc < colSpan; dc++) {
+          if (dr === 0 && dc === 0) continue
+          const k = `${rowIndex + dr},${c + dc}`
+          covered.add(k)
+          if (dc > 0) covered.add(`h:${k}`)
+          if (dr > 0) covered.add(`v:${k}`)
+        }
+      }
+      const fill = cellObj?.fill ?? defaultFill
+      const runs = Arr.map(RichText.toTexts(rawContent), (run) => ({
+        ...run,
+        bold: run.bold ?? cellObj?.bold ?? (isHeader ? true : undefined),
+        color: run.color ?? cellObj?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
+      }))
+      const tcPrChildren = [
+        cellBorder("lnL"),
+        cellBorder("lnR"),
+        cellBorder("lnT"),
+        cellBorder("lnB"),
+        ...(fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: fill })])])
+      ]
+      const spanAttrs: { readonly [name: string]: string } = {
+        ...(colSpan > 1 ? { gridSpan: String(colSpan) } : {}),
+        ...(rowSpan > 1 ? { rowSpan: String(rowSpan) } : {})
+      }
+      cells.push(
+        el("a:tc", spanAttrs, [
+          el("a:txBody", {}, [
+            el("a:bodyPr"),
+            el("a:lstStyle"),
+            paragraphElement(runs, cellObj?.align === undefined ? {} : { align: cellObj.align })
+          ]),
+          el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
+        ])
+      )
+    }
+    return el("a:tr", { h: Theme.emu(rowHeight) }, cells)
+  })
+  return (id) =>
+    el("p:graphicFrame", {}, [
+      el("p:nvGraphicFramePr", {}, [
+        el("p:cNvPr", { id: String(id), name: exactName ?? `Table ${id - 1}` }),
+        el("p:cNvGraphicFramePr", {}, [el("a:graphicFrameLocks", { noGrp: "1" })]),
+        el("p:nvPr", {}, placeholder)
+      ]),
+      el("p:xfrm", {}, [
+        el("a:off", { x: Theme.emu(tbl.x), y: Theme.emu(tbl.y) }),
+        el("a:ext", { cx: Theme.emu(tbl.width), cy: Theme.emu(tbl.height) })
+      ]),
+      el("a:graphic", {}, [
+        el("a:graphicData", { uri: "http://schemas.openxmlformats.org/drawingml/2006/table" }, [
+          el("a:tbl", {}, [
+            el("a:tblPr", { ...(tbl.header === true ? { firstRow: "1" } : {}), bandRow: "1" }),
+            el("a:tblGrid", {}, Arr.map(colWidths, (w) => el("a:gridCol", { w: Theme.emu(w) }))),
+            ...rowElements
+          ])
+        ])
+      ])
+    ])
+}
+
 const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, path: string): Opc.Package => {
   const layout = presentation.pipe(layoutsOf, Arr.filter((layout) => layout.name === slide.layout))[0]
   if (layout === undefined) {
     const names = presentation.pipe(layouts, Arr.join(", "))
     throw notFound(`There is no layout "${slide.layout}", only: ${names}`)
   }
-  const fill = (
-    kind: string,
-    accepts: (shape: Xml.Element) => boolean,
-    paragraphs: ReadonlyArray<RichText.Content> | undefined
-  ): ReadonlyArray<(id: number) => Xml.Element> => {
-    if (paragraphs === undefined) return []
-    const placeholder = placeholderOf(Arr.filter(shapesOf(layout.xml), accepts)[0] ?? el("p:sp"))
-    if (placeholder === undefined) throw notFound(`The layout "${slide.layout}" has no place for a ${kind}`)
-    // Position and look come from the layout through the placeholder
-    const { type, idx } = placeholder.attributes
-    const reference = el("p:ph", { ...(type === undefined ? {} : { type }), ...(idx === undefined ? {} : { idx }) })
-    return [
-      (id) => shape(id, kind, el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]), [reference], [], paragraphs)
-    ]
-  }
+  const slots = slotsOfLayout(presentation, layout)
+  const usedSlotIndices = new Set<number>()
   let nextPkg = pkg
-  const shapeMakers: Array<(id: number) => Xml.Element> = [
-    ...fill("title", isTitle, slide.title === undefined ? undefined : [slide.title]),
-    ...fill("body", isBody, slide.body)
-  ]
+  const shapeMakers: Array<(id: number) => Xml.Element> = []
+
+  const fillStandard = (
+    kind: string,
+    accepts: ReadonlyArray<string>,
+    paragraphs: ReadonlyArray<RichText.Content> | undefined
+  ): void => {
+    if (paragraphs === undefined) return
+    const found = Arr.findFirstIndex(slots, (s) => Arr.contains(accepts, s.type))
+    if (Option.isNone(found)) throw notFound(`The layout "${slide.layout}" has no place for a ${kind}`)
+    const slotIndex = found.value
+    usedSlotIndices.add(slotIndex)
+    const slot = slots[slotIndex]!
+    const reference = placeholderRef(slot)
+    shapeMakers.push((id) =>
+      shape(
+        id,
+        kind,
+        el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+        [reference],
+        [],
+        paragraphs,
+        {},
+        {},
+        [],
+        slot.name.length > 0 ? slot.name : undefined
+      )
+    )
+  }
+
+  fillStandard("title", titleSlotTypes, slide.title === undefined ? undefined : [slide.title])
+  fillStandard("body", bodySlotTypes, slide.body)
+
+  const resolveSlotIndex = (key: string): number => {
+    if (key.length > 0) {
+      const byName: Array<number> = []
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i]!.name === key) byName.push(i)
+      }
+      if (byName.length === 1) return byName[0]!
+      if (byName.length > 1) {
+        throw unsupported(
+          `Placeholder name "${key}" matches multiple slots in layout "${slide.layout}"; address it by numeric idx instead`
+        )
+      }
+    }
+    const targetIdx = parsePlaceholderIdx(key)
+    if (targetIdx !== undefined) {
+      const byIdx: Array<number> = []
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i]!.idx === targetIdx) byIdx.push(i)
+      }
+      if (byIdx.length === 1) return byIdx[0]!
+      if (byIdx.length > 1) {
+        throw unsupported(
+          `Placeholder idx ${key} matches multiple slots in layout "${slide.layout}"; address it by shape name instead`
+        )
+      }
+    }
+    const byType: Array<number> = []
+    for (let i = 0; i < slots.length; i++) {
+      if (slots[i]!.type === key) byType.push(i)
+    }
+    if (byType.length === 1) return byType[0]!
+    if (byType.length > 1) {
+      const matching = Arr.join(", ")(Arr.map(byType, (i) => formatSlot(slots[i]!)))
+      throw unsupported(
+        `Placeholder type "${key}" matches multiple slots in layout "${slide.layout}" (${matching}); address by shape name or numeric idx instead`
+      )
+    }
+    const available = slots.length === 0 ? "(none)" : Arr.join(", ")(Arr.map(slots, formatSlot))
+    throw notFound(`Layout "${slide.layout}" has no placeholder "${key}", available: ${available}`)
+  }
+
+  if (slide.placeholders !== undefined) {
+    for (const [key, value] of Record.toEntries(slide.placeholders)) {
+      if (value === undefined) continue
+      const slotIndex = resolveSlotIndex(key)
+      const slot = slots[slotIndex]!
+      if (usedSlotIndices.has(slotIndex)) {
+        throw unsupported(
+          `Placeholder ${formatSlot(slot)} is filled more than once in layout "${slide.layout}"`
+        )
+      }
+      usedSlotIndices.add(slotIndex)
+      const reference = placeholderRef(slot)
+      const slotName = slot.name.length > 0 ? slot.name : undefined
+
+      if (Predicate.isTagged(value, "PlaceholderImage")) {
+        if (!Arr.contains(imageSlotTypes, slot.type)) {
+          throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold an image`)
+        }
+        const info = inspectImage(value.bytes)
+        const [updated, relId] = Opc.addBinary(nextPkg, path, {
+          prefix: "ppt/media/image",
+          extension: info.extension,
+          type: "image",
+          contentType: info.contentType,
+          bytes: value.bytes
+        })
+        nextPkg = updated
+        const descr = value.alt === undefined ? {} : { descr: value.alt }
+        const fit = value.fit ?? "contain"
+        let srcRect: ReadonlyArray<Xml.Element> = []
+        let spPrChildren: ReadonlyArray<Xml.Element> = []
+        if (fit === "contain" && slot.box !== undefined) {
+          const scale = Math.min(slot.box.width / info.width, slot.box.height / info.height)
+          const width = Math.max(1 / emusPerInch, info.width * scale)
+          const height = Math.max(1 / emusPerInch, info.height * scale)
+          const fitted: PlaceholderBox = {
+            x: slot.box.x + (slot.box.width - width) / 2,
+            y: slot.box.y + (slot.box.height - height) / 2,
+            width,
+            height
+          }
+          spPrChildren = [Theme.transform(fitted), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
+        } else if (fit === "cover" && slot.box !== undefined) {
+          const imgAspect = info.width / info.height
+          const boxAspect = slot.box.width / slot.box.height
+          if (imgAspect > boxAspect) {
+            const crop = Math.min(49_999, Math.round(((1 - boxAspect / imgAspect) / 2) * 100_000))
+            if (crop > 0) srcRect = [el("a:srcRect", { l: String(crop), r: String(crop) })]
+          } else if (boxAspect > imgAspect) {
+            const crop = Math.min(49_999, Math.round(((1 - imgAspect / boxAspect) / 2) * 100_000))
+            if (crop > 0) srcRect = [el("a:srcRect", { t: String(crop), b: String(crop) })]
+          }
+        }
+        shapeMakers.push((id) =>
+          el("p:pic", {}, [
+            el("p:nvPicPr", {}, [
+              el("p:cNvPr", { id: String(id), name: slotName ?? `Picture ${id - 1}`, ...descr }),
+              el("p:cNvPicPr", {}, [el("a:picLocks", { noGrp: "1", noChangeAspect: "1" })]),
+              el("p:nvPr", {}, [reference])
+            ]),
+            el("p:blipFill", {}, [
+              el("a:blip", { "r:embed": relId }),
+              ...srcRect,
+              el("a:stretch", {}, [el("a:fillRect")])
+            ]),
+            el("p:spPr", {}, spPrChildren)
+          ])
+        )
+      } else if (Predicate.isTagged(value, "PlaceholderTable")) {
+        if (!Arr.contains(tableSlotTypes, slot.type)) {
+          throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold a table`)
+        }
+        if (value.columnWidths !== undefined) {
+          for (const w of value.columnWidths) {
+            if (!Number.isFinite(w) || w <= 0) {
+              throw unsupported(`Table column width must be a positive finite number, got ${w}`)
+            }
+          }
+        }
+        const box = slot.box ?? fallbackSlideBox(presentation)
+        shapeMakers.push(
+          buildTableShape({ ...value, ...box, _tag: "Table" }, [reference], slotName)
+        )
+      } else {
+        if (Arr.contains(nonTextSlotTypes, slot.type)) {
+          throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold text`)
+        }
+        const paragraphs: ReadonlyArray<RichText.Content> = typeof value === "string" || "_tag" in value
+          ? [value]
+          : value
+        shapeMakers.push((id) =>
+          shape(
+            id,
+            slot.type,
+            el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+            [reference],
+            [],
+            paragraphs,
+            {},
+            {},
+            [],
+            slotName
+          )
+        )
+      }
+    }
+  }
+
   for (const item of slide.shapes ?? []) {
     if (item._tag === "Image") {
       const info = inspectImage(item.bytes)
       const height = item.height ?? item.width * (info.height / info.width)
       if (!Number.isFinite(item.width) || item.width <= 0 || !Number.isFinite(height) || height <= 0) {
-        throw OfficeError.make({ reason: Unsupported.make({ message: "Image width and height must be positive" }) })
+        throw unsupported("Image width and height must be positive")
       }
       const [updated, relId] = Opc.addBinary(nextPkg, path, {
         prefix: "ppt/media/image",
@@ -926,164 +1523,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         ])
       )
     } else if (item._tag === "Table") {
-      const tbl = item
-      const isTableCell = (c: RichText.Content | TableCell): c is TableCell => Predicate.isTagged(c, "TableCell")
-      const maxPptxColSpan = 1024
-      const maxPptxRowSpan = 100_000
-      const maxPptxCoveredCells = 500_000
-      const parsePptxSpan = (n: number | undefined, max: number): number => {
-        if (n === undefined) return 1
-        if (!Number.isFinite(n) || n > max) {
-          throw OfficeError.make({
-            reason: Unsupported.make({ message: `Table span must be a finite number <= ${max}, got ${n}` })
-          })
-        }
-        return Math.max(1, Math.trunc(n))
-      }
-      const occupied = new Set<string>()
-      let cols = Math.max(1, tbl.columnWidths?.length ?? 0)
-      let coveredCount = 0
-      let authoredCells = 0
-      for (let r = 0; r < tbl.rows.length; r++) {
-        const row = tbl.rows[r]!
-        authoredCells += row.length
-        let c = 0
-        for (const entry of row) {
-          while (occupied.has(`${r},${c}`)) c++
-          const rawCs = isTableCell(entry) ? parsePptxSpan(entry.colSpan, maxPptxColSpan) : 1
-          let cs = 1
-          while (cs < rawCs && !occupied.has(`${r},${c + cs}`)) cs++
-          const rs = isTableCell(entry)
-            ? Num.clamp(parsePptxSpan(entry.rowSpan, maxPptxRowSpan), { minimum: 1, maximum: tbl.rows.length - r })
-            : 1
-          const addedCovered = rs * cs - 1
-          if (addedCovered > maxPptxCoveredCells - coveredCount) {
-            throw OfficeError.make({
-              reason: Unsupported.make({
-                message: `Table spans exceed the maximum covered cell limit (${maxPptxCoveredCells})`
-              })
-            })
-          }
-          coveredCount += addedCovered
-          for (let dr = 0; dr < rs; dr++) {
-            for (let dc = 0; dc < cs; dc++) {
-              if (dr === 0 && dc === 0) continue
-              occupied.add(`${r + dr},${c + dc}`)
-            }
-          }
-          c += cs
-          if (c > cols) cols = c
-        }
-      }
-      if (tbl.rows.length > 0 && cols > Math.floor((authoredCells + maxPptxCoveredCells) / tbl.rows.length)) {
-        throw OfficeError.make({
-          reason: Unsupported.make({
-            message:
-              `Table grid (${tbl.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxPptxCoveredCells} cells)`
-          })
-        })
-      }
-      const colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
-      const rowHeight = tbl.rows.length > 0 ? tbl.height / tbl.rows.length : tbl.height
-      const borderColor = tbl.borderColor ?? "CBD5E1"
-      const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
-        el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
-      const covered = new Set<string>()
-      const rowElements = Arr.map(tbl.rows, (row, rowIndex) => {
-        const isHeader = tbl.header === true && rowIndex === 0
-        const isStripe = !isHeader && tbl.stripeFill !== undefined &&
-          (tbl.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
-        const defaultFill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
-        const cells: Array<Xml.Element> = []
-        let srcIndex = 0
-        for (let c = 0; c < cols; c++) {
-          const key = `${rowIndex},${c}`
-          if (covered.has(key)) {
-            const isVertical = covered.has(`v:${key}`)
-            const isHorizontal = covered.has(`h:${key}`)
-            const mergeAttrs: { readonly [name: string]: string } = {
-              ...(isHorizontal ? { hMerge: "1" } : {}),
-              ...(isVertical ? { vMerge: "1" } : {})
-            }
-            cells.push(
-              el("a:tc", mergeAttrs, [
-                el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
-                el("a:tcPr", {}, [cellBorder("lnL"), cellBorder("lnR"), cellBorder("lnT"), cellBorder("lnB")])
-              ])
-            )
-            continue
-          }
-          const rawEntry = row[srcIndex++] ?? ""
-          const cellObj = isTableCell(rawEntry) ? rawEntry : undefined
-          const rawContent: RichText.Content = cellObj === undefined ? (rawEntry as RichText.Content) : cellObj.content
-          const maxCs = Num.clamp(parsePptxSpan(cellObj?.colSpan, maxPptxColSpan), { minimum: 1, maximum: cols - c })
-          let colSpan = 1
-          while (colSpan < maxCs && !covered.has(`${rowIndex},${c + colSpan}`)) colSpan++
-          const rowSpan = Num.clamp(parsePptxSpan(cellObj?.rowSpan, maxPptxRowSpan), {
-            minimum: 1,
-            maximum: tbl.rows.length - rowIndex
-          })
-          for (let dr = 0; dr < rowSpan; dr++) {
-            for (let dc = 0; dc < colSpan; dc++) {
-              if (dr === 0 && dc === 0) continue
-              const k = `${rowIndex + dr},${c + dc}`
-              covered.add(k)
-              if (dc > 0) covered.add(`h:${k}`)
-              if (dr > 0) covered.add(`v:${k}`)
-            }
-          }
-          const fill = cellObj?.fill ?? defaultFill
-          const runs = Arr.map(RichText.toTexts(rawContent), (run) => ({
-            ...run,
-            bold: run.bold ?? cellObj?.bold ?? (isHeader ? true : undefined),
-            color: run.color ?? cellObj?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
-          }))
-          const tcPrChildren = [
-            cellBorder("lnL"),
-            cellBorder("lnR"),
-            cellBorder("lnT"),
-            cellBorder("lnB"),
-            ...(fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: fill })])])
-          ]
-          const spanAttrs: { readonly [name: string]: string } = {
-            ...(colSpan > 1 ? { gridSpan: String(colSpan) } : {}),
-            ...(rowSpan > 1 ? { rowSpan: String(rowSpan) } : {})
-          }
-          cells.push(
-            el("a:tc", spanAttrs, [
-              el("a:txBody", {}, [
-                el("a:bodyPr"),
-                el("a:lstStyle"),
-                paragraphElement(runs, cellObj?.align === undefined ? {} : { align: cellObj.align })
-              ]),
-              el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
-            ])
-          )
-        }
-        return el("a:tr", { h: Theme.emu(rowHeight) }, cells)
-      })
-      shapeMakers.push((id) =>
-        el("p:graphicFrame", {}, [
-          el("p:nvGraphicFramePr", {}, [
-            el("p:cNvPr", { id: String(id), name: `Table ${id - 1}` }),
-            el("p:cNvGraphicFramePr", {}, [el("a:graphicFrameLocks", { noGrp: "1" })]),
-            el("p:nvPr")
-          ]),
-          el("p:xfrm", {}, [
-            el("a:off", { x: Theme.emu(tbl.x), y: Theme.emu(tbl.y) }),
-            el("a:ext", { cx: Theme.emu(tbl.width), cy: Theme.emu(tbl.height) })
-          ]),
-          el("a:graphic", {}, [
-            el("a:graphicData", { uri: "http://schemas.openxmlformats.org/drawingml/2006/table" }, [
-              el("a:tbl", {}, [
-                el("a:tblPr", { ...(tbl.header === true ? { firstRow: "1" } : {}), bandRow: "1" }),
-                el("a:tblGrid", {}, Arr.map(colWidths, (w) => el("a:gridCol", { w: Theme.emu(w) }))),
-                ...rowElements
-              ])
-            ])
-          ])
-        ])
-      )
+      shapeMakers.push(buildTableShape(item, []))
     } else {
       const box = item
       const prst = box.geometry ?? (box.rounded === true ? "roundRect" : "rect")
@@ -1178,11 +1618,12 @@ const shape = (
   paragraphs: ReadonlyArray<RichText.Content>,
   bodyAttributes: { readonly [name: string]: string } = {},
   paragraphOptions: ParagraphOptions = {},
-  cNvPrChildren: ReadonlyArray<Xml.Element> = []
+  cNvPrChildren: ReadonlyArray<Xml.Element> = [],
+  exactName?: string
 ): Xml.Element =>
   el("p:sp", {}, [
     el("p:nvSpPr", {}, [
-      el("p:cNvPr", { id: String(id), name: `${Str.capitalize(name)} ${id - 1}` }, cNvPrChildren),
+      el("p:cNvPr", { id: String(id), name: exactName ?? `${Str.capitalize(name)} ${id - 1}` }, cNvPrChildren),
       locks,
       el("p:nvPr", {}, placeholder)
     ]),
@@ -1267,6 +1708,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeEr
     const core = corePropsPath(presentation.package)
     const pkg = yield* Opc.parseParts(presentation.package, [
       ...textParts(presentation),
+      ...masters,
       ...Arr.flatMap(masters, (path) => Opc.related(presentation.package, path, "slideLayout")),
       ...(core === undefined ? [] : [core])
     ])

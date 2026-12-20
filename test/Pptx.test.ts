@@ -2,7 +2,9 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
-import { descendants, el, ownText } from "../src/internal/xml.ts"
+import * as Convert from "../src/Convert.ts"
+import { child, descend, descendants, el, ownText } from "../src/internal/xml.ts"
+import * as Markdown from "../src/Markdown.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -413,4 +415,376 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         )
       )
     }))
+
+  it.effect("exposes structured layoutInfo slots and inherits missing boxes from slideMaster", () =>
+    Effect.gen(function*() {
+      const builtIn = Pptx.layoutInfo(Pptx.empty)
+      const names = Arr.map(builtIn, (l) => l.name)
+      assert.deepStrictEqual(names, [
+        "Title Slide",
+        "Title and Content",
+        "Section Header",
+        "Two Content",
+        "Comparison",
+        "Title Only",
+        "Blank",
+        "Picture with Caption"
+      ])
+      const comparison = builtIn.find((l) => l.name === "Comparison")!
+      assert.deepStrictEqual(comparison.placeholders, ["title", "body", "obj", "body", "obj"])
+      assert.deepStrictEqual(
+        Arr.map(comparison.slots, (s) => ({ name: s.name, type: s.type, idx: s.idx })),
+        [
+          { name: "Title", type: "title", idx: undefined },
+          { name: "Left Heading", type: "body", idx: 1 },
+          { name: "Left Content", type: "obj", idx: 2 },
+          { name: "Right Heading", type: "body", idx: 3 },
+          { name: "Right Content", type: "obj", idx: 4 }
+        ]
+      )
+      assert.isDefined(comparison.slots[2]?.box)
+
+      // Real PowerPoint template: Title and Content omits xfrm on layout and inherits from slideMaster
+      const foreignBytes = yield* fixture("foreign.pptx")
+      const foreign = yield* Pptx.decode(foreignBytes)
+      const foreignInfo = Pptx.layoutInfo(foreign)
+      const titleAndContent = foreignInfo.find((l) => l.name === "Title and Content")!
+      const titleSlot = titleAndContent.slots.find((s) => s.type === "title")!
+      const contentSlot = titleAndContent.slots.find((s) => s.idx === 1)!
+      const dateSlot = titleAndContent.slots.find((s) => s.type === "dt")!
+      assert.isDefined(titleSlot.box)
+      assert.isDefined(contentSlot.box)
+      assert.isDefined(dateSlot.box)
+      assert.closeTo(titleSlot.box!.x, 0.5, 0.01)
+      assert.closeTo(contentSlot.box!.width, 9, 0.01)
+      // Date placeholder (idx=10) inherits from master dt (idx=2) by type, not by idx
+      assert.closeTo(dateSlot.box!.y, 6.95, 0.05)
+
+      const picLayout = foreignInfo.find((l) => l.name === "Picture with Caption")!
+      assert.deepStrictEqual(
+        Arr.map(picLayout.slots.slice(0, 3), (s) => ({ name: s.name, type: s.type, idx: s.idx })),
+        [
+          { name: "Title 1", type: "title", idx: undefined },
+          { name: "Picture Placeholder 2", type: "pic", idx: 1 },
+          { name: "Text Placeholder 3", type: "body", idx: 2 }
+        ]
+      )
+    }))
+
+  it.effect("populates multi-placeholder layouts by name, idx, and unique type with text, tables, and images", () =>
+    Effect.gen(function*() {
+      // 4x2 (2:1) PNG header
+      const widePng = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x0d,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0x00,
+        0x00,
+        0x00,
+        0x04,
+        0x00,
+        0x00,
+        0x00,
+        0x02
+      ])
+      // 2x4 (1:2) PNG header
+      const tallPng = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x0d,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0x00,
+        0x00,
+        0x00,
+        0x02,
+        0x00,
+        0x00,
+        0x00,
+        0x04
+      ])
+
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          // By shape name + mixed rich-text paragraphs + undefined skipping
+          Pptx.slide("Two Content", {
+            title: "Before vs After",
+            placeholders: {
+              "Left Content": [[Pptx.text("Old ", { bold: true }), "approach"], "Mutable state"],
+              "Right Content": Pptx.placeholderTable(
+                [
+                  ["Metric", "Value"],
+                  ["Deps", Pptx.cell("0", { bold: true })]
+                ],
+                { header: true }
+              ),
+              unused: undefined
+            }
+          }),
+          // By numeric idx on 5-slot Comparison layout
+          Pptx.slide("Comparison", {
+            title: "Q3 vs Q4",
+            placeholders: {
+              1: Pptx.text("Q3", { bold: true }),
+              2: ["$1.2M revenue", "42% margin"],
+              3: "Q4",
+              4: ["$1.5M revenue", "46% margin"]
+            }
+          }),
+          // By unique type: Picture with Caption (contain, default)
+          Pptx.slide("Picture with Caption", {
+            placeholders: {
+              title: "Architecture",
+              pic: Pptx.placeholderImage(widePng, { alt: "Wide diagram" }),
+              body: ["Zero runtime deps", "Pure TypeScript"]
+            }
+          }),
+          // Picture with Caption: cover (crops horizontally for wide image into ~1.45:1 slot)
+          Pptx.slide("Picture with Caption", {
+            title: "Cover Wide",
+            placeholders: {
+              1: Pptx.placeholderImage(widePng, { fit: "cover" }),
+              2: "Cropped wide"
+            }
+          }),
+          // Picture with Caption: cover (crops vertically for tall image) + stretch
+          Pptx.slide("Picture with Caption", {
+            title: "Cover Tall",
+            placeholders: {
+              1: Pptx.placeholderImage(tallPng, { fit: "cover" }),
+              2: "Cropped tall"
+            }
+          }),
+          Pptx.slide("Picture with Caption", {
+            title: "Stretch",
+            placeholders: {
+              1: Pptx.placeholderImage(widePng, { fit: "stretch" })
+            }
+          }),
+          // Mixing body (fills idx=1) + placeholders[2] (fills idx=2)
+          Pptx.slide("Two Content", {
+            title: "Mixed",
+            body: ["Left via body"],
+            placeholders: { 2: ["Right via idx"] }
+          })
+        ])
+      )
+
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const slideNodes = Pptx.nodes(reopened)
+      assert.strictEqual(slideNodes.length, 7)
+
+      // Slide 1: Two Content (text + table)
+      assert.strictEqual(slideNodes[0]!.title, "Before vs After")
+      assert.include(slideNodes[0]!.text, "Old approach")
+      assert.include(slideNodes[0]!.text, "Mutable state")
+      assert.include(slideNodes[0]!.text, "Metric")
+      const s1Xml = Opc.getXml(reopened.package, slideNodes[0]!.path)!
+      const s1Frame = descendants(s1Xml, "p:graphicFrame")[0]!
+      const s1Ph = descend(s1Frame, "p:nvGraphicFramePr", "p:nvPr", "p:ph")!
+      assert.strictEqual(s1Ph.attributes.idx, "2")
+      assert.strictEqual(descend(s1Frame, "p:xfrm", "a:off")?.attributes.x, String(Math.round(6.83 * 914_400)))
+
+      // Slide 2: Comparison (4 content slots)
+      assert.strictEqual(slideNodes[1]!.title, "Q3 vs Q4")
+      assert.include(slideNodes[1]!.text, "$1.2M revenue")
+      assert.include(slideNodes[1]!.text, "$1.5M revenue")
+      const s2Xml = Opc.getXml(reopened.package, slideNodes[1]!.path)!
+      const s2Idxs = Arr.map(descendants(s2Xml, "p:ph"), (p) => p.attributes.idx)
+      assert.deepStrictEqual(s2Idxs, [undefined, "1", "2", "3", "4"])
+
+      // Slide 3: Picture with Caption (contain preserves 2:1 aspect centered inside 7.4 x 5.1 box)
+      assert.strictEqual(slideNodes[2]!.title, "Architecture")
+      const s3Xml = Opc.getXml(reopened.package, slideNodes[2]!.path)!
+      const s3Pic = descendants(s3Xml, "p:pic")[0]!
+      assert.strictEqual(descend(s3Pic, "p:nvPicPr", "p:nvPr", "p:ph")?.attributes.type, "pic")
+      assert.strictEqual(descend(s3Pic, "p:nvPicPr", "p:cNvPr")?.attributes.descr, "Wide diagram")
+      const s3Ext = descend(s3Pic, "p:spPr", "a:xfrm", "a:ext")!
+      const s3Off = descend(s3Pic, "p:spPr", "a:xfrm", "a:off")!
+      assert.closeTo(Number(s3Ext.attributes.cx) / 914_400, 7.4, 0.01)
+      assert.closeTo(Number(s3Ext.attributes.cy) / 914_400, 3.7, 0.01)
+      assert.closeTo(Number(s3Off.attributes.y) / 914_400, 1.7 + (5.1 - 3.7) / 2, 0.01)
+
+      // Slide 4: cover wide -> l/r crop on a:srcRect and empty p:spPr
+      const s4Xml = Opc.getXml(reopened.package, slideNodes[3]!.path)!
+      const s4Pic = descendants(s4Xml, "p:pic")[0]!
+      const s4Crop = descend(s4Pic, "p:blipFill", "a:srcRect")!
+      assert.isDefined(s4Crop.attributes.l)
+      assert.strictEqual(s4Crop.attributes.l, s4Crop.attributes.r)
+      assert.strictEqual(child(s4Pic, "p:spPr")?.children.length, 0)
+
+      // Slide 5: cover tall -> t/b crop on a:srcRect and empty p:spPr
+      const s5Xml = Opc.getXml(reopened.package, slideNodes[4]!.path)!
+      const s5Pic = descendants(s5Xml, "p:pic")[0]!
+      const s5Crop = descend(s5Pic, "p:blipFill", "a:srcRect")!
+      assert.isDefined(s5Crop.attributes.t)
+      assert.strictEqual(s5Crop.attributes.t, s5Crop.attributes.b)
+
+      // Slide 6: stretch -> no a:srcRect and empty p:spPr
+      const s6Xml = Opc.getXml(reopened.package, slideNodes[5]!.path)!
+      const s6Pic = descendants(s6Xml, "p:pic")[0]!
+      assert.isUndefined(descend(s6Pic, "p:blipFill", "a:srcRect"))
+      assert.strictEqual(child(s6Pic, "p:spPr")?.children.length, 0)
+
+      // Slide 7: mixed body + placeholders[2]
+      assert.include(slideNodes[6]!.text, "Left via body")
+      assert.include(slideNodes[6]!.text, "Right via idx")
+
+      // Image deduplication across placeholder slides (widePng reused 3x + tallPng 1x = 2 files)
+      const media = Arr.filter(Arr.fromIterable(reopened.package.parts.keys()), (p) => p.startsWith("ppt/media/"))
+      assert.strictEqual(media.length, 2)
+
+      // Convert.pptxToMarkdown reads multi-placeholder text and placeholder tables
+      const md = reopened.pipe(Convert.pptxToMarkdown, Markdown.encodeString)
+      assert.include(md, "## Q3 vs Q4")
+      assert.include(md, "| **Metric** | **Value** |")
+
+      // Real foreign.pptx Comparison + Picture with Caption templates
+      const foreignBytes = yield* fixture("foreign.pptx")
+      const foreign = yield* Pptx.decode(foreignBytes)
+      const editedForeign = foreign.pipe(
+        Pptx.append([
+          Pptx.slide("Comparison", {
+            title: "Foreign Compare",
+            placeholders: {
+              "Text Placeholder 2": "Column A",
+              "Content Placeholder 3": ["Item A1", "Item A2"],
+              "Text Placeholder 4": "Column B",
+              "Content Placeholder 5": Pptx.placeholderTable([["K", "V"], ["x", "1"]], { header: true })
+            }
+          }),
+          Pptx.slide("Picture with Caption", {
+            title: "Foreign Pic",
+            placeholders: {
+              pic: Pptx.placeholderImage(widePng, { alt: "Hero" }),
+              body: "Caption under picture"
+            }
+          })
+        ])
+      )
+      const editedBytes = yield* Pptx.encode(editedForeign)
+      const foreignRoundTrip = yield* Pptx.decode(editedBytes)
+      const lastTwo = Pptx.nodes(foreignRoundTrip).slice(-2)
+      assert.strictEqual(lastTwo[0]!.title, "Foreign Compare")
+      assert.include(lastTwo[0]!.text, "Item A2")
+      assert.include(lastTwo[0]!.text, "Column B")
+      assert.strictEqual(lastTwo[1]!.title, "Foreign Pic")
+      assert.include(lastTwo[1]!.text, "Caption under picture")
+    }))
+
+  it("rejects unknown, ambiguous, duplicate, and incompatible placeholder fills", () => {
+    const png = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x02,
+      0x00,
+      0x00,
+      0x00,
+      0x02
+    ])
+    // Unknown placeholder key lists available slots
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { placeholders: { Nope: "x" } })]),
+      /Left Content.*Right Content/
+    )
+    // Ambiguous type ("obj" matches both Left Content and Right Content)
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { placeholders: { obj: "x" } })]),
+      /matches multiple slots/
+    )
+    // Duplicate fill: title + placeholders.Title
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { title: "A", placeholders: { Title: "B" } })]),
+      /filled more than once/
+    )
+    // Duplicate fill: body + placeholders[1]
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { body: ["A"], placeholders: { 1: ["B"] } })]),
+      /filled more than once/
+    )
+    // Duplicate fill: name + idx for same slot
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", { placeholders: { "Left Content": "A", 1: "B" } })
+        ]),
+      /filled more than once/
+    )
+    // Incompatible content: image in title, table in pic, text in pic
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Title Only", { placeholders: { title: Pptx.placeholderImage(png) } })
+        ]),
+      /cannot hold an image/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Picture with Caption", {
+            placeholders: { pic: Pptx.placeholderTable([["A"]]) }
+          })
+        ]),
+      /cannot hold a table/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Picture with Caption", { placeholders: { pic: "plain text" } })
+        ]),
+      /cannot hold text/
+    )
+    // Invalid columnWidths on PlaceholderTable
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [2, 0] }) }
+          })
+        ]),
+      /positive finite/
+    )
+  })
 })
