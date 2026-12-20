@@ -14,7 +14,7 @@ import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
-import { utf8Decode } from "./internal/text.ts"
+import { decodeText, hasUtf16Bom, utf8Decode } from "./internal/text.ts"
 
 /**
  * Identifier of a detected format known to `effect-office`.
@@ -359,7 +359,9 @@ const classifyOle2Names = (names: ReadonlyArray<string>): Option.Option<Detected
   return sawMsg ? Option.some(formats.msg) : Option.none()
 }
 
-const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefined => {
+const readOle2RootChildren = (
+  bytes: Uint8Array
+): { readonly names: ReadonlyArray<string>; readonly complete: boolean } | undefined => {
   if (bytes.length < 512) return undefined
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const sectorShift = view.getUint16(0x1e, true)
@@ -370,11 +372,36 @@ const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefi
 
   const sectorOffset = (sec: number): number => (sec + 1) * sectorSize
   const entriesPerFat = sectorSize >>> 2
+  const difatEntriesPerSector = entriesPerFat - 1
+  const difatSectorOffsets: Array<number> = []
+  const seenDifat = new Set<number>()
+  let nextDifatSec = view.getUint32(0x44, true)
+
+  const ensureDifatSector = (difatIdx: number): number | undefined => {
+    while (difatSectorOffsets.length <= difatIdx) {
+      if (nextDifatSec >= 0xfffffff0 || seenDifat.has(nextDifatSec) || difatSectorOffsets.length >= 512) {
+        return undefined
+      }
+      const off = sectorOffset(nextDifatSec)
+      if (off + sectorSize > bytes.length) return undefined
+      seenDifat.add(nextDifatSec)
+      difatSectorOffsets.push(off)
+      nextDifatSec = view.getUint32(off + difatEntriesPerSector * 4, true)
+    }
+    return difatSectorOffsets[difatIdx]
+  }
 
   const readFatNext = (sec: number): number | undefined => {
     const fatIdx = Math.floor(sec / entriesPerFat)
-    if (fatIdx >= 109) return undefined
-    const fatSec = view.getUint32(0x4c + fatIdx * 4, true)
+    let fatSec: number
+    if (fatIdx < 109) {
+      fatSec = view.getUint32(0x4c + fatIdx * 4, true)
+    } else {
+      const rel = fatIdx - 109
+      const difatOff = ensureDifatSector(Math.floor(rel / difatEntriesPerSector))
+      if (difatOff === undefined) return undefined
+      fatSec = view.getUint32(difatOff + (rel % difatEntriesPerSector) * 4, true)
+    }
     if (fatSec >= 0xfffffff0) return undefined
     const off = sectorOffset(fatSec) + (sec % entriesPerFat) * 4
     if (off + 4 > bytes.length) return undefined
@@ -384,13 +411,25 @@ const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefi
   const dirOffsets: Array<number> = []
   const seenSectors = new Set<number>()
   let curSec: number | undefined = firstDirSector
-  while (curSec !== undefined && curSec < 0xfffffff0 && !seenSectors.has(curSec) && dirOffsets.length < 64) {
+  let complete = true
+  while (curSec !== undefined && curSec < 0xfffffff0 && !seenSectors.has(curSec)) {
+    if (dirOffsets.length >= 64) {
+      complete = false
+      break
+    }
     const off = sectorOffset(curSec)
-    if (off + sectorSize > bytes.length) break
+    if (off + sectorSize > bytes.length) {
+      complete = false
+      break
+    }
     seenSectors.add(curSec)
     dirOffsets.push(off)
     const next = readFatNext(curSec)
-    if (next === undefined || next === 0xfffffffe) break
+    if (next === 0xfffffffe) break
+    if (next === undefined) {
+      complete = false
+      break
+    }
     curSec = next
   }
   if (dirOffsets.length === 0) return undefined
@@ -406,6 +445,7 @@ const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefi
   const rootOff = entryOffset(0)
   if (rootOff === undefined || bytes[rootOff + 66] !== 5) return undefined
   const rootChild = view.getUint32(rootOff + 76, true)
+  if (rootChild === 0xffffffff) return { names: [], complete }
   if (rootChild >= totalEntries) return undefined
 
   const names: Array<string> = []
@@ -431,15 +471,30 @@ const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefi
     }
     const left = view.getUint32(off + 68, true)
     const right = view.getUint32(off + 72, true)
-    if (left < totalEntries && !visited.has(left)) stack.push(left)
-    if (right < totalEntries && !visited.has(right)) stack.push(right)
+    if (left !== 0xffffffff) {
+      if (left < totalEntries) {
+        if (!visited.has(left)) stack.push(left)
+      } else {
+        complete = false
+      }
+    }
+    if (right !== 0xffffffff) {
+      if (right < totalEntries) {
+        if (!visited.has(right)) stack.push(right)
+      } else {
+        complete = false
+      }
+    }
   }
-  return names.length > 0 ? names : undefined
+  return names.length > 0 ? { names, complete } : undefined
 }
 
 const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
-  const rootChildren = readOle2RootChildren(bytes)
-  if (rootChildren !== undefined) return classifyOle2Names(rootChildren)
+  const root = readOle2RootChildren(bytes)
+  if (root !== undefined) {
+    const found = classifyOle2Names(root.names)
+    if (Option.isSome(found) || root.complete) return found
+  }
   // Fallback for truncated or minimal synthetic OLE2 headers without a full CFBF directory tree
   if (bytes.length >= 512) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, 512)
@@ -656,13 +711,23 @@ const streamZipEntrySlices = (
     if (entry.compSize < 0 || !Num.between({ minimum: 0, maximum: bytes.length })(dataEnd)) return Effect.void
     const compressed = bytes.subarray(dataStart, dataEnd)
 
+    const emitBoundedSlice = (slice: Uint8Array): boolean => {
+      const remaining = maxDetectZipDecompressedBytes - budget.decompressedBytes
+      if (remaining <= 0) return false
+      if (slice.length > remaining) {
+        budget.decompressedBytes = maxDetectZipDecompressedBytes
+        onSlice(slice.subarray(0, remaining))
+        return false
+      }
+      budget.decompressedBytes += slice.length
+      return onSlice(slice)
+    }
+
     if (entry.method === 0) {
       return Effect.sync(() => {
         for (let pos = 0; pos < compressed.length; pos += detectZipSliceSize) {
           const slice = compressed.subarray(pos, Math.min(pos + detectZipSliceSize, compressed.length))
-          budget.decompressedBytes += slice.length
-          if (budget.decompressedBytes > maxDetectZipDecompressedBytes) break
-          if (!onSlice(slice)) break
+          if (!emitBoundedSlice(slice)) break
         }
       })
     }
@@ -684,10 +749,14 @@ const streamZipEntrySlices = (
         const ds = new DecompressionStream("deflate-raw")
         const pipePromise = source.pipeTo(ds.writable as WritableStream<Uint8Array>).catch(() => {})
         const reader = ds.readable.getReader()
-        const cancelReader = Effect.promise(() => reader.cancel().catch(() => {}))
-        const cleanup = Effect.sync(() => {
-          reader.releaseLock()
-        }).pipe(Effect.andThen(Effect.promise(() => pipePromise)))
+        const cleanup = Effect.promise(() => reader.cancel().catch(() => {})).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              reader.releaseLock()
+            })
+          ),
+          Effect.andThen(Effect.promise(() => pipePromise))
+        )
 
         return yield* Effect.gen(function*() {
           let stopped = false
@@ -700,10 +769,8 @@ const streamZipEntrySlices = (
             const value = step.value
             for (let i = 0; i < value.length; i += detectZipSliceSize) {
               const slice = value.subarray(i, Math.min(i + detectZipSliceSize, value.length))
-              budget.decompressedBytes += slice.length
-              if (budget.decompressedBytes > maxDetectZipDecompressedBytes || !onSlice(slice)) {
+              if (!emitBoundedSlice(slice)) {
                 stopped = true
-                yield* cancelReader
                 break
               }
             }
@@ -874,9 +941,12 @@ const classifyZipStreaming = (bytes: Uint8Array): Effect.Effect<Option.Option<De
           Stream.runForEach((chunk) =>
             Effect.suspend((): Effect.Effect<void, DetectStop> => {
               for (let pos = 0; pos < chunk.length; pos += detectZipSliceSize) {
-                const slice = chunk.subarray(pos, Math.min(pos + detectZipSliceSize, chunk.length))
+                const rawSlice = chunk.subarray(pos, Math.min(pos + detectZipSliceSize, chunk.length))
+                const remaining = maxDetectZipDecompressedBytes - decompressedBytes
+                if (remaining <= 0) return Effect.fail(new DetectStop())
+                const hitCap = rawSlice.length > remaining
+                const slice = hitCap ? rawSlice.subarray(0, remaining) : rawSlice
                 decompressedBytes += slice.length
-                if (decompressedBytes > maxDetectZipDecompressedBytes) return Effect.fail(new DetectStop())
                 const part = decoder.decode(slice, { stream: true })
                 const combined = `${tail}${part}`
                 const matched = matchOoxmlContentType(combined)
@@ -884,6 +954,7 @@ const classifyZipStreaming = (bytes: Uint8Array): Effect.Effect<Option.Option<De
                   found = matched
                   return Effect.fail(new DetectStop())
                 }
+                if (hitCap) return Effect.fail(new DetectStop())
                 tail = combined.length > 128 ? Str.slice(-128)(combined) : combined
               }
               return Effect.void
@@ -1045,11 +1116,6 @@ const textFormats = new Set<FormatId>([
   "rtf"
 ])
 
-const hasUtf16Bom = (bytes: Uint8Array): boolean =>
-  bytes.length >= 2 &&
-  ((bytes[0] === 0xff && bytes[1] === 0xfe && !(bytes.length >= 4 && bytes[2] === 0 && bytes[3] === 0)) ||
-    (bytes[0] === 0xfe && bytes[1] === 0xff))
-
 const hasBinaryNulByte = (bytes: Uint8Array): boolean => {
   const limit = Math.min(bytes.length, 4096)
   if (hasUtf16Bom(bytes)) {
@@ -1065,10 +1131,11 @@ const hasBinaryNulByte = (bytes: Uint8Array): boolean => {
 }
 
 const rfc5322HeaderRe = /^[\x21-\x39\x3B-\x7E]+:[ \t]*/
+const rfc5322PartialNameRe = /^[\x21-\x39\x3B-\x7E]*$/
 
 const classifyText = (bytes: Uint8Array, textHint?: DetectedFormat): Option.Option<DetectedFormat> => {
-  const sample = utf8Decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
-  const noBom = Str.startsWith("\uFEFF")(sample) ? Str.slice(1)(sample) : sample
+  const sampleLen = hasUtf16Bom(bytes) ? Math.min(bytes.length, 4096) & ~1 : Math.min(bytes.length, 4096)
+  const noBom = decodeText(bytes.subarray(0, sampleLen))
   const trimmed = Str.trimStart(noBom)
   if (Str.startsWith("{\\rtf")(trimmed)) return Option.some(formats.rtf)
   if (/^BEGIN:VCALENDAR(?:\r|\n|$)/i.test(trimmed)) return Option.some(formats.ics)
@@ -1111,11 +1178,17 @@ const classifyText = (bytes: Uint8Array, textHint?: DetectedFormat): Option.Opti
   const blankSep = /\r?\n\r?\n/.exec(noBom)
   const head = blankSep === null ? noBom : Str.slice(0, blankSep.index)(noBom)
   const rawHeaderLines = Str.split(/\r?\n/)(head)
-  const headerLines = blankSep === null
-    ? bytes.length > 4096 || (rawHeaderLines.length > 0 && rawHeaderLines[rawHeaderLines.length - 1] === "")
-      ? Arr.dropRight(rawHeaderLines, 1)
-      : rawHeaderLines
-    : rawHeaderLines
+  const lastLine = rawHeaderLines[rawHeaderLines.length - 1]
+  const dropTrailingLine = blankSep === null &&
+    rawHeaderLines.length > 0 &&
+    (lastLine === "" ||
+      (bytes.length > sampleLen &&
+        lastLine !== undefined &&
+        !rfc5322HeaderRe.test(lastLine) &&
+        !Str.startsWith(" ")(lastLine) &&
+        !Str.startsWith("\t")(lastLine) &&
+        rfc5322PartialNameRe.test(Str.endsWith("\r")(lastLine) ? Str.slice(0, -1)(lastLine) : lastLine)))
+  const headerLines = dropTrailingLine ? Arr.dropRight(rawHeaderLines, 1) : rawHeaderLines
   if (headerLines.length >= 2 && rfc5322HeaderRe.test(headerLines[0]!)) {
     let allValidHeaders = true
     let knownEmailHeaders = 0

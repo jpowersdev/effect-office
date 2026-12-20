@@ -325,4 +325,89 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
     writeDirEntry(2, "WordDocument", 2, 0xffffffff, 0xffffffff, 0xffffffff)
     const msgCfbfDetected = yield* Detect.detect(msgCfbf)
     assert.strictEqual(Option.getOrUndefined(msgCfbfDetected)?.format, "msg")
+
+    // Round 3 hardening checks:
+    // - Interrupting DEFLATE detection via timeout settles cleanly without hanging
+    const bigDeflatePayload = new Uint8Array(12 * 1024 * 1024).fill(0x20)
+    const bigDeflateZip = yield* writeZipFiles([Zip.file("[Content_Types].xml", bigDeflatePayload)])
+    const timedOut = yield* Detect.detect(bigDeflateZip).pipe(Effect.timeoutOption("1 millis"))
+    assert.isTrue(Option.isNone(timedOut) || Option.isSome(timedOut))
+
+    // - ZIP 16 MiB budget clamps to exact remaining prefix (STORE and DEFLATE agree near boundary)
+    const boundaryMarker = enc.encode(
+      "<Override ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+    )
+    const boundaryCt = new Uint8Array(16 * 1024 * 1024)
+    boundaryCt.fill(0x20)
+    boundaryCt.set(boundaryMarker, 16 * 1024 * 1024 - 32 * 1024)
+    const boundaryStoreZip = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("other"), { method: "Store" }),
+      Zip.file("[Content_Types].xml", boundaryCt, { method: "Store" })
+    ])
+    const boundaryStoreDetected = yield* Detect.detect(boundaryStoreZip)
+    assert.strictEqual(Option.getOrUndefined(boundaryStoreDetected)?.format, "docx")
+
+    // - EML with 4 KiB cut inside the 2nd recognized header's value still detects as eml
+    const padLen = 4096 - "From: a@example.com\r\nX-Pad: \r\nSubject: Hel".length
+    const cutInValEml = `From: a@example.com\r\nX-Pad: ${"x".repeat(padLen)}\r\nSubject: Hello World\r\n\r\nBody`
+    const cutInValDetected = yield* Detect.detect(enc.encode(cutInValEml))
+    assert.strictEqual(Option.getOrUndefined(cutInValDetected)?.format, "eml")
+
+    // - UTF-16LE HTML is detected by content without hints
+    const htmlStr = "<!DOCTYPE html><html><body>Hi</body></html>"
+    const utf16Html = new Uint8Array(2 + htmlStr.length * 2)
+    utf16Html[0] = 0xff
+    utf16Html[1] = 0xfe
+    for (let i = 0; i < htmlStr.length; i++) {
+      utf16Html[2 + i * 2] = htmlStr.charCodeAt(i)
+    }
+    const utf16HtmlDetected = yield* Detect.detect(utf16Html)
+    assert.strictEqual(Option.getOrUndefined(utf16HtmlDetected)?.format, "html")
+
+    // - OLE2 >7 MiB (DIFAT chain) with directory sectors at EOF detects properly
+    const bigOleSectors = 16_000 // ~8.2 MiB with 512-byte sectors -> fatIdx = 125 (> 109 header DIFAT)
+    const difatSec = 109
+    const fatSecForDir = 110
+    const dirSec0 = bigOleSectors - 2
+    const dirSec1 = bigOleSectors - 1
+    const bigOle = new Uint8Array((bigOleSectors + 1) * 512)
+    bigOle.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0)
+    const bigOleView = new DataView(bigOle.buffer)
+    bigOleView.setUint16(0x1e, 9, true)
+    bigOleView.setUint32(0x30, dirSec0, true)
+    bigOleView.setUint32(0x44, difatSec, true)
+    bigOleView.setUint32(0x48, 1, true)
+    for (let i = 0; i < 109; i++) bigOleView.setUint32(0x4c + i * 4, 0xffffffff, true)
+    // DIFAT sector maps fatIdx = 124 (slot 15) and 125 (slot 16) to fatSecForDir
+    const difatOff = (difatSec + 1) * 512
+    for (let i = 0; i < 127; i++) bigOleView.setUint32(difatOff + i * 4, 0xffffffff, true)
+    bigOleView.setUint32(difatOff + 127 * 4, 0xfffffffe, true)
+    bigOleView.setUint32(difatOff + (Math.floor(dirSec0 / 128) - 109) * 4, fatSecForDir, true)
+    // FAT sector chains dirSec0 -> dirSec1 -> ENDOFCHAIN
+    const fatOff = (fatSecForDir + 1) * 512
+    bigOleView.setUint32(fatOff + (dirSec0 % 128) * 4, dirSec1, true)
+    bigOleView.setUint32(fatOff + (dirSec1 % 128) * 4, 0xfffffffe, true)
+    const writeBigDir = (
+      sec: number,
+      slot: number,
+      name: string,
+      objType: number,
+      left: number,
+      right: number,
+      child: number
+    ) => {
+      const off = (sec + 1) * 512 + slot * 128
+      for (let i = 0; i < name.length; i++) bigOleView.setUint16(off + i * 2, name.charCodeAt(i), true)
+      bigOleView.setUint16(off + 64, (name.length + 1) * 2, true)
+      bigOle[off + 66] = objType
+      bigOleView.setUint32(off + 68, left, true)
+      bigOleView.setUint32(off + 72, right, true)
+      bigOleView.setUint32(off + 76, child, true)
+    }
+    writeBigDir(dirSec0, 0, "Root Entry", 5, 0xffffffff, 0xffffffff, 1)
+    writeBigDir(dirSec0, 1, "SummaryInformation", 2, 0xffffffff, 4, 0xffffffff)
+    // Entry 4 sits in dirSec1 (second directory sector, reachable only via DIFAT -> FAT chain)
+    writeBigDir(dirSec1, 0, "PowerPoint Document", 2, 0xffffffff, 0xffffffff, 0xffffffff)
+    const bigOleDetected = yield* Detect.detect(bigOle)
+    assert.strictEqual(Option.getOrUndefined(bigOleDetected)?.format, "ppt")
   }))

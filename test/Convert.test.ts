@@ -1235,4 +1235,52 @@ it.effect("routes conversions through public Document IR and auto-detecting Conv
       { format: "markdown" }
     )
     assert.strictEqual(fencedQuoteCode.blocks[0]?._tag, "Blockquote")
+
+    // Round 3 hardening checks:
+    // - UTF-16LE and UTF-16BE Markdown decode cleanly via BOM-aware text decoding
+    const mdText = "# Hello"
+    const utf16LeMd = new Uint8Array(2 + mdText.length * 2)
+    utf16LeMd[0] = 0xff
+    utf16LeMd[1] = 0xfe
+    const utf16BeMd = new Uint8Array(2 + mdText.length * 2)
+    utf16BeMd[0] = 0xfe
+    utf16BeMd[1] = 0xff
+    for (let i = 0; i < mdText.length; i++) {
+      utf16LeMd[2 + i * 2] = mdText.charCodeAt(i)
+      utf16BeMd[2 + i * 2 + 1] = mdText.charCodeAt(i)
+    }
+    const leHtml = yield* Convert.convert(utf16LeMd, "html", { filename: "notes.md" })
+    const beHtml = yield* Convert.convert(utf16BeMd, "html", { filename: "notes.md" })
+    assert.strictEqual(dec.decode(leHtml), "<h1>Hello</h1>")
+    assert.strictEqual(dec.decode(beHtml), "<h1>Hello</h1>")
+
+    // - EPUB archive filenames with literal # and %20 do not get double URL-decoded
+    const specialEpubZip = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/epub+zip"), { method: "Store" }),
+      Zip.file(
+        "META-INF/container.xml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/content.opf",
+        enc.encode(
+          "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Special</dc:title><dc:language>en</dc:language></metadata><manifest><item id=\"c1\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"i1\" href=\"text/img/p%23ic.png\" media-type=\"image/png\"/><item id=\"i2\" href=\"text/img/pic%2520.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/text/ch1.xhtml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch 1</title></head><body><p><img src=\"img/p%23ic.png\" alt=\"Hash\"/><img src=\"img/pic%2520.png\" alt=\"Pct\"/></p></body></html>"
+        )
+      ),
+      Zip.file("OEBPS/text/img/p#ic.png", png1x1),
+      Zip.file("OEBPS/text/img/pic%20.png", pngAlt)
+    ])
+    const specialEpubDoc = yield* Convert.decodeDocument(specialEpubZip)
+    const specialImgs = Document.images(specialEpubDoc)
+    assert.strictEqual(specialImgs.length, 2)
+    assert.isDefined(specialImgs[0]?.bytes)
+    assert.isDefined(specialImgs[1]?.bytes)
   }))

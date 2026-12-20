@@ -141,33 +141,9 @@ export const writeEpub = (ir: IrDocument, options?: EpubOptions): Epub.Book => {
   return book
 }
 
-const normalizeAssetPath = (raw: string, baseFile?: string): string => {
-  const noQuery = Str.split(/[?#]/)(raw)[0] ?? raw
-  let decoded = noQuery
-  try {
-    decoded = decodeURIComponent(noQuery)
-  } catch {
-    decoded = noQuery
-  }
-  const normalizedRaw = Str.replaceAll("\\", "/")(decoded)
+const normalizeArchivePath = (raw: string): string => {
   const parts: Array<string> = []
-  if (
-    baseFile !== undefined &&
-    baseFile.length > 0 &&
-    !Str.startsWith("/")(normalizedRaw) &&
-    !/^[a-z][a-z0-9+.-]*:/i.test(normalizedRaw)
-  ) {
-    const baseSegs = Str.split("/")(Str.replaceAll("\\", "/")(baseFile))
-    for (const seg of Arr.dropRight(baseSegs, 1)) {
-      if (seg.length === 0 || seg === ".") continue
-      if (seg === "..") {
-        if (parts.length > 0) parts.pop()
-      } else {
-        parts.push(seg)
-      }
-    }
-  }
-  for (const seg of Str.split("/")(normalizedRaw)) {
+  for (const seg of Str.split("/")(Str.replaceAll("\\", "/")(raw))) {
     if (seg.length === 0 || seg === ".") continue
     if (seg === "..") {
       if (parts.length > 0) parts.pop()
@@ -178,10 +154,31 @@ const normalizeAssetPath = (raw: string, baseFile?: string): string => {
   return Arr.join(parts, "/")
 }
 
+const resolveAssetUrl = (raw: string, baseFile?: string): string => {
+  const noQuery = Str.split(/[?#]/)(raw)[0] ?? raw
+  let decoded = noQuery
+  try {
+    decoded = decodeURIComponent(noQuery)
+  } catch {
+    decoded = noQuery
+  }
+  const normalizedRaw = Str.replaceAll("\\", "/")(decoded)
+  if (
+    baseFile !== undefined &&
+    baseFile.length > 0 &&
+    !Str.startsWith("/")(normalizedRaw) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(normalizedRaw)
+  ) {
+    const baseDir = Arr.join(Arr.dropRight(Str.split("/")(Str.replaceAll("\\", "/")(baseFile)), 1), "/")
+    return normalizeArchivePath(baseDir.length > 0 ? `${baseDir}/${normalizedRaw}` : normalizedRaw)
+  }
+  return normalizeArchivePath(normalizedRaw)
+}
+
 export const readEpub = (book: Epub.Book): IrDocument => {
   const assetByPath = new Map<string, Epub.Asset>()
   for (const asset of book.assets) {
-    const norm = normalizeAssetPath(asset.path)
+    const norm = normalizeArchivePath(asset.path)
     assetByPath.set(norm, asset)
     const lower = Str.toLowerCase(norm)
     if (!assetByPath.has(lower)) assetByPath.set(lower, asset)
@@ -195,9 +192,8 @@ export const readEpub = (book: Epub.Book): IrDocument => {
       ? doc
       : Document.mapInlines(doc, (node) => {
         if (node._tag !== "Image" || node.bytes !== undefined) return node
-        const asset =
-          (chapterPath === undefined ? undefined : lookupAsset(normalizeAssetPath(node.url, chapterPath))) ??
-            lookupAsset(normalizeAssetPath(node.url))
+        const asset = (chapterPath === undefined ? undefined : lookupAsset(resolveAssetUrl(node.url, chapterPath))) ??
+          lookupAsset(resolveAssetUrl(node.url))
         return asset === undefined ? node : { ...node, bytes: asset.bytes, mimeType: asset.mediaType }
       })
 

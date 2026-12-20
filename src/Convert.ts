@@ -38,7 +38,7 @@ import { readOdp, readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
 import { makeTabularBudget, readCsv, readOdsSheet, readXlsxSheet } from "./internal/tabularIr.ts"
-import { utf8Decode, utf8Encode } from "./internal/text.ts"
+import { decodeText, utf8Encode } from "./internal/text.ts"
 import { child, childrenNamed } from "./internal/xml.ts"
 import * as Markdown from "./Markdown.ts"
 import * as Odp from "./Odp.ts"
@@ -1277,10 +1277,10 @@ export const decodeDocument = (
         return yield* tryOfficeSync(() => emlToDocument(email))
       }
       case "html":
-        return yield* tryOfficeSync(() => readHtml(utf8Decode(bytes)))
+        return yield* tryOfficeSync(() => readHtml(decodeText(bytes)))
       case "markdown":
         return yield* tryOfficeSync(() => {
-          const md = Markdown.decodeString(utf8Decode(bytes))
+          const md = Markdown.decodeString(decodeText(bytes))
           if (depthExceededDocs.has(md)) {
             throw OfficeError.make({
               reason: Unsupported.make({ message: "Markdown blockquote nesting exceeds maximum depth (128)" })
