@@ -31,7 +31,7 @@ import * as Os from "node:os"
 import { pathToFileURL } from "node:url"
 import { diffBytes } from "./diff.ts"
 import { type CliOpError, CliSilentFailure, failOp } from "./errors.ts"
-import { writeFileAtomic } from "./fsUtil.ts"
+import { resolveWriteTarget, writeFileAtomic } from "./fsUtil.ts"
 import { formatDetect, formatInspection, formatJson, inspectBytes, stripSingleTrailingNewline } from "./inspect.ts"
 import { applyPatch, decodePatchJson } from "./patch.ts"
 import {
@@ -400,31 +400,20 @@ const replaceCommand = Command.make("replace", {
 // -- patch ------------------------------------------------------------------
 
 const isSameFileTarget = (
-  fs: FileSystem.FileSystem,
-  pathApi: Path.Path,
   sourcePath: string,
   targetPath: string
-): Effect.Effect<boolean> =>
+): Effect.Effect<boolean, CliOpError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
-    // Pass raw paths to realPath/stat BEFORE lexical path.resolve so symlink
-    // traversals like `nested/../a.pdf` resolve through the OS rather than lexically.
-    const srcReal = yield* fs.realPath(sourcePath).pipe(Effect.option)
-    const dstReal = yield* fs.realPath(targetPath).pipe(Effect.option)
-    if (Option.isSome(srcReal) && Option.isSome(dstReal) && srcReal.value === dstReal.value) {
-      return true
-    }
+    const fs = yield* FileSystem.FileSystem
+    // Resolve both paths using the exact same OS-ordered symlink resolution that
+    // `writeFileAtomic` uses, then compare both resolved paths and `(dev, ino)`
+    // (to also catch hard links and case-insensitive filesystem aliases).
+    const srcTarget = yield* resolveWriteTarget(sourcePath)
+    const dstTarget = yield* resolveWriteTarget(targetPath)
+    if (srcTarget === dstTarget) return true
 
-    const dstDirReal = yield* fs.realPath(pathApi.dirname(targetPath)).pipe(Effect.option)
-    if (
-      Option.isSome(srcReal) &&
-      Option.isSome(dstDirReal) &&
-      pathApi.join(dstDirReal.value, pathApi.basename(targetPath)) === srcReal.value
-    ) {
-      return true
-    }
-
-    const srcStat = yield* fs.stat(sourcePath).pipe(Effect.option)
-    const dstStat = yield* fs.stat(targetPath).pipe(Effect.option)
+    const srcStat = yield* fs.stat(srcTarget).pipe(Effect.option)
+    const dstStat = yield* fs.stat(dstTarget).pipe(Effect.option)
     if (
       Option.isSome(srcStat) &&
       Option.isSome(dstStat) &&
@@ -436,7 +425,7 @@ const isSameFileTarget = (
       return true
     }
 
-    return pathApi.resolve(sourcePath) === pathApi.resolve(targetPath)
+    return false
   })
 
 const patchCommand = Command.make("patch", {
@@ -465,7 +454,7 @@ const patchCommand = Command.make("patch", {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
     const targetPath = yield* resolveTargetPath(file, output, inPlace)
-    const isSameFile = inPlace || (yield* isSameFileTarget(fs, pathApi, file, targetPath))
+    const isSameFile = inPlace || (yield* isSameFileTarget(file, targetPath))
     if (allowDecrypt && isSameFile) {
       return yield* failOp(
         "--allow-decrypt cannot overwrite the input file; pass a separate --output path to keep the encrypted original intact"

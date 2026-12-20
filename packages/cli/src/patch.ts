@@ -15,11 +15,14 @@ import {
   Xlsx
 } from "@jpowersdev/effect-office"
 import * as Arr from "effect/Array"
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as FileSystem from "effect/FileSystem"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Path from "effect/Path"
+import * as Random from "effect/Random"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
@@ -293,17 +296,51 @@ const refAttrElements = new Set([
 
 const sqrefAttrElements = new Set(["dataValidation", "conditionalFormatting"])
 
+const parseSheetExtraParts = (
+  wb: Xlsx.Workbook,
+  sheetName: string
+): Effect.Effect<
+  {
+    readonly workbook: Xlsx.Workbook
+    readonly sheetPath: string | undefined
+    readonly extraPaths: ReadonlyArray<string>
+  },
+  OfficeError.OfficeError
+> =>
+  Effect.gen(function*() {
+    const sheetPath = findSheetPartPath(wb, sheetName)
+    if (sheetPath === undefined) {
+      return { workbook: wb, sheetPath: undefined, extraPaths: [] }
+    }
+    const extraPaths: Array<string> = []
+    for (const relType of ["comments", "table"] as const) {
+      for (const relPath of Opc.related(wb.package, sheetPath, relType)) {
+        if (wb.package.parts.has(relPath)) extraPaths.push(relPath)
+      }
+    }
+    if (extraPaths.length === 0) {
+      return { workbook: wb, sheetPath, extraPaths }
+    }
+    const parsedPkg = yield* Opc.parseParts(wb.package, extraPaths)
+    return {
+      workbook: { ...wb, package: parsedPkg },
+      sheetPath,
+      extraPaths
+    }
+  })
+
 /**
  * Finds the highest 1-based row index `>= atRow` referenced by any worksheet
  * construct that `Xlsx.insertRows` shifts (cells, explicit and implicit rows,
  * merges, comments, hyperlinks, filters, sort states, validations, conditional
- * formatting, and parsed table parts).
+ * formatting, and parsed table parts), returning the updated workbook with
+ * related parts parsed so `Xlsx.insertRows` also shifts table definitions.
  */
 const maxSheetRowAtOrAfter = (
   wb: Xlsx.Workbook,
   sheetName: string,
   atRow: number
-): Effect.Effect<number, CliOpError | OfficeError.OfficeError> =>
+): Effect.Effect<{ readonly maxRow: number; readonly workbook: Xlsx.Workbook }, CliOpError | OfficeError.OfficeError> =>
   Effect.gen(function*() {
     let maxRow = 0
     const consider = (r: number): void => {
@@ -354,30 +391,22 @@ const maxSheetRowAtOrAfter = (
     for (const cell of sheetCells) {
       considerRefText(cell.address)
     }
-    const sheetPath = findSheetPartPath(wb, sheetName)
+    const { extraPaths, sheetPath, workbook } = yield* parseSheetExtraParts(wb, sheetName)
     if (sheetPath !== undefined) {
-      const extraPaths: Array<string> = []
-      for (const relType of ["comments", "table"] as const) {
-        for (const relPath of Opc.related(wb.package, sheetPath, relType)) {
-          if (wb.package.parts.has(relPath)) extraPaths.push(relPath)
-        }
-      }
-      const parsedPkg = extraPaths.length === 0
-        ? wb.package
-        : yield* Opc.parseParts(wb.package, extraPaths)
-      const sheetXml = Opc.getXml(parsedPkg, sheetPath) as SimpleXmlNode | undefined
+      const sheetXml = Opc.getXml(workbook.package, sheetPath) as SimpleXmlNode | undefined
       if (sheetXml !== undefined) scanXml(sheetXml)
       for (const relPath of extraPaths) {
-        const relXml = Opc.getXml(parsedPkg, relPath) as SimpleXmlNode | undefined
+        const relXml = Opc.getXml(workbook.package, relPath) as SimpleXmlNode | undefined
         if (relXml !== undefined) scanXml(relXml)
       }
     }
-    return maxRow
+    return { maxRow, workbook }
   })
 
-const hasPdfEncryptMarker = (bytes: Uint8Array): boolean => {
-  const latin1 = new TextDecoder("latin1").decode(bytes)
-  return /\/Encrypt(?:\s+\d+\s+\d+\s+R\b|\s*<<)/.test(latin1)
+const isPdfEncryptionError = (err: OfficeError.OfficeError): boolean => {
+  if (err.reason._tag !== "Unsupported") return false
+  const msg = Str.toLowerCase(err.message)
+  return Str.includes("password")(msg) || Str.includes("encrypt")(msg)
 }
 
 const validatePdfPages = (
@@ -520,13 +549,13 @@ export const applyPatch = (
               if (op.at > maxExcelRow || count > maxExcelRow) {
                 return yield* failOp(`insertRows at=${op.at}, count=${count} exceeds Excel row limit (${maxExcelRow})`)
               }
-              const maxRow = yield* maxSheetRowAtOrAfter(wb, op.sheet, op.at)
+              const { maxRow, workbook } = yield* maxSheetRowAtOrAfter(wb, op.sheet, op.at)
               if (maxRow > 0 && maxRow + count > maxExcelRow) {
                 return yield* failOp(
                   `insertRows (count=${count}) would push row ${maxRow} past Excel's maximum row (${maxExcelRow})`
                 )
               }
-              wb = yield* runSyncOp(() => Xlsx.insertRows(wb, op.sheet, op.at, count))
+              wb = yield* runSyncOp(() => Xlsx.insertRows(workbook, op.sheet, op.at, count))
               break
             }
             case "deleteRows": {
@@ -534,7 +563,8 @@ export const applyPatch = (
               if (op.at > maxExcelRow || count > maxExcelRow) {
                 return yield* failOp(`deleteRows at=${op.at}, count=${count} exceeds Excel row limit (${maxExcelRow})`)
               }
-              wb = yield* runSyncOp(() => Xlsx.deleteRows(wb, op.sheet, op.at, count))
+              const { workbook } = yield* parseSheetExtraParts(wb, op.sheet)
+              wb = yield* runSyncOp(() => Xlsx.deleteRows(workbook, op.sheet, op.at, count))
               break
             }
             case "setColumns":
@@ -639,16 +669,31 @@ export const applyPatch = (
       }
 
       case "pdf": {
-        const encryptedInput = hasPdfEncryptMarker(bytes)
-        if (encryptedInput && options.allowDecrypt !== true) {
-          return yield* failOp(
-            "PDF write encryption is unsupported; patching an encrypted PDF would remove encryption. Pass --allow-decrypt with a separate --output file to write an unencrypted copy."
+        let doc: Pdf.Document
+        if (options.allowDecrypt === true) {
+          doc = yield* Pdf.decode(
+            bytes,
+            options.password === undefined ? undefined : { password: options.password }
           )
+        } else {
+          // Probe with a random password: unencrypted PDFs ignore options.password
+          // and decode in one pass, while any PDF with a real /Encrypt trailer
+          // dictionary (including empty-password PDFs) fails password verification.
+          const r1 = yield* Random.nextIntBetween(0, 1_000_000_000)
+          const r2 = yield* Random.nextIntBetween(0, 1_000_000_000)
+          const probeExit = yield* Pdf.decode(bytes, { password: `\u0000__probe_${r1}_${r2}__` }).pipe(Effect.exit)
+          if (Exit.isSuccess(probeExit)) {
+            doc = probeExit.value
+          } else {
+            const errOpt = Cause.findErrorOption(probeExit.cause)
+            if (Option.isSome(errOpt) && isPdfEncryptionError(errOpt.value)) {
+              return yield* failOp(
+                "PDF write encryption is unsupported; patching an encrypted PDF would remove encryption. Pass --allow-decrypt with a separate --output file to write an unencrypted copy."
+              )
+            }
+            return yield* Effect.failCause(probeExit.cause)
+          }
         }
-        let doc = yield* Pdf.decode(
-          bytes,
-          options.password === undefined ? undefined : { password: options.password }
-        )
         for (const op of spec.ops) {
           const pageCount = Pdf.pages(doc).length
           switch (op.op) {

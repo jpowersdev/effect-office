@@ -185,13 +185,39 @@ export const defaultRegistryDir: Effect.Effect<string, never, Path.Path> = Effec
 
 const manifestPath = (pathApi: Path.Path, dir: string): string => pathApi.join(dir, "registry.json")
 
+/** Refuses symlinked or non-file `registry.json` manifests so metadata writes stay inside `dir`. */
+const assertSafeManifestPath = (
+  fs: FileSystem.FileSystem,
+  pathApi: Path.Path,
+  dir: string
+): Effect.Effect<string, CliOpError> =>
+  Effect.gen(function*() {
+    const file = manifestPath(pathApi, dir)
+    const st = yield* fs.lstat(file).pipe(Effect.option)
+    if (Option.isSome(st)) {
+      if (st.value.type === "SymbolicLink" || st.value.type !== "File") {
+        return yield* failOp(`Refusing symlinked or non-file template manifest at "${file}"`)
+      }
+      const realDir = yield* fs.realPath(dir).pipe(
+        Effect.mapError((err) => failOp(`Could not resolve template registry directory "${dir}": ${String(err)}`))
+      )
+      const realFile = yield* fs.realPath(file).pipe(
+        Effect.mapError((err) => failOp(`Could not resolve template manifest "${file}": ${String(err)}`))
+      )
+      if (realFile !== pathApi.join(realDir, "registry.json")) {
+        return yield* failOp(`Refusing template manifest outside registry: "${file}"`)
+      }
+    }
+    return file
+  })
+
 const readRegistry = (
   dir: string
 ): Effect.Effect<Registry, CliOpError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
-    const file = manifestPath(pathApi, dir)
+    const file = yield* assertSafeManifestPath(fs, pathApi, dir)
     const exists = yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false))
     if (!exists) return { templates: {} }
     const raw = yield* fs.readFileString(file).pipe(
@@ -207,12 +233,13 @@ const writeRegistry = (
   registry: Registry
 ): Effect.Effect<void, CliOpError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
-    const file = manifestPath(pathApi, dir)
+    const file = yield* assertSafeManifestPath(fs, pathApi, dir)
     const encoded = yield* Schema.encodeEffect(RegistryJsonSchema)(registry).pipe(
       Effect.mapError((err) => failOp(`Could not encode template registry: ${String(err)}`))
     )
-    yield* writeTextAtomic(file, `${encoded}\n`)
+    yield* writeTextAtomic(file, `${encoded}\n`, { followSymlinks: false })
   })
 
 export const addTemplate = (
@@ -258,7 +285,7 @@ export const addTemplate = (
     const storedRel = `files/${name}${detected.extension}`
     const storedPath = pathApi.resolve(dir, storedRel)
     yield* assertSafeStorageTarget(fs, pathApi, dir, storedPath)
-    yield* writeFileAtomic(storedPath, bytes)
+    yield* writeFileAtomic(storedPath, bytes, { followSymlinks: false })
 
     const now = yield* DateTime.now
     const entry: TemplateEntry = {

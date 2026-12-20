@@ -4,31 +4,89 @@ import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Path from "effect/Path"
 import * as Random from "effect/Random"
+import * as Str from "effect/String"
 import { type CliOpError, failOp } from "./errors.ts"
+
+const maxSymlinkHops = 40
+
+const splitRawSegments = (value: string): Array<string> => {
+  const out: Array<string> = []
+  for (const part of Str.split(/[\\/]+/)(value)) {
+    if (part.length > 0) out.push(part)
+  }
+  return out
+}
+
+/**
+ * Resolves `rawPath` following symlinks segment-by-segment in POSIX/OS order
+ * (expanding each symlink before processing subsequent `..` segments), unlike
+ * Node's JS `fs.realpath` which collapses `..` lexically first. Works even
+ * when trailing path segments do not yet exist (including dangling symlinks).
+ */
+export const resolveWriteTarget = (
+  rawPath: string
+): Effect.Effect<string, CliOpError, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const pathApi = yield* Path.Path
+    const isAbs = pathApi.isAbsolute(rawPath)
+    const base = isAbs ? rawPath : process.cwd()
+    const root = pathApi.parse(base).root || pathApi.sep
+    let current = root
+    const queue: Array<string> = isAbs
+      ? splitRawSegments(Str.slice(root.length)(rawPath))
+      : [...splitRawSegments(Str.slice(root.length)(process.cwd())), ...splitRawSegments(rawPath)]
+
+    let hops = 0
+    while (queue.length > 0) {
+      const seg = queue.shift()!
+      if (seg === ".") continue
+      if (seg === "..") {
+        current = pathApi.dirname(current)
+        continue
+      }
+      const candidate = pathApi.join(current, seg)
+      const st = yield* fs.lstat(candidate).pipe(Effect.option)
+      if (Option.isSome(st) && st.value.type === "SymbolicLink") {
+        hops++
+        if (hops > maxSymlinkHops) {
+          return yield* failOp(`Too many levels of symbolic links while resolving "${rawPath}"`)
+        }
+        const linkTarget = yield* fs.readLink(candidate).pipe(
+          Effect.mapError((err) => failOp(`Could not read symlink "${candidate}": ${String(err)}`))
+        )
+        if (pathApi.isAbsolute(linkTarget)) {
+          const linkRoot = pathApi.parse(linkTarget).root || pathApi.sep
+          current = linkRoot
+          const nextSegs = splitRawSegments(Str.slice(linkRoot.length)(linkTarget))
+          queue.unshift(...nextSegs)
+        } else {
+          const nextSegs = splitRawSegments(linkTarget)
+          queue.unshift(...nextSegs)
+        }
+      } else {
+        current = candidate
+      }
+    }
+    return current
+  })
 
 /**
  * Writes `bytes` to a sibling temporary file in the target's real directory,
- * follows an existing symlink target so in-place edits update the real file
- * without replacing the link, preserves existing permissions, and atomically
- * renames the temporary file into place.
+ * optionally following symlinks via `resolveWriteTarget` (default `true`),
+ * preserves existing file permissions, and atomically renames into place.
  */
 export const writeFileAtomic = (
   filePath: string,
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  options?: { readonly followSymlinks?: boolean | undefined }
 ): Effect.Effect<void, CliOpError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
-    const realExisting = yield* fs.realPath(filePath).pipe(Effect.option)
-    let target: string
-    if (Option.isSome(realExisting)) {
-      target = realExisting.value
-    } else {
-      const realParent = yield* fs.realPath(pathApi.dirname(filePath)).pipe(Effect.option)
-      target = Option.isSome(realParent)
-        ? pathApi.join(realParent.value, pathApi.basename(filePath))
-        : pathApi.resolve(filePath)
-    }
+    const target = options?.followSymlinks === false
+      ? pathApi.resolve(filePath)
+      : yield* resolveWriteTarget(filePath)
     const dir = pathApi.dirname(target)
     yield* fs.makeDirectory(dir, { recursive: true }).pipe(
       Effect.mapError((err) => failOp(`Could not create directory "${dir}": ${String(err)}`))
@@ -64,6 +122,7 @@ export const writeFileAtomic = (
 /** Writes a UTF-8 string atomically via `writeFileAtomic`. */
 export const writeTextAtomic = (
   filePath: string,
-  text: string
+  text: string,
+  options?: { readonly followSymlinks?: boolean | undefined }
 ): Effect.Effect<void, CliOpError, FileSystem.FileSystem | Path.Path> =>
-  writeFileAtomic(filePath, new TextEncoder().encode(text))
+  writeFileAtomic(filePath, new TextEncoder().encode(text), options)

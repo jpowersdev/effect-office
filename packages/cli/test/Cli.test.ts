@@ -437,6 +437,48 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
             .pipe(Effect.exit)
           assert.isTrue(Exit.isFailure(badTableInsert))
 
+          // Consecutive insertRows on table A1:B1048575 shifts table to A2:B1048576 on op 1 and rejects op 2
+          const consecWb = Xlsx.empty.pipe(Xlsx.addSheet("Data", [["A", "B"], ["1", "2"]]))
+          const [consecPkg] = Opc.addBinary(consecWb.package, "xl/worksheets/sheet1.xml", {
+            prefix: "xl/tables/table",
+            extension: "xml",
+            type: "table",
+            contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+            bytes: new TextEncoder().encode(
+              `<?xml version="1.0" encoding="UTF-8"?><table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T1" displayName="T1" ref="A1:B1048575"><tableColumns count="2"><tableColumn id="1" name="A"/><tableColumn id="2" name="B"/></tableColumns></table>`
+            )
+          })
+          const consecBytes = yield* Opc.encode(consecPkg)
+          const twoInsertsSpec = yield* decodePatchJson(
+            JSON.stringify({
+              ops: [
+                { op: "insertRows", sheet: "Data", at: 1, count: 1 },
+                { op: "insertRows", sheet: "Data", at: 1, count: 1 }
+              ]
+            })
+          )
+          const consecExit = yield* applyPatch(consecBytes, twoInsertsSpec, { filename: "c2.xlsx", baseDir: dir }).pipe(
+            Effect.exit
+          )
+          assert.isTrue(Exit.isFailure(consecExit))
+
+          // Normal table A1:B3 shifts its table ref to A2:B4 when inserting a row at row 1
+          const shiftTblWb = Xlsx.empty.pipe(Xlsx.addSheet("Data", [["A", "B"], ["1", "2"], ["3", "4"]]))
+          const [shiftTblPkg] = Opc.addBinary(shiftTblWb.package, "xl/worksheets/sheet1.xml", {
+            prefix: "xl/tables/table",
+            extension: "xml",
+            type: "table",
+            contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+            bytes: new TextEncoder().encode(
+              `<?xml version="1.0" encoding="UTF-8"?><table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T1" displayName="T1" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="A"/><tableColumn id="2" name="B"/></tableColumns></table>`
+            )
+          })
+          const shiftTblBytes = yield* Opc.encode(shiftTblPkg)
+          const shiftedTblRes = yield* applyPatch(shiftTblBytes, badInsertSpec, { filename: "st.xlsx", baseDir: dir })
+          const reopenedTblPkg = yield* Opc.decode(shiftedTblRes.bytes)
+          const parsedTblPkg = yield* Opc.parseParts(reopenedTblPkg, ["xl/tables/table1.xml"])
+          assert.strictEqual(Opc.getXml(parsedTblPkg, "xl/tables/table1.xml")?.attributes.ref, "A2:B4")
+
           // Implicit formatted row following row 1048575 + alternate rel:id prefix on workbook.xml
           const implWb = Xlsx.empty.pipe(Xlsx.addSheet("Data", [["Header"]]))
           const implXml = new TextEncoder().encode(
@@ -472,9 +514,14 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
             assert.isTrue(Exit.isFailure(res), `expected failure for ${JSON.stringify(raw)}`)
           }
 
-          // Passing --password on an unencrypted PDF should still succeed without --allow-decrypt
+          // Passing --password on an unencrypted PDF (even one containing literal `/Encrypt 12 0 R` in metadata/text) succeeds
+          const decoyPdfBytes = yield* Pdf.empty.pipe(
+            Pdf.setMetadata({ title: "PDF reference: /Encrypt 12 0 R" }),
+            Pdf.append([Pdf.page([Pdf.paragraph("Literal /Encrypt 12 0 R text")])]),
+            Pdf.encode
+          )
           const plainMetaSpec = yield* decodePatchJson(JSON.stringify({ ops: [{ op: "setMetadata", title: "Plain" }] }))
-          const plainWithPw = yield* applyPatch(pdfBytes, plainMetaSpec, {
+          const plainWithPw = yield* applyPatch(decoyPdfBytes, plainMetaSpec, {
             filename: "p.pdf",
             password: "ignored",
             baseDir: dir
@@ -550,6 +597,45 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
             ]).status,
             0
           )
+
+          // Double-symlink traversal: nested/../enc.pdf -> -o y/../orig-pdf/enc.pdf writes to elsewhere/orig-pdf/enc.pdf, leaving orig-pdf/enc.pdf untouched
+          const origEncBefore = Fs.readFileSync(encInOrig)
+          const elsewhereDeep = Path.join(dir, "elsewhere", "deep")
+          Fs.mkdirSync(elsewhereDeep, { recursive: true })
+          const yLink = Path.join(dir, "y")
+          Fs.symlinkSync(elsewhereDeep, yLink)
+          const dblOut = `${yLink}/../orig-pdf/enc.pdf`
+          const dblRes = runBin([
+            "patch",
+            encViaNestedParent,
+            "--spec",
+            specFile,
+            "--password",
+            "1234",
+            "--allow-decrypt",
+            "-o",
+            dblOut
+          ])
+          assert.strictEqual(dblRes.status, 0, dblRes.stderr)
+          assert.isTrue(Fs.existsSync(Path.join(dir, "elsewhere", "orig-pdf", "enc.pdf")))
+          assert.deepStrictEqual(Fs.readFileSync(encInOrig), origEncBefore)
+
+          // Reverse case: nested/../enc.pdf -> -o <dir>/distinct-enc.pdf succeeds (different real file)
+          const cwdDistinct = Path.join(dir, "distinct-enc.pdf")
+          const revRes = runBin([
+            "patch",
+            encViaNestedParent,
+            "--spec",
+            specFile,
+            "--password",
+            "1234",
+            "--allow-decrypt",
+            "-o",
+            cwdDistinct
+          ])
+          assert.strictEqual(revRes.status, 0, revRes.stderr)
+          assert.isTrue(Fs.existsSync(cwdDistinct))
+          assert.deepStrictEqual(Fs.readFileSync(encInOrig), origEncBefore)
 
           const allowed = runBin([
             "patch",
@@ -867,6 +953,15 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           assert.strictEqual(runBin(["template", "inspect", "tampered", "--dir", regDir]).status, 1)
           assert.strictEqual(runBin(["template", "remove", "tampered", "--dir", regDir]).status, 0)
           assert.isTrue(Fs.existsSync(outsideVictim))
+
+          // Symlinked registry.json manifest must be refused and never overwrite the external target
+          assert.strictEqual(runBin(["template", "add", "symreg", xlsxTpl, "--dir", regDir]).status, 0)
+          const extManifest = Path.join(dir, "external-manifest.json")
+          Fs.renameSync(regFile, extManifest)
+          const extManifestBefore = Fs.readFileSync(extManifest, "utf8")
+          Fs.symlinkSync(extManifest, regFile)
+          assert.strictEqual(runBin(["template", "remove", "symreg", "--dir", regDir]).status, 1)
+          assert.strictEqual(Fs.readFileSync(extManifest, "utf8"), extManifestBefore)
         } finally {
           Fs.rmSync(dir, { recursive: true, force: true })
         }
