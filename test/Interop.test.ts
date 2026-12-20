@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest"
+import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
@@ -14,6 +15,17 @@ import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
 import * as Ical from "../src/Ical.ts"
+import { aesCbcEncryptNoPad, computeR6Hash } from "../src/internal/pdfCrypto.ts"
+import {
+  pdfArray,
+  pdfDict,
+  pdfName,
+  pdfRef,
+  pdfStream,
+  pdfString,
+  type PdfValue,
+  writePdf
+} from "../src/internal/pdfObjects.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Mbox from "../src/Mbox.ts"
 import * as Odp from "../src/Odp.ts"
@@ -646,6 +658,207 @@ it.effect("smoke-tests all generated example artifacts across Detect, decoders, 
             assert.strictEqual(res.status, 0, `${filename}: ${res.stderr}`)
             assert.isTrue(Str.includes(expectedText)(res.stdout), `textutil ${filename}: missing "${expectedText}"`)
           }
+        }
+      })
+    )
+  }))
+
+it.effect("validates streamed XLSX (Python zipfile + xmllint) and V5/R6 AES-256 PDF (Poppler pdftotext -upw/-opw)", () =>
+  Effect.gen(function*() {
+    // 1. Streamed XLSX archive validation
+    const chunks = yield* Xlsx.encodeStream(
+      [
+        {
+          name: "Streamed",
+          columns: { A: 18, B: 14 },
+          freeze: { rows: 1 },
+          headerStyle: { bold: true, fill: "1E293B", color: "FFFFFF" },
+          rows: Stream.concat(
+            Stream.make(["Item & Label", "Value", "Date", "Double"] as const),
+            Stream.range(1, 1_000).pipe(
+              Stream.map((n) =>
+                [`Row <${n}>`, n, DateTime.makeUnsafe("2026-07-01T00:00:00Z"), Xlsx.formula(`B${n + 1}*2`)] as const
+              )
+            )
+          )
+        }
+      ],
+      { metadata: { title: "Stream Interop" } }
+    ).pipe(Stream.runCollect)
+    const totalLen = chunks.reduce((n, c) => n + c.length, 0)
+    const streamedXlsx = new Uint8Array(totalLen)
+    let off = 0
+    for (const c of chunks) {
+      streamedXlsx.set(c, off)
+      off += c.length
+    }
+
+    // 2. V5 / R=6 AES-256 encrypted PDF validated by both Poppler and Pdf.decode
+    const enc = new TextEncoder()
+    const zeroIv = new Uint8Array(16)
+    const bytesToLatin1 = (b: Uint8Array) => Arr.join(Arr.map(Arr.fromIterable(b), (c) => String.fromCharCode(c)), "")
+    const concat = (...parts: ReadonlyArray<Uint8Array>): Uint8Array => {
+      const len = parts.reduce((n, p) => n + p.length, 0)
+      const out = new Uint8Array(len)
+      let p = 0
+      for (const part of parts) {
+        out.set(part, p)
+        p += part.length
+      }
+      return out
+    }
+    const fileKey = Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 0xff)
+    const uValSalt = new Uint8Array([11, 12, 13, 14, 15, 16, 17, 18])
+    const uKeySalt = new Uint8Array([21, 22, 23, 24, 25, 26, 27, 28])
+    const oValSalt = new Uint8Array([31, 32, 33, 34, 35, 36, 37, 38])
+    const oKeySalt = new Uint8Array([41, 42, 43, 44, 45, 46, 47, 48])
+    const uPw = enc.encode("poppler-user")
+    const oPw = enc.encode("poppler-owner")
+    const uValHash = yield* computeR6Hash(uPw, uValSalt)
+    const uEntry = concat(uValHash, uValSalt, uKeySalt)
+    const uKek = yield* computeR6Hash(uPw, uKeySalt)
+    const ueEntry = yield* aesCbcEncryptNoPad(uKek, zeroIv, fileKey)
+    const oValHash = yield* computeR6Hash(oPw, oValSalt, uEntry)
+    const oEntry = concat(oValHash, oValSalt, oKeySalt)
+    const oKek = yield* computeR6Hash(oPw, oKeySalt, uEntry)
+    const oeEntry = yield* aesCbcEncryptNoPad(oKek, zeroIv, fileKey)
+    const permsVal = -4
+    const permsPlain = new Uint8Array(16)
+    new DataView(permsPlain.buffer).setInt32(0, permsVal, true)
+    permsPlain.set([0xff, 0xff, 0xff, 0xff, 0x54, 0x61, 0x64, 0x62, 1, 2, 3, 4], 4)
+    const permsEntry = yield* aesCbcEncryptNoPad(fileKey, zeroIv, permsPlain)
+    const iv = new Uint8Array(16).fill(0x2b)
+    const plain = enc.encode("BT /F1 12 Tf 72 720 Td (Poppler AES256 Verified) Tj ET")
+    const encStream = yield* Effect.promise(() =>
+      crypto.subtle
+        .importKey("raw", fileKey as Uint8Array<ArrayBuffer>, "AES-CBC", false, ["encrypt"])
+        .then((ck) =>
+          crypto.subtle.encrypt(
+            { name: "AES-CBC", iv: iv as Uint8Array<ArrayBuffer> },
+            ck,
+            plain as Uint8Array<ArrayBuffer>
+          )
+        )
+        .then((ct) => concat(iv, new Uint8Array(ct)))
+    )
+    const objs = new Map<number, PdfValue>([
+      [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+      [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+      [
+        3,
+        pdfDict([
+          ["Type", pdfName("Page")],
+          ["Parent", pdfRef(2)],
+          ["MediaBox", pdfArray([0, 0, 612, 792])],
+          ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])],
+          ["Contents", pdfRef(5)]
+        ])
+      ],
+      [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+      [5, pdfStream([], encStream)],
+      [
+        6,
+        pdfDict([
+          ["Filter", pdfName("Standard")],
+          ["V", 5],
+          ["R", 6],
+          ["Length", 256],
+          [
+            "CF",
+            pdfDict([
+              ["StdCF", pdfDict([["CFM", pdfName("AESV3")], ["AuthEvent", pdfName("DocOpen")], ["Length", 32]])]
+            ])
+          ],
+          ["StmF", pdfName("StdCF")],
+          ["StrF", pdfName("StdCF")],
+          ["P", permsVal],
+          ["O", pdfString(bytesToLatin1(oEntry))],
+          ["U", pdfString(bytesToLatin1(uEntry))],
+          ["OE", pdfString(bytesToLatin1(oeEntry))],
+          ["UE", pdfString(bytesToLatin1(ueEntry))],
+          ["Perms", pdfString(bytesToLatin1(permsEntry))]
+        ])
+      ]
+    ])
+    const rawBytes = writePdf(objs, 1)
+    let rawStr = ""
+    for (let i = 0; i < rawBytes.length; i++) rawStr += String.fromCharCode(rawBytes[i]!)
+    const patched = Str.replace("/Root 1 0 R", "/Root 1 0 R /Encrypt 6 0 R")(rawStr)
+    const r6PdfBytes = new Uint8Array(patched.length)
+    for (let i = 0; i < patched.length; i++) r6PdfBytes[i] = Option.getOrElse(Str.charCodeAt(i)(patched), () => 0)
+
+    // Confirm effect-office itself decodes the exact same bytes
+    const decodedPdf = yield* Pdf.decode(r6PdfBytes, { password: "poppler-user" })
+    const decodedPdfText = yield* Pdf.text(decodedPdf)
+    assert.strictEqual(Str.trim(decodedPdfText), "Poppler AES256 Verified")
+
+    // 3. Streamed ODS archive validation (uncompressed mimetype first + strict XML)
+    const odsChunks = yield* Ods.encodeStream(
+      [
+        {
+          name: "StreamedOds",
+          columnWidths: [4.5, 3.0],
+          headerStyle: { bold: true, fill: "1E293B", color: "FFFFFF" },
+          rows: Stream.concat(
+            Stream.make(["Item & Label", "Value"] as const),
+            Stream.range(1, 500).pipe(Stream.map((n) => [`Row <${n}>`, n] as const))
+          )
+        }
+      ],
+      { metadata: { title: "Stream ODS Interop" } }
+    ).pipe(Stream.runCollect)
+    const odsTotal = odsChunks.reduce((n, c) => n + c.length, 0)
+    const streamedOds = new Uint8Array(odsTotal)
+    let odsOff = 0
+    for (const c of odsChunks) {
+      streamedOds.set(c, odsOff)
+      odsOff += c.length
+    }
+
+    yield* withTempDir((dir) =>
+      Effect.sync(() => {
+        const xlsxPath = Path.join(dir, "streamed.xlsx")
+        const odsPath = Path.join(dir, "streamed.ods")
+        Fs.writeFileSync(xlsxPath, streamedXlsx)
+        Fs.writeFileSync(odsPath, streamedOds)
+        if (hasTool("python3")) {
+          const script = [
+            "import sys, zipfile, xml.etree.ElementTree as ET",
+            "with zipfile.ZipFile(sys.argv[1], 'r') as zf:",
+            "  assert zf.testzip() is None",
+            "  infos = zf.infolist()",
+            "  assert infos[0].filename == '[Content_Types].xml'",
+            "  for info in infos:",
+            "    if info.filename.endswith(('.xml', '.rels')):",
+            "      ET.fromstring(zf.read(info.filename))",
+            "with zipfile.ZipFile(sys.argv[2], 'r') as zf:",
+            "  assert zf.testzip() is None",
+            "  infos = zf.infolist()",
+            "  assert infos[0].filename == 'mimetype'",
+            "  assert infos[0].compress_type == zipfile.ZIP_STORED",
+            "  assert zf.read('mimetype').decode('utf-8') == 'application/vnd.oasis.opendocument.spreadsheet'",
+            "  for info in infos:",
+            "    if info.filename.endswith('.xml'):",
+            "      ET.fromstring(zf.read(info.filename))",
+            "print('STREAM_ZIP_OK')"
+          ].join("\n")
+          const res = ChildProcess.spawnSync("python3", ["-c", script, xlsxPath, odsPath], { encoding: "utf8" })
+          assert.strictEqual(res.status, 0, res.stderr || res.stdout)
+          assert.isTrue(Str.includes("STREAM_ZIP_OK")(res.stdout))
+        }
+        if (hasTool("pdftotext")) {
+          const pdfPath = Path.join(dir, "aes256-r6.pdf")
+          Fs.writeFileSync(pdfPath, r6PdfBytes)
+          const resUser = ChildProcess.spawnSync("pdftotext", ["-upw", "poppler-user", pdfPath, "-"], {
+            encoding: "utf8"
+          })
+          assert.strictEqual(resUser.status, 0, resUser.stderr)
+          assert.isTrue(Str.includes("Poppler AES256 Verified")(resUser.stdout))
+          const resOwner = ChildProcess.spawnSync("pdftotext", ["-opw", "poppler-owner", pdfPath, "-"], {
+            encoding: "utf8"
+          })
+          assert.strictEqual(resOwner.status, 0, resOwner.stderr)
+          assert.isTrue(Str.includes("Poppler AES256 Verified")(resOwner.stdout))
         }
       })
     )

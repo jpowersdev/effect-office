@@ -2092,7 +2092,7 @@ const readOutlines = (
 /**
  * Reads an existing PDF document so its pages can be inspected, reordered,
  * duplicated, removed, stamped, form-filled, or merged. Pass `{ password }`
- * to decrypt standard RC4-40/RC4-128/AES-128 password-protected PDFs.
+ * to decrypt standard RC4-40/RC4-128/AES-128/AES-256 (V1–V5 / R2–R6) password-protected PDFs.
  *
  * @stability experimental
  * @category decoding

@@ -40,11 +40,11 @@ Call `Docx.asDocument` on a decoded `.dotx` template to switch its content type 
 
 ## Excel (`Xlsx`) & OpenDocument Spreadsheets (`Ods`)
 
-`Xlsx` supports styled cells, formulas, merged cells, freeze panes, auto-filters, hyperlinks, comments, data validations, conditional formatting, print setup, formula-aware row/column insertion & deletion (`insertRows`/`deleteRows`/`insertColumns`/`deleteColumns`), embedded images, `Schema`-validated rows, and CSV/TSV via `effect/encoding/Csv`:
+`Xlsx` supports styled cells, formulas (including shared-formula resolution and shifting), column-width/visibility preservation across `insertColumns`/`deleteColumns`, merged cells, freeze panes, auto-filters, hyperlinks, comments, data validations, conditional formatting, print setup, formula-aware row/column insertion & deletion (`insertRows`/`deleteRows`/`insertColumns`/`deleteColumns`), embedded images, `Schema`-validated rows, constant-memory streaming exports (`Xlsx.encodeStream`), and CSV/TSV via `effect/encoding/Csv`:
 
 ```ts
 import { Xlsx } from "@jpowersdev/effect-office"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Stream } from "effect"
 
 const Row = Schema.Struct({
   Service: Schema.String,
@@ -74,9 +74,29 @@ const program = Effect.gen(function*() {
   const records = yield* Xlsx.records(formatted, "Metrics", Row)
   return { csv, records }
 })
+
+// Constant-memory streaming export & import for large datasets
+const streamedXlsx = Xlsx.encodeStream(
+  [
+    {
+      name: "Events",
+      columns: { A: 24, B: 14 },
+      freeze: { rows: 1 },
+      headerStyle: { bold: true, fill: "0F172A", color: "FFFFFF" },
+      rows: Stream.concat(
+        Stream.make(["Event", "Count"] as const),
+        Stream.range(1, 100_000).pipe(Stream.map((n) => [`event-${n}`, n] as const))
+      )
+    }
+  ],
+  { metadata: { title: "Event Export" } }
+)
+
+// Stream rows or Schema-validated records without loading the worksheet DOM
+const readLargeXlsx = (bytes: Uint8Array) => Xlsx.streamRecords(bytes, "Metrics", Row)
 ```
 
-[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API, plus OpenFormula cells, styled/merged cells, column widths, named ranges, and `meta.xml` metadata.
+[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, `addSheetFromCsv`, and streaming `encodeStream` / `streamRows` / `streamRecords` API (supporting single-pass `Stream<Uint8Array>` input), plus OpenFormula cells, styled/merged cells, column widths, named ranges, and `meta.xml` metadata.
 
 ## PowerPoint (`Pptx`) & OpenDocument (`Odt` / `Odp`)
 

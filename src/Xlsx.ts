@@ -9,10 +9,12 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
-import type * as Xml from "effect/encoding/Xml"
+import * as Xml from "effect/encoding/Xml"
+import * as Zip from "effect/encoding/Zip"
 import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
@@ -22,6 +24,7 @@ import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
   columnName,
@@ -37,6 +40,7 @@ import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata }
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import { utf8Encode } from "./internal/text.ts"
 import {
   child,
   childrenNamed,
@@ -44,11 +48,13 @@ import {
   el,
   elements,
   ownText,
+  print,
+  sanitizeXml10,
   updateChild,
   withAttributes,
   withChildren
 } from "./internal/xml.ts"
-import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
+import { InvalidArchive, InvalidXml, NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 import * as Opc from "./Opc.ts"
 
 // -- models -----------------------------------------------------------------
@@ -615,14 +621,27 @@ export const cells: {
 } = dual(2, (self: Workbook, sheet: string): ReadonlyArray<Cell> => {
   const { xml } = getSheet(self, sheet)
   const reader = makeReader(self)
-  return Arr.flatMap(rowsOf(xml), (row) =>
+  const sheetRows = rowsOf(xml)
+  const sharedMasters = collectSharedMasters(xml)
+  let formulaCellCount = 0
+  if (sharedMasters.size > 0) {
+    for (const r of sheetRows) {
+      for (const c of cellsOf(r.element)) {
+        if (child(c.element, "f") !== undefined) formulaCellCount++
+      }
+    }
+  }
+  const formulaBudget = makeFormulaExpansionBudget(formulaCellCount)
+  return Arr.flatMap(sheetRows, (row) =>
     Arr.flatMap(cellsOf(row.element), ({ element, index }) => {
       const value = readValue(reader, element)
       const formula = child(element, "f")
       return value === null && formula === undefined ? [] : [{
         address: formatAddress(index, row.index),
         value,
-        formula: formula === undefined ? undefined : ownText(formula)
+        formula: formula === undefined
+          ? undefined
+          : resolveCellFormula(sharedMasters, formula, row.index, index, formulaBudget)
       }]
     }))
 })
@@ -643,8 +662,25 @@ export const cell: {
   (self: Workbook, sheet: string, address: string): Option.Option<Cell>
 } = dual(3, (self: Workbook, sheet: string, address: string): Option.Option<Cell> => {
   const { column, row } = parseAddress(address)
-  const name = formatAddress(column, row)
-  return self.pipe(cells(sheet), Arr.findFirst((cell) => cell.address === name))
+  const { xml } = getSheet(self, sheet)
+  const targetRow = Arr.filter(rowsOf(xml), (r) => r.index === row)[0]
+  if (targetRow === undefined) return Option.none()
+  const targetCell = Arr.filter(cellsOf(targetRow.element), (c) => c.index === column)[0]
+  if (targetCell === undefined) return Option.none()
+  const reader = makeReader(self)
+  const value = readValue(reader, targetCell.element)
+  const formula = child(targetCell.element, "f")
+  if (value === null && formula === undefined) return Option.none()
+  const resolvedFormula = formula === undefined
+    ? undefined
+    : formula.attributes.t === "shared" && formula.attributes.si !== undefined
+    ? resolveCellFormula(collectSharedMasters(xml), formula, row, column)
+    : ownText(formula)
+  return Option.some({
+    address: formatAddress(column, row),
+    value,
+    formula: resolvedFormula
+  })
 })
 
 const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray<Value | null>> => {
@@ -1455,6 +1491,14 @@ const rewriteWorksheetFormulas = (
   let sheetChanged = false
   let touchedFormula = false
   let rowsChanged = false
+  const invalidatedSharedSi = new Set<string>()
+  if (clearCachedValue) {
+    for (const [siKey, master] of collectSharedMasters(sheetXml)) {
+      if (transform(master.formula) !== master.formula) {
+        invalidatedSharedSi.add(siKey)
+      }
+    }
+  }
   const nextRows = Arr.map(rowsOf(sheetXml), (r) => {
     let rowChanged = false
     const nextCells = Arr.map(cellsOf(r.element), (c) => {
@@ -1462,12 +1506,18 @@ const rewriteWorksheetFormulas = (
       if (f === undefined) return c.element
       const orig = ownText(f)
       const updated = transform(orig)
-      if (updated === orig) return c.element
+      const isInvalidatedSlave = clearCachedValue &&
+        f.attributes.t === "shared" &&
+        f.attributes.si !== undefined &&
+        invalidatedSharedSi.has(normalizeSharedIndex(f.attributes.si))
+      if (updated === orig && !isInvalidatedSlave) return c.element
       rowChanged = true
       rowsChanged = true
       sheetChanged = true
       touchedFormula = true
-      const withFormula = updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
+      const withFormula = updated === orig
+        ? c.element
+        : updateChild(c.element, "f", ["v"], () => withChildren(f, [updated]))
       if (!clearCachedValue) return withFormula
       const nextAttrs = Record.filter(withFormula.attributes, (_v, k) => k !== "t")
       const nextChildren = Arr.filter(elements(withFormula), (ch) => ch.name !== "v")
@@ -2632,6 +2682,306 @@ const shiftSingleCell = (
 // Excel built-in function names that match cell-reference syntax (1-3 letters + digits)
 const spacedExcelFunctions = new Set(["LOG10", "LOG2"])
 
+const makeFormulaRefRegex = (): RegExp =>
+  /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*\s*:\s*\$?[A-Za-z]{1,3}\$?[1-9]\d*|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3})(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*)(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!\$?[A-Za-z]{1,3}\$?[1-9]\d*)(?![\p{L}\p{N}_.!(])|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
+
+const expandSharedFormulaSegment = (
+  seg: string,
+  prevChar: string,
+  dRow: number,
+  dCol: number
+): string => {
+  if (dRow === 0 && dCol === 0) return seg
+  const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
+  const offset = prevChar.length
+  const re = makeFormulaRefRegex()
+  let out = ""
+  let last = offset
+  re.lastIndex = offset
+  for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+    out += Str.slice(last, m.index)(input)
+    const [
+      whole,
+      sheet1Raw,
+      col1Abs,
+      col1Str,
+      row1Abs,
+      row1Str,
+      cellSep,
+      sheet2CellRaw,
+      col2Abs,
+      col2Str,
+      row2Abs,
+      row2Str,
+      wc1Abs,
+      wc1Str,
+      colSep,
+      sheet2ColRaw,
+      wc2Abs,
+      wc2Str,
+      wr1Abs,
+      wr1Str,
+      rowSep,
+      sheet2RowRaw,
+      wr2Abs,
+      wr2Str
+    ] = m
+    if (col1Str === undefined && wc1Str === undefined && wr1Str === undefined) {
+      // Unquoted external workbook (`[1]Sheet1!A1`) or unquoted 3-D (`Jan:Mar!A1`) ref:
+      // preserve the workbook/sheet prefix through `!` and offset the trailing coordinate ref.
+      const bangIdx = Option.getOrUndefined(Str.indexOf("!")(whole))
+      if (bangIdx !== undefined && bangIdx + 1 < whole.length && !Str.startsWith("'")(whole)) {
+        const prefix = Str.slice(0, bangIdx + 1)(whole)
+        const suffix = Str.slice(bangIdx + 1)(whole)
+        out += `${prefix}${expandSharedFormulaSegment(suffix, "", dRow, dCol)}`
+      } else {
+        out += whole
+      }
+      last = m.index + whole.length
+      continue
+    }
+    const prefix1 = sheet1Raw === undefined ? "" : `${sheet1Raw}!`
+    if (wc1Str !== undefined && wc2Str !== undefined) {
+      const c1 = tryParseExcelColumn(wc1Str)
+      const c2 = tryParseExcelColumn(wc2Str)
+      if (c1 === undefined || c2 === undefined) {
+        out += whole
+      } else {
+        const nc1 = wc1Abs === "$" ? c1 : c1 + dCol
+        const nc2 = wc2Abs === "$" ? c2 : c2 + dCol
+        if (
+          !Num.between(nc1, { minimum: 1, maximum: maxExcelColumn }) ||
+          !Num.between(nc2, { minimum: 1, maximum: maxExcelColumn })
+        ) {
+          out += "#REF!"
+        } else {
+          const prefix2 = sheet2ColRaw === undefined ? "" : `${sheet2ColRaw}!`
+          out += `${prefix1}${wc1Abs}${columnName(nc1)}${colSep ?? ":"}${prefix2}${wc2Abs}${columnName(nc2)}`
+        }
+      }
+    } else if (wr1Str !== undefined && wr2Str !== undefined) {
+      const r1 = tryParseExcelRow(wr1Str)
+      const r2 = tryParseExcelRow(wr2Str)
+      if (r1 === undefined || r2 === undefined) {
+        out += whole
+      } else {
+        const nr1 = wr1Abs === "$" ? r1 : r1 + dRow
+        const nr2 = wr2Abs === "$" ? r2 : r2 + dRow
+        if (
+          !Num.between(nr1, { minimum: 1, maximum: maxExcelRow }) ||
+          !Num.between(nr2, { minimum: 1, maximum: maxExcelRow })
+        ) {
+          out += "#REF!"
+        } else {
+          const prefix2 = sheet2RowRaw === undefined ? "" : `${sheet2RowRaw}!`
+          out += `${prefix1}${wr1Abs}${nr1}${rowSep ?? ":"}${prefix2}${wr2Abs}${nr2}`
+        }
+      }
+    } else {
+      const col1 = tryParseExcelColumn(col1Str!)
+      const row1 = tryParseExcelRow(row1Str!)
+      const isSpacedFunctionCall = sheet1Raw === undefined &&
+        col1Abs === "" &&
+        row1Abs === "" &&
+        col2Str === undefined &&
+        spacedExcelFunctions.has(Str.toUpperCase(`${col1Str!}${row1Str!}`)) &&
+        /^\s+\(/.test(Str.slice(m.index + whole.length)(input))
+      if (col1 === undefined || row1 === undefined || isSpacedFunctionCall) {
+        // Out-of-grid sheet name in an unquoted 3-D single-cell ref (e.g. `YTD1:Last!A1`)
+        if (
+          !isSpacedFunctionCall &&
+          sheet1Raw === undefined &&
+          sheet2CellRaw !== undefined &&
+          col2Str !== undefined &&
+          row2Str !== undefined
+        ) {
+          const bangIdx = Option.getOrUndefined(Str.indexOf("!")(whole))
+          if (bangIdx !== undefined && bangIdx + 1 < whole.length) {
+            out += `${Str.slice(0, bangIdx + 1)(whole)}${
+              expandSharedFormulaSegment(Str.slice(bangIdx + 1)(whole), "", dRow, dCol)
+            }`
+          } else {
+            out += whole
+          }
+        } else {
+          out += whole
+        }
+      } else if (col2Str !== undefined && row2Str !== undefined) {
+        const col2 = tryParseExcelColumn(col2Str)
+        const row2 = tryParseExcelRow(row2Str)
+        if (col2 === undefined || row2 === undefined) {
+          out += whole
+        } else {
+          const nc1 = col1Abs === "$" ? col1 : col1 + dCol
+          const nr1 = row1Abs === "$" ? row1 : row1 + dRow
+          const nc2 = col2Abs === "$" ? col2 : col2 + dCol
+          const nr2 = row2Abs === "$" ? row2 : row2 + dRow
+          if (
+            !Num.between(nc1, { minimum: 1, maximum: maxExcelColumn }) ||
+            !Num.between(nc2, { minimum: 1, maximum: maxExcelColumn }) ||
+            !Num.between(nr1, { minimum: 1, maximum: maxExcelRow }) ||
+            !Num.between(nr2, { minimum: 1, maximum: maxExcelRow })
+          ) {
+            out += "#REF!"
+          } else {
+            const prefix2 = sheet2CellRaw === undefined ? "" : `${sheet2CellRaw}!`
+            out += `${prefix1}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}${cellSep ?? ":"}${prefix2}${col2Abs}${
+              columnName(nc2)
+            }${row2Abs}${nr2}`
+          }
+        }
+      } else {
+        const nc1 = col1Abs === "$" ? col1 : col1 + dCol
+        const nr1 = row1Abs === "$" ? row1 : row1 + dRow
+        if (
+          !Num.between(nc1, { minimum: 1, maximum: maxExcelColumn }) ||
+          !Num.between(nr1, { minimum: 1, maximum: maxExcelRow })
+        ) {
+          out += "#REF!"
+        } else {
+          out += `${prefix1}${col1Abs}${columnName(nc1)}${row1Abs}${nr1}`
+        }
+      }
+    }
+    last = m.index + whole.length
+  }
+  return out + Str.slice(last)(input)
+}
+
+const expandSharedFormula = (masterFormula: string, dRow: number, dCol: number): string =>
+  dRow === 0 && dCol === 0
+    ? masterFormula
+    : mapFormulaNonStrings(
+      masterFormula,
+      (seg, prevChar) => expandSharedFormulaSegment(seg, prevChar, dRow, dCol),
+      true
+    )
+
+const maxExpandedFormulaChars = 10_000_000
+const formulaBudgetPerCell = 256
+
+interface FormulaExpansionBudget {
+  chars: number
+  readonly limit: number
+}
+
+const makeFormulaExpansionBudget = (formulaCellCount = 0): FormulaExpansionBudget => {
+  const limit = Math.max(maxExpandedFormulaChars, formulaCellCount * formulaBudgetPerCell)
+  return { chars: limit, limit }
+}
+
+const normalizeSharedIndex = (si: string): string => /^\d+$/.test(si) ? String(Number(si)) : si
+
+interface SharedMaster {
+  readonly row: number
+  readonly col: number
+  readonly formula: string
+  readonly hasRef: boolean
+  readonly cache: Map<string, string>
+}
+
+const collectSharedMasters = (sheetXml: Xml.Element): ReadonlyMap<string, SharedMaster> => {
+  const masters = new Map<string, SharedMaster>()
+  for (const r of rowsOf(sheetXml)) {
+    for (const c of cellsOf(r.element)) {
+      const f = child(c.element, "f")
+      if (f === undefined || f.attributes.t !== "shared" || f.attributes.si === undefined) continue
+      const text = ownText(f)
+      if (text.length === 0) continue
+      const key = normalizeSharedIndex(f.attributes.si)
+      const hasRef = f.attributes.ref !== undefined
+      const existing = masters.get(key)
+      // Prefer the explicit `ref` master; never let a later non-`ref` follower overwrite a master
+      if (existing === undefined || (!existing.hasRef && hasRef)) {
+        masters.set(key, { row: r.index, col: c.index, formula: text, hasRef, cache: new Map() })
+      }
+    }
+  }
+  return masters
+}
+
+const resolveCellFormula = (
+  masters: ReadonlyMap<string, SharedMaster>,
+  f: Xml.Element,
+  row: number,
+  col: number,
+  budget?: FormulaExpansionBudget
+): string => {
+  const text = ownText(f)
+  if (f.attributes.t !== "shared" || f.attributes.si === undefined) return text
+  const master = masters.get(normalizeSharedIndex(f.attributes.si))
+  if (master === undefined) return text
+  const dRow = row - master.row
+  const dCol = col - master.col
+  if (dRow === 0 && dCol === 0) return master.formula
+  const cacheKey = `${dRow},${dCol}`
+  const cached = master.cache.get(cacheKey)
+  if (cached !== undefined) return cached
+  if (budget !== undefined && master.formula.length > budget.chars) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Shared formula expansion exceeds the maximum character budget (${budget.limit})`
+      })
+    })
+  }
+  const expanded = expandSharedFormula(master.formula, dRow, dCol)
+  if (budget !== undefined) {
+    if (expanded.length > budget.chars) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `Shared formula expansion exceeds the maximum character budget (${budget.limit})`
+        })
+      })
+    }
+    budget.chars -= expanded.length
+  }
+  master.cache.set(cacheKey, expanded)
+  return expanded
+}
+
+const clearCellCachedValue = (cellEl: Xml.Element): Xml.Element => {
+  const nextAttrs = Record.filter(cellEl.attributes, (_v, k) => k !== "t")
+  const nextChildren = Arr.filter(elements(cellEl), (ch) => ch.name !== "v")
+  return el(cellEl.name, nextAttrs, nextChildren)
+}
+
+const standaloneFormulaElement = (f: Xml.Element, formulaText: string): Xml.Element =>
+  el(
+    "f",
+    Record.filter(f.attributes, (_v, k) => k !== "t" && k !== "si" && k !== "ref"),
+    [formulaText]
+  )
+
+const shiftColsElement = (colsEl: Xml.Element, colFrom: number, colDelta: number): Xml.Element | undefined => {
+  if (colDelta === 0) return colsEl
+  const shifted = Arr.flatMap(childrenNamed(colsEl, "col"), (colEl): ReadonlyArray<Xml.Element> => {
+    const min = Number(colEl.attributes.min)
+    const max = Number(colEl.attributes.max)
+    if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max < min) return [colEl]
+    if (colDelta > 0) {
+      if (max < colFrom) return [colEl]
+      if (min >= colFrom) {
+        const nextMin = min + colDelta
+        if (nextMin > maxExcelColumn) return []
+        return [withAttributes(colEl, { min: String(nextMin), max: String(Math.min(maxExcelColumn, max + colDelta)) })]
+      }
+      // Spans across insertion: split into left surviving range and right shifted range
+      const left = withAttributes(colEl, { min: String(min), max: String(colFrom - 1) })
+      const rightMin = colFrom + colDelta
+      if (rightMin > maxExcelColumn) return [left]
+      const right = withAttributes(colEl, {
+        min: String(rightMin),
+        max: String(Math.min(maxExcelColumn, max + colDelta))
+      })
+      return [left, right]
+    }
+    const nextRange = shiftBoundedAxisRange(min, max, colFrom, colDelta, maxExcelColumn)
+    if (nextRange === undefined) return []
+    return [withAttributes(colEl, { min: String(nextRange[0]), max: String(nextRange[1]) })]
+  })
+  return shifted.length === 0 ? undefined : withChildren(colsEl, shifted)
+}
+
 const shiftFormulaSegment = (
   seg: string,
   prevChar: string,
@@ -2644,8 +2994,7 @@ const shiftFormulaSegment = (
 ): string => {
   const input = prevChar.length > 0 ? `${prevChar}${seg}` : seg
   const offset = prevChar.length
-  const re =
-    /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3})(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*)(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*))(?![\p{L}\p{N}_.!(])|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
+  const re = makeFormulaRefRegex()
   let out = ""
   let last = offset
   re.lastIndex = offset
@@ -2963,9 +3312,20 @@ const shiftSheetGrid = (
   colDelta: number
 ): Workbook => {
   const { path, xml } = getSheet(self, sheet)
+  const editedRows = rowsOf(xml)
+  const sharedMasters = collectSharedMasters(xml)
+  let editedFormulaCount = 0
+  if (sharedMasters.size > 0) {
+    for (const r of editedRows) {
+      for (const c of cellsOf(r.element)) {
+        if (child(c.element, "f") !== undefined) editedFormulaCount++
+      }
+    }
+  }
+  const formulaBudget = makeFormulaExpansionBudget(editedFormulaCount)
   const nextRows: Array<Xml.Element> = []
   let touchedFormula = false
-  for (const r of rowsOf(xml)) {
+  for (const r of editedRows) {
     const rowDeleted = rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta
     const newRow = rowDelta !== 0 && r.index >= rowFrom ? r.index + rowDelta : r.index
     if (rowDeleted || newRow > maxExcelRow) {
@@ -2989,16 +3349,28 @@ const shiftSheetGrid = (
       const f = child(cellEl, "f")
       if (f !== undefined) {
         touchedFormula = true
-        const shifted = shiftFormulaRefs(ownText(f), sheet, true, rowFrom, rowDelta, colFrom, colDelta)
-        const nextFRef = f.attributes.ref === undefined
-          ? undefined
-          : shiftRange(f.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
-        const nextF = f.attributes.ref === undefined
-          ? withChildren(f, [shifted])
-          : nextFRef === undefined
-          ? el("f", Record.filter(f.attributes, (_v, k) => k !== "ref"), [shifted])
-          : withChildren(withAttributes(f, { ref: nextFRef }), [shifted])
+        const isShared = f.attributes.t === "shared"
+        const rawFormula = isShared
+          ? resolveCellFormula(sharedMasters, f, r.index, c.index, formulaBudget)
+          : ownText(f)
+        const shifted = shiftFormulaRefs(rawFormula, sheet, true, rowFrom, rowDelta, colFrom, colDelta)
+        let nextF: Xml.Element
+        if (isShared) {
+          nextF = rawFormula.length > 0 ? standaloneFormulaElement(f, shifted) : f
+        } else {
+          const nextFRef = f.attributes.ref === undefined
+            ? undefined
+            : shiftRange(f.attributes.ref, rowFrom, rowDelta, colFrom, colDelta)
+          nextF = f.attributes.ref === undefined
+            ? withChildren(f, [shifted])
+            : nextFRef === undefined
+            ? el("f", Record.filter(f.attributes, (_v, k) => k !== "ref"), [shifted])
+            : withChildren(withAttributes(f, { ref: nextFRef }), [shifted])
+        }
         cellEl = updateChild(cellEl, "f", ["v"], () => nextF)
+        if (shifted !== rawFormula) {
+          cellEl = clearCellCachedValue(cellEl)
+        }
       }
       nextCells.push(cellEl)
     }
@@ -3006,6 +3378,14 @@ const shiftSheetGrid = (
     nextRows.push(el("row", { ...attrs, r: String(newRow) }, nextCells))
   }
   let next = updateChild(xml, "sheetData", [], (d) => withChildren(d ?? el("sheetData"), nextRows))
+  if (colDelta !== 0) {
+    const shiftedSheetChildren = Arr.flatMap(next.children, (node): ReadonlyArray<string | Xml.Element> => {
+      if (typeof node === "string" || node.name !== "cols") return [node]
+      const shiftedCols = shiftColsElement(node, colFrom, colDelta)
+      return shiftedCols === undefined ? [] : [shiftedCols]
+    })
+    next = withChildren(next, shiftedSheetChildren)
+  }
   next = updateChild(
     next,
     "dimension",
@@ -3329,25 +3709,96 @@ const shiftSheetGrid = (
   }
 
   // Shift cross-sheet formula references on all other sheets (cells, data validations, conditional formatting) targeting `sheet`
+  const sheetQualRe = /"(?:[^"]|"")*"|(?:('(?:[^']|'')+')|([\p{L}_][\p{L}\p{N}_.]*))!/gu
+  const mayReferenceSheet = (formula: string): boolean => {
+    if (!Str.includes("!")(formula)) return false
+    sheetQualRe.lastIndex = 0
+    for (let m = sheetQualRe.exec(formula); m !== null; m = sheetQualRe.exec(formula)) {
+      if (m[1] === undefined && m[2] === undefined) continue
+      const raw = m[1] !== undefined
+        ? Str.replaceAll("''", "'")(Str.slice(1, -1)(m[1]))
+        : m[2]!
+      if (isNamed(sheet)(raw)) return true
+    }
+    return false
+  }
   for (const otherName of allSheetNames) {
     if (isNamed(sheet)(otherName)) continue
     const other = getSheet(self, otherName)
     let otherXml = other.xml
     let otherChanged = false
     let otherRowsChanged = false
-    const otherRows = Arr.map(rowsOf(otherXml), (r) => {
+    const otherRawRows = rowsOf(otherXml)
+    const otherMasters = collectSharedMasters(otherXml)
+    const candidateSharedGroups = new Set<string>()
+    for (const [siKey, master] of otherMasters.entries()) {
+      if (mayReferenceSheet(master.formula)) candidateSharedGroups.add(siKey)
+    }
+    const affectedSharedGroups = new Set<string>()
+    const shiftedSharedCells = new Map<string, { readonly resolved: string; readonly shifted: string }>()
+    if (candidateSharedGroups.size > 0) {
+      let candidateCellCount = 0
+      for (const r of otherRawRows) {
+        for (const c of cellsOf(r.element)) {
+          const f = child(c.element, "f")
+          if (
+            f !== undefined && f.attributes.t === "shared" && f.attributes.si !== undefined &&
+            candidateSharedGroups.has(normalizeSharedIndex(f.attributes.si))
+          ) {
+            candidateCellCount++
+          }
+        }
+      }
+      const otherFormulaBudget = makeFormulaExpansionBudget(candidateCellCount)
+      for (const r of otherRawRows) {
+        for (const c of cellsOf(r.element)) {
+          const f = child(c.element, "f")
+          if (f === undefined || f.attributes.t !== "shared" || f.attributes.si === undefined) continue
+          const siKey = normalizeSharedIndex(f.attributes.si)
+          if (!candidateSharedGroups.has(siKey)) continue
+          const resolved = resolveCellFormula(otherMasters, f, r.index, c.index, otherFormulaBudget)
+          const shifted = shiftFormulaRefs(resolved, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          shiftedSharedCells.set(`${r.index},${c.index}`, { resolved, shifted })
+          if (shifted !== resolved) affectedSharedGroups.add(siKey)
+        }
+      }
+    }
+    const otherRows = Arr.map(otherRawRows, (r) => {
       let rowChanged = false
       const otherCells = Arr.map(cellsOf(r.element), (c) => {
         const f = child(c.element, "f")
         if (f === undefined) return c.element
+        if (
+          f.attributes.t === "shared" &&
+          f.attributes.si !== undefined &&
+          affectedSharedGroups.has(normalizeSharedIndex(f.attributes.si))
+        ) {
+          const cached = shiftedSharedCells.get(`${r.index},${c.index}`)
+          const resolved = cached !== undefined
+            ? cached.resolved
+            : resolveCellFormula(otherMasters, f, r.index, c.index)
+          const shifted = cached !== undefined
+            ? cached.shifted
+            : shiftFormulaRefs(resolved, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          rowChanged = true
+          otherRowsChanged = true
+          otherChanged = true
+          touchedFormula = true
+          const withFormula = updateChild(c.element, "f", ["v"], () => standaloneFormulaElement(f, shifted))
+          return shifted !== resolved
+            ? clearCellCachedValue(withFormula)
+            : withFormula
+        }
         const orig = ownText(f)
+        if (!mayReferenceSheet(orig)) return c.element
         const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
         if (shifted === orig) return c.element
         rowChanged = true
         otherRowsChanged = true
         otherChanged = true
         touchedFormula = true
-        return updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
+        const withFormula = updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
+        return clearCellCachedValue(withFormula)
       })
       return rowChanged ? withChildren(r.element, otherCells) : r.element
     })
@@ -3462,12 +3913,12 @@ const validateGridEdit = (at: number, count: number, maxAxis: number, label: str
 
 /**
  * Inserts `count` blank rows at 1-based row `atRow`, shifting existing rows,
- * formula references (including `$`-anchored, whole-row/column, and cross-sheet
- * refs), `<f ref>`, merge ranges, auto-filters, hyperlinks, comments,
- * validations and conditional formatting (including `<extLst>` `x14:` rules),
- * workbook defined names, and attached worksheet tables down. Rows or cells
- * pushed past row 1,048,576 are dropped. Note that `<cols>` widths, drawing
- * anchors, 3-D sheet range refs, and shared-formula expansion are not rewritten.
+ * formula references (including `$`-anchored, whole-row/column, cross-sheet,
+ * and shared-formula groups), `<f ref>`, merge ranges, auto-filters,
+ * hyperlinks, comments, validations and conditional formatting (including
+ * `<extLst>` `x14:` rules), workbook defined names, and attached worksheet
+ * tables down. Rows or cells pushed past row 1,048,576 are dropped. Note that
+ * drawing anchors and 3-D sheet range refs are not rewritten.
  *
  * @stability experimental
  * @category editing
@@ -3506,8 +3957,9 @@ export const deleteRows: {
 
 /**
  * Inserts `count` blank columns at `atColumn` (1-based index or column letter like `"B"`),
- * shifting existing columns, formula references, merges, auto-filters, hyperlinks,
- * comments, validations, and conditional formatting right.
+ * shifting existing columns, `<cols>` widths/visibility, formula references
+ * (including shared formulas), merges, auto-filters, hyperlinks, comments,
+ * validations, and conditional formatting right.
  *
  * @stability experimental
  * @category editing
@@ -3527,8 +3979,9 @@ export const insertColumns: {
 
 /**
  * Deletes `count` columns starting at `atColumn` (1-based index or column letter like `"B"`),
- * shifting columns to the right, formula references, merges, auto-filters,
- * hyperlinks, comments, validations, and conditional formatting left.
+ * shifting columns to the right, `<cols>` widths/visibility, formula references
+ * (including shared formulas), merges, auto-filters, hyperlinks, comments,
+ * validations, and conditional formatting left.
  *
  * @stability experimental
  * @category editing
@@ -4028,3 +4481,782 @@ export const encode = (self: Workbook): Effect.Effect<Uint8Array, OfficeError> =
   sheetElements(self).length === 0
     ? Effect.fail(OfficeError.make({ reason: Unsupported.make({ message: "A workbook needs at least one sheet" }) }))
     : Opc.encode(self.package)
+
+/**
+ * A worksheet whose rows are produced lazily by an Effect `Stream` for
+ * constant-memory `.xlsx` generation via {@link encodeStream}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface StreamSheet<E = never, R = never> {
+  readonly name: string
+  readonly rows: Stream.Stream<ReadonlyArray<Value | Formula | null>, E, R>
+  readonly columns?: Readonly<Record<string, number | ColumnOptions>> | undefined
+  readonly freeze?: { readonly rows?: number | undefined; readonly columns?: number | undefined } | undefined
+  readonly headerStyle?: CellStyle | undefined
+}
+
+/**
+ * Workbook-level options for {@link encodeStream}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface StreamWorkbookOptions {
+  readonly metadata?: Metadata | undefined
+}
+
+const escapeStreamXmlText = (text: string): string =>
+  pipe(
+    sanitizeXml10(text),
+    Str.replaceAll("&", "&amp;"),
+    Str.replaceAll("<", "&lt;"),
+    Str.replaceAll(">", "&gt;"),
+    Str.replaceAll("\r", "&#13;")
+  )
+
+const serializeStreamRow = (
+  rowIndex: number,
+  row: ReadonlyArray<Value | Formula | null>,
+  dateStyleId: number,
+  dateTimeStyleId: number,
+  headerStyleId: number | undefined,
+  headerDateStyleId: number | undefined,
+  headerDateTimeStyleId: number | undefined
+): Effect.Effect<string, OfficeError> => {
+  let cellsXml = ""
+  const rowStyleId = rowIndex === 1 ? headerStyleId : undefined
+  for (let colIdx = 0; colIdx < row.length; colIdx++) {
+    const value = row[colIdx]
+    if (value === null || value === undefined) continue
+    const addr = formatAddress(colIdx + 1, rowIndex)
+    if (typeof value === "string") {
+      const sanitized = sanitizeXml10(value)
+      const escaped = escapeStreamXmlText(sanitized)
+      const sAttr = rowStyleId === undefined ? "" : ` s="${rowStyleId}"`
+      const spaceAttr = /^\s|\s$|\n|\r|\t/.test(sanitized) ? " xml:space=\"preserve\"" : ""
+      cellsXml += `<c r="${addr}"${sAttr} t="inlineStr"><is><t${spaceAttr}>${escaped}</t></is></c>`
+    } else if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        return Effect.fail(
+          OfficeError.make({
+            reason: Unsupported.make({ message: `Streamed cell ${addr} cannot hold non-finite number ${value}` })
+          })
+        )
+      }
+      const sAttr = rowStyleId === undefined ? "" : ` s="${rowStyleId}"`
+      cellsXml += `<c r="${addr}"${sAttr}><v>${value}</v></c>`
+    } else if (typeof value === "boolean") {
+      const sAttr = rowStyleId === undefined ? "" : ` s="${rowStyleId}"`
+      cellsXml += `<c r="${addr}"${sAttr} t="b"><v>${value ? "1" : "0"}</v></c>`
+    } else if (DateTime.isDateTime(value)) {
+      const ms = DateTime.toEpochMillis(value)
+      const serial = toSerial(ms, false)
+      const isDateOnly = ms % 86_400_000 === 0
+      const styleId = rowIndex === 1
+        ? (isDateOnly ? (headerDateStyleId ?? dateStyleId) : (headerDateTimeStyleId ?? dateTimeStyleId))
+        : (isDateOnly ? dateStyleId : dateTimeStyleId)
+      cellsXml += `<c r="${addr}" s="${styleId}"><v>${serial}</v></c>`
+    } else if (value._tag === "Formula") {
+      const sAttr = rowStyleId === undefined ? "" : ` s="${rowStyleId}"`
+      const body = escapeStreamXmlText(Str.replace(/^=/, "")(value.formula))
+      cellsXml += `<c r="${addr}"${sAttr}><f>${body}</f></c>`
+    } else {
+      const sAttr = rowStyleId === undefined ? "" : ` s="${rowStyleId}"`
+      cellsXml += `<c r="${addr}"${sAttr} t="e"><v>${escapeStreamXmlText(value.code)}</v></c>`
+    }
+  }
+  return Effect.succeed(cellsXml.length === 0 ? "" : `<row r="${rowIndex}">${cellsXml}</row>`)
+}
+
+const streamWorksheetXml = <E, R>(
+  headerXml: string,
+  footerXml: string,
+  rows: Stream.Stream<ReadonlyArray<Value | Formula | null>, E, R>,
+  dateStyleId: number,
+  dateTimeStyleId: number,
+  headerStyleId: number | undefined,
+  headerDateStyleId: number | undefined,
+  headerDateTimeStyleId: number | undefined
+): Stream.Stream<Uint8Array, OfficeError | E, R> =>
+  Stream.suspend(() => {
+    let rowIndex = 0
+    let buf = headerXml
+    const flushThreshold = 65_536
+    const body = rows.pipe(
+      Stream.mapEffect((row): Effect.Effect<Uint8Array | undefined, OfficeError> => {
+        rowIndex++
+        if (rowIndex > maxExcelRow) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message: `Streamed worksheet exceeds Excel's maximum row count (${maxExcelRow})`
+              })
+            })
+          )
+        }
+        if (row.length > maxExcelColumn) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message: `Streamed worksheet row ${rowIndex} exceeds Excel's maximum column count (${maxExcelColumn})`
+              })
+            })
+          )
+        }
+        return Effect.map(
+          serializeStreamRow(
+            rowIndex,
+            row,
+            dateStyleId,
+            dateTimeStyleId,
+            headerStyleId,
+            headerDateStyleId,
+            headerDateTimeStyleId
+          ),
+          (rowXml) => {
+            if (rowXml.length > 0) buf += rowXml
+            if (buf.length >= flushThreshold) {
+              const chunk = utf8Encode(buf)
+              buf = ""
+              return chunk
+            }
+            return undefined
+          }
+        )
+      }),
+      Stream.filter((chunk): chunk is Uint8Array => chunk !== undefined)
+    )
+    const tail = Stream.fromEffect(
+      Effect.sync(() => {
+        const chunk = utf8Encode(`${buf}${footerXml}`)
+        buf = ""
+        return chunk
+      })
+    )
+    return Stream.concat(body, tail)
+  })
+
+/**
+ * Streams one or more worksheets directly into `.xlsx` bytes with O(1) row
+ * memory using Effect's streaming `Zip.encode()` channel.
+ *
+ * **Details**
+ *
+ * Each worksheet's `rows` stream is serialized row-by-row into ~64 KiB XML
+ * chunks using inline strings (`t="inlineStr"`) so neither a shared-strings
+ * table nor an in-memory XML DOM is buffered for row data. Supports strings,
+ * numbers, booleans, `DateTime.Utc` (formatted as ISO dates), formulas, error
+ * cells, nulls, column widths/visibility, frozen panes, optional first-row
+ * header styling, and workbook metadata.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.3.0
+ */
+export const encodeStream = <E = never, R = never>(
+  sheets: ReadonlyArray<StreamSheet<E, R>>,
+  options?: StreamWorkbookOptions
+): Stream.Stream<Uint8Array, OfficeError | E, R> =>
+  Stream.fromEffect(
+    Effect.gen(function*() {
+      if (sheets.length === 0) {
+        return yield* OfficeError.make({
+          reason: Unsupported.make({ message: "A workbook needs at least one sheet" })
+        })
+      }
+      const skeleton = yield* Effect.try({
+        try: () => {
+          let wb = options?.metadata === undefined ? empty : setMetadata(empty, options.metadata)
+          const [wbDate, dateStyleId] = ensureStyle(wb, 0, { date: "date" })
+          const [wbDateTime, dateTimeStyleId] = ensureStyle(wbDate, 0, { date: "dateTime" })
+          wb = wbDateTime
+          const sheetSpecs: Array<{
+            readonly path: string
+            readonly spec: StreamSheet<E, R>
+            readonly headerStyleId: number | undefined
+            readonly headerDateStyleId: number | undefined
+            readonly headerDateTimeStyleId: number | undefined
+          }> = []
+          for (const spec of sheets) {
+            wb = addSheet(wb, spec.name, [])
+            if (spec.columns !== undefined) wb = setColumns(wb, spec.name, spec.columns)
+            if (spec.freeze !== undefined) wb = freezePanes(wb, spec.name, spec.freeze)
+            let headerStyleId: number | undefined = undefined
+            let headerDateStyleId: number | undefined = undefined
+            let headerDateTimeStyleId: number | undefined = undefined
+            if (spec.headerStyle !== undefined) {
+              const [nextWb, id] = ensureStyle(wb, 0, spec.headerStyle)
+              wb = nextWb
+              headerStyleId = id
+              if (spec.headerStyle.format !== undefined) {
+                headerDateStyleId = id
+                headerDateTimeStyleId = id
+              } else {
+                const [wbHd, hdId] = ensureStyle(wb, id, { date: "date" })
+                const [wbHdt, hdtId] = ensureStyle(wbHd, id, { date: "dateTime" })
+                wb = wbHdt
+                headerDateStyleId = hdId
+                headerDateTimeStyleId = hdtId
+              }
+            }
+            sheetSpecs.push({
+              path: getSheet(wb, spec.name).path,
+              spec,
+              headerStyleId,
+              headerDateStyleId,
+              headerDateTimeStyleId
+            })
+          }
+          wb = recalculate(wb, true)
+          return { wb, dateStyleId, dateTimeStyleId, sheetSpecs }
+        },
+        catch: (err) =>
+          Schema.is(OfficeError)(err)
+            ? err
+            : OfficeError.make({ reason: Unsupported.make({ message: String(err) }) })
+      })
+
+      const streamedByPath = new Map(Arr.map(skeleton.sheetSpecs, (s) => [s.path, s] as const))
+      const entries: Array<Zip.ContentEntry | Zip.Entry<OfficeError | E, R>> = []
+      const ctPath = "[Content_Types].xml"
+      const ctPart = skeleton.wb.package.parts.get(ctPath)
+      const orderedParts = ctPart === undefined
+        ? [...skeleton.wb.package.parts.entries()]
+        : [[ctPath, ctPart] as const, ...Arr.filter([...skeleton.wb.package.parts.entries()], ([p]) => p !== ctPath)]
+      for (const [partPath, part] of orderedParts) {
+        const streamed = streamedByPath.get(partPath)
+        if (streamed !== undefined && part.xml !== undefined) {
+          // Omit `<dimension>` because final bounds are unknown before streaming
+          const sheetXml = withChildren(part.xml, Arr.filter(elements(part.xml), (n) => n.name !== "dimension"))
+          const rendered = yield* print(partPath, sheetXml)
+          const openTag = "<sheetData>"
+          const emptyPair = "<sheetData></sheetData>"
+          const selfClosing = "<sheetData/>"
+          let headerXml: string
+          let footerXml: string
+          if (Str.includes(emptyPair)(rendered)) {
+            const idx = Option.getOrElse(Str.indexOf(emptyPair)(rendered), () => 0)
+            headerXml = `${Str.slice(0, idx)(rendered)}${openTag}`
+            footerXml = `</sheetData>${Str.slice(idx + emptyPair.length)(rendered)}`
+          } else {
+            const idx = Option.getOrElse(Str.indexOf(selfClosing)(rendered), () => 0)
+            headerXml = `${Str.slice(0, idx)(rendered)}${openTag}`
+            footerXml = `</sheetData>${Str.slice(idx + selfClosing.length)(rendered)}`
+          }
+          entries.push(
+            Zip.fileStream(
+              partPath,
+              streamWorksheetXml(
+                headerXml,
+                footerXml,
+                streamed.spec.rows,
+                skeleton.dateStyleId,
+                skeleton.dateTimeStyleId,
+                streamed.headerStyleId,
+                streamed.headerDateStyleId,
+                streamed.headerDateTimeStyleId
+              )
+            )
+          )
+        } else if (part.xml !== undefined) {
+          const text = yield* print(partPath, part.xml)
+          entries.push(Zip.file(partPath, text))
+        } else if (part.bytes !== undefined) {
+          entries.push(Zip.file(partPath, part.bytes))
+        }
+      }
+      return entries
+    })
+  ).pipe(
+    Stream.flatMap((entries) =>
+      Stream.fromIterable(entries).pipe(
+        Stream.pipeThroughChannel(Zip.encode()),
+        Stream.mapError((err): OfficeError | E =>
+          Zip.isZipError(err)
+            ? OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })
+            : err
+        )
+      )
+    )
+  )
+
+const maxStreamRelEntryBytes = 4 * 1024 * 1024
+const maxStreamMetaEntryBytes = 32 * 1024 * 1024
+const maxStreamMetaTotalBytes = 64 * 1024 * 1024
+const maxStreamRowChars = 16 * 1024 * 1024
+
+const collectBoundedZipEntry = (
+  entry: Zip.Entry<Zip.ZipError>,
+  maxEntryBytes: number,
+  budget: { remaining: number }
+): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.suspend(() => {
+    const chunks: Array<Uint8Array> = []
+    let entryBytes = 0
+    return entry.body.pipe(
+      Stream.mapEffect((chunk) => {
+        entryBytes += chunk.length
+        if (entryBytes > maxEntryBytes) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message:
+                  `Archive entry "${entry.header.path}" exceeds the maximum metadata size (${maxEntryBytes} bytes)`
+              })
+            })
+          )
+        }
+        if (chunk.length > budget.remaining) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message:
+                  `Archive metadata exceeds the aggregate decompressed size limit (${maxStreamMetaTotalBytes} bytes)`
+              })
+            })
+          )
+        }
+        budget.remaining -= chunk.length
+        chunks.push(chunk)
+        return Effect.void
+      }),
+      Stream.runDrain,
+      Effect.mapBoth({
+        onFailure: (err) =>
+          Schema.is(OfficeError)(err)
+            ? err
+            : OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) }),
+        onSuccess: () => Bytes.concat(chunks)
+      })
+    )
+  })
+
+const collectSelectedParts = (
+  bytes: Uint8Array,
+  select: (path: string) => number | undefined,
+  budget: { remaining: number }
+): Effect.Effect<Map<string, Opc.Part>, OfficeError> =>
+  Effect.gen(function*() {
+    const parts = new Map<string, Opc.Part>()
+    yield* Stream.make(bytes).pipe(
+      Stream.pipeThroughChannel(Zip.decode()),
+      Stream.mapError((err) => OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })),
+      Stream.mapEffect((entry) => {
+        if (entry.header.type !== "File") return Effect.void
+        const limit = select(entry.header.path)
+        if (limit === undefined) return Effect.void
+        return collectBoundedZipEntry(entry, limit, budget).pipe(
+          Effect.map((data) => {
+            parts.set(entry.header.path, { bytes: data })
+          })
+        )
+      }),
+      Stream.runDrain
+    )
+    return parts
+  })
+
+const openStreamSheet = (
+  bytes: Uint8Array,
+  sheet?: string
+): Effect.Effect<{ readonly reader: Reader; readonly sheetPath: string; readonly sheetName: string }, OfficeError> =>
+  Effect.gen(function*() {
+    const budget = { remaining: maxStreamMetaTotalBytes }
+    // Pass 1: collect only package/workbook relationship manifests and [Content_Types].xml
+    const relParts = yield* collectSelectedParts(
+      bytes,
+      (path) => path === "[Content_Types].xml" || Str.endsWith(".rels")(path) ? maxStreamRelEntryBytes : undefined,
+      budget
+    )
+    const relPaths = Arr.filter(Arr.fromIterable(relParts.keys()), Str.endsWith(".rels"))
+    const basePkg: Opc.Package = { parts: relParts }
+    const toParse = relParts.has("[Content_Types].xml") ? ["[Content_Types].xml", ...relPaths] : relPaths
+    const parsedMeta = yield* Opc.parseParts(basePkg, toParse)
+    const main = Opc.related(parsedMeta, "", "officeDocument")[0]
+    if (main === undefined) {
+      return yield* OfficeError.make({
+        reason: Unsupported.make({ message: "Archive is not a spreadsheet workbook" })
+      })
+    }
+    const stylesPath = Opc.related(parsedMeta, main, "styles")[0]
+    const sharedPath = Opc.related(parsedMeta, main, "sharedStrings")[0]
+    const needed = new Set<string>([
+      main,
+      ...(stylesPath === undefined ? [] : [stylesPath]),
+      ...(sharedPath === undefined ? [] : [sharedPath])
+    ])
+    // Pass 2: collect ONLY workbook.xml, styles.xml, and sharedStrings.xml (never unused XML parts)
+    const metaXmlParts = yield* collectSelectedParts(
+      bytes,
+      (path) => needed.has(path) ? maxStreamMetaEntryBytes : undefined,
+      budget
+    )
+    const mergedParts = new Map(parsedMeta.parts)
+    for (const [k, v] of metaXmlParts) mergedParts.set(k, v)
+    const extraParts = Arr.fromIterable(needed)
+    const fullPkg = yield* Opc.parseParts({ parts: mergedParts }, extraParts)
+    const wb = make(fullPkg, main)
+    const allSheets = sheetElements(wb)
+    if (allSheets.length === 0) {
+      return yield* OfficeError.make({ reason: NotFound.make({ message: "Workbook has no sheets" }) })
+    }
+    const targetEl = sheet === undefined
+      ? allSheets[0]
+      : Arr.filter(allSheets, (s) => isNamed(sheet)(s.attributes.name ?? ""))[0]
+    if (targetEl === undefined) {
+      return yield* OfficeError.make({
+        reason: NotFound.make({
+          message: `There is no sheet "${sheet}", only: ${wb.pipe(sheetNames, Arr.join(", "))}`
+        })
+      })
+    }
+    const sheetName = targetEl.attributes.name ?? ""
+    const rid = relationshipId(targetEl)
+    const sheetPath = Arr.filter(Opc.relationships(fullPkg, main), (rel) => rel.id === rid)[0]?.path
+    if (sheetPath === undefined) {
+      return yield* OfficeError.make({ reason: NotFound.make({ message: `"${sheetName}" is not a sheet of cells` }) })
+    }
+    return { reader: makeReader(wb), sheetPath, sheetName }
+  })
+
+const xmlLocalName = (name: string): string => {
+  const colon = Option.getOrUndefined(Str.indexOf(":")(name))
+  return colon === undefined ? name : Str.slice(colon + 1)(name)
+}
+
+const smlNamespaces = new Set([
+  "",
+  "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+  "http://purl.oclc.org/ooxml/spreadsheetml/main"
+])
+
+const attrsCharSize = (attrs: Readonly<Record<string, string>>): number => {
+  let total = 0
+  for (const [k, v] of Record.toEntries(attrs)) {
+    total += k.length + v.length + 4
+  }
+  return total
+}
+
+const streamSheetRowElements = (
+  bytes: Uint8Array,
+  sheetPath: string
+): Stream.Stream<Xml.Element, OfficeError> =>
+  Stream.suspend(() => {
+    let found = false
+    let sawWorksheetRoot = false
+    let sawSheetData = false
+    const rowsStream = Stream.make(bytes).pipe(
+      Stream.pipeThroughChannel(Zip.decode()),
+      Stream.mapError((err) => OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })),
+      Stream.flatMap(
+        (entry): Stream.Stream<Xml.Element, OfficeError> => {
+          if (entry.header.type !== "File" || entry.header.path !== sheetPath) return Stream.empty
+          found = true
+          return Stream.suspend(() => {
+            const pathStack: Array<string> = []
+            const rowStack: Array<{
+              name: string
+              attributes: Readonly<Record<string, string>>
+              children: Array<string | Xml.Element>
+            }> = []
+            let rootNamespace: string | undefined = undefined
+            let rowCellCount = 0
+            let rowCharCount = 0
+            return entry.body.pipe(
+              Stream.pipeThroughChannel(Xml.decode({ namespaces: "strict" })),
+              Stream.mapError((err) =>
+                Zip.isZipError(err)
+                  ? OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })
+                  : OfficeError.make({
+                    reason: InvalidXml.make({ path: sheetPath, message: `${sheetPath}: ${err.message}`, cause: err })
+                  })
+              ),
+              Stream.mapEffect((ev): Effect.Effect<Option.Option<Xml.Element>, OfficeError> =>
+                tryOffice(() => {
+                  if (ev._tag === "StartElement") {
+                    const local = ev.localName ?? xmlLocalName(ev.name)
+                    const ns = ev.namespace ?? ""
+                    const isSml = pathStack.length === 0 ? smlNamespaces.has(ns) : ns === rootNamespace
+                    const pathKey = isSml ? local : `{${ns}}${local}`
+                    if (pathStack.length === 0) {
+                      if (!isSml || local !== "worksheet") {
+                        throw OfficeError.make({
+                          reason: Unsupported.make({
+                            message: `Worksheet "${sheetPath}" root must be <worksheet>, got <${ev.name}>`
+                          })
+                        })
+                      }
+                      rootNamespace = ns
+                      sawWorksheetRoot = true
+                    } else if (
+                      pathStack.length === 1 && pathStack[0] === "worksheet" && isSml && local === "sheetData"
+                    ) {
+                      sawSheetData = true
+                    }
+                    if (rowStack.length > 0) {
+                      if (rowStack.length === 1 && isSml && local === "c") {
+                        rowCellCount++
+                        if (rowCellCount > maxExcelColumn) {
+                          throw OfficeError.make({
+                            reason: Unsupported.make({
+                              message: `Worksheet row exceeds Excel's maximum column count (${maxExcelColumn})`
+                            })
+                          })
+                        }
+                      }
+                      rowCharCount += pathKey.length + 2 + attrsCharSize(ev.attributes)
+                      if (rowCharCount > maxStreamRowChars) {
+                        throw OfficeError.make({
+                          reason: Unsupported.make({
+                            message: `Worksheet row exceeds the maximum streaming row size (${maxStreamRowChars} chars)`
+                          })
+                        })
+                      }
+                      rowStack.push({ name: pathKey, attributes: ev.attributes, children: [] })
+                    } else if (
+                      pathStack.length === 2 &&
+                      pathStack[0] === "worksheet" &&
+                      pathStack[1] === "sheetData" &&
+                      isSml &&
+                      local === "row"
+                    ) {
+                      rowCellCount = 0
+                      rowCharCount = 5 + attrsCharSize(ev.attributes)
+                      if (rowCharCount > maxStreamRowChars) {
+                        throw OfficeError.make({
+                          reason: Unsupported.make({
+                            message: `Worksheet row exceeds the maximum streaming row size (${maxStreamRowChars} chars)`
+                          })
+                        })
+                      }
+                      rowStack.push({ name: "row", attributes: ev.attributes, children: [] })
+                    }
+                    pathStack.push(pathKey)
+                    return Option.none()
+                  }
+                  if (ev._tag === "Text") {
+                    if (rowStack.length > 0) {
+                      rowCharCount += ev.text.length
+                      if (rowCharCount > maxStreamRowChars) {
+                        throw OfficeError.make({
+                          reason: Unsupported.make({
+                            message: `Worksheet row exceeds the maximum streaming row size (${maxStreamRowChars} chars)`
+                          })
+                        })
+                      }
+                      rowStack[rowStack.length - 1]!.children.push(ev.text)
+                    }
+                    return Option.none()
+                  }
+                  if (ev._tag === "EndElement") {
+                    pathStack.pop()
+                    if (rowStack.length > 0) {
+                      const finished = rowStack.pop()!
+                      const node: Xml.Element = {
+                        name: finished.name,
+                        attributes: finished.attributes,
+                        children: finished.children
+                      }
+                      if (rowStack.length > 0) {
+                        rowStack[rowStack.length - 1]!.children.push(node)
+                        return Option.none()
+                      }
+                      return Option.some(node)
+                    }
+                  }
+                  return Option.none()
+                })
+              ),
+              Stream.filterMap((opt) => Option.isSome(opt) ? Result.succeed(opt.value) : Result.failVoid)
+            )
+          })
+        },
+        { concurrency: 1 }
+      )
+    )
+    const checkFound = Stream.fromEffect(
+      Effect.suspend(() => {
+        if (!found) {
+          return Effect.fail(
+            OfficeError.make({ reason: NotFound.make({ message: `Missing worksheet part "${sheetPath}"` }) })
+          )
+        }
+        if (!sawWorksheetRoot || !sawSheetData) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({ message: `Worksheet "${sheetPath}" is missing <worksheet>/<sheetData>` })
+            })
+          )
+        }
+        return Effect.void
+      })
+    ).pipe(Stream.drain)
+    return Stream.concat(rowsStream, checkFound)
+  })
+
+const parseStreamRowIndex = (rowEl: Xml.Element, cursorRow: number): number => {
+  const rawR = rowEl.attributes.r
+  const rowIdx = rawR === undefined ? cursorRow : parseRowIndex(rawR)
+  if (!Number.isInteger(rowIdx) || rowIdx < 1 || rowIdx > maxExcelRow) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Worksheet row index must be an integer in 1..${maxExcelRow}, got ${rowIdx}`
+      })
+    })
+  }
+  if (rowIdx < cursorRow) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Streamed worksheet rows must be strictly increasing (row ${rowIdx} after ${cursorRow - 1})`
+      })
+    })
+  }
+  return rowIdx
+}
+
+/**
+ * Streams the rows of an `.xlsx` worksheet one `<row>` element at a time without
+ * loading the worksheet XML DOM into memory.
+ *
+ * **Details**
+ *
+ * Parses only workbook metadata (`workbook.xml`, `styles.xml`, `sharedStrings.xml`,
+ * and relationships), then inflates and parses the target worksheet incrementally
+ * through `effect/encoding/Zip` and `effect/encoding/Xml`. When `sheet` is omitted,
+ * the first worksheet is streamed.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const streamRows = (
+  bytes: Uint8Array,
+  sheet?: string
+): Stream.Stream<ReadonlyArray<Value | null>, OfficeError> =>
+  Stream.fromEffect(openStreamSheet(bytes, sheet)).pipe(
+    Stream.flatMap(({ reader, sheetPath }) =>
+      Stream.suspend(() => {
+        let cursorRow = 1
+        let lastEmittedRow = 0
+        return streamSheetRowElements(bytes, sheetPath).pipe(
+          Stream.mapEffect((rowEl): Effect.Effect<ReadonlyArray<ReadonlyArray<Value | null>>, OfficeError> =>
+            tryOffice(() => {
+              const rowIdx = parseStreamRowIndex(rowEl, cursorRow)
+              cursorRow = rowIdx + 1
+              const out: Array<Value | null> = []
+              for (const { element, index } of cellsOf(rowEl)) {
+                if (!Number.isInteger(index) || index < 1 || index > maxExcelColumn) {
+                  throw OfficeError.make({
+                    reason: Unsupported.make({
+                      message: `Worksheet cell column ${index} exceeds Excel's maximum column count (${maxExcelColumn})`
+                    })
+                  })
+                }
+                const val = readValue(reader, element)
+                if (val === null) continue
+                while (out.length < index - 1) out.push(null)
+                out[index - 1] = val
+              }
+              if (out.length === 0) return []
+              const blanks = rowIdx > lastEmittedRow + 1 ? rowIdx - lastEmittedRow - 1 : 0
+              lastEmittedRow = Math.max(lastEmittedRow, rowIdx)
+              if (blanks === 0) return [out]
+              const emptyRow: ReadonlyArray<Value | null> = []
+              const emitted: Array<ReadonlyArray<Value | null>> = []
+              for (let i = 0; i < blanks; i++) emitted.push(emptyRow)
+              emitted.push(out)
+              return emitted
+            })
+          ),
+          Stream.flatMap((batch) => Stream.fromIterable(batch))
+        )
+      })
+    )
+  )
+
+/**
+ * Streams schema-validated records from an `.xlsx` worksheet without buffering
+ * the worksheet DOM in memory.
+ *
+ * **Details**
+ *
+ * The first non-empty row names the columns; every subsequent row with at least
+ * one value in a named column is decoded lazily through `schema`. A `SchemaError`
+ * pinpoints each invalid cell by address (such as `Sales!B4`).
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const streamRecords = <S extends RecordSchema>(
+  bytes: Uint8Array,
+  sheet: string,
+  schema: S
+): Stream.Stream<S["Type"], OfficeError | Schema.SchemaError, S["DecodingServices"]> =>
+  Stream.fromEffect(openStreamSheet(bytes, sheet)).pipe(
+    Stream.flatMap(({ reader, sheetName, sheetPath }) =>
+      Stream.suspend(() => {
+        const decode = Schema.decodeUnknownEffect(schema, { errors: "all" })
+        let header: Header | undefined = undefined
+        let names: Map<number, string> | undefined = undefined
+        let cursorRow = 1
+        return streamSheetRowElements(bytes, sheetPath).pipe(
+          Stream.mapEffect(
+            (rowEl): Effect.Effect<Option.Option<S["Type"]>, OfficeError | Schema.SchemaError, S["DecodingServices"]> =>
+              Effect.gen(function*() {
+                const rowIdx = yield* tryOffice(() => parseStreamRowIndex(rowEl, cursorRow))
+                cursorRow = rowIdx + 1
+                if (header === undefined) {
+                  const found = yield* tryOffice(() => {
+                    const columns = new Map<string, number>()
+                    for (const { element, index } of cellsOf(rowEl)) {
+                      const value = readValue(reader, element)
+                      if (value === null) continue
+                      const name = Str.trim(Predicate.isTagged(value, "CellError") ? value.code : String(value))
+                      if (!columns.has(name)) columns.set(name, index)
+                    }
+                    return columns
+                  })
+                  if (found.size > 0) {
+                    header = { row: rowIdx, columns: found }
+                    names = new Map(Arr.map([...found], ([name, col]) => [col, name]))
+                  }
+                  return Option.none()
+                }
+                const currentHeader = header
+                const currentNames = names!
+                const record = yield* tryOffice(() => {
+                  const rec: { [column: string]: Value } = {}
+                  for (const { element, index } of cellsOf(rowEl)) {
+                    const name = currentNames.get(index)
+                    const value = readValue(reader, element)
+                    if (name !== undefined && value !== null) {
+                      Object.defineProperty(rec, name, {
+                        value,
+                        enumerable: true,
+                        writable: true,
+                        configurable: true
+                      })
+                    }
+                  }
+                  return rec
+                })
+                if (Record.keys(record).length === 0) return Option.none()
+                const decoded = yield* decode(record).pipe(
+                  Effect.mapError((error) =>
+                    new Schema.SchemaError(locate(error.issue, sheetName, rowIdx, currentHeader))
+                  )
+                )
+                return Option.some(decoded)
+              })
+          ),
+          Stream.filterMap((opt) => Option.isSome(opt) ? Result.succeed(opt.value) : Result.failVoid)
+        )
+      })
+    )
+  )

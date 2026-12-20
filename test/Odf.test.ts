@@ -1190,3 +1190,159 @@ it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", ()
     const reopened2 = yield* Odp.decode(updatedBytes)
     assert.strictEqual(Odp.notes(reopened2, Odp.nodes(reopened2)[0]!), "Revised speaker notes")
   }))
+
+it.effect("streams ODS workbooks end-to-end via Ods.encodeStream, Ods.streamRows, and Ods.streamRecords", () =>
+  Effect.gen(function*() {
+    const Metric = Schema.Struct({
+      Name: Schema.String,
+      Count: Schema.Finite,
+      Ok: Schema.Boolean
+    })
+
+    // 1. Direct stream-to-stream pipeline (no full Uint8Array buffer!)
+    const makeStreamedOds = () =>
+      Ods.encodeStream(
+        [
+          {
+            name: "Summary",
+            columnWidths: [5.5, 3.25],
+            headerStyle: { bold: true, fill: "0F172A", color: "FFFFFF" },
+            rows: Stream.fromIterable([
+              ["Label", "Value", "Flag", "Calc"],
+              ["A & B <x>\u0007", 42.5, true, Ods.formula("SUM([.B2:.B2])", 42.5)],
+              [null, -3, false, null]
+            ])
+          },
+          {
+            name: "Metrics",
+            rows: Stream.concat(
+              Stream.make(["Name", "Count", "Ok"] as const),
+              Stream.range(1, 5_000).pipe(Stream.map((n) => [`svc-${n}`, n, n % 2 === 0] as const))
+            )
+          }
+        ],
+        { metadata: { title: "Streamed ODS", author: "Effect Office" } }
+      )
+
+    const streamedSummaryRows = yield* Ods.streamRows(makeStreamedOds(), "Summary").pipe(Stream.runCollect)
+    assert.deepStrictEqual(streamedSummaryRows, [
+      ["Label", "Value", "Flag", "Calc"],
+      ["A & B <x>", 42.5, true, 42.5],
+      [null, -3, false]
+    ])
+
+    // Default first sheet when sheet omitted
+    const defaultSheetRows = yield* Ods.streamRows(makeStreamedOds()).pipe(Stream.runCollect)
+    assert.deepStrictEqual(defaultSheetRows, streamedSummaryRows)
+
+    // Stream 5,000 schema-validated records from the second sheet directly from the byte stream
+    const streamedRecs = yield* Ods.streamRecords(makeStreamedOds(), "Metrics", Metric).pipe(Stream.runCollect)
+    assert.strictEqual(streamedRecs.length, 5_000)
+    assert.deepStrictEqual(streamedRecs[0], { Name: "svc-1", Count: 1, Ok: false })
+    assert.deepStrictEqual(streamedRecs[4_999], { Name: "svc-5000", Count: 5_000, Ok: true })
+
+    // Also decodes cleanly via Ods.decode (metadata, column widths, formulas, header style)
+    const chunks = yield* makeStreamedOds().pipe(Stream.runCollect)
+    const total = chunks.reduce((n, c) => n + c.length, 0)
+    const fullBytes = new Uint8Array(total)
+    let off = 0
+    for (const c of chunks) {
+      fullBytes.set(c, off)
+      off += c.length
+    }
+    const decoded = yield* Ods.decode(fullBytes)
+    assert.deepStrictEqual(Ods.sheetNames(decoded), ["Summary", "Metrics"])
+    assert.strictEqual(Ods.metadata(decoded).title, "Streamed ODS")
+    assert.strictEqual(Ods.metadata(decoded).author, "Effect Office")
+    assert.deepStrictEqual(Ods.formulas(decoded, "Summary"), [{ row: 2, col: 4, formula: "SUM([.B2:.B2])" }])
+
+    // Error cases
+    const emptyRes = yield* Ods.encodeStream([]).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(emptyRes))
+    const missingSheetRes = yield* Ods.streamRows(fullBytes, "Missing").pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(missingSheetRes))
+    if (Result.isFailure(missingSheetRes)) assert.strictEqual(missingSheetRes.failure.reason._tag, "NotFound")
+    const nanRes = yield* Ods.encodeStream([{ name: "Bad", rows: Stream.make([Number.NaN]) }]).pipe(
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(nanRes))
+
+    // Round 1 regression checks:
+    // - ODF 1.2 Part 3 §3.3: mimetype payload starts at exact byte offset 38 (0 local-header extra bytes)
+    const expectedMime = "application/vnd.oasis.opendocument.spreadsheet"
+    assert.strictEqual(fullBytes[28]! | (fullBytes[29]! << 8), 0)
+    assert.strictEqual(new TextDecoder().decode(fullBytes.subarray(38, 38 + expectedMime.length)), expectedMime)
+
+    // - Empty sheet emits placeholder row, preserves \r / \t / repeated spaces, strips U+FFFE/U+FFFF
+    const edgeOdsStream = () =>
+      Ods.encodeStream([
+        { name: "EmptySheet", rows: Stream.empty },
+        { name: "TextEdge", rows: Stream.make(["  a   b\tc\rd\r\ne\uFFFE\uFFFF  "] as const) }
+      ])
+    const edgeRows = yield* Ods.streamRows(edgeOdsStream(), "TextEdge").pipe(Stream.runCollect)
+    assert.deepStrictEqual(edgeRows, [["  a   b\tc\rd\r\ne  "]])
+    const emptyRows = yield* Ods.streamRows(edgeOdsStream(), "EmptySheet").pipe(Stream.runCollect)
+    assert.deepStrictEqual(emptyRows, [])
+
+    // - Oversized mimetype entry (> 256 bytes) rejected immediately with bounded error message
+    const bigMimeZip = yield* Stream.make(
+      Zip.file("mimetype", "x".repeat(4096)),
+      Zip.file("content.xml", "<office:document-content/>")
+    ).pipe(Stream.pipeThroughChannel(Zip.encode()), Stream.runCollect)
+    const bigMimeRes = yield* Ods.streamRows(Stream.fromIterable(bigMimeZip)).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(bigMimeRes))
+    if (Result.isFailure(bigMimeRes)) {
+      assert.strictEqual(bigMimeRes.failure.reason._tag, "Unsupported")
+      assert.isBelow(bigMimeRes.failure.message.length, 256)
+    }
+
+    // Round 2 regression checks:
+    // - encodeStream rejects post-sanitization duplicate and empty sheet names
+    const dupSanRes = yield* Ods.encodeStream([
+      { name: "S", rows: Stream.empty },
+      { name: "S\uFFFF", rows: Stream.empty }
+    ]).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(dupSanRes))
+    if (Result.isFailure(dupSanRes)) assert.strictEqual(dupSanRes.failure.reason._tag, "Unsupported")
+
+    const emptySanRes = yield* Ods.encodeStream([
+      { name: "\uFFFF", rows: Stream.empty }
+    ]).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(emptySanRes))
+    if (Result.isFailure(emptySanRes)) assert.strictEqual(emptySanRes.failure.reason._tag, "Unsupported")
+
+    // - streamRows enforces row char limit on XML attributes and sheet-wide <text:s> budget across rows
+    const hugeOdsAttr = "a".repeat(33_000)
+    const hugeOdsCells = Arr.makeBy(130, () => `<table:table-cell x="${hugeOdsAttr}"/>`).join("")
+    const hugeOdsAttrXml =
+      `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="A"><table:table-row>${hugeOdsCells}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`
+    const hugeOdsAttrZip = yield* Stream.make(
+      Zip.file("mimetype", expectedMime),
+      Zip.file("content.xml", hugeOdsAttrXml)
+    ).pipe(Stream.pipeThroughChannel(Zip.encode()), Stream.runCollect)
+    const hugeOdsAttrRes = yield* Ods.streamRows(Stream.fromIterable(hugeOdsAttrZip), "A").pipe(
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(hugeOdsAttrRes))
+    if (Result.isFailure(hugeOdsAttrRes)) assert.strictEqual(hugeOdsAttrRes.failure.reason._tag, "Unsupported")
+
+    const spaceRowsXml = Arr.makeBy(
+      4,
+      () =>
+        "<table:table-row><table:table-cell office:value-type=\"string\"><text:p><text:s text:c=\"3000000\"/></text:p></table:table-cell></table:table-row>"
+    ).join("")
+    const spaceBombXml =
+      `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Spaces">${spaceRowsXml}</table:table></office:spreadsheet></office:body></office:document-content>`
+    const spaceBombZip = yield* Stream.make(
+      Zip.file("mimetype", expectedMime),
+      Zip.file("content.xml", spaceBombXml)
+    ).pipe(Stream.pipeThroughChannel(Zip.encode()), Stream.runCollect)
+    const spaceBombRes = yield* Ods.streamRows(Stream.fromIterable(spaceBombZip), "Spaces").pipe(
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(spaceBombRes))
+    if (Result.isFailure(spaceBombRes)) assert.strictEqual(spaceBombRes.failure.reason._tag, "Unsupported")
+  }))

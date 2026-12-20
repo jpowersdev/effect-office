@@ -7,7 +7,14 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as fs from "node:fs"
-import { computeEncryptionKey, computeObjectKey, computeUserEntry, rc4 } from "../src/internal/pdfCrypto.ts"
+import {
+  aesCbcEncryptNoPad,
+  computeEncryptionKey,
+  computeObjectKey,
+  computeR6Hash,
+  computeUserEntry,
+  rc4
+} from "../src/internal/pdfCrypto.ts"
 import {
   deflateZlib,
   isArray,
@@ -633,7 +640,8 @@ it.effect("decrypts standard RC4-128 password-protected PDFs and rejects wrong/m
       p: perms,
       fileId,
       encryptMetadata: true,
-      aes: false
+      stmMode: "rc4" as const,
+      strMode: "rc4" as const
     }
     const fileKey = computeEncryptionKey({ ...baseInfo, u: new Uint8Array(32) }, "secret")
     const userEntry = computeUserEntry(baseInfo, fileKey)
@@ -1713,4 +1721,362 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
     const wideSpanTable = Pdf.table([Arr.makeBy(150, () => Pdf.cell("x", { colSpan: 1024 })), []])
     const wideSpanBytes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([wideSpanTable])]), Pdf.encode)
     assert.isAbove(wideSpanBytes.length, 0)
+  }))
+
+it.effect("decrypts AES-256 V5 (R=5 and R=6) PDFs with user/owner passwords, Perms verification, and crypt filters", () =>
+  Effect.gen(function*() {
+    const enc = new TextEncoder()
+    const zeroIv = new Uint8Array(16)
+    const bytesToLatin1 = (b: Uint8Array) => Arr.join(Arr.map(Arr.fromIterable(b), (c) => String.fromCharCode(c)), "")
+    const concat = (...parts: ReadonlyArray<Uint8Array>): Uint8Array => {
+      const total = parts.reduce((n, p) => n + p.length, 0)
+      const out = new Uint8Array(total)
+      let off = 0
+      for (const p of parts) {
+        out.set(p, off)
+        off += p.length
+      }
+      return out
+    }
+    const sha256 = (data: Uint8Array): Effect.Effect<Uint8Array> =>
+      Effect.promise(() =>
+        crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>).then((b) => new Uint8Array(b))
+      )
+    const aes256CbcEncrypt = (key: Uint8Array, iv: Uint8Array, plain: Uint8Array): Effect.Effect<Uint8Array> =>
+      Effect.promise(() =>
+        crypto.subtle
+          .importKey("raw", key as Uint8Array<ArrayBuffer>, "AES-CBC", false, ["encrypt"])
+          .then((ck) =>
+            crypto.subtle.encrypt(
+              { name: "AES-CBC", iv: iv as Uint8Array<ArrayBuffer> },
+              ck,
+              plain as Uint8Array<ArrayBuffer>
+            )
+          )
+          .then((ct) => concat(iv, new Uint8Array(ct)))
+      )
+
+    const buildV5Pdf = (opts: {
+      readonly r: 5 | 6
+      readonly userPw: string
+      readonly ownerPw: string
+      readonly bodyText: string
+      readonly title: string
+      readonly strIdentity?: boolean
+      readonly encryptMetadata?: boolean
+      readonly tamperPerms?: boolean
+      readonly cfm?: string
+    }) =>
+      Effect.gen(function*() {
+        const fileKey = Uint8Array.from({ length: 32 }, (_, i) => (i * 11 + 7) & 0xff)
+        const uValSalt = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])
+        const uKeySalt = new Uint8Array([9, 10, 11, 12, 13, 14, 15, 16])
+        const oValSalt = new Uint8Array([17, 18, 19, 20, 21, 22, 23, 24])
+        const oKeySalt = new Uint8Array([25, 26, 27, 28, 29, 30, 31, 32])
+        const hashV5 = (pw: Uint8Array, salt: Uint8Array, u48?: Uint8Array) =>
+          opts.r === 6
+            ? computeR6Hash(pw, salt, u48)
+            : sha256(u48 === undefined ? concat(pw, salt) : concat(pw, salt, u48))
+
+        const uPw = enc.encode(opts.userPw.normalize("NFKC")).subarray(0, 127)
+        const oPw = enc.encode(opts.ownerPw.normalize("NFKC")).subarray(0, 127)
+        const uHash = yield* hashV5(uPw, uValSalt)
+        const uEntry = concat(uHash, uValSalt, uKeySalt)
+        const uKek = yield* hashV5(uPw, uKeySalt)
+        const ueEntry = yield* aesCbcEncryptNoPad(uKek, zeroIv, fileKey)
+
+        const oHash = yield* hashV5(oPw, oValSalt, uEntry)
+        const oEntry = concat(oHash, oValSalt, oKeySalt)
+        const oKek = yield* hashV5(oPw, oKeySalt, uEntry)
+        const oeEntry = yield* aesCbcEncryptNoPad(oKek, zeroIv, fileKey)
+
+        const permsVal = -4
+        const encryptMetadata = opts.encryptMetadata ?? true
+        const permsPlain = new Uint8Array(16)
+        new DataView(permsPlain.buffer).setInt32(0, permsVal, true)
+        permsPlain.set([0xff, 0xff, 0xff, 0xff], 4)
+        permsPlain[8] = encryptMetadata ? 0x54 : 0x46
+        permsPlain.set([0x61, 0x64, 0x62], 9)
+        permsPlain.set([0x01, 0x02, 0x03, 0x04], 12)
+        if (opts.tamperPerms === true) permsPlain[9] = 0x58
+        const permsEntry = yield* aesCbcEncryptNoPad(fileKey, zeroIv, permsPlain)
+
+        const streamIv = new Uint8Array(16).fill(0x3a)
+        const titleIv = new Uint8Array(16).fill(0x5c)
+        const plainStream = enc.encode(`BT /F1 12 Tf 72 720 Td (${opts.bodyText}) Tj ET`)
+        const encStream = yield* aes256CbcEncrypt(fileKey, streamIv, plainStream)
+        const titleBytes = opts.strIdentity === true
+          ? enc.encode(opts.title)
+          : yield* aes256CbcEncrypt(fileKey, titleIv, enc.encode(opts.title))
+
+        const cfDict = pdfDict([
+          [
+            "StdCF",
+            pdfDict([
+              ["CFM", pdfName(opts.cfm ?? "AESV3")],
+              ["AuthEvent", pdfName("DocOpen")],
+              ["Length", 32]
+            ])
+          ]
+        ])
+        const objs = new Map<number, PdfValue>([
+          [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+          [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+          [
+            3,
+            pdfDict([
+              ["Type", pdfName("Page")],
+              ["Parent", pdfRef(2)],
+              ["MediaBox", pdfArray([0, 0, 612, 792])],
+              ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])],
+              ["Contents", pdfRef(5)]
+            ])
+          ],
+          [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+          [5, pdfStream([], encStream)],
+          [6, pdfDict([["Title", pdfString(bytesToLatin1(titleBytes))]])],
+          [
+            7,
+            pdfDict([
+              ["Filter", pdfName("Standard")],
+              ["V", 5],
+              ["R", opts.r],
+              ["Length", 256],
+              ["CF", cfDict],
+              ["StmF", pdfName("StdCF")],
+              ["StrF", pdfName(opts.strIdentity === true ? "Identity" : "StdCF")],
+              ["EncryptMetadata", encryptMetadata],
+              ["P", permsVal],
+              ["O", pdfString(bytesToLatin1(oEntry))],
+              ["U", pdfString(bytesToLatin1(uEntry))],
+              ["OE", pdfString(bytesToLatin1(oeEntry))],
+              ["UE", pdfString(bytesToLatin1(ueEntry))],
+              ["Perms", pdfString(bytesToLatin1(permsEntry))]
+            ])
+          ]
+        ])
+        const rawBytes = writePdf(objs, 1, 6)
+        let rawStr = ""
+        for (let i = 0; i < rawBytes.length; i++) rawStr += String.fromCharCode(rawBytes[i]!)
+        const patched = Str.replace("/Root 1 0 R", "/Root 1 0 R /Encrypt 7 0 R")(rawStr)
+        const out = new Uint8Array(patched.length)
+        for (let i = 0; i < patched.length; i++) out[i] = Option.getOrElse(Str.charCodeAt(i)(patched), () => 0)
+        return out
+      })
+
+    // V5 / R=5 (SHA-256 + AES-256)
+    const r5Bytes = yield* buildV5Pdf({
+      r: 5,
+      userPw: "user-r5",
+      ownerPw: "owner-r5",
+      bodyText: "AES-256 R5 Secret",
+      title: "Vault R5"
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(r5Bytes))).reason._tag, "Unsupported")
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(r5Bytes, { password: "wrong" }))).reason._tag, "Unsupported")
+    const r5User = yield* Pdf.decode(r5Bytes, { password: "user-r5" })
+    assert.strictEqual(r5User.metadata.title, "Vault R5")
+    const r5UserText = yield* Pdf.text(r5User)
+    assert.strictEqual(Str.trim(r5UserText), "AES-256 R5 Secret")
+    const r5Owner = yield* Pdf.decode(r5Bytes, { password: "owner-r5" })
+    const r5OwnerText = yield* Pdf.text(r5Owner)
+    assert.strictEqual(Str.trim(r5OwnerText), "AES-256 R5 Secret")
+
+    // V5 / R=6 (ISO 32000-2 Algorithm 2.B hardened hash + AES-256)
+    const r6Bytes = yield* buildV5Pdf({
+      r: 6,
+      userPw: "user-r6-café",
+      ownerPw: "owner-r6",
+      bodyText: "AES-256 R6 Secret",
+      title: "Vault R6"
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(r6Bytes, { password: "bad" }))).reason._tag, "Unsupported")
+    const r6User = yield* Pdf.decode(r6Bytes, { password: "user-r6-café" })
+    assert.strictEqual(r6User.metadata.title, "Vault R6")
+    const r6UserText = yield* Pdf.text(r6User)
+    assert.strictEqual(Str.trim(r6UserText), "AES-256 R6 Secret")
+    const r6Owner = yield* Pdf.decode(r6Bytes, { password: "owner-r6" })
+    const r6OwnerText = yield* Pdf.text(r6Owner)
+    assert.strictEqual(Str.trim(r6OwnerText), "AES-256 R6 Secret")
+
+    // Tampered /Perms rejected even with the right password
+    const tamperedBytes = yield* buildV5Pdf({
+      r: 6,
+      userPw: "pw",
+      ownerPw: "opw",
+      bodyText: "Tampered",
+      title: "Tampered",
+      tamperPerms: true
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(tamperedBytes, { password: "pw" }))).reason._tag, "Unsupported")
+
+    // /StrF /Identity + /EncryptMetadata false
+    const strIdBytes = yield* buildV5Pdf({
+      r: 6,
+      userPw: "pw",
+      ownerPw: "opw",
+      bodyText: "Encrypted Stream Plain String",
+      title: "Plain Title",
+      strIdentity: true,
+      encryptMetadata: false
+    })
+    const strIdDoc = yield* Pdf.decode(strIdBytes, { password: "pw" })
+    assert.strictEqual(strIdDoc.metadata.title, "Plain Title")
+    const strIdText = yield* Pdf.text(strIdDoc)
+    assert.strictEqual(Str.trim(strIdText), "Encrypted Stream Plain String")
+
+    // Mismatched CFM (AESV2 under V=5) rejected cleanly
+    const badCfmBytes = yield* buildV5Pdf({
+      r: 6,
+      userPw: "pw",
+      ownerPw: "opw",
+      bodyText: "Bad CFM",
+      title: "Bad",
+      cfm: "AESV2"
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(badCfmBytes, { password: "pw" }))).reason._tag, "Unsupported")
+
+    // SASLprep R=6 password equivalence: soft hyphen U+00AD maps to nothing ("I\u00ADX" opens "IX")
+    const saslBytes = yield* buildV5Pdf({
+      r: 6,
+      userPw: "IX",
+      ownerPw: "owner",
+      bodyText: "SASLprep OK",
+      title: "SASL"
+    })
+    const saslDoc = yield* Pdf.decode(saslBytes, { password: "I\u00ADX" })
+    const saslText = yield* Pdf.text(saslDoc)
+    assert.strictEqual(Str.trim(saslText), "SASLprep OK")
+
+    // R=6 missing /Perms, non-string /Perms, /AuthEvent /EFOpen rejected; stream-level /Crypt /Identity accepted
+    const buildPatchedEncrypt = (
+      patchDict: (d: Map<string, PdfValue>) => void,
+      patchStream5?: (s: PdfValue) => PdfValue
+    ) =>
+      Effect.gen(function*() {
+        const fileKey = Uint8Array.from({ length: 32 }, (_, i) => (i * 11 + 7) & 0xff)
+        const uValSalt = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])
+        const uKeySalt = new Uint8Array([9, 10, 11, 12, 13, 14, 15, 16])
+        const oValSalt = new Uint8Array([17, 18, 19, 20, 21, 22, 23, 24])
+        const oKeySalt = new Uint8Array([25, 26, 27, 28, 29, 30, 31, 32])
+        const uPw = enc.encode("pw")
+        const oPw = enc.encode("opw")
+        const uValHash = yield* computeR6Hash(uPw, uValSalt)
+        const uEntry = concat(uValHash, uValSalt, uKeySalt)
+        const uKek = yield* computeR6Hash(uPw, uKeySalt)
+        const ueEntry = yield* aesCbcEncryptNoPad(uKek, zeroIv, fileKey)
+        const oValHash = yield* computeR6Hash(oPw, oValSalt, uEntry)
+        const oEntry = concat(oValHash, oValSalt, oKeySalt)
+        const oKek = yield* computeR6Hash(oPw, oKeySalt, uEntry)
+        const oeEntry = yield* aesCbcEncryptNoPad(oKek, zeroIv, fileKey)
+        const permsPlain = new Uint8Array(16)
+        new DataView(permsPlain.buffer).setInt32(0, -4, true)
+        permsPlain.set([0xff, 0xff, 0xff, 0xff, 0x54, 0x61, 0x64, 0x62, 1, 2, 3, 4], 4)
+        const permsEntry = yield* aesCbcEncryptNoPad(fileKey, zeroIv, permsPlain)
+        const encStream = yield* aes256CbcEncrypt(
+          fileKey,
+          new Uint8Array(16).fill(0x3a),
+          enc.encode("BT /F1 12 Tf 72 720 Td (Encrypted Body) Tj ET")
+        )
+        const encEntries = new Map<string, PdfValue>([
+          ["Filter", pdfName("Standard")],
+          ["V", 5],
+          ["R", 6],
+          ["Length", 256],
+          [
+            "CF",
+            pdfDict([
+              ["StdCF", pdfDict([["CFM", pdfName("AESV3")], ["AuthEvent", pdfName("DocOpen")], ["Length", 32]])]
+            ])
+          ],
+          ["StmF", pdfName("StdCF")],
+          ["StrF", pdfName("StdCF")],
+          ["P", -4],
+          ["O", pdfString(bytesToLatin1(oEntry))],
+          ["U", pdfString(bytesToLatin1(uEntry))],
+          ["OE", pdfString(bytesToLatin1(oeEntry))],
+          ["UE", pdfString(bytesToLatin1(ueEntry))],
+          ["Perms", pdfString(bytesToLatin1(permsEntry))]
+        ])
+        patchDict(encEntries)
+        const stream5: PdfValue = pdfStream([], encStream)
+        const objs = new Map<number, PdfValue>([
+          [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)]])],
+          [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+          [
+            3,
+            pdfDict([
+              ["Type", pdfName("Page")],
+              ["Parent", pdfRef(2)],
+              ["MediaBox", pdfArray([0, 0, 612, 792])],
+              ["Resources", pdfDict([["Font", pdfDict([["F1", pdfRef(4)]])]])],
+              ["Contents", pdfRef(5)]
+            ])
+          ],
+          [4, pdfDict([["Type", pdfName("Font")], ["Subtype", pdfName("Type1")], ["BaseFont", pdfName("Helvetica")]])],
+          [5, patchStream5 === undefined ? stream5 : patchStream5(stream5)],
+          [7, { _tag: "Dict", entries: encEntries }]
+        ])
+        const rawBytes = writePdf(objs, 1)
+        let rawStr = ""
+        for (let i = 0; i < rawBytes.length; i++) rawStr += String.fromCharCode(rawBytes[i]!)
+        const patched = Str.replace("/Root 1 0 R", "/Root 1 0 R /Encrypt 7 0 R")(rawStr)
+        const out = new Uint8Array(patched.length)
+        for (let i = 0; i < patched.length; i++) out[i] = Option.getOrElse(Str.charCodeAt(i)(patched), () => 0)
+        return out
+      })
+
+    const noPermsBytes = yield* buildPatchedEncrypt((d) => {
+      d.delete("Perms")
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(noPermsBytes, { password: "pw" }))).reason._tag, "Unsupported")
+
+    const numPermsBytes = yield* buildPatchedEncrypt((d) => {
+      d.set("Perms", 12345)
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(numPermsBytes, { password: "pw" }))).reason._tag, "Unsupported")
+
+    const efOpenBytes = yield* buildPatchedEncrypt((d) => {
+      d.set(
+        "CF",
+        pdfDict([["StdCF", pdfDict([["CFM", pdfName("AESV3")], ["AuthEvent", pdfName("EFOpen")], ["Length", 32]])]])
+      )
+    })
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(efOpenBytes, { password: "pw" }))).reason._tag, "Unsupported")
+
+    // Plaintext content stream overriding /StmF via /Filter [/Crypt] /DecodeParms [<< /Name /Identity >>]
+    const cryptIdBytes = yield* buildPatchedEncrypt(
+      () => {},
+      () =>
+        pdfStream(
+          [
+            ["Filter", pdfArray([pdfName("Crypt")])],
+            ["DecodeParms", pdfArray([pdfDict([["Name", pdfName("Identity")]])])]
+          ],
+          enc.encode("BT /F1 12 Tf 72 720 Td (Clear Stream Override) Tj ET")
+        )
+    )
+    const cryptIdDoc = yield* Pdf.decode(cryptIdBytes, { password: "pw" })
+    const cryptIdText = yield* Pdf.text(cryptIdDoc)
+    assert.strictEqual(Str.trim(cryptIdText), "Clear Stream Override")
+
+    // Encrypted content stream with /StmF /Identity overridden by /Filter [/Crypt] + plain-dict /DecodeParms << /Name /StdCF >>
+    const cryptDictParmsBytes = yield* buildPatchedEncrypt(
+      (d) => {
+        d.set("StmF", pdfName("Identity"))
+      },
+      (s) =>
+        typeof s === "object" && s !== null && s._tag === "Stream"
+          ? pdfStream(
+            [
+              ["Filter", pdfArray([pdfName("Crypt")])],
+              ["DecodeParms", pdfDict([["Name", pdfName("StdCF")]])]
+            ],
+            s.data
+          )
+          : s
+    )
+    const cryptDictParmsDoc = yield* Pdf.decode(cryptDictParmsBytes, { password: "pw" })
+    const cryptDictParmsText = yield* Pdf.text(cryptDictParmsDoc)
+    assert.strictEqual(Str.trim(cryptDictParmsText), "Encrypted Body")
   }))

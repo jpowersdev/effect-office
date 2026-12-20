@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Result from "effect/Result"
+import * as Stream from "effect/Stream"
 import * as Vcard from "../src/Vcard.ts"
 
 it.effect("round-trips multiple contacts and preserves unknown properties", () =>
@@ -364,4 +366,178 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     const v4ClassifiedNorm = v4ClassifiedPhoto.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
     assert.include(v4ClassifiedNorm, "PHOTO;TYPE=profile:https://example.org/photo")
     assert.notInclude(v4ClassifiedNorm, "MEDIATYPE=image/profile")
+  }))
+
+it.effect("streams vCards via decodeStream, encodeStream, decodeChannel, and encodeChannel across tiny chunks", () =>
+  Effect.gen(function*() {
+    const items = Arr.makeBy(120, (i) =>
+      Vcard.contact({
+        fullName: `Contact Café ${i + 1}`,
+        emails: [{ value: `user${i + 1}@example.com`, type: "work" }],
+        note: `Long folded note for contact ${i + 1} with unicode — €${
+          i + 1
+        } and text that exceeds seventy-five octets easily.`
+      }))
+
+    // Encode via encodeChannel, split into tiny 7-byte chunks (splitting UTF-8 & CRLF), decode via decodeChannel
+    const roundTripped = yield* Stream.fromIterable(items).pipe(
+      Stream.pipeThroughChannel(Vcard.encodeChannel()),
+      Stream.flatMap((chunk) => {
+        const slices: Array<Uint8Array> = []
+        for (let i = 0; i < chunk.length; i += 7) {
+          slices.push(chunk.subarray(i, Math.min(i + 7, chunk.length)))
+        }
+        return Stream.fromIterable(slices)
+      }),
+      Stream.pipeThroughChannel(Vcard.decodeChannel()),
+      Stream.runCollect
+    )
+    assert.strictEqual(roundTripped.length, 120)
+    assert.strictEqual(roundTripped[0]?.fullName, "Contact Café 1")
+    assert.strictEqual(roundTripped[119]?.fullName, "Contact Café 120")
+    assert.strictEqual(roundTripped[119]?.emails[0]?.value, "user120@example.com")
+    assert.include(roundTripped[119]?.note ?? "", "€120")
+
+    // Empty stream yields 0 contacts
+    const emptyOut = yield* Stream.empty.pipe(Vcard.decodeStream, Stream.runCollect)
+    assert.strictEqual(emptyOut.length, 0)
+
+    // Unclosed VCARD fails cleanly
+    const unclosedRes = yield* Stream.make(new TextEncoder().encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Oops\r\n")).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(unclosedRes))
+    if (Result.isFailure(unclosedRes)) assert.strictEqual(unclosedRes.failure.reason._tag, "Unsupported")
+
+    // Unexpected line outside VCARD fails cleanly
+    const strayRes = yield* Stream.make(new TextEncoder().encode("FN:Stray\r\n")).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(strayRes))
+
+    // Round 1 regression checks:
+    // - Nested vCard 2.1 AGENT, folded END:VCARD, QP split after CR with empty chunk, and chunk-independent take(1)
+    const nestedRaw = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Outer",
+      "AGENT:",
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Inner",
+      "END:VCARD",
+      "END:VCA",
+      " RD"
+    ].join("\r\n") + "\r\n"
+    const nestedDecoded = yield* Stream.make(new TextEncoder().encode(nestedRaw)).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect
+    )
+    assert.strictEqual(nestedDecoded.length, 1)
+    assert.strictEqual(nestedDecoded[0]?.fullName, "Outer")
+
+    // Valid card followed by bogus line in a single chunk still yields card 1 under Stream.take(1)
+    const validThenBogus = new TextEncoder().encode(
+      "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Good\r\nEND:VCARD\r\nbogus\r\n"
+    )
+    const takenOne = yield* Stream.make(validThenBogus).pipe(Vcard.decodeStream, Stream.take(1), Stream.runCollect)
+    assert.strictEqual(takenOne.length, 1)
+    assert.strictEqual(takenOne[0]?.fullName, "Good")
+
+    // QP soft break split after CR with an intervening empty byte chunk
+    const enc = new TextEncoder()
+    const qpChunks = Stream.make(
+      enc.encode("BEGIN:VCARD\r\nVERSION:2.1\r\nFN:QP\r\nNOTE;ENCODING=QUOTED-PRINTABLE:foo=\r"),
+      new Uint8Array(0),
+      enc.encode("\nbar\r\nEND:VCARD\r\n")
+    )
+    const qpDecoded = yield* qpChunks.pipe(Vcard.decodeStream, Stream.runCollect)
+    assert.strictEqual(qpDecoded.length, 1)
+    assert.strictEqual(qpDecoded[0]?.note, "foobar")
+
+    // Round 2 regression checks:
+    // - Completed END:VCARD emits immediately on open streams, before upstream errors, and before oversized trailing lines
+    const oneCardBytes = enc.encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Live\r\nEND:VCARD\r\n")
+    const openTaken = yield* Stream.concat(Stream.make(oneCardBytes), Stream.never).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(openTaken.length, 1)
+    assert.strictEqual(openTaken[0]?.fullName, "Live")
+
+    const beforeErrTaken = yield* Stream.concat(Stream.make(oneCardBytes), Stream.fail("upstream-err")).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(beforeErrTaken.length, 1)
+    assert.strictEqual(beforeErrTaken[0]?.fullName, "Live")
+
+    const beforeOverflowBytes = enc.encode(
+      `BEGIN:VCARD\r\nVERSION:4.0\r\nFN:BeforeBig\r\nEND:VCARD\r\n${"X".repeat(16 * 1024 * 1024 + 16)}\r\n`
+    )
+    const beforeOverflowTaken = yield* Stream.make(beforeOverflowBytes).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(beforeOverflowTaken.length, 1)
+    assert.strictEqual(beforeOverflowTaken[0]?.fullName, "BeforeBig")
+
+    // - Arbitrary deep BEGIN:X/END:X nesting is rejected cleanly without stack overflow
+    const deepNested = [
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Deep",
+      ...Arr.makeBy(100, () => "BEGIN:X"),
+      ...Arr.makeBy(100, () => "END:X"),
+      "END:VCARD"
+    ].join("\r\n") + "\r\n"
+    const deepStreamRes = yield* Stream.make(enc.encode(deepNested)).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(deepStreamRes))
+    if (Result.isFailure(deepStreamRes)) assert.strictEqual(deepStreamRes.failure.reason._tag, "Unsupported")
+    const deepBatchRes = yield* Vcard.decodeString(deepNested).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(deepBatchRes))
+    if (Result.isFailure(deepBatchRes)) assert.strictEqual(deepBatchRes.failure.reason._tag, "Unsupported")
+
+    // Round 3 regression checks:
+    // - Large single-chunk batch (>130k vCards) does not overflow JS call stack in Stream.fromArrays
+    const hugeBatchBytes = enc.encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:a\r\nEND:VCARD\r\n".repeat(135_000))
+    const hugeBatchFirst = yield* Stream.make(hugeBatchBytes).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(hugeBatchFirst.length, 1)
+    assert.strictEqual(hugeBatchFirst[0]?.fullName, "a")
+
+    // - Deeply folded long line stays linear O(n) (4,000 × 70-char continuations)
+    const foldedPayload = "a".repeat(70)
+    const foldedCard = `BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Fold\r\nNOTE:${foldedPayload}\r\n${
+      ` ${foldedPayload}\r\n`.repeat(3_999)
+    }END:VCARD\r\n`
+    const foldedOut = yield* Stream.make(enc.encode(foldedCard)).pipe(Vcard.decodeStream, Stream.runCollect)
+    assert.strictEqual(foldedOut.length, 1)
+    assert.strictEqual(foldedOut[0]?.note?.length, 280_000)
+
+    // - Long whitespace-padded END:VCARD still flushes immediately before an upstream error
+    const paddedEndBytes = enc.encode(
+      `BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Padded\r\nEND:VCARD${" ".repeat(300)}\r\n`
+    )
+    const paddedTaken = yield* Stream.concat(Stream.make(paddedEndBytes), Stream.fail("upstream")).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(paddedTaken.length, 1)
+    assert.strictEqual(paddedTaken[0]?.fullName, "Padded")
   }))

@@ -42,9 +42,9 @@ const subjects = (chunks: Stream.Stream<Uint8Array>) =>
 
 ## iCalendar and vCard
 
-[`Ical`](/effect-office/api/ical/) (RFC 5545) supports `VEVENT`, `VTODO`, `VJOURNAL`, `VALARM`, structured `RRule` parsing/formatting, and recurrence expansion (`Ical.expand` covering `DAILY`/`WEEKLY`/`MONTHLY`/`YEARLY`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `EXDATE`, `RDATE`, `RECURRENCE-ID` overrides, and IANA `TZID` zones) while keeping `VTIMEZONE` and custom properties intact.
+[`Ical`](/effect-office/api/ical/) (RFC 5545) supports `VEVENT`, `VTODO`, `VJOURNAL`, `VALARM`, structured `RRule` parsing/formatting, recurrence expansion (`Ical.expand` covering `DAILY`/`WEEKLY`/`MONTHLY`/`YEARLY`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `EXDATE`, `RDATE`, `RECURRENCE-ID` overrides, and IANA `TZID` zones), and O(1) streaming (`decodeStream`/`encodeStream`/`decodeChannel`/`encodeChannel`) while keeping `VTIMEZONE` and custom properties intact.
 
-[`Vcard`](/effect-office/api/vcard/) (RFC 6350 + vCard 2.1/3.0 compatibility) supports structured `N`, `ADR`, `ORG`, `PHOTO`, `BDAY`, `CATEGORIES`, `GEO`, `X-SOCIALPROFILE`, and `Vcard.normalizeVersion`:
+[`Vcard`](/effect-office/api/vcard/) (RFC 6350 + vCard 2.1/3.0 compatibility) supports structured `N`, `ADR`, `ORG`, `PHOTO`, `BDAY`, `CATEGORIES`, `GEO`, `X-SOCIALPROFILE`, `Vcard.normalizeVersion`, and O(1) streaming (`decodeStream`/`encodeStream`/`decodeChannel`/`encodeChannel`) for large address-book exports:
 
 ```ts
 import { Ical, Vcard } from "@jpowersdev/effect-office"

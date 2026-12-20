@@ -9,12 +9,17 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Cause from "effect/Cause"
+import * as Channel from "effect/Channel"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Pull from "effect/Pull"
+import * as Result from "effect/Result"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
   type Component,
@@ -25,7 +30,11 @@ import {
   getLines,
   getParam,
   line,
+  maxStreamComponentChars,
+  maxStreamNestingDepth,
   parseComponents,
+  parseUnfoldedComponents,
+  streamLogicalLines,
   unescapeText
 } from "./internal/contentLines.ts"
 import { utf8Decode, utf8Encode } from "./internal/text.ts"
@@ -1488,3 +1497,302 @@ export const encodeString = (self: Calendar): string => formatComponents([self.c
  */
 export const encode = (self: Calendar): Effect.Effect<Uint8Array> =>
   Effect.sync(() => self.pipe(encodeString, utf8Encode))
+
+/**
+ * Any decoded top-level calendar component yielded by {@link decodeStream} and
+ * {@link decodeChannel}: an event, to-do, or journal node.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export type CalendarNode = EventNode | TodoNode | JournalNode
+
+/**
+ * Header options for {@link encodeStream} and {@link encodeChannel}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface StreamCalendarOptions {
+  readonly prodId?: string | undefined
+  readonly name?: string | undefined
+  readonly method?: string | undefined
+}
+
+const decodeOneCalendarNode = (lines: ReadonlyArray<string>): Effect.Effect<CalendarNode, OfficeError> =>
+  Effect.fromResult(parseUnfoldedComponents(lines)).pipe(
+    Effect.flatMap((components): Effect.Effect<CalendarNode, OfficeError> => {
+      const comp = components[0]
+      if (comp === undefined) {
+        return Effect.fail(
+          OfficeError.make({ reason: Unsupported.make({ message: "Empty iCalendar component in stream" }) })
+        )
+      }
+      if (comp.name === "VEVENT") return Effect.succeed(toEventNode(comp))
+      if (comp.name === "VTODO") return Effect.succeed(toTodoNode(comp))
+      if (comp.name === "VJOURNAL") return Effect.succeed(toJournalNode(comp))
+      return Effect.fail(
+        OfficeError.make({ reason: Unsupported.make({ message: `Unexpected component ${comp.name}` }) })
+      )
+    })
+  )
+
+const isStreamedCalendarComponent = (name: string): boolean =>
+  name === "VEVENT" || name === "VTODO" || name === "VJOURNAL"
+
+/**
+ * Incrementally decodes a UTF-8 `.ics` byte stream into `VEVENT`, `VTODO`, and
+ * `VJOURNAL` nodes with O(1) memory per component.
+ *
+ * **Details**
+ *
+ * Handles arbitrary chunk boundaries in linear time, CRLF/LF/CR line endings,
+ * RFC 5545 folded continuations (including folded component markers), and
+ * nested `VALARM` / `VTIMEZONE` blocks, emitting each `EventNode`, `TodoNode`,
+ * or `JournalNode` immediately when its `END:` line arrives.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const decodeStream = <E = never, R = never>(
+  bytes: Stream.Stream<Uint8Array, E, R>
+): Stream.Stream<CalendarNode, OfficeError | E, R> =>
+  Stream.suspend(() => {
+    let sawAnyLine = false
+    let sawCalendar = false
+    const compStack: Array<string> = []
+    let itemLines: Array<string> = []
+    let itemChars = 0
+
+    const body = streamLogicalLines(bytes, (line) => {
+      const upper = Str.toUpperCase(Str.trim(line))
+      return upper === "END:VEVENT" || upper === "END:VTODO" || upper === "END:VJOURNAL" || upper === "END:VCALENDAR"
+    }).pipe(
+      Stream.mapEffect((logicalLine): Effect.Effect<Option.Option<CalendarNode>, OfficeError> => {
+        const trimmed = Str.trim(logicalLine)
+        if (trimmed.length === 0) return Effect.succeedNone
+        sawAnyLine = true
+        const upper = Str.toUpperCase(trimmed)
+
+        if (Str.startsWith("BEGIN:")(upper)) {
+          const name = Str.trim(Str.slice(6)(upper))
+          if (compStack.length === 0) {
+            if (name !== "VCALENDAR") {
+              return Effect.fail(
+                OfficeError.make({
+                  reason: Unsupported.make({ message: `Expected BEGIN:VCALENDAR, got ${logicalLine}` })
+                })
+              )
+            }
+            sawCalendar = true
+            compStack.push("VCALENDAR")
+            return Effect.succeedNone
+          }
+          if (compStack.length >= maxStreamNestingDepth) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Streamed iCalendar exceeds maximum nesting depth (${maxStreamNestingDepth})`
+                })
+              })
+            )
+          }
+          if (compStack.length === 1 && compStack[0] === "VCALENDAR" && isStreamedCalendarComponent(name)) {
+            itemLines = [logicalLine]
+            itemChars = logicalLine.length
+          } else if (itemLines.length > 0) {
+            itemChars += logicalLine.length
+            if (itemChars > maxStreamComponentChars) {
+              return Effect.fail(
+                OfficeError.make({
+                  reason: Unsupported.make({
+                    message: `Streamed iCalendar component exceeds maximum size (${maxStreamComponentChars} chars)`
+                  })
+                })
+              )
+            }
+            itemLines.push(logicalLine)
+          }
+          compStack.push(name)
+          return Effect.succeedNone
+        }
+
+        if (Str.startsWith("END:")(upper)) {
+          const name = Str.trim(Str.slice(4)(upper))
+          const top = compStack.pop()
+          if (top !== name) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Mismatched END:${name} (expected ${top === undefined ? "none" : `END:${top}`})`
+                })
+              })
+            )
+          }
+          if (itemLines.length > 0) {
+            itemChars += logicalLine.length
+            if (itemChars > maxStreamComponentChars) {
+              return Effect.fail(
+                OfficeError.make({
+                  reason: Unsupported.make({
+                    message: `Streamed iCalendar component exceeds maximum size (${maxStreamComponentChars} chars)`
+                  })
+                })
+              )
+            }
+            itemLines.push(logicalLine)
+            if (compStack.length === 1 && compStack[0] === "VCALENDAR") {
+              const completed = itemLines
+              itemLines = []
+              itemChars = 0
+              return decodeOneCalendarNode(completed).pipe(Effect.asSome)
+            }
+          }
+          return Effect.succeedNone
+        }
+
+        if (compStack.length === 0) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({ message: `Unexpected iCalendar line outside VCALENDAR: ${logicalLine}` })
+            })
+          )
+        }
+        if (itemLines.length > 0) {
+          itemChars += logicalLine.length
+          if (itemChars > maxStreamComponentChars) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Streamed iCalendar component exceeds maximum size (${maxStreamComponentChars} chars)`
+                })
+              })
+            )
+          }
+          itemLines.push(logicalLine)
+        }
+        return Effect.succeedNone
+      }),
+      Stream.filterMap((opt) => Option.isSome(opt) ? Result.succeed(opt.value) : Result.failVoid)
+    )
+
+    const tail = Stream.fromEffect(
+      Effect.suspend(() => {
+        if (compStack.length > 0) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message: `Unclosed ${compStack[compStack.length - 1]!} in iCalendar stream`
+              })
+            })
+          )
+        }
+        if (sawAnyLine && !sawCalendar) {
+          return Effect.fail(
+            OfficeError.make({ reason: Unsupported.make({ message: "Input does not contain a VCALENDAR" }) })
+          )
+        }
+        return Effect.void
+      })
+    ).pipe(Stream.drain)
+
+    return Stream.concat(body, tail)
+  })
+
+/**
+ * Incrementally serializes a stream of `CalendarItem` values (`Event`, `Todo`,
+ * `Journal`, or decoded nodes) into a UTF-8 `.ics` `VCALENDAR` byte stream with
+ * O(1) memory per item.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.3.0
+ */
+export const encodeStream = <E = never, R = never>(
+  items: Stream.Stream<CalendarItem, E, R>,
+  options?: StreamCalendarOptions
+): Stream.Stream<Uint8Array, E, R> => {
+  const headerComp: Component = {
+    name: "VCALENDAR",
+    lines: [
+      line("VERSION", "2.0"),
+      line("PRODID", options?.prodId ?? "-//effect-office//EN"),
+      line("CALSCALE", "GREGORIAN"),
+      ...(options?.method === undefined ? [] : [line("METHOD", options.method)]),
+      ...(options?.name === undefined ? [] : [line("X-WR-CALNAME", escapeText(options.name))])
+    ],
+    children: []
+  }
+  const fullShell = formatComponents([headerComp])
+  const endMarker = "END:VCALENDAR\r\n"
+  const headerBytes = utf8Encode(
+    Str.endsWith(endMarker)(fullShell) ? Str.slice(0, fullShell.length - endMarker.length)(fullShell) : fullShell
+  )
+  const footerBytes = utf8Encode(endMarker)
+  return Stream.concat(
+    Stream.make(headerBytes),
+    Stream.concat(
+      items.pipe(Stream.map((item) => utf8Encode(formatComponents([renderCalendarItem(item)])))),
+      Stream.make(footerBytes)
+    )
+  )
+}
+
+/**
+ * Creates a `Channel` that incrementally decodes UTF-8 `.ics` byte chunks into
+ * `CalendarNode` values for use with `Stream.pipeThroughChannel`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const decodeChannel = <IE = never>(): Channel.Channel<
+  Arr.NonEmptyReadonlyArray<CalendarNode>,
+  IE | OfficeError,
+  void,
+  Arr.NonEmptyReadonlyArray<Uint8Array>,
+  IE,
+  unknown
+> =>
+  Channel.fromTransform((upstream, scope) =>
+    upstream.pipe(
+      Pull.catchDone(() => Cause.done()),
+      Effect.succeed,
+      Stream.fromPull,
+      (s) => decodeStream(s),
+      Stream.toChannel,
+      (ch) => Channel.toPullScoped(ch, scope)
+    )
+  )
+
+/**
+ * Creates a `Channel` that incrementally encodes `CalendarItem` values into
+ * UTF-8 `.ics` byte chunks for use with `Stream.pipeThroughChannel`.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.3.0
+ */
+export const encodeChannel = <IE = never>(
+  options?: StreamCalendarOptions
+): Channel.Channel<
+  Arr.NonEmptyReadonlyArray<Uint8Array>,
+  IE,
+  void,
+  Arr.NonEmptyReadonlyArray<CalendarItem>,
+  IE,
+  unknown
+> =>
+  Channel.fromTransform((upstream, scope) =>
+    upstream.pipe(
+      Pull.catchDone(() => Cause.done()),
+      Effect.succeed,
+      Stream.fromPull,
+      (s) => encodeStream(s, options),
+      Stream.toChannel,
+      (ch) => Channel.toPullScoped(ch, scope)
+    )
+  )
