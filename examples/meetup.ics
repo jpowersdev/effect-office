@@ -14,8 +14,14 @@ DESCRIPTION:What shipped in 4.2\, including effect/ui and the new encoding
  modules.
 URL:https://effect.website
 STATUS:CONFIRMED
+RRULE:FREQ=WEEKLY;COUNT=3
 ORGANIZER;CN=Effect Team:mailto:events@effect.website
 ATTENDEE;CN=Ada Lovelace;PARTSTAT=ACCEPTED:mailto:ada@example.com
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER:-PT15M
+DESCRIPTION:Keynote starts in 15 minutes
+END:VALARM
 END:VEVENT
 BEGIN:VEVENT
 UID:effect-ui-workshop@effect.website
@@ -26,4 +32,12 @@ SUMMARY:Hands-on: Building a Host for effect/ui
 LOCATION:Room B
 STATUS:CONFIRMED
 END:VEVENT
+BEGIN:VTODO
+UID:slides-check@effect.website
+DTSTAMP:20260513T230000Z
+SUMMARY:Upload slides and demo repo
+DUE:20260513T230000Z
+STATUS:NEEDS-ACTION
+PRIORITY:1
+END:VTODO
 END:VCALENDAR

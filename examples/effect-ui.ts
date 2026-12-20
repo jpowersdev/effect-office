@@ -6,10 +6,13 @@ const cornerLogo = (mark: Uint8Array) => Pptx.image(mark, { x: 12.2, y: 6.68, wi
 
 const buildDraft = (mark: Uint8Array) =>
   Pptx.empty.pipe(
+    Pptx.setMetadata({ title: "effect/ui Overview", author: "Effect Team" }),
     Pptx.append([
       Pptx.slide("Title Slide", {
         title: "   effect/ui",
         body: ["Pure components, typed commands, and zero {{legacy}}"],
+        notes: "Welcome everyone! Today we're walking through effect/ui's pure component model.",
+        transition: { kind: "fade", speed: "fast" },
         shapes: [Pptx.image(mark, { x: 5.08, y: 2.6, width: 0.62, alt: "Effect" })]
       }),
       Pptx.slide("Title and Content", {
@@ -19,6 +22,8 @@ const buildDraft = (mark: Uint8Array) =>
           ["init, update, and view are ", Pptx.text("pure functions", { bold: true, color: "0F766E" })],
           "Side effects are Commands run inside the component’s Scope"
         ],
+        notes: "Emphasize that view is pure and commands run inside the component's Scope.",
+        transition: { kind: "fade", speed: "fast" },
         shapes: [
           Pptx.textBox({
             x: 0.75,
@@ -47,6 +52,7 @@ const buildDraft = (mark: Uint8Array) =>
           "The renderer only talks to Renderer.Host—swapping targets is a Layer swap",
           "Ships with effect/ui/html for the DOM and effect/ui/testing without jsdom"
         ],
+        notes: "Highlight Layer swapping for deterministic testing without jsdom.",
         shapes: [cornerLogo(mark)]
       }),
       Pptx.slide("Title Only", { title: "Draft: live demo" })

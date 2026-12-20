@@ -16,12 +16,14 @@ Effect 4.2 is out.
 From ada@example.com Fri May  1 18:15:00 2026
 MIME-Version: 1.0
 From: Ada Lovelace <ada@example.com>
-To: events@effect.website
+To: Effect Team <events@effect.website>
 Subject: Re: Effect 4.2 Released
 Date: Fri, 01 May 2026 18:15:00 +0000
 Message-ID: <reply-42@example.com>
+In-Reply-To: <release-42@effect.website>
+References: <release-42@effect.website>
 Content-Type: text/plain; charset=utf-8
 Content-Transfer-Encoding: quoted-printable
 
-Thanks! Trying out effect-office right now.
+Thanks! Trying out effect-office 0.2 right now.
 

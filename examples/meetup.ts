@@ -14,6 +14,8 @@ const draft = Ical.empty.pipe(
       description: "What shipped in 4.2, including effect/ui and the new encoding modules.",
       url: "https://effect.website",
       status: "CONFIRMED",
+      rrule: { freq: "WEEKLY", count: 3 },
+      alarms: [Ical.alarm({ action: "DISPLAY", trigger: "-PT15M", description: "Keynote starts in 15 minutes" })],
       organizer: { name: "Effect Team", email: "events@effect.website" },
       attendees: [{ name: "Ada Lovelace", email: "ada@example.com", status: "ACCEPTED" }]
     }),
@@ -21,6 +23,13 @@ const draft = Ical.empty.pipe(
       uid: "draft-lunch@effect.website",
       summary: "TBD: lunch spot",
       start: DateTime.makeUnsafe("2026-05-14T19:00:00Z")
+    }),
+    Ical.todo({
+      uid: "slides-check@effect.website",
+      summary: "Upload slides and demo repo",
+      due: DateTime.makeUnsafe("2026-05-13T23:00:00Z"),
+      status: "NEEDS-ACTION",
+      priority: 1
     })
   ])
 )

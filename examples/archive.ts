@@ -14,16 +14,14 @@ const program = Effect.gen(function*() {
     text: "Effect 4.2 is out.\nFrom the changelog:\n- Faster fibers\n- Updated encoding modules\n"
   })
 
-  const second = Eml.make({
+  const second = Eml.reply(first, {
     from: { name: "Ada Lovelace", email: "ada@example.com" },
-    to: "events@effect.website",
-    subject: "Re: Effect 4.2 Released",
     date: DateTime.makeUnsafe("2026-05-01T18:15:00Z"),
     messageId: "<reply-42@example.com>",
-    text: "Thanks! Trying out effect-office right now.\n"
+    text: "Thanks! Trying out effect-office 0.2 right now.\n"
   })
 
-  const bytes = yield* Mbox.encode([first, second])
+  const bytes = yield* Mbox.encode([first, second], { mode: "mboxrd" })
   yield* fs.writeFile(`${import.meta.dirname}/archive.mbox`, bytes)
 })
 

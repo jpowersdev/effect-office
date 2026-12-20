@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import * as ChildProcess from "node:child_process"
@@ -8,9 +9,11 @@ import * as Fs from "node:fs"
 import * as Os from "node:os"
 import * as Path from "node:path"
 import * as Convert from "../src/Convert.ts"
+import * as Detect from "../src/Detect.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
+import * as Ical from "../src/Ical.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Mbox from "../src/Mbox.ts"
 import * as Odp from "../src/Odp.ts"
@@ -18,6 +21,7 @@ import * as Ods from "../src/Ods.ts"
 import * as Odt from "../src/Odt.ts"
 import * as Pdf from "../src/Pdf.ts"
 import * as Pptx from "../src/Pptx.ts"
+import * as Vcard from "../src/Vcard.ts"
 import * as Xlsx from "../src/Xlsx.ts"
 
 const hasTool = (cmd: string): boolean => {
@@ -429,6 +433,219 @@ it.effect("validates Tier 2 rich outputs across Python zipfile/XML/email, Popple
           assert.strictEqual(res.status, 0, res.stderr)
           assert.isTrue(Str.includes("Tier 2 Spec")(res.stdout))
           assert.isTrue(Str.includes("Footnote body.")(res.stdout))
+        }
+      })
+    )
+  }))
+
+it.effect("smoke-tests all generated example artifacts across Detect, decoders, Poppler, Pandoc, xmllint, textutil, and Python", () =>
+  Effect.gen(function*() {
+    const examplesDir = Path.resolve(import.meta.dirname, "../examples")
+    const readExample = (name: string): Uint8Array => new Uint8Array(Fs.readFileSync(Path.join(examplesDir, name)))
+
+    // 1. Format detection and full round-trip decode across all 11 checked-in example artifacts
+    const expectedFormats: ReadonlyArray<readonly [string, string]> = [
+      ["why-effect.docx", "docx"],
+      ["fibers.xlsx", "xlsx"],
+      ["effect-ui.pptx", "pptx"],
+      ["cheatsheet.pdf", "pdf"],
+      ["open-doc.odt", "odt"],
+      ["handbook.epub", "epub"],
+      ["meetup.ics", "ics"],
+      ["contact.vcf", "vcf"],
+      ["invite.eml", "eml"],
+      ["archive.mbox", "mbox"]
+    ]
+    for (const [filename, expected] of expectedFormats) {
+      const detected = yield* Detect.detect(readExample(filename))
+      assert.strictEqual(Option.getOrUndefined(detected)?.format, expected, `${filename}: unexpected detected format`)
+    }
+
+    const docx = yield* Docx.decode(readExample("why-effect.docx"))
+    assert.strictEqual(Docx.metadata(docx).title, "Why Effect?")
+    assert.isAbove(Docx.footnotes(docx).length, 0)
+    assert.isAbove(Docx.comments(docx).length, 0)
+
+    const xlsx = yield* Xlsx.decode(readExample("fibers.xlsx"))
+    assert.strictEqual(Xlsx.metadata(xlsx).title, "Effect Fiber Metrics")
+    assert.deepStrictEqual(Xlsx.sheetNames(xlsx), ["Fibers", "Migration"])
+
+    const pptx = yield* Pptx.decode(readExample("effect-ui.pptx"))
+    assert.strictEqual(Pptx.metadata(pptx).title, "effect/ui Overview")
+    assert.include(Pptx.notes(pptx, Pptx.nodes(pptx)[0]!) ?? "", "pure component model")
+
+    const pdf = yield* Pdf.decode(readExample("cheatsheet.pdf"))
+    assert.strictEqual(Pdf.metadata(pdf).title, "Effect 4.2 Quick Reference")
+    assert.strictEqual(Pdf.outline(pdf)[0]?.title, "Effect 4.2 Quick Reference")
+
+    const odt = yield* Odt.decode(readExample("open-doc.odt"))
+    assert.strictEqual(Odt.metadata(odt).title, "Effect Release Checklist")
+
+    const epub = yield* Epub.decode(readExample("handbook.epub"))
+    assert.strictEqual(Epub.metadata(epub).title, "Effect Pocket Guide")
+
+    const ical = yield* Ical.decode(readExample("meetup.ics"))
+    assert.strictEqual(Ical.todos(ical).length, 1)
+    assert.strictEqual(
+      Ical.expand(ical, DateTime.makeUnsafe("2026-05-01T00:00:00Z"), DateTime.makeUnsafe("2026-06-15T00:00:00Z"))
+        .length,
+      4
+    )
+
+    const vcard = yield* Vcard.decode(readExample("contact.vcf"))
+    assert.strictEqual(Vcard.contacts(vcard)[0]?.fullName, "Ada Lovelace")
+
+    const eml = yield* Eml.decode(readExample("invite.eml"))
+    assert.strictEqual(Eml.inlineAssets(eml).length, 1)
+    assert.strictEqual(Eml.attachments(eml).length, 2)
+
+    const mbox = yield* Mbox.decode(readExample("archive.mbox")).pipe(Stream.runCollect)
+    assert.strictEqual(mbox.length, 2)
+    assert.strictEqual(Eml.inReplyTo(mbox[1]!.email), "<release-42@effect.website>")
+
+    // 2. External real-world parsers & renderers
+    yield* withTempDir((dir) =>
+      Effect.sync(() => {
+        if (hasTool("python3")) {
+          const zips: ReadonlyArray<readonly [string, string | null]> = [
+            [Path.join(examplesDir, "why-effect.docx"), null],
+            [Path.join(examplesDir, "fibers.xlsx"), null],
+            [Path.join(examplesDir, "effect-ui.pptx"), null],
+            [Path.join(examplesDir, "open-doc.odt"), "application/vnd.oasis.opendocument.text"],
+            [Path.join(examplesDir, "handbook.epub"), "application/epub+zip"]
+          ]
+          const script = [
+            "import email, email.policy, json, mailbox, sys, zipfile, xml.etree.ElementTree as ET",
+            "for path, expected_mime in json.loads(sys.argv[1]):",
+            "  with zipfile.ZipFile(path, 'r') as zf:",
+            "    assert zf.testzip() is None, f'{path}: bad crc'",
+            "    if expected_mime is not None:",
+            "      assert zf.infolist()[0].filename == 'mimetype'",
+            "      assert zf.infolist()[0].compress_type == zipfile.ZIP_STORED",
+            "      assert zf.read('mimetype').decode('utf-8') == expected_mime",
+            "    for info in zf.infolist():",
+            "      if info.filename.endswith(('.xml', '.rels', '.opf', '.xhtml', '.ncx')):",
+            "        ET.fromstring(zf.read(info.filename))",
+            "with open(sys.argv[2], 'rb') as f:",
+            "  msg = email.message_from_bytes(f.read(), policy=email.policy.default)",
+            "assert 'San Francisco' in msg['Subject']",
+            "assert any(a.get_filename() == 'why-effect.docx' for a in msg.iter_attachments())",
+            "assert any(a.get_filename() == 'meetup.ics' for a in msg.iter_attachments())",
+            "mb = list(mailbox.mbox(sys.argv[3]))",
+            "assert len(mb) == 2 and mb[1]['In-Reply-To'] == '<release-42@effect.website>'",
+            "print('EXAMPLES_PYTHON_OK')"
+          ].join("\n")
+          const res = ChildProcess.spawnSync(
+            "python3",
+            [
+              "-c",
+              script,
+              JSON.stringify(zips),
+              Path.join(examplesDir, "invite.eml"),
+              Path.join(examplesDir, "archive.mbox")
+            ],
+            { encoding: "utf8" }
+          )
+          assert.strictEqual(res.status, 0, res.stderr || res.stdout)
+          assert.isTrue(Str.includes("EXAMPLES_PYTHON_OK")(res.stdout))
+        }
+
+        if (hasTool("xmllint") && hasTool("python3")) {
+          // Validate all XML parts inside the refreshed DOCX/XLSX/PPTX/ODT/EPUB with libxml2 xmllint
+          const extractScript = [
+            "import os, sys, zipfile",
+            "out_dir = sys.argv[1]",
+            "for idx, path in enumerate(sys.argv[2:]):",
+            "  with zipfile.ZipFile(path, 'r') as zf:",
+            "    for info in zf.infolist():",
+            "      if info.filename.endswith(('.xml', '.rels', '.opf', '.xhtml')):",
+            "        target = os.path.join(out_dir, f'{idx}_{info.filename.replace(\"/\", \"_\")}')",
+            "        with open(target, 'wb') as f: f.write(zf.read(info.filename))",
+            "        print(target)"
+          ].join("\n")
+          const extracted = ChildProcess.spawnSync(
+            "python3",
+            [
+              "-c",
+              extractScript,
+              dir,
+              Path.join(examplesDir, "why-effect.docx"),
+              Path.join(examplesDir, "fibers.xlsx"),
+              Path.join(examplesDir, "effect-ui.pptx"),
+              Path.join(examplesDir, "open-doc.odt"),
+              Path.join(examplesDir, "handbook.epub")
+            ],
+            { encoding: "utf8" }
+          )
+          assert.strictEqual(extracted.status, 0, extracted.stderr)
+          const xmlFiles = extracted.stdout.split("\n").filter((p) => p.length > 0)
+          assert.isAbove(xmlFiles.length, 20)
+          const lintRes = ChildProcess.spawnSync("xmllint", ["--noout", ...xmlFiles], { encoding: "utf8" })
+          assert.strictEqual(lintRes.status, 0, lintRes.stderr)
+        }
+
+        if (hasTool("pdfinfo") && hasTool("pdftotext") && hasTool("pdftoppm")) {
+          const pdfPath = Path.join(examplesDir, "cheatsheet.pdf")
+          const info = ChildProcess.spawnSync("pdfinfo", [pdfPath], { encoding: "utf8" })
+          assert.strictEqual(info.status, 0, info.stderr)
+          assert.strictEqual(Str.trim(info.stderr), "")
+          assert.isTrue(Str.includes("Effect 4.2 Quick Reference")(info.stdout))
+          assert.isTrue(Str.includes("Pages:")(info.stdout))
+
+          const text = ChildProcess.spawnSync("pdftotext", [pdfPath, "-"], { encoding: "utf8" })
+          assert.strictEqual(text.status, 0, text.stderr)
+          assert.strictEqual(Str.trim(text.stderr), "")
+          assert.isTrue(Str.includes("effect-office 0.2")(text.stdout))
+          assert.isTrue(Str.includes("Docs & API reference")(text.stdout))
+
+          // Rasterize page 1 to PNG via Poppler pdftoppm to confirm clean rendering with zero warnings
+          const outPrefix = Path.join(dir, "cheatsheet-page")
+          const ppm = ChildProcess.spawnSync("pdftoppm", ["-png", "-r", "72", pdfPath, outPrefix], { encoding: "utf8" })
+          assert.strictEqual(ppm.status, 0, ppm.stderr)
+          const pdfWarnings = Str.trim(ppm.stderr)
+            .split("\n")
+            .filter((line) => line.length > 0 && !Str.startsWith("Fontconfig")(line))
+          assert.deepStrictEqual(pdfWarnings, [])
+          const renderedPng = Fs.readFileSync(`${outPrefix}-1.png`)
+          assert.isAbove(renderedPng.length, 1000)
+          assert.strictEqual(renderedPng[0], 0x89)
+          assert.strictEqual(renderedPng[1], 0x50)
+        }
+
+        if (hasTool("pandoc")) {
+          for (
+            const [format, filename, expectedText] of [
+              ["docx", "why-effect.docx", "Promise vs. Effect"],
+              ["odt", "open-doc.odt", "Effect Release Checklist — 0.2.0"],
+              ["epub", "handbook.epub", "Core Primitives"]
+            ] as const
+          ) {
+            const res = ChildProcess.spawnSync(
+              "pandoc",
+              ["-s", "-f", format, "-t", "plain", Path.join(examplesDir, filename)],
+              { encoding: "utf8" }
+            )
+            assert.strictEqual(res.status, 0, `${filename}: ${res.stderr}`)
+            assert.isTrue(Str.includes(expectedText)(res.stdout), `${filename}: missing "${expectedText}"`)
+          }
+        }
+
+        if (process.platform === "darwin" && hasTool("textutil")) {
+          // Apple Cocoa native DOCX & ODT reader smoke test
+          for (
+            const [filename, expectedText] of [
+              ["why-effect.docx", "Why Effect?"],
+              ["open-doc.odt", "Effect Release Checklist"]
+            ] as const
+          ) {
+            const res = ChildProcess.spawnSync(
+              "textutil",
+              ["-convert", "txt", "-stdout", Path.join(examplesDir, filename)],
+              { encoding: "utf8" }
+            )
+            assert.strictEqual(res.status, 0, `${filename}: ${res.stderr}`)
+            assert.isTrue(Str.includes(expectedText)(res.stdout), `textutil ${filename}: missing "${expectedText}"`)
+          }
         }
       })
     )

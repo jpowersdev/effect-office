@@ -14,6 +14,7 @@ See the full schedule at [effect.website](https://effect.website).
 
 const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
+  const logo = yield* fs.readFile(`${import.meta.dirname}/effect-mark.png`)
   const doc = yield* fs.readFile(`${import.meta.dirname}/why-effect.docx`)
   const invite = yield* fs.readFile(`${import.meta.dirname}/meetup.ics`)
 
@@ -24,7 +25,10 @@ const program = Effect.gen(function*() {
     date: DateTime.makeUnsafe("2026-05-01T17:00:00Z"),
     messageId: "<meetup-2026@effect.website>",
     text: Markdown.encodeString(body),
-    html: Convert.markdownToHtml(body),
+    html: `<p><img src="cid:effect-mark@effect.website" width="24" alt="Effect"></p>\n${
+      Convert.markdownToHtml(body, { styled: true })
+    }`,
+    inline: [{ cid: "effect-mark@effect.website", contentType: "image/png", bytes: logo, filename: "effect-mark.png" }],
     attachments: [
       {
         filename: "why-effect.docx",

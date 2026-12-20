@@ -130,6 +130,7 @@ const program = Effect.gen(function*() {
   }
 
   workbook = workbook.pipe(
+    Xlsx.setMetadata({ title: "Effect Fiber Metrics", author: "Effect Team" }),
     Xlsx.setCells("Fibers", {
       ...rowCells,
       A8: Xlsx.styled("Total / Avg", totalStyle({ align: "left" })),
@@ -141,6 +142,12 @@ const program = Effect.gen(function*() {
       G8: Xlsx.styled(Xlsx.formula("D8/C8"), totalStyle({ align: "right", format: "0.0%" }))
     }),
     Xlsx.setColumns("Fibers", { A: 22, B: 14, C: 14, D: 14, E: 11, F: 12, G: 12 }),
+    Xlsx.freezePanes("Fibers", { rows: 1 }),
+    Xlsx.setAutoFilter("Fibers", "A1:G7"),
+    Xlsx.addConditionalFormat("Fibers", { range: "F2:F7", type: "dataBar", color: "0F766E" }),
+    Xlsx.addDataValidation("Fibers", { range: "E2:E7", type: "whole", operator: "equal", min: 0 }),
+    Xlsx.setComment("Fibers", "E8", "Zero leaked fibers across all six production services.", "Effect Team"),
+    Xlsx.setPrintSetup("Fibers", { orientation: "landscape", fitToWidth: 1, fitToHeight: 0 }),
     Xlsx.addSheet("Migration", [
       [
         Xlsx.styled("Pattern Retired", header("left")),
@@ -164,7 +171,8 @@ const program = Effect.gen(function*() {
         Xlsx.styled(Xlsx.formula("SUM(D2:D7)"), totalStyle({ align: "right", format: "#,##0" }))
       ]
     ]),
-    Xlsx.setColumns("Migration", { A: 28, B: 26, C: 11, D: 14 })
+    Xlsx.setColumns("Migration", { A: 28, B: 26, C: 11, D: 14 }),
+    Xlsx.freezePanes("Migration", { rows: 1 })
   )
 
   const bytes = yield* Xlsx.encode(workbook)

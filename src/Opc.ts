@@ -186,6 +186,19 @@ const addRelationship = (
   return [setXml(pkg, relsPath(owner), withChildren(rels, [...rels.children, added])), id]
 }
 
+const relativeTarget = (owner: string, target: string): string => {
+  const fromDir = owner === "" ? [] : Arr.initNonEmpty(Str.split("/")(owner))
+  const toParts = Str.split("/")(target)
+  let shared = 0
+  while (shared < fromDir.length && shared < toParts.length - 1 && fromDir[shared] === toParts[shared]) {
+    shared++
+  }
+  const upCount = fromDir.length - shared
+  const ups = upCount > 0 ? Arr.makeBy(upCount, () => "..") : []
+  const rest = Arr.drop(toParts, shared)
+  return Arr.join([...ups, ...Arr.map(rest, (segment) => encodeURIComponent(segment))], "/")
+}
+
 const relType = (type: string): string => Str.includes("://")(type) ? type : `${officeRels}/${type}`
 
 /**
@@ -196,7 +209,7 @@ const relType = (type: string): string => Str.includes("://")(type) ? type : `${
  * @since 0.1.0
  */
 export const relate = (pkg: Package, owner: string, type: string, path: string): Package =>
-  addRelationship(pkg, owner, { Type: relType(type), Target: `/${encodeURI(path)}` })[0]
+  addRelationship(pkg, owner, { Type: relType(type), Target: relativeTarget(owner, path) })[0]
 
 /**
  * Links a part to a URL outside the package, and returns the id of the link.
@@ -253,7 +266,7 @@ export const copyRelationships = (
     Arr.map((rel) =>
       rel.attributes.TargetMode === "External"
         ? rel
-        : withAttributes(rel, { Target: `/${encodeURI(toRelationship(from)(rel).path)}` })
+        : withAttributes(rel, { Target: relativeTarget(to, toRelationship(from)(rel).path) })
     )
   )
   return setXml(pkg, relsPath(to), withChildren(rels, kept))
@@ -378,7 +391,7 @@ export const addBinary = (pkg: Package, owner: string, options: {
   )[0]
   return found !== undefined
     ? [withPart, found.id]
-    : addRelationship(withPart, owner, { Type: `${officeRels}/${options.type}`, Target: `/${encodeURI(path)}` })
+    : addRelationship(withPart, owner, { Type: `${officeRels}/${options.type}`, Target: relativeTarget(owner, path) })
 }
 
 /**

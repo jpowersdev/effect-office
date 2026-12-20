@@ -6,6 +6,11 @@ const code = (source: string) => Docx.text(source, { style: "Code" })
 
 const buildDraft = (logo: Uint8Array) =>
   Docx.empty.pipe(
+    Docx.setMetadata({ title: "Why Effect?", author: "Effect Team", subject: "Effect 4.2 Overview" }),
+    Docx.setPageSetup({ size: "letter", margins: { top: 64, right: 64, bottom: 64, left: 64 } }),
+    Docx.setFooter([Docx.paragraph(["Effect Office 0.2 · Page ", Docx.field("page"), " of ", Docx.field("pages")], {
+      align: "right"
+    })]),
     Docx.setStyle("Normal", { font: "Arial", size: 10.5, color: "1E293B", spaceAfter: 8, lineHeight: 1.3 }),
     Docx.setStyle("Title", { basedOn: "Normal", size: 24, bold: true, color: "0F172A", spaceAfter: 4 }),
     Docx.setStyle("heading 1", {
@@ -38,10 +43,15 @@ const buildDraft = (logo: Uint8Array) =>
       Docx.paragraph([
         "A one-page cheat sheet for {{team}}, covering ",
         code("Effect<A, E, R>"),
-        " without the 20-minute talk."
+        " without the 20-minute talk.",
+        Docx.footnote("All examples target effect@4.2+ with zero extra runtime dependencies.")
       ]),
       Docx.heading(1, "Promise vs. Effect"),
       Docx.table([
+        [
+          Docx.cell("Comparison", { fill: "0F172A", color: "FFFFFF", bold: true }),
+          Docx.cell("Runtime semantics", { colSpan: 2, fill: "0F172A", color: "FFFFFF", bold: true })
+        ],
         ["", "Promise<A>", "Effect<A, E, R>"],
         ["Errors", "unknown in catch", ["Typed union ", code("E")]],
         ["Dependencies", "Hidden imports", ["Explicit ", code("R"), " via ", code("Layer")]],
@@ -73,7 +83,10 @@ const buildDraft = (logo: Uint8Array) =>
       Docx.bookmark("start", [
         Docx.heading(1, "Where to start"),
         Docx.numbered([
-          ["Use ", code("Schema"), " at API and config boundaries."],
+          {
+            content: ["Use ", code("Schema"), " at API and config boundaries."],
+            items: [Docx.bullets(["Validate incoming payloads once", "Derive TypeScript types automatically"])]
+          },
           ["Replace ", code("throw new Error(...)"), " with ", code("Data.TaggedError"), "."],
           [
             "Swap ",
@@ -82,7 +95,8 @@ const buildDraft = (logo: Uint8Array) =>
             code("Layer.succeed"),
             " in tests. See ",
             Docx.link("effect.website", "https://effect.website"),
-            "."
+            ".",
+            Docx.comment(" Review note", "Verified for Effect 4.2", { author: "Ada" })
           ]
         ])
       ])

@@ -6,6 +6,10 @@ ORG:Effect Community
 TITLE:Staff Fiber Wrangler
 EMAIL;TYPE=work:ada@example.com
 TEL;TYPE=cell:+1-555-0100
+ADR;TYPE=work:;;100 Functional Way;San Francisco;CA;94105;USA
+BDAY:1815-12-10
+CATEGORIES:effect,typescript
+GEO:geo:37.7897,-122.3972
 URL:https://effect.website
 NOTE:Prefers typed errors over try/catch.
 UID:urn:uuid:11111111-2222-3333-4444-555555555555

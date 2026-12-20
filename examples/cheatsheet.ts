@@ -50,16 +50,27 @@ const program = Effect.gen(function*() {
           "Csv, Json5, Jsonc, Ndjson, Toml, Yaml, Ini, and Xml",
           "Zip and Tar streaming archive codecs",
           "Base64, Base64Url, Hex, Sse, and SchemaBinary"
-        ])
+        ]),
+        Pdf.drawing(504, 34, [
+          { op: "rect", x: 0, y: 0, width: 504, height: 30, fill: "0F766E", radius: 6, opacity: 0.12 },
+          { op: "text", x: 12, y: 10, text: "Docs & API reference: https://effect.website", size: 10, color: "0F766E" }
+        ]),
+        Pdf.paragraph("Open effect.website ->", {
+          color: "0F766E",
+          link: "https://effect.website",
+          spaceAfter: 4
+        })
       ]),
       Pdf.page([Pdf.title("Draft scratch page")])
-    ])
+    ]),
+    Pdf.setOutline([{ title: "Effect 4.2 Quick Reference", page: 0 }])
   )
 
   const bytes = yield* Pdf.encode(draft)
   const reopened = yield* Pdf.decode(bytes)
   const finalDoc = reopened.pipe(
-    Pdf.flatMap((page) => page.index === 1 ? [] : [page])
+    Pdf.flatMap((page) => page.index === 1 ? [] : [page]),
+    Pdf.stamp({ text: "effect-office 0.2", x: 468, y: 24, size: 8, color: "64748B" })
   )
   const edited = yield* Pdf.encode(finalDoc)
   yield* fs.writeFile(`${import.meta.dirname}/cheatsheet.pdf`, edited)

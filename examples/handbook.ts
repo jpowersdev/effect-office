@@ -19,10 +19,20 @@ Compose backpressured pipelines with \`Stream\` and \`Channel\`.
 
 const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
+  const mark = yield* fs.readFile(`${import.meta.dirname}/effect-mark.png`)
   const book = Convert.markdownToEpub(Markdown.decodeString(source), {
     title: "Effect Pocket Guide",
     author: "Effect Team"
-  })
+  }).pipe(
+    Epub.setMetadata({
+      title: "Effect Pocket Guide",
+      author: "Effect Team",
+      publisher: "effect-office",
+      subjects: ["Effect", "TypeScript"]
+    }),
+    Epub.setCover(mark),
+    Epub.addStylesheet("body { font-family: system-ui, sans-serif; line-height: 1.6; }")
+  )
   const bytes = yield* Epub.encode(book)
   yield* fs.writeFile(`${import.meta.dirname}/handbook.epub`, bytes)
 })
