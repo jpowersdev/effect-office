@@ -1,8 +1,9 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
-import { Detect, Docx, Opc, Pdf, Pptx, Xlsx } from "@jpowersdev/effect-office"
+import { Detect, Docx, Epub, Odp, Opc, Pdf, Pptx, Xlsx } from "@jpowersdev/effect-office"
 import { applyPatch, decodePatchJson, diffBytes, inspectBytes } from "@jpowersdev/effect-office-cli"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
 import * as ChildProcess from "node:child_process"
 import * as Fs from "node:fs"
@@ -345,6 +346,306 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         const skillRes = runBin(["skill"])
         assert.strictEqual(skillRes.status, 0, skillRes.stderr)
         assert.include(skillRes.stdout, "name: effect-office")
+      } finally {
+        Fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }))
+
+  it.effect("enforces strict patch validation, PDF safety, and unsupported-field rejection", () =>
+    Effect.gen(function*() {
+      const dir = makeTempDir()
+      try {
+        // Excess property rejected by Schema
+        const badExcess = yield* decodePatchJson(
+          JSON.stringify({ ops: [{ op: "rotate", degrees: 90, page: 1 }] })
+        ).pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(badExcess))
+
+        // Negative deleteRows count rejected by Schema
+        const badNegCount = yield* decodePatchJson(
+          JSON.stringify({ ops: [{ op: "deleteRows", sheet: "S", at: 1, count: -1 }] })
+        ).pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(badNegCount))
+
+        // Out-of-bounds Word setTableCell rejected
+        const docBytes = yield* Docx.empty.pipe(
+          Docx.append([Docx.table([["A", "B"]])]),
+          Docx.encode
+        )
+        const badCellSpec = yield* decodePatchJson(
+          JSON.stringify({ ops: [{ op: "setTableCell", tableIndex: 0, row: 5, col: 0, text: "X" }] })
+        )
+        const badCellExit = yield* applyPatch(docBytes, badCellSpec, { filename: "a.docx", baseDir: dir }).pipe(
+          Effect.exit
+        )
+        assert.isTrue(Exit.isFailure(badCellExit))
+
+        // Excel insertRows pushing past 1,048,576 rejected
+        const wbBytes = yield* Xlsx.empty.pipe(
+          Xlsx.addSheet("Data", [["Header"]]),
+          Xlsx.setCells("Data", { A1048576: "Bottom" }),
+          Xlsx.encode
+        )
+        const badInsertSpec = yield* decodePatchJson(
+          JSON.stringify({ ops: [{ op: "insertRows", sheet: "Data", at: 1, count: 1 }] })
+        )
+        const badInsertExit = yield* applyPatch(wbBytes, badInsertSpec, { filename: "b.xlsx", baseDir: dir }).pipe(
+          Effect.exit
+        )
+        assert.isTrue(Exit.isFailure(badInsertExit))
+
+        // Zero-page and out-of-range PDF page operations rejected
+        const pdfBytes = yield* Pdf.empty.pipe(
+          Pdf.append([Pdf.page([Pdf.paragraph("One")]), Pdf.page([Pdf.paragraph("Two")])]),
+          Pdf.encode
+        )
+        for (
+          const raw of [
+            { ops: [{ op: "keepPages", pages: [99] }] },
+            { ops: [{ op: "dropPages", pages: [1, 2] }] },
+            { ops: [{ op: "rotate", degrees: 90, pages: [3] }] },
+            { ops: [{ op: "stamp", text: "X", pages: [3] }] },
+            { ops: [{ op: "setMetadata", description: "Unsupported" }] }
+          ]
+        ) {
+          const spec = yield* decodePatchJson(JSON.stringify(raw))
+          const res = yield* applyPatch(pdfBytes, spec, { filename: "p.pdf", baseDir: dir }).pipe(Effect.exit)
+          assert.isTrue(Exit.isFailure(res), `expected failure for ${JSON.stringify(raw)}`)
+        }
+
+        // Encrypted PDF fixture refused without --allow-decrypt, refused with --in-place or same -o, allowed to new file
+        const encryptedFixture = Path.resolve(
+          import.meta.dirname,
+          "../../effect-office/test/fixtures/foreign/pdflib-encrypted.pdf"
+        )
+        const encCopy = Path.join(dir, "enc.pdf")
+        Fs.copyFileSync(encryptedFixture, encCopy)
+        const specFile = Path.join(dir, "meta.json")
+        Fs.writeFileSync(specFile, JSON.stringify({ ops: [{ op: "setMetadata", title: "Decrypted Copy" }] }))
+        const decOut = Path.join(dir, "dec.pdf")
+
+        assert.notStrictEqual(
+          runBin(["patch", encCopy, "--spec", specFile, "--password", "1234", "-o", decOut]).status,
+          0
+        )
+        assert.notStrictEqual(
+          runBin(["patch", encCopy, "--spec", specFile, "--password", "1234", "--allow-decrypt", "-i"]).status,
+          0
+        )
+        assert.notStrictEqual(
+          runBin(["patch", encCopy, "--spec", specFile, "--password", "1234", "--allow-decrypt", "-o", encCopy]).status,
+          0
+        )
+        const allowed = runBin([
+          "patch",
+          encCopy,
+          "--spec",
+          specFile,
+          "--password",
+          "1234",
+          "--allow-decrypt",
+          "-o",
+          decOut
+        ])
+        assert.strictEqual(allowed.status, 0, allowed.stderr)
+        assert.isTrue(Fs.existsSync(decOut))
+        const reopenedDec = yield* Pdf.decode(new Uint8Array(Fs.readFileSync(decOut)))
+        assert.strictEqual(Pdf.metadata(reopenedDec).title, "Decrypted Copy")
+
+        // Unsupported EPUB metadata and ODP slide layout fields rejected
+        const epubBytes = yield* Epub.empty.pipe(Epub.encode)
+        const epubSpec = yield* decodePatchJson(JSON.stringify({ ops: [{ op: "setMetadata", subject: "Nope" }] }))
+        const epubExit = yield* applyPatch(epubBytes, epubSpec, { filename: "b.epub", baseDir: dir }).pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(epubExit))
+
+        const odpBytes = yield* Odp.empty.pipe(Odp.encode)
+        const odpSpec = yield* decodePatchJson(
+          JSON.stringify({ ops: [{ op: "addSlide", title: "S", layout: "Two Content" }] })
+        )
+        const odpExit = yield* applyPatch(odpBytes, odpSpec, { filename: "d.odp", baseDir: dir }).pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(odpExit))
+      } finally {
+        Fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }))
+
+  it.effect("handles office run flags/exit codes/CJS and diff formulas/large piped JSON", () =>
+    Effect.gen(function*() {
+      const dir = makeTempDir()
+      try {
+        // 1. office run: forwards flags without `--`, preserves exit codes & signal codes, resolves CJS require()
+        const flagScript = Path.join(dir, "flags.ts")
+        Fs.writeFileSync(
+          flagScript,
+          `process.stdout.write(JSON.stringify(process.argv.slice(2))); process.exit(37);`
+        )
+        const flagRun = runBin(["run", flagScript, "--out", "x.docx", "-v", "--help"], { cwd: dir })
+        assert.strictEqual(flagRun.status, 37)
+        assert.deepStrictEqual(JSON.parse(flagRun.stdout), ["--out", "x.docx", "-v", "--help"])
+
+        const sigScript = Path.join(dir, "sig.ts")
+        Fs.writeFileSync(sigScript, `process.kill(process.pid, "SIGKILL");`)
+        const sigRun = runBin(["run", sigScript], { cwd: dir })
+        assert.strictEqual(sigRun.status, 128 + Os.constants.signals.SIGKILL)
+        assert.notInclude(sigRun.stderr, "PlatformError")
+
+        const cjsScript = Path.join(dir, "cjs-test.cjs")
+        Fs.writeFileSync(
+          cjsScript,
+          [
+            `const { Docx } = require("@jpowersdev/effect-office");`,
+            `const Effect = require("effect/Effect");`,
+            `Effect.runPromise(Docx.encode(Docx.empty)).then((b) => console.log("cjs:" + b.byteLength));`
+          ].join("\n")
+        )
+        const cjsRun = runBin(["run", cjsScript], { cwd: dir })
+        assert.strictEqual(cjsRun.status, 0, cjsRun.stderr)
+        assert.match(cjsRun.stdout, /^cjs:\d+/m)
+
+        // 2. diff catches uncached Excel formulas, vCard phone changes, iCal locations, empty-file hunks, and large piped JSON
+        const wb1 = yield* Xlsx.empty.pipe(
+          Xlsx.addSheet("S", [[Xlsx.formula("1+1")]]),
+          Xlsx.encode
+        )
+        const wb2 = yield* Xlsx.empty.pipe(
+          Xlsx.addSheet("S", [[Xlsx.formula("9+9")]]),
+          Xlsx.encode
+        )
+        const fDiff = yield* diffBytes(wb1, wb2, { leftName: "a.xlsx", rightName: "b.xlsx" })
+        assert.isFalse(fDiff.equal)
+        assert.include(fDiff.unified, "-A1=1+1")
+        assert.include(fDiff.unified, "+A1=9+9")
+
+        const v1 = new TextEncoder().encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada\r\nTEL:111\r\nEND:VCARD\r\n")
+        const v2 = new TextEncoder().encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada\r\nTEL:222\r\nEND:VCARD\r\n")
+        assert.isFalse((yield* diffBytes(v1, v2, { leftName: "a.vcf", rightName: "b.vcf" })).equal)
+
+        const c1 = new TextEncoder().encode(
+          "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Sync\r\nLOCATION:Room A\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        const c2 = new TextEncoder().encode(
+          "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Sync\r\nLOCATION:Room B\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        assert.isFalse((yield* diffBytes(c1, c2, { leftName: "a.ics", rightName: "b.ics" })).equal)
+
+        const emptyMd = new TextEncoder().encode("")
+        const nonEmptyMd = new TextEncoder().encode("- one\n- two\n")
+        const emptyDiff = yield* diffBytes(emptyMd, nonEmptyMd, { leftName: "a.md", rightName: "b.md" })
+        assert.include(emptyDiff.unified, "@@ -0,0 +1,2 @@")
+
+        // Large piped JSON diff (> 128 KiB) must not truncate on exit code 1
+        const bigA = Path.join(dir, "big-a.md")
+        const bigB = Path.join(dir, "big-b.md")
+        Fs.writeFileSync(
+          bigA,
+          Array.from({ length: 1500 }, (_, i) => `old line ${i} ${"a".repeat(60)}`).join("\n") + "\n"
+        )
+        Fs.writeFileSync(
+          bigB,
+          Array.from({ length: 1500 }, (_, i) => `new line ${i} ${"b".repeat(60)}`).join("\n") + "\n"
+        )
+        const bigDiffRes = runBin(["diff", bigA, bigB, "--json", "--exit-code"])
+        assert.strictEqual(bigDiffRes.status, 1)
+        assert.isAbove(bigDiffRes.stdout.length, 150_000)
+        const parsedBigDiff = JSON.parse(bigDiffRes.stdout)
+        assert.strictEqual(parsedBigDiff.equal, false)
+      } finally {
+        Fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }))
+
+  it.effect("handles read CSV/JSON edge cases, check detect-only, mutually exclusive flags, and template safety", () =>
+    Effect.gen(function*() {
+      const dir = makeTempDir()
+      try {
+        const c1 = new TextEncoder().encode(
+          "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        // 1. read: CSV trailing spaces preserved, CSV rejected on ics, JSON compacts Uint8Array images, missing sheet clean error
+        const trailWb = Path.join(dir, "trail.xlsx")
+        const trailBytes = yield* Xlsx.empty.pipe(Xlsx.addSheet("S", [["A ", "B"]]), Xlsx.encode)
+        Fs.writeFileSync(trailWb, trailBytes)
+        const trailCsv = runBin(["read", trailWb, "--format", "csv"])
+        assert.strictEqual(trailCsv.status, 0, trailCsv.stderr)
+        assert.strictEqual(trailCsv.stdout, "A ,B\n")
+
+        const badSheet = runBin(["read", trailWb, "--format", "csv", "--sheet", "Nope"])
+        assert.strictEqual(badSheet.status, 1)
+        assert.include(badSheet.stderr, "office:")
+        assert.notInclude(badSheet.stderr, "at ")
+
+        const icsPath = Path.join(dir, "cal.ics")
+        Fs.writeFileSync(icsPath, c1)
+        const icsCsv = runBin(["read", icsPath, "--format", "csv"])
+        assert.strictEqual(icsCsv.status, 1)
+
+        const imgDoc = Path.join(dir, "img.docx")
+        const imgBytes = yield* Docx.empty.pipe(Docx.append([Docx.image(samplePng, { alt: "dot" })]), Docx.encode)
+        Fs.writeFileSync(imgDoc, imgBytes)
+        const imgJson = runBin(["read", imgDoc, "--format", "json"])
+        assert.strictEqual(imgJson.status, 0, imgJson.stderr)
+        assert.include(imgJson.stdout, "\"_type\": \"Uint8Array\"")
+
+        // 4. check: rejects detect-only RTF, emits JSON on missing file
+        const rtfPath = Path.join(dir, "note.rtf")
+        Fs.writeFileSync(rtfPath, "{\\rtf1\\ansi Hello}")
+        const rtfCheck = runBin(["check", rtfPath, "--json"])
+        assert.strictEqual(rtfCheck.status, 1)
+        assert.strictEqual(JSON.parse(rtfCheck.stdout).ok, false)
+
+        const missingCheck = runBin(["check", Path.join(dir, "missing.docx"), "--json"])
+        assert.strictEqual(missingCheck.status, 1)
+        assert.strictEqual(JSON.parse(missingCheck.stdout).ok, false)
+
+        // 5. mutually exclusive -o and -i rejected on replace and patch
+        const dPath = Path.join(dir, "m.docx")
+        const mBytes = yield* Docx.empty.pipe(Docx.append([Docx.paragraph("hi")]), Docx.encode)
+        Fs.writeFileSync(dPath, mBytes)
+        assert.strictEqual(runBin(["replace", dPath, "hi", "bye", "-o", Path.join(dir, "o.docx"), "-i"]).status, 1)
+        assert.strictEqual(
+          runBin(["patch", dPath, "--spec", "-", "-o", Path.join(dir, "o.docx"), "-i"], {
+            input: JSON.stringify({ ops: [] })
+          }).status,
+          1
+        )
+
+        // 6. template safety: prototype names, stale file cleanup, output extension mismatch, tampered registry path containment
+        const regDir = Path.join(dir, "safe-reg")
+        const docxTpl = Path.join(dir, "tpl.docx")
+        const docxTplBytes = yield* Docx.empty.pipe(Docx.append([Docx.paragraph("Doc")]), Docx.encode)
+        Fs.writeFileSync(docxTpl, docxTplBytes)
+        const xlsxTpl = Path.join(dir, "tpl.xlsx")
+        const xlsxTplBytes = yield* Xlsx.empty.pipe(Xlsx.addSheet("S", [["1"]]), Xlsx.encode)
+        Fs.writeFileSync(xlsxTpl, xlsxTplBytes)
+
+        assert.strictEqual(runBin(["template", "inspect", "constructor", "--dir", regDir]).status, 1)
+        assert.strictEqual(runBin(["template", "add", "constructor", docxTpl, "--dir", regDir]).status, 0)
+        assert.strictEqual(runBin(["template", "inspect", "constructor", "--dir", regDir]).status, 0)
+        // Re-add same name with different format cleans up old .docx file
+        assert.strictEqual(runBin(["template", "add", "constructor", xlsxTpl, "--dir", regDir]).status, 0)
+        assert.isFalse(Fs.existsSync(Path.join(regDir, "files", "constructor.docx")))
+        assert.isTrue(Fs.existsSync(Path.join(regDir, "files", "constructor.xlsx")))
+
+        // Mismatched output extensions rejected
+        assert.strictEqual(
+          runBin(["template", "new", "constructor", Path.join(dir, "wrong.pptx"), "--dir", regDir]).status,
+          1
+        )
+        assert.strictEqual(
+          runBin(["template", "new", "constructor", Path.join(dir, "wrong.pdf"), "--dir", regDir]).status,
+          1
+        )
+
+        // Tampered registry pointing outside files/ refused on inspect AND remove
+        const outsideVictim = Path.join(dir, "victim.txt")
+        Fs.writeFileSync(outsideVictim, "precious")
+        const regFile = Path.join(regDir, "registry.json")
+        const regObj = JSON.parse(Fs.readFileSync(regFile, "utf8"))
+        regObj.templates.constructor.file = "../victim.txt"
+        Fs.writeFileSync(regFile, JSON.stringify(regObj))
+        assert.strictEqual(runBin(["template", "inspect", "constructor", "--dir", regDir]).status, 1)
+        assert.strictEqual(runBin(["template", "remove", "constructor", "--dir", regDir]).status, 1)
+        assert.isTrue(Fs.existsSync(outsideVictim))
       } finally {
         Fs.rmSync(dir, { recursive: true, force: true })
       }

@@ -9,8 +9,10 @@ import * as Order from "effect/Order"
 import * as Path from "effect/Path"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
+import * as Str from "effect/String"
 import * as Os from "node:os"
 import { type CliOpError, failOp } from "./errors.ts"
+import { writeFileAtomic, writeTextAtomic } from "./fsUtil.ts"
 import { applyPatch, type PatchSpec } from "./patch.ts"
 
 const TemplateEntrySchema = Schema.Struct({
@@ -47,6 +49,60 @@ const supportedTemplateFormats: ReadonlyArray<Detect.FormatId> = [
   "xlsx",
   "xlsm"
 ]
+
+const supportedExtensions: ReadonlyArray<string> = [
+  ".potx",
+  ".pptx",
+  ".pptm",
+  ".dotx",
+  ".docx",
+  ".docm",
+  ".xltx",
+  ".xlsx",
+  ".xlsm"
+]
+
+const assertValidName = (name: string): Effect.Effect<void, CliOpError> =>
+  validTemplateName.test(name)
+    ? Effect.void
+    : Effect.fail(
+      failOp(
+        `Invalid template name "${name}": use 1–64 ASCII letters, digits, '.', '_', or '-' starting with a letter or digit`
+      )
+    )
+
+/** Validates that a manifest `entry.file` matches the expected `files/<name><ext>` inside `dir/files`. */
+const resolveContainedTemplatePath = (
+  pathApi: Path.Path,
+  dir: string,
+  name: string,
+  entry: TemplateEntry
+): Effect.Effect<string, CliOpError> => {
+  if (!validTemplateName.test(name) || !Arr.contains(supportedExtensions, entry.extension)) {
+    return Effect.fail(failOp(`Refusing invalid template manifest entry for "${name}"`))
+  }
+  const expectedRel = `files/${name}${entry.extension}`
+  const normalizedRel = Str.replace(/\\/g, "/")(entry.file)
+  if (normalizedRel !== expectedRel) {
+    return Effect.fail(
+      failOp(`Refusing unsafe template path "${entry.file}" for "${name}" (expected "${expectedRel}")`)
+    )
+  }
+  const filesRoot = pathApi.resolve(dir, "files")
+  const resolved = pathApi.resolve(dir, expectedRel)
+  const prefix = Str.endsWith(pathApi.sep)(filesRoot) ? filesRoot : `${filesRoot}${pathApi.sep}`
+  if (!Str.startsWith(prefix)(resolved)) {
+    return Effect.fail(failOp(`Refusing template path outside registry: "${entry.file}"`))
+  }
+  return Effect.succeed(resolved)
+}
+
+const familyOf = (format: string): "presentation" | "document" | "workbook" | undefined => {
+  if (format === "potx" || format === "pptx" || format === "pptm") return "presentation"
+  if (format === "dotx" || format === "docx" || format === "docm") return "document"
+  if (format === "xltx" || format === "xlsx" || format === "xlsm") return "workbook"
+  return undefined
+}
 
 export const defaultRegistryDir: Effect.Effect<string, never, Path.Path> = Effect.gen(function*() {
   const pathApi = yield* Path.Path
@@ -85,18 +141,12 @@ const writeRegistry = (
   registry: Registry
 ): Effect.Effect<void, CliOpError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
-    yield* fs.makeDirectory(dir, { recursive: true }).pipe(
-      Effect.mapError((err) => failOp(`Could not create registry directory ${dir}: ${String(err)}`))
-    )
     const file = manifestPath(pathApi, dir)
     const encoded = yield* Schema.encodeEffect(RegistryJsonSchema)(registry).pipe(
       Effect.mapError((err) => failOp(`Could not encode template registry: ${String(err)}`))
     )
-    yield* fs.writeFileString(file, `${encoded}\n`).pipe(
-      Effect.mapError((err) => failOp(`Could not write template registry ${file}: ${String(err)}`))
-    )
+    yield* writeTextAtomic(file, `${encoded}\n`)
   })
 
 export const addTemplate = (
@@ -106,13 +156,13 @@ export const addTemplate = (
   description?: string
 ): Effect.Effect<TemplateEntry, CliOpError | OfficeError.OfficeError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
-    if (!validTemplateName.test(name)) {
-      return yield* failOp(
-        `Invalid template name "${name}": use 1–64 ASCII letters, digits, '.', '_', or '-' starting with a letter or digit`
-      )
-    }
+    yield* assertValidName(name)
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
+    // Validate existing registry before modifying any files on disk
+    const registry = yield* readRegistry(dir)
+    const previousOpt = Record.get(registry.templates, name)
+
     const bytes = yield* fs.readFile(sourcePath).pipe(
       Effect.mapError((err) => failOp(`Could not read template "${sourcePath}": ${String(err)}`))
     )
@@ -123,7 +173,7 @@ export const addTemplate = (
     const detected = detectedOpt.value
     if (!Arr.contains(supportedTemplateFormats, detected.format)) {
       return yield* failOp(
-        `Unsupported template format "${detected.format}"; expected PowerPoint (.potx/.pptx), Word (.dotx/.docx), or Excel (.xltx/.xlsx)`
+        `Unsupported template format "${detected.format}"; expected PowerPoint (.potx/.pptx/.pptm), Word (.dotx/.docx/.docm), or Excel (.xltx/.xlsx/.xlsm)`
       )
     }
 
@@ -139,23 +189,16 @@ export const addTemplate = (
       sheets = Xlsx.sheetNames(wb)
     }
 
-    const filesDir = pathApi.join(dir, "files")
-    yield* fs.makeDirectory(filesDir, { recursive: true }).pipe(
-      Effect.mapError((err) => failOp(`Could not create template storage directory: ${String(err)}`))
-    )
-    const storedName = `${name}${detected.extension}`
-    const storedPath = pathApi.join(filesDir, storedName)
-    yield* fs.writeFile(storedPath, bytes).pipe(
-      Effect.mapError((err) => failOp(`Could not store template file: ${String(err)}`))
-    )
+    const storedRel = `files/${name}${detected.extension}`
+    const storedPath = pathApi.resolve(dir, storedRel)
+    yield* writeFileAtomic(storedPath, bytes)
 
     const now = yield* DateTime.now
-    const registry = yield* readRegistry(dir)
     const entry: TemplateEntry = {
       name,
       format: detected.format,
       extension: detected.extension,
-      file: pathApi.join("files", storedName),
+      file: storedRel,
       ...(description === undefined ? {} : { description }),
       ...(layouts === undefined ? {} : { layouts }),
       ...(sheets === undefined ? {} : { sheets }),
@@ -168,6 +211,17 @@ export const addTemplate = (
       }
     }
     yield* writeRegistry(dir, next)
+
+    // Clean up stale file when replacing a template with a different extension
+    if (Option.isSome(previousOpt) && previousOpt.value.file !== storedRel) {
+      const prevPath = yield* resolveContainedTemplatePath(pathApi, dir, name, previousOpt.value).pipe(
+        Effect.option
+      )
+      if (Option.isSome(prevPath)) {
+        yield* fs.remove(prevPath.value).pipe(Effect.ignore)
+      }
+    }
+
     return entry
   })
 
@@ -192,11 +246,12 @@ export const resolveTemplate = (
   FileSystem.FileSystem | Path.Path
 > =>
   Effect.gen(function*() {
+    yield* assertValidName(name)
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
     const registry = yield* readRegistry(dir)
-    const entry = registry.templates[name]
-    if (entry === undefined) {
+    const entryOpt = Record.get(registry.templates, name)
+    if (Option.isNone(entryOpt)) {
       const available = Record.keys(registry.templates)
       return yield* failOp(
         `Template "${name}" not found${
@@ -204,7 +259,8 @@ export const resolveTemplate = (
         }`
       )
     }
-    const filePath = pathApi.join(dir, entry.file)
+    const entry = entryOpt.value
+    const filePath = yield* resolveContainedTemplatePath(pathApi, dir, name, entry)
     const bytes = yield* fs.readFile(filePath).pipe(
       Effect.mapError((err) => failOp(`Could not read stored template "${name}": ${String(err)}`))
     )
@@ -216,20 +272,21 @@ export const removeTemplate = (
   name: string
 ): Effect.Effect<void, CliOpError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
+    yield* assertValidName(name)
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
     const registry = yield* readRegistry(dir)
-    const entry = registry.templates[name]
-    if (entry === undefined) {
+    const entryOpt = Record.get(registry.templates, name)
+    if (Option.isNone(entryOpt)) {
       return yield* failOp(`Template "${name}" not found`)
     }
-    const filePath = pathApi.join(dir, entry.file)
-    yield* fs.remove(filePath).pipe(Effect.ignore)
+    const filePath = yield* resolveContainedTemplatePath(pathApi, dir, name, entryOpt.value)
     const remaining: Record<string, TemplateEntry> = {}
     for (const [k, v] of Record.toEntries(registry.templates)) {
       if (k !== name) remaining[k] = v
     }
     yield* writeRegistry(dir, { templates: remaining })
+    yield* fs.remove(filePath).pipe(Effect.ignore)
   })
 
 export const instantiateTemplate = (
@@ -246,9 +303,19 @@ export const instantiateTemplate = (
   FileSystem.FileSystem | Path.Path
 > =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const pathApi = yield* Path.Path
     const { bytes: rawBytes, entry } = yield* resolveTemplate(dir, name)
+
+    // Reject obvious output extension mismatches (e.g., writing an .xlsx template to .pptx or .pdf)
+    const outExtFormat = Detect.fromExtension(outPath)
+    if (Option.isSome(outExtFormat)) {
+      const expectedFamily = familyOf(entry.format)
+      const targetFamily = familyOf(outExtFormat.value.format)
+      if (expectedFamily !== undefined && targetFamily !== expectedFamily) {
+        return yield* failOp(
+          `Output extension "${outExtFormat.value.extension}" does not match template "${name}" (${entry.format})`
+        )
+      }
+    }
 
     // Convert template content types (.potx -> .pptx, .dotx -> .docx, .xltx -> .xlsx)
     let outBytes: Uint8Array
@@ -273,12 +340,6 @@ export const instantiateTemplate = (
       outBytes = patched.bytes
     }
 
-    const parentDir = pathApi.dirname(pathApi.resolve(outPath))
-    yield* fs.makeDirectory(parentDir, { recursive: true }).pipe(
-      Effect.mapError((err) => failOp(`Could not create output directory ${parentDir}: ${String(err)}`))
-    )
-    yield* fs.writeFile(outPath, outBytes).pipe(
-      Effect.mapError((err) => failOp(`Could not write output file ${outPath}: ${String(err)}`))
-    )
+    yield* writeFileAtomic(outPath, outBytes)
     return { entry, outPath, bytes: outBytes.byteLength }
   })

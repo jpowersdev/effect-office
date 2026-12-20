@@ -42,6 +42,12 @@ export interface InspectionSummary {
 
 const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder("utf-8").decode(bytes)
 
+const trySync = <A>(thunk: () => A): Effect.Effect<A, CliOpError> =>
+  Effect.try({
+    try: thunk,
+    catch: (cause) => failOp(cause instanceof Error ? cause.message : String(cause))
+  })
+
 export const inspectBytes = (
   bytes: Uint8Array,
   options?: InspectOptions
@@ -66,11 +72,10 @@ export const inspectBytes = (
       case "dotx":
       case "docm": {
         const doc = yield* Docx.decode(bytes)
-        const ir = Convert.docxToDocument(doc)
-        const nodes = Docx.nodes(doc)
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const ir = Convert.docxToDocument(doc)
+          const nodes = Docx.nodes(doc)
+          return {
             metadata: Docx.metadata(doc),
             nodes: nodes.length,
             headings: Document.headings(ir),
@@ -79,54 +84,51 @@ export const inspectBytes = (
             footnotes: Docx.footnotes(doc).length,
             trackedChanges: Docx.trackedChanges(doc).length
           }
-        }
+        })
+        return { ...base, details }
       }
       case "xlsx":
       case "xltx":
       case "xlsm": {
         const wb = yield* Xlsx.decode(bytes)
-        const sheets = wb.pipe(
-          Xlsx.sheetNames,
-          Arr.map((name) => {
-            const rows = Xlsx.rows(wb, name)
-            const colCount = Arr.reduce(rows, 0, (max, r) => Math.max(max, r.length))
-            const headers = rows[0] === undefined
-              ? []
-              : Arr.map(rows[0], (v) =>
-                v === null || v === undefined
-                  ? ""
-                  : typeof v === "object" && "code" in v
-                  ? v.code
-                  : DateTime.isDateTime(v)
-                  ? DateTime.formatIso(v)
-                  : String(v))
-            return {
-              name,
-              rows: rows.length,
-              columns: colCount,
-              headers,
-              mergedCells: Xlsx.mergedCells(wb, name).length,
-              comments: Xlsx.comments(wb, name).length,
-              hyperlinks: Xlsx.hyperlinks(wb, name).length
-            }
-          })
-        )
-        return {
-          ...base,
-          details: {
-            metadata: Xlsx.metadata(wb),
-            sheets
-          }
-        }
+        const details = yield* trySync(() => {
+          const sheets = wb.pipe(
+            Xlsx.sheetNames,
+            Arr.map((name) => {
+              const rows = Xlsx.rows(wb, name)
+              const colCount = Arr.reduce(rows, 0, (max, r) => Math.max(max, r.length))
+              const headers = rows[0] === undefined
+                ? []
+                : Arr.map(rows[0], (v) =>
+                  v === null || v === undefined
+                    ? ""
+                    : typeof v === "object" && "code" in v
+                    ? v.code
+                    : DateTime.isDateTime(v)
+                    ? DateTime.formatIso(v)
+                    : String(v))
+              return {
+                name,
+                rows: rows.length,
+                columns: colCount,
+                headers,
+                mergedCells: Xlsx.mergedCells(wb, name).length,
+                comments: Xlsx.comments(wb, name).length,
+                hyperlinks: Xlsx.hyperlinks(wb, name).length
+              }
+            })
+          )
+          return { metadata: Xlsx.metadata(wb), sheets }
+        })
+        return { ...base, details }
       }
       case "pptx":
       case "potx":
       case "pptm": {
         const deck = yield* Pptx.decode(bytes)
-        const slideNodes = Pptx.nodes(deck)
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const slideNodes = Pptx.nodes(deck)
+          return {
             metadata: Pptx.metadata(deck),
             slides: Arr.map(slideNodes, (node, index) => ({
               index: index + 1,
@@ -136,7 +138,8 @@ export const inspectBytes = (
             })),
             layouts: Pptx.layoutInfo(deck)
           }
-        }
+        })
+        return { ...base, details }
       }
       case "pdf": {
         const doc = yield* Pdf.decode(
@@ -144,55 +147,52 @@ export const inspectBytes = (
           options?.password === undefined ? undefined : { password: options.password }
         )
         const images = yield* Pdf.extractImages(doc)
-        return {
-          ...base,
-          details: {
-            metadata: Pdf.metadata(doc),
-            pages: Pdf.pages(doc).length,
-            formFields: Pdf.formFields(doc),
-            outline: Pdf.outline(doc),
-            images: images.length
-          }
-        }
+        const details = yield* trySync(() => ({
+          metadata: Pdf.metadata(doc),
+          pages: Pdf.pages(doc).length,
+          formFields: Pdf.formFields(doc),
+          outline: Pdf.outline(doc),
+          images: images.length
+        }))
+        return { ...base, details }
       }
       case "odt": {
         const doc = yield* Odt.decode(bytes)
-        const ir = Convert.odtToDocument(doc)
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const ir = Convert.odtToDocument(doc)
+          return {
             metadata: Odt.metadata(doc),
             nodes: Odt.nodes(doc).length,
             headings: Document.headings(ir),
             footnotes: Odt.footnotes(doc).length
           }
-        }
+        })
+        return { ...base, details }
       }
       case "ods": {
         const wb = yield* Ods.decode(bytes)
-        const sheets = wb.pipe(
-          Ods.sheetNames,
-          Arr.map((name) => {
-            const rows = Ods.rows(wb, name)
-            const colCount = Arr.reduce(rows, 0, (max, r) => Math.max(max, r.length))
-            return { name, rows: rows.length, columns: colCount }
-          })
-        )
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const sheets = wb.pipe(
+            Ods.sheetNames,
+            Arr.map((name) => {
+              const rows = Ods.rows(wb, name)
+              const colCount = Arr.reduce(rows, 0, (max, r) => Math.max(max, r.length))
+              return { name, rows: rows.length, columns: colCount }
+            })
+          )
+          return {
             metadata: Ods.metadata(wb),
             sheets,
             namedRanges: Ods.namedRanges(wb)
           }
-        }
+        })
+        return { ...base, details }
       }
       case "odp": {
         const deck = yield* Odp.decode(bytes)
-        const slideNodes = Odp.nodes(deck)
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const slideNodes = Odp.nodes(deck)
+          return {
             metadata: Odp.metadata(deck),
             slides: Arr.map(slideNodes, (node, index) => ({
               index: index + 1,
@@ -200,45 +200,46 @@ export const inspectBytes = (
               hasNotes: Odp.notes(deck, node) !== undefined
             }))
           }
-        }
+        })
+        return { ...base, details }
       }
       case "epub": {
         const book = yield* Epub.decode(bytes)
-        const ir = Convert.epubToDocument(book)
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const ir = Convert.epubToDocument(book)
+          return {
             metadata: Epub.metadata(book),
             chapters: book.chapters.length,
             hasCover: Epub.cover(book) !== undefined,
             headings: Document.headings(ir)
           }
-        }
+        })
+        return { ...base, details }
       }
       case "markdown": {
-        const doc = Markdown.decodeString(decodeUtf8(bytes))
-        const ir = Convert.markdownToDocument(doc)
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const doc = Markdown.decodeString(decodeUtf8(bytes))
+          const ir = Convert.markdownToDocument(doc)
+          return {
             blocks: doc.blocks.length,
             hasFrontmatter: doc.frontmatter !== undefined,
             headings: Document.headings(ir),
             links: Document.links(ir).length
           }
-        }
+        })
+        return { ...base, details }
       }
       case "html": {
-        const ir = Convert.htmlToDocument(decodeUtf8(bytes))
-        return {
-          ...base,
-          details: {
+        const details = yield* trySync(() => {
+          const ir = Convert.htmlToDocument(decodeUtf8(bytes))
+          return {
             blocks: ir.blocks.length,
             headings: Document.headings(ir),
             links: Document.links(ir).length,
             images: Document.images(ir).length
           }
-        }
+        })
+        return { ...base, details }
       }
       case "eml": {
         const email = yield* Eml.decode(bytes)
@@ -304,10 +305,34 @@ export const inspectBytes = (
     }
   })
 
+/** Replaces binary `Uint8Array` buffers (such as embedded images) with compact metadata for JSON output. */
+export const sanitizeForJson = (value: unknown): unknown => {
+  if (value instanceof Uint8Array) {
+    return { _type: "Uint8Array", bytes: value.byteLength }
+  }
+  if (Arr.isArray(value)) {
+    return Arr.map(value, sanitizeForJson)
+  }
+  if (value !== null && typeof value === "object") {
+    if (DateTime.isDateTime(value)) {
+      return DateTime.formatIso(value)
+    }
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Record.toEntries(value as Readonly<Record<string, unknown>>)) {
+      if (v === undefined || typeof v === "function") continue
+      out[k] = sanitizeForJson(v)
+    }
+    return out
+  }
+  return value
+}
+
 const encodeCompactJsonOption = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown))
 const encodePrettyJsonOption = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown, { space: 2 }))
-const encodeCompactJson = (value: unknown): string => Option.getOrElse(encodeCompactJsonOption(value), () => "null")
-const encodePrettyJson = (value: unknown): string => Option.getOrElse(encodePrettyJsonOption(value), () => "null")
+const encodeCompactJson = (value: unknown): string =>
+  Option.getOrElse(encodeCompactJsonOption(sanitizeForJson(value)), () => "null")
+const encodePrettyJson = (value: unknown): string =>
+  Option.getOrElse(encodePrettyJsonOption(sanitizeForJson(value)), () => "null")
 
 export const formatInspection = (summary: InspectionSummary): string => {
   const lines: Array<string> = [
@@ -359,4 +384,4 @@ export const formatDetect = (found: Detect.DetectedFormat, json: boolean): strin
     ? formatJson(found)
     : `${found.format}\t${found.mimeType}\t${found.extension}\n`
 
-export const normalizeNewline = (text: string): string => Str.endsWith("\n")(text) ? text : `${text}\n`
+export const stripSingleTrailingNewline = (text: string): string => Str.replace(/\r?\n$/, "")(text)

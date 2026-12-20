@@ -27,10 +27,12 @@ import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import * as Os from "node:os"
 import { pathToFileURL } from "node:url"
 import { diffBytes } from "./diff.ts"
-import { CliSilentFailure, failOp } from "./errors.ts"
-import { formatDetect, formatInspection, formatJson, inspectBytes, normalizeNewline } from "./inspect.ts"
+import { type CliOpError, CliSilentFailure, failOp } from "./errors.ts"
+import { writeFileAtomic } from "./fsUtil.ts"
+import { formatDetect, formatInspection, formatJson, inspectBytes, stripSingleTrailingNewline } from "./inspect.ts"
 import { applyPatch, decodePatchJson } from "./patch.ts"
 import {
   addTemplate,
@@ -49,17 +51,10 @@ const readInputFile = (filePath: string) =>
     )
   })
 
-const writeOutputFile = (filePath: string, bytes: Uint8Array) =>
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const pathApi = yield* Path.Path
-    const dir = pathApi.dirname(pathApi.resolve(filePath))
-    yield* fs.makeDirectory(dir, { recursive: true }).pipe(
-      Effect.mapError((err) => failOp(`Could not create directory "${dir}": ${String(err)}`))
-    )
-    yield* fs.writeFile(filePath, bytes).pipe(
-      Effect.mapError((err) => failOp(`Could not write "${filePath}": ${String(err)}`))
-    )
+const trySync = <A>(thunk: () => A): Effect.Effect<A, ReturnType<typeof failOp>> =>
+  Effect.try({
+    try: thunk,
+    catch: (cause) => failOp(cause instanceof Error ? cause.message : String(cause))
   })
 
 const readStdinText = (): Effect.Effect<string, ReturnType<typeof failOp>> =>
@@ -86,6 +81,19 @@ const readStdinText = (): Effect.Effect<string, ReturnType<typeof failOp>> =>
     process.stdin.once("error", onError)
     return Effect.sync(cleanup)
   })
+
+const resolveTargetPath = (
+  file: string,
+  output: Option.Option<string>,
+  inPlace: boolean
+): Effect.Effect<string, ReturnType<typeof failOp>> => {
+  if (Option.isSome(output) && inPlace) {
+    return Effect.fail(failOp("Cannot specify both --output and --in-place"))
+  }
+  if (Option.isSome(output)) return Effect.succeed(output.value)
+  if (inPlace) return Effect.succeed(file)
+  return Effect.fail(failOp("Specify --output <path> or --in-place"))
+}
 
 const inferOutputFormat = (
   outputPath: string,
@@ -160,6 +168,9 @@ const readCommand = Command.make("read", {
     }
     const fmt = detectedOpt.value.format
     const maxItems = Option.getOrUndefined(limit)
+    if (maxItems !== undefined && maxItems < 0) {
+      return yield* failOp(`--limit must be a non-negative integer, got ${maxItems}`)
+    }
     const sheetName = Option.getOrUndefined(sheet)
     const pw = Option.getOrUndefined(password)
 
@@ -170,10 +181,10 @@ const readCommand = Command.make("read", {
         if (target === undefined) return yield* failOp("Workbook has no worksheets")
         if (format === "csv") {
           const csv = yield* Xlsx.toCsv(wb, target)
-          yield* Console.log(Str.trimEnd(normalizeNewline(csv)))
+          yield* Console.log(stripSingleTrailingNewline(csv))
           return
         }
-        const rows = Xlsx.rows(wb, target)
+        const rows = yield* trySync(() => Xlsx.rows(wb, target))
         yield* Console.log(Str.trimEnd(formatJson({ sheet: target, rows })))
         return
       }
@@ -186,13 +197,17 @@ const readCommand = Command.make("read", {
         if (target === undefined) return yield* failOp("Workbook has no worksheets")
         if (format === "csv") {
           const csv = yield* Ods.toCsv(wb, target)
-          yield* Console.log(Str.trimEnd(normalizeNewline(csv)))
+          yield* Console.log(stripSingleTrailingNewline(csv))
           return
         }
-        const rows = Ods.rows(wb, target)
+        const rows = yield* trySync(() => Ods.rows(wb, target))
         yield* Console.log(Str.trimEnd(formatJson({ sheet: target, rows })))
         return
       }
+    }
+
+    if (format === "csv") {
+      return yield* failOp(`--format csv is only supported for spreadsheets (.xlsx, .ods), got "${fmt}"`)
     }
 
     if (fmt === "ics") {
@@ -232,8 +247,8 @@ const readCommand = Command.make("read", {
     }
 
     if (fmt === "mbox") {
-      const all = yield* Mbox.decode(bytes).pipe(Stream.runCollect)
-      const items = maxItems === undefined ? all : Arr.take(all, maxItems)
+      const stream = maxItems === undefined ? Mbox.decode(bytes) : Mbox.decode(bytes).pipe(Stream.take(maxItems))
+      const items = yield* Stream.runCollect(stream)
       if (format === "json") {
         yield* Console.log(
           Str.trimEnd(
@@ -259,10 +274,6 @@ const readCommand = Command.make("read", {
         )
       }
       return
-    }
-
-    if (format === "csv") {
-      return yield* failOp(`--format csv is only supported for spreadsheets (.xlsx, .ods), got "${fmt}"`)
     }
 
     const doc = yield* Convert.decodeDocument(bytes, {
@@ -317,7 +328,7 @@ const convertCommand = Command.make("convert", {
         author: Option.getOrUndefined(author)
       }
     })
-    yield* writeOutputFile(output, outBytes)
+    yield* writeFileAtomic(output, outBytes)
     yield* Console.log(`Converted ${input} -> ${output} (${target}, ${outBytes.byteLength} bytes)`)
   })).pipe(Command.withDescription("Convert a document between supported formats via the Document IR"))
 
@@ -330,19 +341,16 @@ const replaceCommand = Command.make("replace", {
   output: Flag.String("output").pipe(
     Flag.withAlias("o"),
     Flag.optional,
-    Flag.withDescription("Output file path (required unless --in-place is set)")
+    Flag.withDescription("Output file path (mutually exclusive with --in-place)")
   ),
   inPlace: Flag.Boolean("in-place").pipe(
     Flag.withAlias("i"),
     Flag.withDefault(false),
-    Flag.withDescription("Overwrite the input file in place")
+    Flag.withDescription("Atomically overwrite the input file in place")
   )
 }, ({ file, inPlace, output, replacement, search }) =>
   Effect.gen(function*() {
-    const targetPath = Option.isSome(output) ? output.value : inPlace ? file : undefined
-    if (targetPath === undefined) {
-      return yield* failOp("Specify --output <path> or --in-place")
-    }
+    const targetPath = yield* resolveTargetPath(file, output, inPlace)
     const bytes = yield* readInputFile(file)
     const detectedOpt = yield* Detect.detect(bytes, { filename: file })
     if (Option.isNone(detectedOpt)) {
@@ -383,7 +391,7 @@ const replaceCommand = Command.make("replace", {
       default:
         return yield* failOp(`replaceText is not supported for format "${fmt}"`)
     }
-    yield* writeOutputFile(targetPath, outBytes)
+    yield* writeFileAtomic(targetPath, outBytes)
     yield* Console.log(`Updated ${targetPath} (${outBytes.byteLength} bytes)`)
   })).pipe(
     Command.withDescription("Replace text across runs while preserving formatting (.docx, .pptx, .odt, .odp, .eml)")
@@ -400,21 +408,28 @@ const patchCommand = Command.make("patch", {
   output: Flag.String("output").pipe(
     Flag.withAlias("o"),
     Flag.optional,
-    Flag.withDescription("Output file path (required unless --in-place is set)")
+    Flag.withDescription("Output file path (mutually exclusive with --in-place)")
   ),
   inPlace: Flag.Boolean("in-place").pipe(
     Flag.withAlias("i"),
     Flag.withDefault(false),
-    Flag.withDescription("Overwrite the input file in place")
+    Flag.withDescription("Atomically overwrite the input file in place")
   ),
-  password: Flag.String("password").pipe(Flag.optional, Flag.withDescription("Password for encrypted PDF input"))
-}, ({ file, inPlace, output, password, spec }) =>
+  password: Flag.String("password").pipe(Flag.optional, Flag.withDescription("Password for encrypted PDF input")),
+  allowDecrypt: Flag.Boolean("allow-decrypt").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Allow writing an unencrypted PDF copy when patching an encrypted PDF (requires --output)")
+  )
+}, ({ allowDecrypt, file, inPlace, output, password, spec }) =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
-    const targetPath = Option.isSome(output) ? output.value : inPlace ? file : undefined
-    if (targetPath === undefined) {
-      return yield* failOp("Specify --output <path> or --in-place")
+    const targetPath = yield* resolveTargetPath(file, output, inPlace)
+    const isSameFile = inPlace || pathApi.resolve(targetPath) === pathApi.resolve(file)
+    if (allowDecrypt && isSameFile) {
+      return yield* failOp(
+        "--allow-decrypt cannot overwrite the input file; pass a separate --output path to keep the encrypted original intact"
+      )
     }
     const rawJson = spec === "-"
       ? yield* readStdinText()
@@ -427,9 +442,10 @@ const patchCommand = Command.make("patch", {
     const result = yield* applyPatch(bytes, parsedSpec, {
       filename: file,
       password: Option.getOrUndefined(password),
+      allowDecrypt,
       baseDir
     })
-    yield* writeOutputFile(targetPath, result.bytes)
+    yield* writeFileAtomic(targetPath, result.bytes)
     yield* Console.log(
       `Applied ${result.applied} op${
         result.applied === 1 ? "" : "s"
@@ -469,7 +485,7 @@ const diffCommand = Command.make("diff", {
     if (exitCode && !result.equal) {
       return yield* CliSilentFailure.make({ code: 1 })
     }
-  })).pipe(Command.withDescription("Compare semantic text or spreadsheet contents across two files"))
+  })).pipe(Command.withDescription("Compare semantic text, formulas, or structured records across two files"))
 
 // -- check ------------------------------------------------------------------
 
@@ -479,12 +495,18 @@ const checkCommand = Command.make("check", {
   json: Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("Emit JSON output"))
 }, ({ file, json, password }) =>
   Effect.gen(function*() {
-    const bytes = yield* readInputFile(file)
-    const checked = yield* inspectBytes(bytes, {
-      filename: file,
-      password: Option.getOrUndefined(password)
-    }).pipe(
-      Effect.map((summary) => ({ ok: true as const, format: summary.format, bytes: summary.bytes })),
+    const checked = yield* readInputFile(file).pipe(
+      Effect.flatMap((bytes) =>
+        inspectBytes(bytes, {
+          filename: file,
+          password: Option.getOrUndefined(password)
+        })
+      ),
+      Effect.flatMap((summary) =>
+        summary.details.detectOnly === true
+          ? Effect.fail(failOp(`Format "${summary.format}" is detect-only and cannot be validated`))
+          : Effect.succeed({ ok: true as const, format: summary.format, bytes: summary.bytes })
+      ),
       Effect.catch((err) =>
         Effect.succeed({
           ok: false as const,
@@ -619,13 +641,34 @@ const templateCommand = Command.make("template").pipe(
 
 // -- run --------------------------------------------------------------------
 
-const runCommand = Command.make("run", {
-  script: Argument.String("script").pipe(Argument.withDescription("Path to a .ts or .js script to execute")),
-  args: Argument.String("args").pipe(
-    Argument.variadic(),
-    Argument.withDescription("Arguments forwarded to the script")
-  )
-}, ({ args, script }) =>
+const signalCodeFromError = (err: unknown): Option.Option<number> => {
+  const cause = typeof err === "object" && err !== null && "cause" in err
+    ? (err as { readonly cause?: unknown }).cause
+    : undefined
+  const reasonCause = typeof err === "object" && err !== null && "reason" in err &&
+      typeof (err as { readonly reason?: unknown }).reason === "object" &&
+      (err as { readonly reason?: unknown }).reason !== null &&
+      "cause" in ((err as { readonly reason: { readonly cause?: unknown } }).reason)
+    ? (err as { readonly reason: { readonly cause?: unknown } }).reason.cause
+    : undefined
+  const candidates = [cause, reasonCause, err]
+  for (const item of candidates) {
+    const msg = item instanceof Error ? item.message : String(item)
+    const match = /receipt of signal:\s*'([A-Z0-9]+)'/.exec(msg)
+    if (match !== null) {
+      const sigName = match[1]! as NodeJS.Signals
+      const sigNum = Os.constants.signals[sigName]
+      return Option.some(sigNum === undefined ? 1 : 128 + sigNum)
+    }
+  }
+  return Option.none()
+}
+
+/**
+ * Executes a standalone `.ts`/`.js` script with `@jpowersdev/effect-office`,
+ * `effect`, and `@effect/platform-node` pre-resolved via `runHook`.
+ */
+export const executeRunScript = (script: string, args: ReadonlyArray<string>) =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
@@ -643,14 +686,28 @@ const runCommand = Command.make("run", {
       { stdout: "inherit", stderr: "inherit", stdin: "inherit" }
     )
     const exitCode = yield* spawner.exitCode(proc).pipe(
-      Effect.mapError((err) => failOp(`Failed to execute script "${script}": ${String(err)}`))
+      Effect.catch((err) => {
+        const sigCode = signalCodeFromError(err)
+        const failure: CliOpError | CliSilentFailure = Option.isSome(sigCode)
+          ? CliSilentFailure.make({ code: sigCode.value })
+          : failOp(`Failed to execute script "${script}": ${String(err)}`)
+        return Effect.fail(failure)
+      })
     )
     if (exitCode !== 0) {
       return yield* CliSilentFailure.make({ code: exitCode })
     }
-  })).pipe(
-    Command.withDescription("Run a standalone TypeScript script with @jpowersdev/effect-office and effect pre-wired")
+  })
+
+const runCommand = Command.make("run", {
+  script: Argument.String("script").pipe(Argument.withDescription("Path to a .ts or .js script to execute")),
+  args: Argument.String("args").pipe(
+    Argument.variadic(),
+    Argument.withDescription("Arguments and flags forwarded to the script")
   )
+}, ({ args, script }) => executeRunScript(script, args)).pipe(
+  Command.withDescription("Run a standalone TypeScript/JavaScript script with @jpowersdev/effect-office pre-wired")
+)
 
 // -- skill ------------------------------------------------------------------
 

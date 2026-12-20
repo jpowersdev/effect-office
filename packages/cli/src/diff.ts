@@ -13,6 +13,7 @@ import {
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Order from "effect/Order"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import { type CliOpError, failOp } from "./errors.ts"
@@ -32,6 +33,12 @@ export interface DiffResult {
   readonly removed: number
   readonly unified: string
 }
+
+const trySync = <A>(thunk: () => A): Effect.Effect<A, CliOpError> =>
+  Effect.try({
+    try: thunk,
+    catch: (cause) => failOp(cause instanceof Error ? cause.message : String(cause))
+  })
 
 const extractComparableText = (
   bytes: Uint8Array,
@@ -54,7 +61,18 @@ const extractComparableText = (
         const parts: Array<string> = []
         for (const name of names) {
           const csv = yield* Xlsx.toCsv(wb, name)
-          parts.push(`## Sheet: ${name}\n${csv}`)
+          const formulaLines = yield* trySync(() =>
+            wb.pipe(
+              Xlsx.cells(name),
+              Arr.filter((cell) => cell.formula !== undefined),
+              Arr.sort(Order.mapInput(Order.String, (c: { readonly address: string }) => c.address)),
+              Arr.map((cell) => `${cell.address}=${cell.formula}`)
+            )
+          )
+          const block = formulaLines.length === 0
+            ? `## Sheet: ${name}\n${Str.replace(/\r?\n$/, "")(csv)}`
+            : `## Sheet: ${name}\n${Str.replace(/\r?\n$/, "")(csv)}\n### Formulas\n${Arr.join("\n")(formulaLines)}`
+          parts.push(block)
         }
         return { format, text: Arr.join("\n")(parts) }
       }
@@ -64,35 +82,43 @@ const extractComparableText = (
         const parts: Array<string> = []
         for (const name of names) {
           const csv = yield* Ods.toCsv(wb, name)
-          parts.push(`## Sheet: ${name}\n${csv}`)
+          const formulaLines = yield* trySync(() =>
+            wb.pipe(
+              Ods.formulas(name),
+              Arr.sort(
+                Order.combine(
+                  Order.mapInput(Order.Number, (f: { readonly row: number; readonly col: number }) => f.row),
+                  Order.mapInput(Order.Number, (f: { readonly row: number; readonly col: number }) => f.col)
+                )
+              ),
+              Arr.map((f) => `R${f.row + 1}C${f.col + 1}=${f.formula}`)
+            )
+          )
+          const block = formulaLines.length === 0
+            ? `## Sheet: ${name}\n${Str.replace(/\r?\n$/, "")(csv)}`
+            : `## Sheet: ${name}\n${Str.replace(/\r?\n$/, "")(csv)}\n### Formulas\n${Arr.join("\n")(formulaLines)}`
+          parts.push(block)
         }
         return { format, text: Arr.join("\n")(parts) }
       }
       case "ics": {
         const cal = yield* Ical.decode(bytes)
-        const lines = cal.pipe(
-          Ical.events,
-          Arr.map((e) => `${e.uid}\t${e.summary}\t${e.start?.toString() ?? ""}\t${e.end?.toString() ?? ""}`)
-        )
-        return { format, text: Arr.join("\n")(lines) }
+        return { format, text: Ical.encodeString(cal) }
       }
       case "vcf": {
         const book = yield* Vcard.decode(bytes)
-        const lines = book.pipe(
-          Vcard.contacts,
-          Arr.map((c) =>
-            `${c.fullName}\t${c.organization ?? ""}\t${Arr.join(",")(Arr.map(c.emails ?? [], (e) => e.value))}`
-          )
-        )
-        return { format, text: Arr.join("\n")(lines) }
+        return { format, text: Vcard.encodeString(book) }
       }
       case "mbox": {
         const entries = yield* Mbox.decode(bytes).pipe(Stream.runCollect)
         const lines = Arr.map(
           entries,
-          (e) => `${Eml.from(e.email) ?? ""}\t${Eml.subject(e.email) ?? ""}\t${Str.trim(Eml.text(e.email) ?? "")}`
+          (e) =>
+            `From: ${Eml.from(e.email) ?? ""}\nTo: ${Eml.to(e.email) ?? ""}\nSubject: ${Eml.subject(e.email) ?? ""}\n${
+              Str.trim(Eml.text(e.email) ?? Eml.html(e.email) ?? "")
+            }`
         )
-        return { format, text: Arr.join("\n")(lines) }
+        return { format, text: Arr.join("\n---\n")(lines) }
       }
       default: {
         const doc = yield* Convert.decodeDocument(bytes, {
@@ -115,7 +141,6 @@ type EditOp =
 const diffLines = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): ReadonlyArray<EditOp> => {
   const m = left.length
   const n = right.length
-  // Trim common prefix and suffix to keep DP matrix small
   let start = 0
   while (start < m && start < n && left[start] === right[start]) start++
   let endL = m
@@ -135,7 +160,6 @@ const diffLines = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): R
   } else if (midR === 0) {
     for (let i = start; i < endL; i++) out.push({ kind: "remove", line: left[i]! })
   } else if (midL * midR > 4_000_000) {
-    // Bounded memory fallback for huge files
     for (let i = start; i < endL; i++) out.push({ kind: "remove", line: left[i]! })
     for (let j = start; j < endR; j++) out.push({ kind: "add", line: right[j]! })
   } else {
@@ -217,11 +241,18 @@ const formatUnified = (leftName: string, rightName: string, ops: ReadonlyArray<E
         hunkLines.push(`+${op.line}`)
       }
     }
-    lines.push(`@@ -${leftStart},${leftCount} +${rightStart},${rightCount} @@`)
+    const headerLeftStart = leftCount === 0 ? leftStart - 1 : leftStart
+    const headerRightStart = rightCount === 0 ? rightStart - 1 : rightStart
+    lines.push(`@@ -${headerLeftStart},${leftCount} +${headerRightStart},${rightCount} @@`)
     for (const hl of hunkLines) lines.push(hl)
     idx++
   }
   return `${Arr.join("\n")(lines)}\n`
+}
+
+const splitComparableLines = (text: string): ReadonlyArray<string> => {
+  const normalized = Str.replace(/\r?\n$/, "")(Str.replace(/\r\n/g, "\n")(text))
+  return normalized.length === 0 ? [] : Str.split("\n")(normalized)
 }
 
 export const diffBytes = (
@@ -232,8 +263,8 @@ export const diffBytes = (
   Effect.gen(function*() {
     const left = yield* extractComparableText(leftBytes, options.leftName, options)
     const right = yield* extractComparableText(rightBytes, options.rightName, options)
-    const leftLines = left.text.length === 0 ? [] : Str.split("\n")(Str.replace(/\r\n/g, "\n")(left.text))
-    const rightLines = right.text.length === 0 ? [] : Str.split("\n")(Str.replace(/\r\n/g, "\n")(right.text))
+    const leftLines = splitComparableLines(left.text)
+    const rightLines = splitComparableLines(right.text)
     const ops = diffLines(leftLines, rightLines)
     let added = 0
     let removed = 0

@@ -30,6 +30,9 @@ const CellInputSchema = Schema.Union([
   Schema.Struct({ formula: Schema.String })
 ])
 
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
 const PlaceholderImageSpec = Schema.Struct({
   kind: Schema.Literal("image"),
   path: Schema.String,
@@ -71,9 +74,9 @@ export const PatchOpSchema = Schema.Union([
   // Word
   Schema.Struct({
     op: Schema.Literal("setTableCell"),
-    tableIndex: Schema.Finite,
-    row: Schema.Finite,
-    col: Schema.Finite,
+    tableIndex: NonNegativeInt,
+    row: NonNegativeInt,
+    col: NonNegativeInt,
     text: Schema.String
   }),
   Schema.Struct({
@@ -118,14 +121,14 @@ export const PatchOpSchema = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("insertRows"),
     sheet: Schema.String,
-    at: Schema.Finite,
-    count: Schema.optional(Schema.Finite)
+    at: PositiveInt,
+    count: Schema.optional(PositiveInt)
   }),
   Schema.Struct({
     op: Schema.Literal("deleteRows"),
     sheet: Schema.String,
-    at: Schema.Finite,
-    count: Schema.optional(Schema.Finite)
+    at: PositiveInt,
+    count: Schema.optional(PositiveInt)
   }),
   Schema.Struct({
     op: Schema.Literal("setColumns"),
@@ -140,8 +143,8 @@ export const PatchOpSchema = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("freezePanes"),
     sheet: Schema.String,
-    rows: Schema.optional(Schema.Finite),
-    columns: Schema.optional(Schema.Finite)
+    rows: Schema.optional(NonNegativeInt),
+    columns: Schema.optional(NonNegativeInt)
   }),
   Schema.Struct({
     op: Schema.Literal("asWorkbook")
@@ -158,7 +161,7 @@ export const PatchOpSchema = Schema.Union([
   }),
   Schema.Struct({
     op: Schema.Literal("setNotes"),
-    slideIndex: Schema.Finite,
+    slideIndex: PositiveInt,
     notes: Schema.String
   }),
   Schema.Struct({
@@ -177,7 +180,7 @@ export const PatchOpSchema = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("rotate"),
     degrees: Schema.Literals([0, 90, 180, 270]),
-    pages: Schema.Finite.pipe(Schema.Array, Schema.optional)
+    pages: PositiveInt.pipe(Schema.Array, Schema.optional)
   }),
   Schema.Struct({
     op: Schema.Literal("stamp"),
@@ -188,15 +191,15 @@ export const PatchOpSchema = Schema.Union([
     color: Schema.optional(Schema.String),
     rotate: Schema.optional(Schema.Finite),
     opacity: Schema.optional(Schema.Finite),
-    pages: Schema.Finite.pipe(Schema.Array, Schema.optional)
+    pages: PositiveInt.pipe(Schema.Array, Schema.optional)
   }),
   Schema.Struct({
     op: Schema.Literal("keepPages"),
-    pages: Schema.Array(Schema.Finite)
+    pages: Schema.Array(PositiveInt)
   }),
   Schema.Struct({
     op: Schema.Literal("dropPages"),
-    pages: Schema.Array(Schema.Finite)
+    pages: Schema.Array(PositiveInt)
   }),
   // Email
   Schema.Struct({
@@ -215,7 +218,7 @@ export const PatchSpecSchema = Schema.Struct({
 export type PatchSpec = typeof PatchSpecSchema.Type
 
 export const decodePatchJson = (raw: string): Effect.Effect<PatchSpec, CliOpError> =>
-  Schema.decodeEffect(Schema.fromJsonString(PatchSpecSchema))(raw).pipe(
+  Schema.decodeEffect(Schema.fromJsonString(PatchSpecSchema))(raw, { onExcessProperty: "error" }).pipe(
     Effect.mapError((err) => failOp(`Invalid patch specification: ${String(err)}`))
   )
 
@@ -231,9 +234,30 @@ const runSyncOp = <A>(thunk: () => A): Effect.Effect<A, CliOpError> =>
     catch: (cause) => failOp(cause instanceof Error ? cause.message : String(cause))
   })
 
+const maxExcelRow = 1_048_576
+
+const hasPdfEncryptMarker = (bytes: Uint8Array): boolean => {
+  const latin1 = new TextDecoder("latin1").decode(bytes)
+  return /\/Encrypt(?:\s+\d+\s+\d+\s+R\b|\s*<<)/.test(latin1)
+}
+
+const validatePdfPages = (
+  pages: ReadonlyArray<number>,
+  pageCount: number,
+  opName: string
+): Effect.Effect<void, CliOpError> => {
+  for (const p of pages) {
+    if (!Number.isInteger(p) || p < 1 || p > pageCount) {
+      return Effect.fail(failOp(`${opName}: page ${p} is out of range (document has ${pageCount} pages)`))
+    }
+  }
+  return Effect.void
+}
+
 export interface ApplyPatchOptions {
   readonly filename?: string | undefined
   readonly password?: string | undefined
+  readonly allowDecrypt?: boolean | undefined
   readonly baseDir: string
 }
 
@@ -277,18 +301,25 @@ export const applyPatch = (
               doc = Docx.replaceText(doc, op.search, op.replacement)
               break
             case "setTableCell": {
-              const targetIdx = op.tableIndex
+              const tables = doc.pipe(Docx.nodes, Arr.filter((n) => n.kind === "Table"))
+              const targetTable = tables[op.tableIndex]
+              if (targetTable === undefined) {
+                return yield* failOp(`Docx has no table at index ${op.tableIndex} (found ${tables.length})`)
+              }
+              const rows = Docx.tableRows(targetTable)
+              if (op.row >= rows.length || op.col >= (rows[op.row]?.length ?? 0)) {
+                return yield* failOp(
+                  `Table ${op.tableIndex} has no cell at row ${op.row}, col ${op.col} (${rows.length} rows)`
+                )
+              }
               let seen = 0
-              let matched = false
               doc = yield* runSyncOp(() =>
                 Docx.flatMap(doc, (node) => {
                   if (node.kind !== "Table") return [node]
-                  if (seen++ !== targetIdx) return [node]
-                  matched = true
+                  if (seen++ !== op.tableIndex) return [node]
                   return [Docx.setTableCell(node, op.row, op.col, op.text)]
                 })
               )
-              if (!matched) return yield* failOp(`Docx has no table at index ${targetIdx}`)
               break
             }
             case "appendMarkdown":
@@ -345,12 +376,36 @@ export const applyPatch = (
                 Xlsx.appendRows(wb, op.sheet, Arr.map(op.rows, (r) => Arr.map(r, toXlsxInput)))
               )
               break
-            case "insertRows":
-              wb = yield* runSyncOp(() => Xlsx.insertRows(wb, op.sheet, op.at, op.count ?? 1))
+            case "insertRows": {
+              const count = op.count ?? 1
+              if (op.at > maxExcelRow || count > maxExcelRow) {
+                return yield* failOp(`insertRows at=${op.at}, count=${count} exceeds Excel row limit (${maxExcelRow})`)
+              }
+              const sheetCells = yield* runSyncOp(() => Xlsx.cells(wb, op.sheet))
+              let maxRow = 0
+              for (const cell of sheetCells) {
+                const match = /(\d+)$/.exec(cell.address)
+                if (match !== null) {
+                  const r = Number(match[1])
+                  if (r >= op.at && r > maxRow) maxRow = r
+                }
+              }
+              if (maxRow > 0 && maxRow + count > maxExcelRow) {
+                return yield* failOp(
+                  `insertRows (count=${count}) would push row ${maxRow} past Excel's maximum row (${maxExcelRow})`
+                )
+              }
+              wb = yield* runSyncOp(() => Xlsx.insertRows(wb, op.sheet, op.at, count))
               break
-            case "deleteRows":
-              wb = yield* runSyncOp(() => Xlsx.deleteRows(wb, op.sheet, op.at, op.count ?? 1))
+            }
+            case "deleteRows": {
+              const count = op.count ?? 1
+              if (op.at > maxExcelRow || count > maxExcelRow) {
+                return yield* failOp(`deleteRows at=${op.at}, count=${count} exceeds Excel row limit (${maxExcelRow})`)
+              }
+              wb = yield* runSyncOp(() => Xlsx.deleteRows(wb, op.sheet, op.at, count))
               break
+            }
             case "setColumns":
               wb = yield* runSyncOp(() => Xlsx.setColumns(wb, op.sheet, op.columns))
               break
@@ -453,13 +508,25 @@ export const applyPatch = (
       }
 
       case "pdf": {
+        const encryptedInput = options.password !== undefined || hasPdfEncryptMarker(bytes)
+        if (encryptedInput && options.allowDecrypt !== true) {
+          return yield* failOp(
+            "PDF write encryption is unsupported; patching an encrypted PDF would remove encryption. Pass --allow-decrypt with a separate --output file to write an unencrypted copy."
+          )
+        }
         let doc = yield* Pdf.decode(
           bytes,
           options.password === undefined ? undefined : { password: options.password }
         )
         for (const op of spec.ops) {
+          const pageCount = Pdf.pages(doc).length
           switch (op.op) {
             case "setMetadata":
+              if (op.description !== undefined) {
+                return yield* failOp(
+                  `PDF setMetadata does not support "description"; use title, author, subject, or keywords`
+                )
+              }
               doc = Pdf.setMetadata(doc, {
                 ...(op.title === undefined ? {} : { title: op.title }),
                 ...(op.author === undefined ? {} : { author: op.author }),
@@ -471,6 +538,10 @@ export const applyPatch = (
               doc = Pdf.fillForm(doc, op.values, op.flatten === undefined ? undefined : { flatten: op.flatten })
               break
             case "rotate": {
+              if (op.pages !== undefined) {
+                if (op.pages.length === 0) return yield* failOp("rotate: pages list cannot be empty")
+                yield* validatePdfPages(op.pages, pageCount, "rotate")
+              }
               const targetSet = op.pages === undefined ? undefined : new Set(op.pages)
               let idx = 0
               doc = Pdf.flatMap(doc, (page) => {
@@ -482,6 +553,10 @@ export const applyPatch = (
               break
             }
             case "stamp":
+              if (op.pages !== undefined) {
+                if (op.pages.length === 0) return yield* failOp("stamp: pages list cannot be empty")
+                yield* validatePdfPages(op.pages, pageCount, "stamp")
+              }
               doc = Pdf.stamp(doc, {
                 text: op.text,
                 ...(op.x === undefined ? {} : { x: op.x }),
@@ -494,13 +569,21 @@ export const applyPatch = (
               })
               break
             case "keepPages": {
+              if (op.pages.length === 0) {
+                return yield* failOp("keepPages: must keep at least 1 page")
+              }
+              yield* validatePdfPages(op.pages, pageCount, "keepPages")
               const keep = new Set(op.pages)
               let idx = 0
               doc = Pdf.flatMap(doc, (page) => keep.has(++idx) ? [page] : [])
               break
             }
             case "dropPages": {
+              yield* validatePdfPages(op.pages, pageCount, "dropPages")
               const drop = new Set(op.pages)
+              if (drop.size >= pageCount) {
+                return yield* failOp(`dropPages: cannot remove all ${pageCount} pages from a PDF`)
+              }
               let idx = 0
               doc = Pdf.flatMap(doc, (page) => drop.has(++idx) ? [] : [page])
               break
@@ -581,6 +664,11 @@ export const applyPatch = (
               deck = Odp.replaceText(deck, op.search, op.replacement)
               break
             case "addSlide":
+              if (op.layout !== undefined || op.placeholders !== undefined || op.background !== undefined) {
+                return yield* failOp(
+                  `ODP addSlide only supports title, body, and notes (not layout, placeholders, or background)`
+                )
+              }
               deck = Odp.append(deck, [
                 Odp.slide({
                   ...(op.title === undefined ? {} : { title: op.title }),
@@ -601,6 +689,9 @@ export const applyPatch = (
         for (const op of spec.ops) {
           switch (op.op) {
             case "setMetadata":
+              if (op.subject !== undefined || op.keywords !== undefined) {
+                return yield* failOp(`EPUB setMetadata only supports title, author, and description`)
+              }
               book = Epub.setMetadata(book, {
                 ...(op.title === undefined ? {} : { title: op.title }),
                 ...(op.author === undefined ? {} : { author: op.author }),

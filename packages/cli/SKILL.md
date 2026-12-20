@@ -9,18 +9,18 @@ Prefer declarative `office` verbs for reading, inspecting, converting, diffing, 
 
 ## Quick reference
 
-| Goal                                                            | Command                                                                       |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Sniff format / MIME / extension                                 | `office detect <file> [--json]`                                               |
-| Inspect metadata, sheets, layouts, placeholder slots, PDF forms | `office inspect <file> [--json]`                                              |
-| Extract Markdown, HTML, plain text, JSON, or CSV                | `office read <file> [--format md\|html\|text\|json\|csv] [--sheet <name>]`    |
-| Convert across formats                                          | `office convert <input> <output> [--to markdown\|html\|docx\|odt\|epub\|pdf]` |
-| Validate file integrity                                         | `office check <file> [--password <pw>] [--json]`                              |
-| Semantic diff of two files                                      | `office diff <left> <right> [--sheet <name>] [--exit-code] [--json]`          |
-| Replace text across runs                                        | `office replace <file> <search> <replacement> -o <out>` (or `--in-place`)     |
-| Apply Schema-validated batch edits                              | `office patch <file> --spec <patch.json\|-> -o <out>` (or `--in-place`)       |
-| Manage `.potx`/`.dotx`/`.xltx` templates                        | `office template <add\|list\|inspect\|remove\|new>`                           |
-| Run a zero-setup TypeScript script                              | `office run <script.ts> [args...]`                                            |
+| Goal                                                            | Command                                                                                                        |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Sniff format / MIME / extension                                 | `office detect <file> [--json]`                                                                                |
+| Inspect metadata, sheets, layouts, placeholder slots, PDF forms | `office inspect <file> [--password <pw>] [--json]`                                                             |
+| Extract Markdown, HTML, plain text, JSON, or CSV                | `office read <file> [--format md\|html\|text\|json\|csv] [--sheet <name>] [--limit <n>] [--password <pw>]`     |
+| Convert across formats                                          | `office convert <input> <output> [--to markdown\|html\|docx\|odt\|epub\|pdf] [--password <pw>]`                |
+| Validate file integrity                                         | `office check <file> [--password <pw>] [--json]`                                                               |
+| Semantic diff of two files                                      | `office diff <left> <right> [--sheet <name>] [--exit-code] [--json]`                                           |
+| Replace text across runs                                        | `office replace <file> <search> <replacement> -o <out>` (or `--in-place`)                                      |
+| Apply Schema-validated batch edits                              | `office patch <file> --spec <patch.json\|-> -o <out>` (or `--in-place`, `[--password <pw>] [--allow-decrypt]`) |
+| Manage `.potx`/`.dotx`/`.xltx` templates                        | `office template <add\|list\|inspect\|remove\|new>`                                                            |
+| Run a zero-setup TypeScript script                              | `office run <script.ts> [args...]`                                                                             |
 
 ## Inspect before editing
 
@@ -31,13 +31,13 @@ office inspect deck.potx --json
 office inspect budget.xlsx --json
 ```
 
-For PowerPoint, `details.layouts[].slots` lists every slot's `name`, `type`, `idx`, and `box` (in inches).
+For PowerPoint, `details.layouts[].slots` lists every slot's `name` and `type`, plus optional `idx` and `box` (in inches, when resolvable from the layout or slide master).
 
 ## Declarative batch edits (`office patch`)
 
-Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--spec -`). No `eval` is used—every operation is validated with `effect/Schema`.
+Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--spec -`). No `eval` is used—every operation is strictly validated with `effect/Schema` (unknown fields are rejected).
 
-### PowerPoint (`.pptx` / `.potx`)
+### PowerPoint (`.pptx` / `.potx` / `.pptm`)
 
 ```json
 {
@@ -63,19 +63,19 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
 }
 ```
 
-Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths? }`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
+Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
 
-### Word (`.docx` / `.dotx`)
+### Word (`.docx` / `.dotx` / `.docm`)
 
-Supported ops: `setMetadata`, `replaceText`, `setTableCell` (`tableIndex`, `row`, `col`, `text`), `appendMarkdown`, `appendHtml`, `acceptTrackedChanges`, `asDocument`.
+Supported ops: `setMetadata`, `replaceText`, `setTableCell` (0-based `tableIndex`, `row`, `col`, plus `text`), `appendMarkdown`, `appendHtml`, `acceptTrackedChanges`, `asDocument`.
 
-### Excel (`.xlsx` / `.xltx`)
+### Excel (`.xlsx` / `.xltx` / `.xlsm`)
 
-Supported ops: `setMetadata`, `addSheet`, `renameSheet`, `removeSheet`, `setCells` (values or `{ "formula": "SUM(B2:B5)" }`), `appendRows`, `insertRows`, `deleteRows`, `setColumns`, `mergeCells`, `freezePanes`, `asWorkbook`.
+Supported ops: `setMetadata`, `addSheet`, `renameSheet`, `removeSheet`, `setCells` (values or `{ "formula": "SUM(B2:B5)" }`), `appendRows`, `insertRows` (1-based `atRow`), `deleteRows` (1-based `atRow`), `setColumns`, `mergeCells`, `freezePanes`, `asWorkbook`.
 
 ### PDF (`.pdf`)
 
-Supported ops: `setMetadata`, `fillForm` (`values`, `flatten?`), `rotate` (`degrees`, 1-based `pages?`), `stamp` (`text`, 1-based `pages?`, `opacity?`, `size?`, `color?`, `rotate?`, `x?`, `y?`), `keepPages`, `dropPages`.
+Supported ops: `setMetadata` (`title`, `author`, `subject`, `keywords`), `fillForm` (`values`, `flatten?`), `rotate` (`degrees`, 1-based `pages?`), `stamp` (`text`, 1-based `pages?`, `opacity?`, `size?`, `color?`, `rotate?`, `x?`, `y?`), `keepPages` (1-based `pages`), `dropPages` (1-based `pages`). Patching encrypted PDFs writes decrypted output, so pass `--allow-decrypt` with a separate `-o <out>` path (never `--in-place`).
 
 ### OpenDocument & Email
 
@@ -115,7 +115,7 @@ fs.writeFileSync("report.docx", bytes)
 ```
 
 ```sh
-office run ./make-report.ts
+office run ./make-report.ts --out report.docx
 ```
 
-`@jpowersdev/effect-office`, `effect`, and `@effect/platform-node` are pre-resolved automatically on Node.js >= 24.
+Flags and positional arguments after `<script.ts>` are forwarded verbatim to the script, and its exit code is preserved. `@jpowersdev/effect-office`, `effect`, and `@effect/platform-node` are pre-resolved automatically on Node.js >= 24 (for both ESM `import` and CommonJS `require`).

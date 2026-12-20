@@ -236,7 +236,7 @@ importers:
         specifier: workspace:*
         version: link:../effect-office
       effect:
-        specifier: ^4.2.0
+        specifier: ^4.2.1
         version: 4.2.1
 
   packages/effect-office:
