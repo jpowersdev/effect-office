@@ -5,16 +5,20 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
-import type * as Xml from "effect/encoding/Xml"
-import { dual } from "effect/Function"
+import * as Xml from "effect/encoding/Xml"
+import * as Zip from "effect/encoding/Zip"
+import { dual, pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
@@ -36,8 +40,9 @@ import {
   tableRowElements,
   writeOdfMetadata
 } from "./internal/odf.ts"
-import { child, childrenNamed, descendants, el, elements, withChildren } from "./internal/xml.ts"
-import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
+import { child, childrenNamed, descendants, el, elements, print, withChildren } from "./internal/xml.ts"
+import { InvalidArchive, InvalidXml, MissingPart, NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.spreadsheet"
 
@@ -1606,3 +1611,600 @@ export const decode = (bytes: Uint8Array): Effect.Effect<Workbook, OfficeError> 
  * @since 0.1.0
  */
 export const encode = (self: Workbook): Effect.Effect<Uint8Array, OfficeError> => encodeOdf(self.pkg)
+
+/**
+ * A worksheet whose rows are produced lazily by an Effect `Stream` for
+ * constant-memory `.ods` generation via {@link encodeStream}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface StreamSheet<E = never, R = never> {
+  readonly name: string
+  readonly rows: Stream.Stream<ReadonlyArray<CellValue | Formula>, E, R>
+  readonly columnWidths?: ReadonlyArray<number> | undefined
+  readonly headerStyle?: CellStyle | undefined
+}
+
+/**
+ * Workbook-level options for {@link encodeStream}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface StreamWorkbookOptions {
+  readonly metadata?: Metadata | undefined
+}
+
+const escapeOdsXmlText = (text: string): string =>
+  pipe(
+    // eslint-disable-next-line no-control-regex
+    Str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")(text),
+    Str.replaceAll("&", "&amp;"),
+    Str.replaceAll("<", "&lt;"),
+    Str.replaceAll(">", "&gt;")
+  )
+
+const escapeOdsXmlAttr = (text: string): string =>
+  pipe(escapeOdsXmlText(text), Str.replaceAll("\"", "&quot;"), Str.replaceAll("'", "&apos;"))
+
+const serializeOdsStreamRow = (
+  row: ReadonlyArray<CellValue | Formula>,
+  headerStyleName: string | undefined
+): Effect.Effect<string, OfficeError> => {
+  const styleAttr = headerStyleName === undefined ? "" : ` table:style-name="${escapeOdsXmlAttr(headerStyleName)}"`
+  let cellsXml = ""
+  for (let i = 0; i < row.length; i++) {
+    const entry = row[i]!
+    const isFormula = Predicate.isTagged(entry, "Formula")
+    const val: CellValue = isFormula ? (entry.value ?? null) : entry
+    const fAttr = isFormula ? ` table:formula="${escapeOdsXmlAttr(formatOpenFormula(entry.formula))}"` : ""
+    if (val === null) {
+      cellsXml += `<table:table-cell${styleAttr}${fAttr}/>`
+    } else if (typeof val === "number") {
+      if (!Number.isFinite(val)) {
+        return Effect.fail(
+          OfficeError.make({
+            reason: Unsupported.make({ message: `Streamed ODS cell cannot hold non-finite number ${val}` })
+          })
+        )
+      }
+      cellsXml +=
+        `<table:table-cell office:value-type="float" office:value="${val}"${styleAttr}${fAttr}><text:p>${val}</text:p></table:table-cell>`
+    } else if (typeof val === "boolean") {
+      const boolAttr = val ? "true" : "false"
+      const boolText = val ? "TRUE" : "FALSE"
+      cellsXml +=
+        `<table:table-cell office:value-type="boolean" office:boolean-value="${boolAttr}"${styleAttr}${fAttr}><text:p>${boolText}</text:p></table:table-cell>`
+    } else {
+      const escaped = escapeOdsXmlText(val)
+      cellsXml +=
+        `<table:table-cell office:value-type="string"${styleAttr}${fAttr}><text:p>${escaped}</text:p></table:table-cell>`
+    }
+  }
+  return Effect.succeed(
+    cellsXml.length === 0
+      ? "<table:table-row><table:table-cell/></table:table-row>"
+      : `<table:table-row>${cellsXml}</table:table-row>`
+  )
+}
+
+const streamOdsContentXml = <E, R>(
+  headerXml: string,
+  footerXml: string,
+  sheetSpecs: ReadonlyArray<{
+    readonly spec: StreamSheet<E, R>
+    readonly colStyleNames: ReadonlyArray<string>
+    readonly headerStyleName: string | undefined
+  }>
+): Stream.Stream<Uint8Array, OfficeError | E, R> =>
+  Stream.suspend(() => {
+    const flushThreshold = 65_536
+    let buf = headerXml
+    const sheetsStream = Stream.fromIterable(sheetSpecs).pipe(
+      Stream.flatMap(
+        ({ colStyleNames, headerStyleName, spec }): Stream.Stream<Uint8Array, OfficeError | E, R> =>
+          Stream.suspend(() => {
+            let rowIdx = 0
+            const colsXml = colStyleNames.length === 0
+              ? "<table:table-column/>"
+              : Arr.join(
+                Arr.map(colStyleNames, (sn) => `<table:table-column table:style-name="${escapeOdsXmlAttr(sn)}"/>`),
+                ""
+              )
+            buf += `<table:table table:name="${escapeOdsXmlAttr(spec.name)}">${colsXml}`
+            const body = spec.rows.pipe(
+              Stream.mapEffect((row): Effect.Effect<Uint8Array | undefined, OfficeError> => {
+                rowIdx++
+                return Effect.map(
+                  serializeOdsStreamRow(row, rowIdx === 1 ? headerStyleName : undefined),
+                  (rowXml) => {
+                    buf += rowXml
+                    if (buf.length >= flushThreshold) {
+                      const chunk = utf8Encode(buf)
+                      buf = ""
+                      return chunk
+                    }
+                    return undefined
+                  }
+                )
+              }),
+              Stream.filter((chunk): chunk is Uint8Array => chunk !== undefined)
+            )
+            const closeTable = Stream.fromEffect(
+              Effect.sync(() => {
+                buf += "</table:table>"
+                if (buf.length >= flushThreshold) {
+                  const chunk = utf8Encode(buf)
+                  buf = ""
+                  return chunk
+                }
+                return undefined
+              })
+            ).pipe(Stream.filter((chunk): chunk is Uint8Array => chunk !== undefined))
+            return Stream.concat(body, closeTable)
+          }),
+        { concurrency: 1 }
+      )
+    )
+    const tail = Stream.fromEffect(
+      Effect.sync(() => {
+        const chunk = utf8Encode(`${buf}${footerXml}`)
+        buf = ""
+        return chunk
+      })
+    )
+    return Stream.concat(sheetsStream, tail)
+  })
+
+/**
+ * Streams one or more worksheets directly into `.ods` bytes with O(1) row
+ * memory using Effect's streaming `Zip.encode()` channel.
+ *
+ * **Details**
+ *
+ * Emits the uncompressed `mimetype` entry first per the OpenDocument 1.2
+ * specification, followed by manifest/meta/styles parts and a lazily streamed
+ * `content.xml` serialized in ~64 KiB XML chunks.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.3.0
+ */
+export const encodeStream = <E = never, R = never>(
+  sheets: ReadonlyArray<StreamSheet<E, R>>,
+  options?: StreamWorkbookOptions
+): Stream.Stream<Uint8Array, OfficeError | E, R> =>
+  Stream.fromEffect(
+    Effect.gen(function*() {
+      if (sheets.length === 0) {
+        return yield* OfficeError.make({
+          reason: Unsupported.make({ message: "An ODS workbook needs at least one sheet" })
+        })
+      }
+      const skeleton = yield* Effect.try({
+        try: () => {
+          let pkg = options?.metadata === undefined ? empty.pkg : writeOdfMetadata(empty.pkg, options.metadata)
+          const seenNames = new Set<string>()
+          const existingStyles = new Set(automaticStyleNames(pkg))
+          let nextCellStyleId = 1
+          const sheetSpecs: Array<{
+            readonly spec: StreamSheet<E, R>
+            readonly colStyleNames: ReadonlyArray<string>
+            readonly headerStyleName: string | undefined
+          }> = []
+          for (const spec of sheets) {
+            const lower = Str.toLowerCase(spec.name)
+            if (seenNames.has(lower)) {
+              throw OfficeError.make({
+                reason: Unsupported.make({ message: `There already is a sheet "${spec.name}"` })
+              })
+            }
+            seenNames.add(lower)
+            const colStyleNames: Array<string> = []
+            if (spec.columnWidths !== undefined) {
+              for (const w of spec.columnWidths) {
+                if (!Number.isFinite(w) || w <= 0 || w > 10000) {
+                  throw OfficeError.make({
+                    reason: Unsupported.make({ message: `Column width must be between 0.01 and 10000 cm, got ${w}` })
+                  })
+                }
+                const rounded = w.toFixed(2)
+                if (Number(rounded) <= 0) {
+                  throw OfficeError.make({
+                    reason: Unsupported.make({ message: `Column width must round to at least 0.01 cm, got ${w}` })
+                  })
+                }
+                const preferred = `co_w${Str.replaceAll(".", "_")(rounded)}`
+                const [nextPkg, styleName] = ensureAutomaticStyle(pkg, preferred, "table-column", [
+                  el("style:table-column-properties", { "style:column-width": `${rounded}cm` })
+                ])
+                pkg = nextPkg
+                colStyleNames.push(styleName)
+              }
+            }
+            let headerStyleName: string | undefined = undefined
+            if (spec.headerStyle !== undefined) {
+              let candidate = `ce_h${nextCellStyleId++}`
+              while (existingStyles.has(candidate)) candidate = `ce_h${nextCellStyleId++}`
+              existingStyles.add(candidate)
+              pkg = addAutomaticStyle(pkg, makeCellStyleElement(candidate, spec.headerStyle))
+              headerStyleName = candidate
+            }
+            sheetSpecs.push({ spec, colStyleNames, headerStyleName })
+          }
+          return { pkg, sheetSpecs }
+        },
+        catch: (err) =>
+          isOfficeError(err)
+            ? err
+            : OfficeError.make({ reason: Unsupported.make({ message: String(err) }) })
+      })
+
+      const entries: Array<Zip.ContentEntry | Zip.Entry<OfficeError | E, R>> = [
+        Zip.file("mimetype", utf8Encode(mimeType), { method: "Store" })
+      ]
+      let contentXmlHeader = ""
+      let contentXmlFooter = ""
+      for (const [partPath, part] of skeleton.pkg.parts) {
+        if (partPath === "mimetype") continue
+        if (partPath === "content.xml" && part.xml !== undefined) {
+          const rendered = yield* print("content.xml", part.xml)
+          const openTag = "<office:spreadsheet>"
+          const emptyPair = "<office:spreadsheet></office:spreadsheet>"
+          const selfClosing = "<office:spreadsheet/>"
+          if (Str.includes(emptyPair)(rendered)) {
+            const idx = Option.getOrElse(Str.indexOf(emptyPair)(rendered), () => 0)
+            contentXmlHeader = `${Str.slice(0, idx)(rendered)}${openTag}`
+            contentXmlFooter = `</office:spreadsheet>${Str.slice(idx + emptyPair.length)(rendered)}`
+          } else {
+            const idx = Option.getOrElse(Str.indexOf(selfClosing)(rendered), () => 0)
+            contentXmlHeader = `${Str.slice(0, idx)(rendered)}${openTag}`
+            contentXmlFooter = `</office:spreadsheet>${Str.slice(idx + selfClosing.length)(rendered)}`
+          }
+        } else if (part.xml !== undefined) {
+          const text = yield* print(partPath, part.xml)
+          entries.push(Zip.file(partPath, utf8Encode(text)))
+        } else if (part.bytes !== undefined) {
+          entries.push(Zip.file(partPath, part.bytes))
+        }
+      }
+      entries.push(
+        Zip.fileStream("content.xml", streamOdsContentXml(contentXmlHeader, contentXmlFooter, skeleton.sheetSpecs))
+      )
+      return entries
+    })
+  ).pipe(
+    Stream.flatMap((entries) =>
+      Stream.fromIterable(entries).pipe(
+        Stream.pipeThroughChannel(Zip.encode()),
+        Stream.mapError((err): OfficeError | E =>
+          Zip.isZipError(err)
+            ? OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })
+            : err
+        )
+      )
+    )
+  )
+
+const isUint8Array = (input: unknown): input is Uint8Array => input instanceof Uint8Array
+
+const parseOdsRowElement = (
+  tr: Xml.Element,
+  sheetLabel: string,
+  budget: OdfExpansionBudget,
+  maxExpandedRows: number,
+  maxExpandedCells: number,
+  pendingEmptyRowsRef: { count: number }
+): ReadonlyArray<ReadonlyArray<CellValue>> => {
+  const emptyRow: ReadonlyArray<CellValue> = []
+  const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
+  const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
+  const cells: Array<CellValue> = []
+  let pendingEmptyCols = 0
+  let rowChars = 0
+  for (const tc of elements(tr)) {
+    if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
+    const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
+    const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
+    const val = tc.name === "table:covered-table-cell" ? null : readCell(tc, budget)
+    if (val === null) {
+      pendingEmptyCols = Math.min(pendingEmptyCols + colRepeat, maxExpandedCells + 1)
+      continue
+    }
+    const extraColCells = pendingEmptyCols + (colRepeat - 1)
+    if (extraColCells > budget.cells) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `Sheet "${sheetLabel}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+        })
+      })
+    }
+    const stride = cellTextLen(val)
+    if (colRepeat > 1 && colRepeat - 1 > Math.floor((budget.chars - pendingEmptyCols) / stride)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Sheet "${sheetLabel}" exceeds the maximum expanded text limit` })
+      })
+    }
+    if (pendingEmptyCols > budget.chars) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Sheet "${sheetLabel}" exceeds the maximum expanded text limit` })
+      })
+    }
+    budget.cells -= extraColCells
+    budget.chars -= pendingEmptyCols + (colRepeat - 1) * stride
+    rowChars += pendingEmptyCols + colRepeat * stride
+    for (let i = 0; i < pendingEmptyCols; i++) cells.push(null)
+    pendingEmptyCols = 0
+    for (let i = 0; i < colRepeat; i++) cells.push(val)
+  }
+  if (cells.length === 0) {
+    pendingEmptyRowsRef.count = Math.min(pendingEmptyRowsRef.count + rowRepeat, maxExpandedRows + 1)
+    return []
+  }
+  const extraRows = pendingEmptyRowsRef.count + (rowRepeat - 1)
+  if (extraRows > budget.rows) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Sheet "${sheetLabel}" exceeds the maximum expanded row limit (${maxExpandedRows})`
+      })
+    })
+  }
+  if (rowRepeat > 1) {
+    const extraRowRepeats = rowRepeat - 1
+    if (extraRowRepeats > Math.floor(budget.cells / cells.length)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({
+          message: `Sheet "${sheetLabel}" exceeds the maximum expanded cell limit (${maxExpandedCells})`
+        })
+      })
+    }
+    const rowStride = Math.max(1, rowChars)
+    if (extraRowRepeats > Math.floor(budget.chars / rowStride)) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: `Sheet "${sheetLabel}" exceeds the maximum expanded text limit` })
+      })
+    }
+    budget.cells -= extraRowRepeats * cells.length
+    budget.chars -= extraRowRepeats * rowStride
+  }
+  budget.rows -= extraRows
+  const emitted: Array<ReadonlyArray<CellValue>> = []
+  for (let r = 0; r < pendingEmptyRowsRef.count; r++) emitted.push(emptyRow)
+  pendingEmptyRowsRef.count = 0
+  for (let r = 0; r < rowRepeat; r++) emitted.push(cells)
+  return emitted
+}
+
+/**
+ * Streams rows from an `.ods` archive in a single pass with O(1) memory,
+ * accepting either a `Uint8Array` or a `Stream<Uint8Array>`.
+ *
+ * **Details**
+ *
+ * Decodes the ZIP archive via `effect/encoding/Zip` and parses `content.xml`
+ * incrementally via `effect/encoding/Xml`, emitting rows from the named sheet
+ * (or the first sheet when `sheet` is omitted) without loading the full
+ * spreadsheet XML DOM into memory.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const streamRows = <E = never, R = never>(
+  input: Uint8Array | Stream.Stream<Uint8Array, E, R>,
+  sheet?: string
+): Stream.Stream<ReadonlyArray<CellValue>, OfficeError | E, R> =>
+  Stream.suspend(() => {
+    const bytesStream: Stream.Stream<Uint8Array, E, R> = isUint8Array(input) ? Stream.make(input) : input
+    const targetLower = sheet === undefined ? undefined : Str.toLowerCase(sheet)
+    let sawContentXml = false
+    let foundSheet = false
+    const archiveStream = bytesStream.pipe(
+      Stream.pipeThroughChannel(Zip.decode()),
+      Stream.mapError((err): OfficeError | E =>
+        Zip.isZipError(err)
+          ? OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })
+          : err
+      ),
+      Stream.flatMap(
+        (entry): Stream.Stream<ReadonlyArray<CellValue>, OfficeError | E, R> => {
+          if (entry.header.type !== "File") return Stream.empty
+          if (entry.header.path === "mimetype") {
+            return entry.body.pipe(
+              Stream.runCollect,
+              Effect.mapError((err): OfficeError | E =>
+                Zip.isZipError(err)
+                  ? OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })
+                  : err
+              ),
+              Effect.flatMap((chunks) => {
+                const actual = Str.trim(utf8Decode(Bytes.concat(chunks)))
+                return actual === mimeType
+                  ? Effect.void
+                  : Effect.fail(
+                    OfficeError.make({
+                      reason: Unsupported.make({ message: `Expected OpenDocument type ${mimeType}, got ${actual}` })
+                    })
+                  )
+              }),
+              Stream.fromEffect,
+              Stream.drain
+            )
+          }
+          if (entry.header.path !== "content.xml") return Stream.empty
+          sawContentXml = true
+          return Stream.suspend(() => {
+            const pathStack: Array<string> = []
+            let inTargetTable = false
+            let currentSheetName = sheet ?? ""
+            const rowStack: Array<
+              { name: string; attributes: Readonly<Record<string, string>>; children: Array<string | Xml.Element> }
+            > = []
+            const budget = makeOdfBudget()
+            const maxExpandedRows = budget.rows
+            const maxExpandedCells = budget.cells
+            const pendingEmptyRowsRef = { count: 0 }
+
+            return entry.body.pipe(
+              Stream.pipeThroughChannel(Xml.decode()),
+              Stream.mapError((err): OfficeError | E =>
+                Zip.isZipError(err)
+                  ? OfficeError.make({ reason: InvalidArchive.make({ message: err.message, cause: err }) })
+                  : Xml.isXmlError(err)
+                  ? OfficeError.make({
+                    reason: InvalidXml.make({ path: "content.xml", message: `content.xml: ${err.message}`, cause: err })
+                  })
+                  : err
+              ),
+              Stream.mapEffect((ev): Effect.Effect<ReadonlyArray<ReadonlyArray<CellValue>>, OfficeError> =>
+                Effect.try({
+                  try: () => {
+                    if (ev._tag === "StartElement") {
+                      if (rowStack.length > 0) {
+                        rowStack.push({ name: ev.name, attributes: ev.attributes, children: [] })
+                      } else if (
+                        inTargetTable &&
+                        ev.name === "table:table-row" &&
+                        pathStack.length >= 4 &&
+                        pathStack[3] === "table:table" &&
+                        Arr.every(Arr.drop(pathStack, 4), (tag) => rowContainerTags.has(tag))
+                      ) {
+                        rowStack.push({ name: ev.name, attributes: ev.attributes, children: [] })
+                      } else if (
+                        !foundSheet &&
+                        ev.name === "table:table" &&
+                        pathStack.length === 3 &&
+                        pathStack[0] === "office:document-content" &&
+                        pathStack[1] === "office:body" &&
+                        pathStack[2] === "office:spreadsheet"
+                      ) {
+                        const tableName = ev.attributes["table:name"] ?? ""
+                        if (targetLower === undefined || Str.toLowerCase(tableName) === targetLower) {
+                          foundSheet = true
+                          inTargetTable = true
+                          currentSheetName = tableName
+                        }
+                      }
+                      pathStack.push(ev.name)
+                      return []
+                    }
+                    if (ev._tag === "Text") {
+                      if (rowStack.length > 0) rowStack[rowStack.length - 1]!.children.push(ev.text)
+                      return []
+                    }
+                    if (ev._tag === "EndElement") {
+                      pathStack.pop()
+                      if (rowStack.length > 0) {
+                        const finished = rowStack.pop()!
+                        const node: Xml.Element = {
+                          name: finished.name,
+                          attributes: finished.attributes,
+                          children: finished.children
+                        }
+                        if (rowStack.length > 0) {
+                          rowStack[rowStack.length - 1]!.children.push(node)
+                          return []
+                        }
+                        return parseOdsRowElement(
+                          node,
+                          currentSheetName,
+                          budget,
+                          maxExpandedRows,
+                          maxExpandedCells,
+                          pendingEmptyRowsRef
+                        )
+                      }
+                      if (inTargetTable && pathStack.length === 3) {
+                        inTargetTable = false
+                      }
+                    }
+                    return []
+                  },
+                  catch: (cause) =>
+                    isOfficeError(cause)
+                      ? cause
+                      : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+                })
+              ),
+              Stream.flatMap((batch) => Stream.fromIterable(batch))
+            )
+          })
+        },
+        { concurrency: 1 }
+      )
+    )
+    const verify = Stream.fromEffect(
+      Effect.suspend(() => {
+        if (!sawContentXml) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: MissingPart.make({ path: "content.xml", message: "OpenDocument archive is missing content.xml" })
+            })
+          )
+        }
+        if (!foundSheet) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: NotFound.make({
+                message: sheet === undefined ? "Workbook has no sheets" : `There is no sheet "${sheet}"`
+              })
+            })
+          )
+        }
+        return Effect.void
+      })
+    ).pipe(Stream.drain)
+    return Stream.concat(archiveStream, verify)
+  })
+
+/**
+ * Streams schema-validated records from an `.ods` archive in a single pass with
+ * O(1) memory, accepting either a `Uint8Array` or a `Stream<Uint8Array>`.
+ *
+ * **Details**
+ *
+ * The first non-empty row names the columns; every subsequent row with at least
+ * one value in a named column is decoded lazily through `schema`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const streamRecords = <S extends RecordSchema, E = never, R = never>(
+  input: Uint8Array | Stream.Stream<Uint8Array, E, R>,
+  sheet: string,
+  schema: S
+): Stream.Stream<S["Type"], OfficeError | Schema.SchemaError | E, S["DecodingServices"] | R> =>
+  Stream.suspend(() => {
+    const decodeRow = Schema.decodeUnknownEffect(schema, { errors: "all" })
+    let names: Map<number, string> | undefined = undefined
+    return streamRows(input, sheet).pipe(
+      Stream.mapEffect(
+        (row): Effect.Effect<Option.Option<S["Type"]>, OfficeError | Schema.SchemaError | E, S["DecodingServices"]> => {
+          if (names === undefined) {
+            if (!Arr.some(row, (v) => v !== null)) return Effect.succeedNone
+            const cols = new Map<number, string>()
+            for (let c = 0; c < row.length; c++) {
+              const name = headerSlotName(row[c]!)
+              if (name !== undefined) cols.set(c, name)
+            }
+            names = cols
+            return Effect.succeedNone
+          }
+          const rec: { [column: string]: CellValue } = {}
+          for (const [col, name] of names) {
+            const val = row[col]
+            if (val !== undefined && val !== null) {
+              Object.defineProperty(rec, name, { value: val, enumerable: true, writable: true, configurable: true })
+            }
+          }
+          if (Record.keys(rec).length === 0) return Effect.succeedNone
+          return decodeRow(rec).pipe(Effect.asSome)
+        }
+      ),
+      Stream.filterMap((opt) => Option.isSome(opt) ? Result.succeed(opt.value) : Result.failVoid)
+    )
+  })

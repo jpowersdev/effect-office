@@ -792,10 +792,35 @@ it.effect("validates streamed XLSX (Python zipfile + xmllint) and V5/R6 AES-256 
     const decodedPdfText = yield* Pdf.text(decodedPdf)
     assert.strictEqual(Str.trim(decodedPdfText), "Poppler AES256 Verified")
 
+    // 3. Streamed ODS archive validation (uncompressed mimetype first + strict XML)
+    const odsChunks = yield* Ods.encodeStream(
+      [
+        {
+          name: "StreamedOds",
+          columnWidths: [4.5, 3.0],
+          headerStyle: { bold: true, fill: "1E293B", color: "FFFFFF" },
+          rows: Stream.concat(
+            Stream.make(["Item & Label", "Value"] as const),
+            Stream.range(1, 500).pipe(Stream.map((n) => [`Row <${n}>`, n] as const))
+          )
+        }
+      ],
+      { metadata: { title: "Stream ODS Interop" } }
+    ).pipe(Stream.runCollect)
+    const odsTotal = odsChunks.reduce((n, c) => n + c.length, 0)
+    const streamedOds = new Uint8Array(odsTotal)
+    let odsOff = 0
+    for (const c of odsChunks) {
+      streamedOds.set(c, odsOff)
+      odsOff += c.length
+    }
+
     yield* withTempDir((dir) =>
       Effect.sync(() => {
         const xlsxPath = Path.join(dir, "streamed.xlsx")
+        const odsPath = Path.join(dir, "streamed.ods")
         Fs.writeFileSync(xlsxPath, streamedXlsx)
+        Fs.writeFileSync(odsPath, streamedOds)
         if (hasTool("python3")) {
           const script = [
             "import sys, zipfile, xml.etree.ElementTree as ET",
@@ -806,11 +831,20 @@ it.effect("validates streamed XLSX (Python zipfile + xmllint) and V5/R6 AES-256 
             "  for info in infos:",
             "    if info.filename.endswith(('.xml', '.rels')):",
             "      ET.fromstring(zf.read(info.filename))",
-            "print('STREAM_XLSX_OK')"
+            "with zipfile.ZipFile(sys.argv[2], 'r') as zf:",
+            "  assert zf.testzip() is None",
+            "  infos = zf.infolist()",
+            "  assert infos[0].filename == 'mimetype'",
+            "  assert infos[0].compress_type == zipfile.ZIP_STORED",
+            "  assert zf.read('mimetype').decode('utf-8') == 'application/vnd.oasis.opendocument.spreadsheet'",
+            "  for info in infos:",
+            "    if info.filename.endswith('.xml'):",
+            "      ET.fromstring(zf.read(info.filename))",
+            "print('STREAM_ZIP_OK')"
           ].join("\n")
-          const res = ChildProcess.spawnSync("python3", ["-c", script, xlsxPath], { encoding: "utf8" })
+          const res = ChildProcess.spawnSync("python3", ["-c", script, xlsxPath, odsPath], { encoding: "utf8" })
           assert.strictEqual(res.status, 0, res.stderr || res.stdout)
-          assert.isTrue(Str.includes("STREAM_XLSX_OK")(res.stdout))
+          assert.isTrue(Str.includes("STREAM_ZIP_OK")(res.stdout))
         }
         if (hasTool("pdftotext")) {
           const pdfPath = Path.join(dir, "aes256-r6.pdf")

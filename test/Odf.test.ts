@@ -1190,3 +1190,81 @@ it.effect("Odp supports shapes, images, tables, speaker notes, and metadata", ()
     const reopened2 = yield* Odp.decode(updatedBytes)
     assert.strictEqual(Odp.notes(reopened2, Odp.nodes(reopened2)[0]!), "Revised speaker notes")
   }))
+
+it.effect("streams ODS workbooks end-to-end via Ods.encodeStream, Ods.streamRows, and Ods.streamRecords", () =>
+  Effect.gen(function*() {
+    const Metric = Schema.Struct({
+      Name: Schema.String,
+      Count: Schema.Finite,
+      Ok: Schema.Boolean
+    })
+
+    // 1. Direct stream-to-stream pipeline (no full Uint8Array buffer!)
+    const makeStreamedOds = () =>
+      Ods.encodeStream(
+        [
+          {
+            name: "Summary",
+            columnWidths: [5.5, 3.25],
+            headerStyle: { bold: true, fill: "0F172A", color: "FFFFFF" },
+            rows: Stream.fromIterable([
+              ["Label", "Value", "Flag", "Calc"],
+              ["A & B <x>\u0007", 42.5, true, Ods.formula("SUM([.B2:.B2])", 42.5)],
+              [null, -3, false, null]
+            ])
+          },
+          {
+            name: "Metrics",
+            rows: Stream.concat(
+              Stream.make(["Name", "Count", "Ok"] as const),
+              Stream.range(1, 5_000).pipe(Stream.map((n) => [`svc-${n}`, n, n % 2 === 0] as const))
+            )
+          }
+        ],
+        { metadata: { title: "Streamed ODS", author: "Effect Office" } }
+      )
+
+    const streamedSummaryRows = yield* Ods.streamRows(makeStreamedOds(), "Summary").pipe(Stream.runCollect)
+    assert.deepStrictEqual(streamedSummaryRows, [
+      ["Label", "Value", "Flag", "Calc"],
+      ["A & B <x>", 42.5, true, 42.5],
+      [null, -3, false]
+    ])
+
+    // Default first sheet when sheet omitted
+    const defaultSheetRows = yield* Ods.streamRows(makeStreamedOds()).pipe(Stream.runCollect)
+    assert.deepStrictEqual(defaultSheetRows, streamedSummaryRows)
+
+    // Stream 5,000 schema-validated records from the second sheet directly from the byte stream
+    const streamedRecs = yield* Ods.streamRecords(makeStreamedOds(), "Metrics", Metric).pipe(Stream.runCollect)
+    assert.strictEqual(streamedRecs.length, 5_000)
+    assert.deepStrictEqual(streamedRecs[0], { Name: "svc-1", Count: 1, Ok: false })
+    assert.deepStrictEqual(streamedRecs[4_999], { Name: "svc-5000", Count: 5_000, Ok: true })
+
+    // Also decodes cleanly via Ods.decode (metadata, column widths, formulas, header style)
+    const chunks = yield* makeStreamedOds().pipe(Stream.runCollect)
+    const total = chunks.reduce((n, c) => n + c.length, 0)
+    const fullBytes = new Uint8Array(total)
+    let off = 0
+    for (const c of chunks) {
+      fullBytes.set(c, off)
+      off += c.length
+    }
+    const decoded = yield* Ods.decode(fullBytes)
+    assert.deepStrictEqual(Ods.sheetNames(decoded), ["Summary", "Metrics"])
+    assert.strictEqual(Ods.metadata(decoded).title, "Streamed ODS")
+    assert.strictEqual(Ods.metadata(decoded).author, "Effect Office")
+    assert.deepStrictEqual(Ods.formulas(decoded, "Summary"), [{ row: 2, col: 4, formula: "SUM([.B2:.B2])" }])
+
+    // Error cases
+    const emptyRes = yield* Ods.encodeStream([]).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(emptyRes))
+    const missingSheetRes = yield* Ods.streamRows(fullBytes, "Missing").pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(missingSheetRes))
+    if (Result.isFailure(missingSheetRes)) assert.strictEqual(missingSheetRes.failure.reason._tag, "NotFound")
+    const nanRes = yield* Ods.encodeStream([{ name: "Bad", rows: Stream.make([Number.NaN]) }]).pipe(
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(nanRes))
+  }))

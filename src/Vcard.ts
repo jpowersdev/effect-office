@@ -9,13 +9,17 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Cause from "effect/Cause"
+import * as Channel from "effect/Channel"
 import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Pull from "effect/Pull"
 import * as Result from "effect/Result"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
   type Component,
@@ -902,3 +906,190 @@ export const encodeString = (self: AddressBook): string => self.cards.length ===
  */
 export const encode = (self: AddressBook): Effect.Effect<Uint8Array> =>
   Effect.sync(() => self.pipe(encodeString, utf8Encode))
+
+const decodeOneCardLines = (lines: ReadonlyArray<string>): Effect.Effect<ContactNode, OfficeError> =>
+  Effect.fromResult(parseComponents(Arr.join(lines, "\r\n"))).pipe(
+    Effect.flatMap((components) => {
+      const card = Arr.filter(components, (item) => item.name === "VCARD")[0]
+      return card === undefined
+        ? Effect.fail(OfficeError.make({ reason: Unsupported.make({ message: "Input does not contain a VCARD" }) }))
+        : Effect.succeed(toContactNode(card))
+    })
+  )
+
+/**
+ * Incrementally decodes a byte stream of concatenated `.vcf` cards into
+ * `ContactNode` values with O(1) memory per contact.
+ *
+ * **Details**
+ *
+ * Streams UTF-8 chunks across arbitrary chunk boundaries, handles CRLF/LF line
+ * endings, RFC 6350 folded continuations, and vCard 2.1 quoted-printable soft
+ * line breaks, emitting each `ContactNode` as soon as its `END:VCARD` arrives.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const decodeStream = <E = never, R = never>(
+  bytes: Stream.Stream<Uint8Array, E, R>
+): Stream.Stream<ContactNode, OfficeError | E, R> =>
+  Stream.suspend(() => {
+    let pending = ""
+    let trailingCr = false
+    let inCard = false
+    let cardLines: Array<string> = []
+    let qpContinues = false
+
+    const isQpHeader = (l: string): boolean => {
+      const colon = Str.indexOf(":")(l)
+      if (Option.isNone(colon)) return false
+      return /(?:^|;)(?:ENCODING=)?QUOTED-PRINTABLE(?:;|$)/i.test(Str.slice(0, colon.value)(l))
+    }
+
+    const pushLine = (rawLine: string, out: Array<ReadonlyArray<string>>): Effect.Effect<void, OfficeError> => {
+      const isFolded = Str.startsWith(" ")(rawLine) || Str.startsWith("\t")(rawLine)
+      if (!inCard) {
+        if (Str.trim(rawLine).length === 0) return Effect.void
+        if (!isFolded && Str.toUpperCase(Str.trim(rawLine)) === "BEGIN:VCARD") {
+          inCard = true
+          cardLines = [rawLine]
+          qpContinues = false
+          return Effect.void
+        }
+        return Effect.fail(
+          OfficeError.make({ reason: Unsupported.make({ message: `Unexpected vCard line outside VCARD: ${rawLine}` }) })
+        )
+      }
+      cardLines.push(rawLine)
+      const wasQp = qpContinues
+      if (wasQp) {
+        qpContinues = Str.endsWith("=")(rawLine)
+        return Effect.void
+      }
+      if (isFolded) return Effect.void
+      if (isQpHeader(rawLine) && Str.endsWith("=")(rawLine)) {
+        qpContinues = true
+        return Effect.void
+      }
+      if (Str.toUpperCase(Str.trim(rawLine)) === "END:VCARD") {
+        out.push(cardLines)
+        cardLines = []
+        inCard = false
+        qpContinues = false
+      }
+      return Effect.void
+    }
+
+    const body = bytes.pipe(
+      Stream.decodeText(),
+      Stream.mapEffect((chunk): Effect.Effect<ReadonlyArray<ContactNode>, OfficeError> =>
+        Effect.gen(function*() {
+          let text = chunk
+          if (trailingCr) {
+            trailingCr = false
+            if (Str.startsWith("\n")(text)) text = Str.slice(1)(text)
+          }
+          if (text.length === 0) return []
+          if (Str.endsWith("\r")(text)) trailingCr = true
+          const combined = `${pending}${text}`
+          const lines = [...Str.split(/\r\n|\r|\n/)(combined)]
+          pending = trailingCr ? "" : (lines.pop() ?? "")
+          if (trailingCr && lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
+          const completed: Array<ReadonlyArray<string>> = []
+          for (const l of lines) {
+            yield* pushLine(l, completed)
+          }
+          return yield* Effect.forEach(completed, decodeOneCardLines, { concurrency: 1 })
+        })
+      ),
+      Stream.flatMap((cards) => Stream.fromIterable(cards))
+    )
+
+    const tail = Stream.fromEffect(
+      Effect.gen(function*() {
+        const completed: Array<ReadonlyArray<string>> = []
+        if (pending.length > 0) {
+          yield* pushLine(pending, completed)
+          pending = ""
+        }
+        if (inCard) {
+          return yield* OfficeError.make({ reason: Unsupported.make({ message: "Unclosed VCARD in stream" }) })
+        }
+        return yield* Effect.forEach(completed, decodeOneCardLines, { concurrency: 1 })
+      })
+    ).pipe(Stream.flatMap((cards) => Stream.fromIterable(cards)))
+
+    return Stream.concat(body, tail)
+  })
+
+/**
+ * Incrementally serializes a stream of `Contact` or `ContactNode` values into
+ * UTF-8 `.vcf` byte chunks with O(1) memory per contact.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.3.0
+ */
+export const encodeStream = <E = never, R = never>(
+  contacts: Stream.Stream<Contact | ContactNode, E, R>
+): Stream.Stream<Uint8Array, E, R> =>
+  contacts.pipe(
+    Stream.map((item) =>
+      utf8Encode(formatComponents([item._tag === "ContactNode" ? item.component : renderContact(item)]))
+    )
+  )
+
+/**
+ * Creates a `Channel` that incrementally decodes UTF-8 `.vcf` byte chunks into
+ * `ContactNode` values for use with `Stream.pipeThroughChannel`.
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.3.0
+ */
+export const decodeChannel = <IE = never>(): Channel.Channel<
+  Arr.NonEmptyReadonlyArray<ContactNode>,
+  IE | OfficeError,
+  void,
+  Arr.NonEmptyReadonlyArray<Uint8Array>,
+  IE,
+  unknown
+> =>
+  Channel.fromTransform((upstream, scope) =>
+    upstream.pipe(
+      Pull.catchDone(() => Cause.done()),
+      Effect.succeed,
+      Stream.fromPull,
+      (s) => decodeStream(s),
+      Stream.toChannel,
+      (ch) => Channel.toPullScoped(ch, scope)
+    )
+  )
+
+/**
+ * Creates a `Channel` that incrementally encodes `Contact` or `ContactNode`
+ * values into UTF-8 `.vcf` byte chunks for use with `Stream.pipeThroughChannel`.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.3.0
+ */
+export const encodeChannel = <IE = never>(): Channel.Channel<
+  Arr.NonEmptyReadonlyArray<Uint8Array>,
+  IE,
+  void,
+  Arr.NonEmptyReadonlyArray<Contact | ContactNode>,
+  IE,
+  unknown
+> =>
+  Channel.fromTransform((upstream, scope) =>
+    upstream.pipe(
+      Pull.catchDone(() => Cause.done()),
+      Effect.succeed,
+      Stream.fromPull,
+      (s) => encodeStream(s),
+      Stream.toChannel,
+      (ch) => Channel.toPullScoped(ch, scope)
+    )
+  )

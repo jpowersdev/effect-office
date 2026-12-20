@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Result from "effect/Result"
+import * as Stream from "effect/Stream"
 import * as Vcard from "../src/Vcard.ts"
 
 it.effect("round-trips multiple contacts and preserves unknown properties", () =>
@@ -364,4 +366,56 @@ it.effect("round-trips structured N, ADR, ORG units, PHOTO, BDAY, CATEGORIES, GE
     const v4ClassifiedNorm = v4ClassifiedPhoto.pipe(Vcard.normalizeVersion("4.0"), Vcard.encodeString)
     assert.include(v4ClassifiedNorm, "PHOTO;TYPE=profile:https://example.org/photo")
     assert.notInclude(v4ClassifiedNorm, "MEDIATYPE=image/profile")
+  }))
+
+it.effect("streams vCards via decodeStream, encodeStream, decodeChannel, and encodeChannel across tiny chunks", () =>
+  Effect.gen(function*() {
+    const items = Arr.makeBy(120, (i) =>
+      Vcard.contact({
+        fullName: `Contact Café ${i + 1}`,
+        emails: [{ value: `user${i + 1}@example.com`, type: "work" }],
+        note: `Long folded note for contact ${i + 1} with unicode — €${
+          i + 1
+        } and text that exceeds seventy-five octets easily.`
+      }))
+
+    // Encode via encodeChannel, split into tiny 7-byte chunks (splitting UTF-8 & CRLF), decode via decodeChannel
+    const roundTripped = yield* Stream.fromIterable(items).pipe(
+      Stream.pipeThroughChannel(Vcard.encodeChannel()),
+      Stream.flatMap((chunk) => {
+        const slices: Array<Uint8Array> = []
+        for (let i = 0; i < chunk.length; i += 7) {
+          slices.push(chunk.subarray(i, Math.min(i + 7, chunk.length)))
+        }
+        return Stream.fromIterable(slices)
+      }),
+      Stream.pipeThroughChannel(Vcard.decodeChannel()),
+      Stream.runCollect
+    )
+    assert.strictEqual(roundTripped.length, 120)
+    assert.strictEqual(roundTripped[0]?.fullName, "Contact Café 1")
+    assert.strictEqual(roundTripped[119]?.fullName, "Contact Café 120")
+    assert.strictEqual(roundTripped[119]?.emails[0]?.value, "user120@example.com")
+    assert.include(roundTripped[119]?.note ?? "", "€120")
+
+    // Empty stream yields 0 contacts
+    const emptyOut = yield* Stream.empty.pipe(Vcard.decodeStream, Stream.runCollect)
+    assert.strictEqual(emptyOut.length, 0)
+
+    // Unclosed VCARD fails cleanly
+    const unclosedRes = yield* Stream.make(new TextEncoder().encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Oops\r\n")).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(unclosedRes))
+    if (Result.isFailure(unclosedRes)) assert.strictEqual(unclosedRes.failure.reason._tag, "Unsupported")
+
+    // Unexpected line outside VCARD fails cleanly
+    const strayRes = yield* Stream.make(new TextEncoder().encode("FN:Stray\r\n")).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(strayRes))
   }))

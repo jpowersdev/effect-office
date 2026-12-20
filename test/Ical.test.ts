@@ -2,6 +2,8 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
+import * as Result from "effect/Result"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import * as Ical from "../src/Ical.ts"
 
@@ -631,4 +633,101 @@ it.effect("round-trips VTODO, VJOURNAL, VALARM, attendeeDetails, organizer, and 
       Arr.map(earlyOccs, (o) => DateTime.formatIso(o.start)),
       ["0099-01-01T09:00:00.000Z", "0099-01-02T09:00:00.000Z"]
     )
+  }))
+
+it.effect("streams iCalendar items via decodeStream, encodeStream, decodeChannel, and encodeChannel across tiny chunks", () =>
+  Effect.gen(function*() {
+    const items: ReadonlyArray<Ical.CalendarItem> = [
+      ...Arr.makeBy(50, (i) =>
+        Ical.event({
+          uid: `ev-${i + 1}@example.com`,
+          summary: `Event Café ${i + 1}`,
+          start: DateTime.makeUnsafe("2026-06-01T10:00:00Z"),
+          end: DateTime.makeUnsafe("2026-06-01T11:00:00Z"),
+          description: `Long folded text for event ${
+            i + 1
+          } with nested-looking markers BEGIN:VEVENT END:VEVENT across fold lines.`,
+          alarms: [Ical.alarm({ action: "DISPLAY", trigger: "-PT15M", description: "Reminder" })]
+        })),
+      Ical.todo({
+        uid: "todo-1@example.com",
+        summary: "Ship streaming Ical",
+        status: "IN-PROCESS"
+      }),
+      Ical.journal({
+        uid: "journal-1@example.com",
+        summary: "Release notes draft",
+        description: "All streaming channels verified."
+      })
+    ]
+
+    // Encode via encodeChannel, slice into 7-byte chunks, decode via decodeChannel
+    const chunks = yield* Stream.fromIterable(items).pipe(
+      Stream.pipeThroughChannel(Ical.encodeChannel({ name: "Streamed Calendar" })),
+      Stream.runCollect
+    )
+    const total = chunks.reduce((n, c) => n + c.length, 0)
+    const fullBytes = new Uint8Array(total)
+    let off = 0
+    for (const c of chunks) {
+      fullBytes.set(c, off)
+      off += c.length
+    }
+
+    // Verify full encoded output is also valid for Ical.decode
+    const fullCal = yield* Ical.decode(fullBytes)
+    assert.strictEqual(Ical.events(fullCal).length, 50)
+    assert.strictEqual(Ical.todos(fullCal).length, 1)
+    assert.strictEqual(Ical.journals(fullCal).length, 1)
+
+    // Now stream-decode from 7-byte chunks via decodeChannel
+    const tinyChunks: Array<Uint8Array> = []
+    for (let i = 0; i < fullBytes.length; i += 7) {
+      tinyChunks.push(fullBytes.subarray(i, Math.min(i + 7, fullBytes.length)))
+    }
+    const decodedItems = yield* Stream.fromIterable(tinyChunks).pipe(
+      Stream.pipeThroughChannel(Ical.decodeChannel()),
+      Stream.runCollect
+    )
+    assert.strictEqual(decodedItems.length, 52)
+    assert.strictEqual(decodedItems[0]?._tag, "EventNode")
+    if (decodedItems[0]?._tag === "EventNode") {
+      assert.strictEqual(decodedItems[0].summary, "Event Café 1")
+      assert.strictEqual(Ical.alarms(decodedItems[0]).length, 1)
+    }
+    assert.strictEqual(decodedItems[50]?._tag, "TodoNode")
+    assert.strictEqual(decodedItems[51]?._tag, "JournalNode")
+
+    // Handles VTIMEZONE + empty stream + unclosed component errors
+    const withTz = new TextEncoder().encode(
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VTIMEZONE",
+        "TZID:America/Los_Angeles",
+        "BEGIN:STANDARD",
+        "TZOFFSETFROM:-0700",
+        "TZOFFSETTO:-0800",
+        "END:STANDARD",
+        "END:VTIMEZONE",
+        "BEGIN:VEVENT",
+        "UID:tz-ev@example.com",
+        "DTSTART:20260601T100000Z",
+        "SUMMARY:After TZ",
+        "END:VEVENT",
+        "END:VCALENDAR"
+      ].join("\r\n")
+    )
+    const tzDecoded = yield* Stream.make(withTz).pipe(Ical.decodeStream, Stream.runCollect)
+    assert.strictEqual(tzDecoded.length, 1)
+    assert.strictEqual(tzDecoded[0]?._tag, "EventNode")
+
+    const emptyOut = yield* Stream.empty.pipe(Ical.decodeStream, Stream.runCollect)
+    assert.strictEqual(emptyOut.length, 0)
+
+    const unclosedRes = yield* Stream.make(
+      new TextEncoder().encode("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:bad\r\nEND:VCALENDAR\r\n")
+    ).pipe(Ical.decodeStream, Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(unclosedRes))
+    if (Result.isFailure(unclosedRes)) assert.strictEqual(unclosedRes.failure.reason._tag, "Unsupported")
   }))

@@ -1630,4 +1630,78 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       assert.isTrue(Result.isFailure(wideRes))
       if (Result.isFailure(wideRes)) assert.strictEqual(wideRes.failure.reason._tag, "Unsupported")
     }))
+
+  it.effect("streams rows and Schema-validated records via Xlsx.streamRows and Xlsx.streamRecords", () =>
+    Effect.gen(function*() {
+      // 1. Matches Xlsx.rows identically on foreign.xlsx (sharedStrings + styles + dates)
+      const foreignBytes = yield* fixture("foreign.xlsx")
+      const foreignWb = yield* Xlsx.decode(foreignBytes)
+      const expectedForeignRows = Xlsx.rows(foreignWb, "Sales")
+      const streamedForeignRows = yield* Xlsx.streamRows(foreignBytes, "Sales").pipe(Stream.runCollect)
+      assert.deepStrictEqual(streamedForeignRows, expectedForeignRows)
+
+      // Default first sheet when sheet is omitted
+      const streamedDefaultRows = yield* Xlsx.streamRows(foreignBytes).pipe(Stream.runCollect)
+      assert.deepStrictEqual(streamedDefaultRows, expectedForeignRows)
+
+      // 2. Round-trips a 10,000-row streamed workbook through Xlsx.streamRows + Xlsx.streamRecords
+      const Item = Schema.Struct({
+        Label: Schema.String,
+        Qty: Schema.Finite,
+        Active: Schema.Boolean
+      })
+      const streamedChunks = yield* Xlsx.encodeStream([
+        {
+          name: "Items",
+          rows: Stream.concat(
+            Stream.make(["Label", "Qty", "Active"] as const),
+            Stream.range(1, 10_000).pipe(Stream.map((n) => [`Item ${n}`, n * 2, n % 2 === 0] as const))
+          )
+        }
+      ]).pipe(Stream.runCollect)
+      const total = streamedChunks.reduce((n, c) => n + c.length, 0)
+      const streamedBytes = new Uint8Array(total)
+      let offset = 0
+      for (const c of streamedChunks) {
+        streamedBytes.set(c, offset)
+        offset += c.length
+      }
+
+      const rowsOut = yield* Xlsx.streamRows(streamedBytes, "Items").pipe(Stream.runCollect)
+      assert.strictEqual(rowsOut.length, 10_001)
+      assert.deepStrictEqual(rowsOut[0], ["Label", "Qty", "Active"])
+      assert.deepStrictEqual(rowsOut[10_000], ["Item 10000", 20_000, true])
+
+      const recsOut = yield* Xlsx.streamRecords(streamedBytes, "Items", Item).pipe(Stream.runCollect)
+      assert.strictEqual(recsOut.length, 10_000)
+      assert.deepStrictEqual(recsOut[0], { Label: "Item 1", Qty: 2, Active: false })
+      assert.deepStrictEqual(recsOut[9_999], { Label: "Item 10000", Qty: 20_000, Active: true })
+
+      // 3. Reports exact cell address on SchemaError & NotFound on missing sheet
+      const badBytes = yield* Xlsx.empty.pipe(
+        Xlsx.addSheet("Sales", [["Region", "Amount"], ["North", 10], ["South", "oops"]]),
+        Xlsx.encode
+      )
+      const badRecRes = yield* Xlsx.streamRecords(badBytes, "Sales", Sale).pipe(Stream.runCollect, Effect.result)
+      assert.isTrue(Result.isFailure(badRecRes))
+      if (Result.isFailure(badRecRes)) {
+        assert.isTrue(Schema.isSchemaError(badRecRes.failure))
+        assert.include(String(badRecRes.failure), "Sales!B3")
+      }
+
+      const missingSheetRes = yield* Xlsx.streamRows(badBytes, "Nope").pipe(Stream.runCollect, Effect.result)
+      assert.isTrue(Result.isFailure(missingSheetRes))
+      if (Result.isFailure(missingSheetRes)) {
+        assert.strictEqual(missingSheetRes.failure.reason._tag, "NotFound")
+      }
+
+      // 4. Preserves leading/interior blank rows and omits trailing blank rows
+      const sparseBytes = yield* Xlsx.empty.pipe(
+        Xlsx.addSheet("Sparse", [[], ["A", null, "C"], [], ["D"], []]),
+        Xlsx.encode
+      )
+      const sparseWb = yield* Xlsx.decode(sparseBytes)
+      const sparseStreamed = yield* Xlsx.streamRows(sparseBytes, "Sparse").pipe(Stream.runCollect)
+      assert.deepStrictEqual(sparseStreamed, Xlsx.rows(sparseWb, "Sparse"))
+    }))
 })

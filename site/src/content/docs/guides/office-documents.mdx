@@ -75,7 +75,7 @@ const program = Effect.gen(function*() {
   return { csv, records }
 })
 
-// Constant-memory streaming export for large datasets
+// Constant-memory streaming export & import for large datasets
 const streamedXlsx = Xlsx.encodeStream(
   [
     {
@@ -91,9 +91,12 @@ const streamedXlsx = Xlsx.encodeStream(
   ],
   { metadata: { title: "Event Export" } }
 )
+
+// Stream rows or Schema-validated records without loading the worksheet DOM
+const readLargeXlsx = (bytes: Uint8Array) => Xlsx.streamRecords(bytes, "Metrics", Row)
 ```
 
-[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, and `addSheetFromCsv` API, plus OpenFormula cells, styled/merged cells, column widths, named ranges, and `meta.xml` metadata.
+[`Ods`](/effect-office/api/ods/) exposes the same `rows`, `records`, `appendRecords`, `toCsv`, `addSheetFromCsv`, and streaming `encodeStream` / `streamRows` / `streamRecords` API (supporting single-pass `Stream<Uint8Array>` input), plus OpenFormula cells, styled/merged cells, column widths, named ranges, and `meta.xml` metadata.
 
 ## PowerPoint (`Pptx`) & OpenDocument (`Odt` / `Odp`)
 
