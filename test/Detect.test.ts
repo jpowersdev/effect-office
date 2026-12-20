@@ -99,4 +99,69 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
     if (Option.isSome(detectedV4)) {
       assert.strictEqual(detectedV4.value.format, "doc")
     }
+
+    // Prose, publishing, caption, Outlook MSG, ODG, and TextPack detection
+    const enc = new TextEncoder()
+    const odgZip = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/vnd.oasis.opendocument.graphics"))
+    ])
+    const textpackZip = yield* writeZipFiles([
+      Zip.file("notes.textbundle/info.json", enc.encode("{\"version\":2,\"type\":\"net.daringfireball.markdown\"}")),
+      Zip.file("notes.textbundle/text.md", enc.encode("# Notes"))
+    ])
+    const newCases: ReadonlyArray<readonly [string, Uint8Array, Detect.FormatId]> = [
+      ["html doctype", enc.encode("<!DOCTYPE html><html><body>Hi</body></html>"), "html"],
+      ["html tag", enc.encode("<html lang=\"en\"><body>Hi</body></html>"), "html"],
+      ["xhtml", enc.encode("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"></html>"), "html"],
+      ["vtt", enc.encode("\uFEFFWEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello"), "vtt"],
+      ["srt", enc.encode("1\r\n00:00:01,000 --> 00:00:02,500\r\nHello"), "srt"],
+      [
+        "fb2",
+        enc.encode("<?xml version=\"1.0\"?><FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\"/>"),
+        "fb2"
+      ],
+      ["rss", enc.encode("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel/></rss>"), "rss"],
+      ["atom", enc.encode("<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"/>"), "atom"],
+      ["opml", enc.encode("<?xml version=\"1.0\"?><opml version=\"2.0\"><body/></opml>"), "opml"],
+      ["latex", enc.encode("\\documentclass[11pt]{article}\n\\begin{document}Hi\\end{document}"), "latex"],
+      ["org", enc.encode("#+TITLE: Roadmap\n* Phase 1"), "org"],
+      ["msg", makeOle2("__substg1.0_0037001F"), "msg"],
+      ["odg", odgZip, "odg"],
+      ["textpack", textpackZip, "textpack"]
+    ]
+    for (const [label, bytes, expected] of newCases) {
+      const detected = yield* Detect.detect(bytes)
+      assert.isTrue(Option.isSome(detected), `expected format for ${label}`)
+      if (Option.isSome(detected)) {
+        assert.strictEqual(detected.value.format, expected, `mismatch for ${label}`)
+      }
+    }
+
+    // Ambiguous plain text stays None without hints, resolves cleanly with filename or MIME hints
+    const plainMd = enc.encode("# Hello\n\nJust plain text")
+    const plainRes = yield* Detect.detect(plainMd)
+    assert.isTrue(Option.isNone(plainRes))
+    const hintedByName = yield* Detect.detect(plainMd, { filename: "/docs/guide.md" })
+    assert.strictEqual(Option.getOrUndefined(hintedByName)?.format, "markdown")
+    const hintedByMime = yield* Detect.detect(plainMd, { mimeType: "text/asciidoc; charset=utf-8" })
+    assert.strictEqual(Option.getOrUndefined(hintedByMime)?.format, "asciidoc")
+
+    // Magic bytes always override misleading filename/MIME hints
+    const docxWithWrongHint = yield* Detect.detect(readExample("why-effect.docx"), {
+      filename: "notes.md",
+      mimeType: "text/markdown"
+    })
+    assert.strictEqual(Option.getOrUndefined(docxWithWrongHint)?.format, "docx")
+
+    // Extension, MIME, and info helpers
+    assert.strictEqual(Option.getOrUndefined(Detect.fromExtension("C:\\work\\paper.TEX"))?.format, "latex")
+    assert.strictEqual(Option.getOrUndefined(Detect.fromExtension(".adoc"))?.format, "asciidoc")
+    assert.strictEqual(Option.getOrUndefined(Detect.fromExtension("typ"))?.format, "typst")
+    assert.isTrue(Option.isNone(Detect.fromExtension("/path/to/md")))
+    assert.isTrue(Option.isNone(Detect.fromExtension("file.")))
+    assert.strictEqual(
+      Option.getOrUndefined(Detect.fromMimeType("application/xhtml+xml; charset=utf-8"))?.format,
+      "html"
+    )
+    assert.strictEqual(Detect.info("epub").extension, ".epub")
   }))

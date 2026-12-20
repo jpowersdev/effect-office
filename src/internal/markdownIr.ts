@@ -1,6 +1,13 @@
 import * as Arr from "effect/Array"
 import * as Markdown from "../Markdown.ts"
-import { flattenListItems, type IrBlock, type IrDocument, type IrInline, normalizeInlines } from "./document.ts"
+import {
+  flattenListItems,
+  type IrBlock,
+  type IrDocument,
+  type IrInline,
+  makeDocument,
+  normalizeInlines
+} from "./document.ts"
 
 const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>): ReadonlyArray<IrInline> =>
   Arr.map(inlines, (node): IrInline => {
@@ -97,10 +104,7 @@ export const readMarkdown = (doc: Markdown.Document): IrDocument => {
       ...(author === undefined ? {} : { author })
     }
     : undefined
-  return {
-    ...(metadata === undefined ? {} : { metadata }),
-    blocks: fromMarkdownBlocks(doc.blocks)
-  }
+  return makeDocument(fromMarkdownBlocks(doc.blocks), metadata)
 }
 
 const toMarkdownInlines = (
@@ -117,6 +121,10 @@ const toMarkdownInlines = (
         return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, inlineOnly) }]
       case "Strike":
         return [{ _tag: "Strike", children: toMarkdownInlines(node.children, inlineOnly) }]
+      case "Underline":
+      case "Superscript":
+      case "Subscript":
+        return toMarkdownInlines(node.children, inlineOnly)
       case "Code":
         return [{ _tag: "Code", code: node.code }]
       case "Link":

@@ -7,6 +7,7 @@ import {
   type IrDocument,
   type IrInline,
   isMonospaceFont,
+  makeDocument,
   normalizeInlines,
   trimInlines
 } from "./document.ts"
@@ -152,8 +153,5 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
       ...(author === undefined ? {} : { author })
     }
     : undefined
-  return {
-    ...(metadata === undefined ? {} : { metadata }),
-    blocks
-  }
+  return makeDocument(blocks, metadata)
 }

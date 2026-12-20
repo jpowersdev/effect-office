@@ -11,6 +11,7 @@ import {
   type IrBlock,
   type IrDocument,
   type IrInline,
+  makeDocument,
   normalizeInlines,
   trimInlines
 } from "./document.ts"
@@ -136,8 +137,14 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles
           return `<strong>${renderInlines(node.children, styled, styles)}</strong>`
         case "Emphasis":
           return `<em>${renderInlines(node.children, styled, styles)}</em>`
+        case "Underline":
+          return `<u>${renderInlines(node.children, styled, styles)}</u>`
         case "Strike":
           return `<del>${renderInlines(node.children, styled, styles)}</del>`
+        case "Superscript":
+          return `<sup>${renderInlines(node.children, styled, styles)}</sup>`
+        case "Subscript":
+          return `<sub>${renderInlines(node.children, styled, styles)}</sub>`
         case "Code":
           return `<code${styleAttr(styled, styles.code)}>${escapeHtml(node.code)}</code>`
         case "Link": {
@@ -186,12 +193,14 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): s
       const cls = block.language === undefined ? "" : ` class="language-${escapeHtml(block.language)}"`
       return `<pre${styleAttr(styled, styles.pre)}><code${cls}>${escapeHtml(block.code)}</code></pre>`
     }
-    case "Blockquote":
+    case "Blockquote": {
+      const calloutAttr = block.callout === undefined ? "" : ` data-callout="${escapeHtml(block.callout)}"`
       return block.blocks.length === 0
-        ? `<blockquote${styleAttr(styled, styles.blockquote)}></blockquote>`
-        : `<blockquote${styleAttr(styled, styles.blockquote)}>\n${
+        ? `<blockquote${calloutAttr}${styleAttr(styled, styles.blockquote)}></blockquote>`
+        : `<blockquote${calloutAttr}${styleAttr(styled, styles.blockquote)}>\n${
           Arr.join(Arr.map(block.blocks, (b) => renderBlock(b, styled, styles)), "\n")
         }\n</blockquote>`
+    }
     case "List": {
       const tag = block.ordered ? "ol" : "ul"
       const startAttr =
@@ -580,10 +589,16 @@ const extractInlines = (nodes: ReadonlyArray<HtmlNode>): ReadonlyArray<IrInline>
         case "em":
         case "i":
           return [{ _tag: "Emphasis", children: extractInlines(node.children) }]
+        case "u":
+          return [{ _tag: "Underline", children: extractInlines(node.children) }]
         case "del":
         case "s":
         case "strike":
           return [{ _tag: "Strike", children: extractInlines(node.children) }]
+        case "sup":
+          return [{ _tag: "Superscript", children: extractInlines(node.children) }]
+        case "sub":
+          return [{ _tag: "Subscript", children: extractInlines(node.children) }]
         case "code":
         case "kbd":
         case "samp":
@@ -725,7 +740,20 @@ const extractBlocks = (
         break
       case "blockquote": {
         const inner = extractBlocks(node.children, meta)
-        if (inner.length > 0) blocks.push({ _tag: "Blockquote", blocks: inner })
+        const rawCallout: string | undefined = node.attrs["data-callout"] === undefined
+          ? undefined
+          : Str.toLowerCase(Str.trim(node.attrs["data-callout"]))
+        const callout: "note" | "tip" | "important" | "warning" | "caution" | undefined = rawCallout === "note" ||
+            rawCallout === "tip" || rawCallout === "important" || rawCallout === "warning" || rawCallout === "caution"
+          ? rawCallout
+          : undefined
+        if (inner.length > 0) {
+          blocks.push({
+            _tag: "Blockquote",
+            ...(callout === undefined ? {} : { callout }),
+            blocks: inner
+          })
+        }
         break
       }
       case "ul":
@@ -795,8 +823,5 @@ export const readHtml = (html: string): IrDocument => {
   const root = parseHtmlTree(html)
   const meta: { title?: string | undefined } = {}
   const blocks = extractBlocks(root.children, meta)
-  return {
-    ...(meta.title === undefined ? {} : { metadata: { title: meta.title } }),
-    blocks
-  }
+  return makeDocument(blocks, meta.title === undefined ? undefined : { title: meta.title })
 }

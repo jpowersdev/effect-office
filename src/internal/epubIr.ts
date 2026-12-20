@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array"
 import * as Epub from "../Epub.ts"
-import { type IrBlock, type IrDocument, type IrInline, plainText } from "./document.ts"
+import { type IrBlock, type IrDocument, type IrInline, makeDocument, plainText } from "./document.ts"
 import { readHtml, writeHtml } from "./html.ts"
 import { tryInspectImage } from "./images.ts"
 
@@ -31,7 +31,10 @@ const rewriteImageAssets = (
       }
       case "Strong":
       case "Emphasis":
+      case "Underline":
       case "Strike":
+      case "Superscript":
+      case "Subscript":
         return { _tag: node._tag, children: rewriteImageAssets(node.children, assets, seen) }
       case "Link":
         return { ...node, children: rewriteImageAssets(node.children, assets, seen) }
@@ -79,13 +82,13 @@ export const writeEpub = (ir: IrDocument, options?: EpubOptions): Epub.Book => {
   const chapters: Array<Epub.Chapter> = []
 
   if (headingCount <= 1) {
-    chapters.push(Epub.chapter(bookTitle, writeHtml({ blocks })))
+    chapters.push(Epub.chapter(bookTitle, writeHtml(makeDocument(blocks))))
   } else {
     let curTitle = bookTitle
     let curBlocks: Array<IrBlock> = []
     for (const block of blocks) {
       if (block._tag === "Heading" && block.level <= 2 && curBlocks.length > 0) {
-        chapters.push(Epub.chapter(curTitle, writeHtml({ blocks: curBlocks })))
+        chapters.push(Epub.chapter(curTitle, writeHtml(makeDocument(curBlocks))))
         curTitle = plainText(block.children) || bookTitle
         curBlocks = [block]
       } else {
@@ -96,7 +99,7 @@ export const writeEpub = (ir: IrDocument, options?: EpubOptions): Epub.Book => {
       }
     }
     if (curBlocks.length > 0) {
-      chapters.push(Epub.chapter(curTitle, writeHtml({ blocks: curBlocks })))
+      chapters.push(Epub.chapter(curTitle, writeHtml(makeDocument(curBlocks))))
     }
   }
 
@@ -128,11 +131,8 @@ export const readEpub = (book: Epub.Book): IrDocument => {
     }
   }
   visit(book.chapters)
-  return {
-    metadata: {
-      title: book.metadata.title,
-      ...(book.metadata.author === undefined ? {} : { author: book.metadata.author })
-    },
-    blocks
-  }
+  return makeDocument(blocks, {
+    title: book.metadata.title,
+    ...(book.metadata.author === undefined ? {} : { author: book.metadata.author })
+  })
 }

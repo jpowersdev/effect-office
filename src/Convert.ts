@@ -13,12 +13,20 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import { dual } from "effect/Function"
+import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
-import type * as Docx from "./Docx.ts"
-import type * as Epub from "./Epub.ts"
+import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
+import * as Str from "effect/String"
+import * as Detect from "./Detect.ts"
+import * as Document from "./Document.ts"
+import * as Docx from "./Docx.ts"
+import * as Eml from "./Eml.ts"
+import * as Epub from "./Epub.ts"
 import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readEpub, writeEpub } from "./internal/epubIr.ts"
 import { type HtmlTheme as InternalHtmlTheme, readHtml, writeHtml } from "./internal/html.ts"
@@ -27,14 +35,15 @@ import { readOdp, readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
 import { readCsv, readOdsSheet, readXlsxSheet } from "./internal/tabularIr.ts"
-import type * as Markdown from "./Markdown.ts"
-import type * as Odp from "./Odp.ts"
-import type * as Ods from "./Ods.ts"
-import type * as Odt from "./Odt.ts"
-import type { OfficeError } from "./OfficeError.ts"
-import type * as Pdf from "./Pdf.ts"
-import type * as Pptx from "./Pptx.ts"
-import type * as Xlsx from "./Xlsx.ts"
+import { utf8Decode, utf8Encode } from "./internal/text.ts"
+import * as Markdown from "./Markdown.ts"
+import * as Odp from "./Odp.ts"
+import * as Ods from "./Ods.ts"
+import * as Odt from "./Odt.ts"
+import { OfficeError, Unsupported } from "./OfficeError.ts"
+import * as Pdf from "./Pdf.ts"
+import * as Pptx from "./Pptx.ts"
+import * as Xlsx from "./Xlsx.ts"
 
 /**
  * Custom styling tokens for email-safe inline HTML emitted by `Convert.*ToHtml`.
@@ -650,4 +659,641 @@ export const csvToHtml: {
       readCsv(csv, { delimiter: options?.delimiter, ignoreEmptyLines: options?.ignoreEmptyLines }),
       (ir) => writeHtml(ir, options)
     )
+)
+
+// -- Unified Semantic Document IR (O(N) adapters) ---------------------------
+
+/**
+ * Input format identifiers accepted by {@link decodeDocument} and
+ * {@link convert}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export type DocumentInputFormat =
+  | "docx"
+  | "dotx"
+  | "docm"
+  | "odt"
+  | "epub"
+  | "pptx"
+  | "potx"
+  | "pptm"
+  | "odp"
+  | "xlsx"
+  | "xltx"
+  | "xlsm"
+  | "ods"
+  | "pdf"
+  | "html"
+  | "markdown"
+  | "eml"
+
+/**
+ * Output format identifiers accepted by {@link encodeDocument} and
+ * {@link convert}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export type DocumentOutputFormat =
+  | "docx"
+  | "odt"
+  | "epub"
+  | "pdf"
+  | "html"
+  | "markdown"
+
+/**
+ * Options for decoding raw bytes into a semantic {@link Document.Document} via
+ * {@link decodeDocument}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export interface DecodeDocumentOptions {
+  /** Explicit input format override; skips auto-detection when provided. */
+  readonly format?: DocumentInputFormat | undefined
+  /** Optional filename hint used only when raw byte signatures are ambiguous. */
+  readonly filename?: string | undefined
+  /** Optional MIME type hint used only when raw byte signatures are ambiguous. */
+  readonly mimeType?: string | undefined
+  /** Optional worksheet name when converting `.xlsx` or `.ods` inputs. */
+  readonly sheet?: string | undefined
+  /** Optional password when decoding encrypted `.pdf` inputs. */
+  readonly password?: string | undefined
+}
+
+/**
+ * Options for encoding a semantic {@link Document.Document} to bytes via
+ * {@link encodeDocument}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export interface EncodeDocumentOptions {
+  readonly html?: HtmlOptions | undefined
+  readonly epub?: EpubOptions | undefined
+}
+
+/**
+ * Combined options for end-to-end byte conversion via {@link convert}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export interface ConvertOptions extends DecodeDocumentOptions, EncodeDocumentOptions {}
+
+/**
+ * Any decoded in-memory document value accepted synchronously by
+ * {@link toDocument}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export type ConvertibleDocument =
+  | Document.Document
+  | Docx.Document
+  | Markdown.Document
+  | Epub.Book
+  | Odt.Document
+  | Pptx.Presentation
+  | Odp.Presentation
+  | Eml.Email
+
+const tryOfficeSync = <A>(thunk: () => A): Effect.Effect<A, OfficeError> =>
+  Effect.try({
+    try: thunk,
+    catch: (cause) =>
+      Schema.is(OfficeError)(cause)
+        ? cause
+        : OfficeError.make({ reason: Unsupported.make({ message: String(cause) }) })
+  })
+
+/**
+ * Converts a Word (`Docx.Document`) into a semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const docxToDocument = (doc: Docx.Document): Document.Document => readDocx(doc)
+
+/**
+ * Converts a Markdown document into a semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const markdownToDocument = (doc: Markdown.Document): Document.Document => readMarkdown(doc)
+
+/**
+ * Converts semantic HTML into a {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const htmlToDocument = (html: string): Document.Document => readHtml(html)
+
+/**
+ * Converts an EPUB (`Epub.Book`) into a semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const epubToDocument = (book: Epub.Book): Document.Document => readEpub(book)
+
+/**
+ * Converts an OpenDocument Text (`Odt.Document`) into a semantic
+ * {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const odtToDocument = (doc: Odt.Document): Document.Document => readOdt(doc)
+
+/**
+ * Converts a PowerPoint presentation into a semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const pptxToDocument = (presentation: Pptx.Presentation): Document.Document => readPptx(presentation)
+
+/**
+ * Converts an OpenDocument Presentation into a semantic
+ * {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const odpToDocument = (deck: Odp.Presentation): Document.Document => readOdp(deck)
+
+/**
+ * Converts an email (`Eml.Email`) into a semantic {@link Document.Document},
+ * preferring its HTML body (resolving `cid:` inline assets) or falling back to
+ * its plain-text body.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const emlToDocument = (email: Eml.Email): Document.Document => {
+  const subj = Eml.subject(email)
+  const sender = Eml.from(email)
+  const meta: Document.Metadata | undefined = subj !== undefined || sender !== undefined
+    ? {
+      ...(subj === undefined ? {} : { title: subj }),
+      ...(sender === undefined ? {} : { author: sender })
+    }
+    : undefined
+
+  const htmlBody = Eml.html(email)
+  let bodyBlocks: ReadonlyArray<Document.Block> = []
+  if (htmlBody !== undefined && Str.isNonEmpty(Str.trim(htmlBody))) {
+    let parsed = readHtml(htmlBody)
+    const assets = Eml.inlineAssets(email)
+    if (assets.length > 0) {
+      const byCid = new Map<string, Eml.InlineAsset>()
+      for (const asset of assets) {
+        const cleanCid = Str.toLowerCase(Str.replace(/^<|>$/g, "")(Str.trim(asset.cid)))
+        byCid.set(cleanCid, asset)
+      }
+      parsed = Document.mapInlines(parsed, (node) => {
+        if (node._tag !== "Image" || node.bytes !== undefined) return node
+        if (!/^cid:/i.test(node.url)) return node
+        const key = Str.toLowerCase(Str.replace(/^<|>$/g, "")(Str.trim(Str.slice(4)(node.url))))
+        const asset = byCid.get(key)
+        return asset === undefined ? node : { ...node, bytes: asset.bytes, mimeType: asset.contentType }
+      })
+    }
+    bodyBlocks = parsed.blocks
+  } else {
+    const textBody = Eml.text(email)
+    if (textBody !== undefined && Str.isNonEmpty(Str.trim(textBody))) {
+      bodyBlocks = Arr.filterMap(
+        Str.split(/\r?\n\s*\r?\n/)(textBody),
+        (chunk) => {
+          const lines = Arr.filter(Arr.map(Str.split(/\r?\n/)(chunk), Str.trimEnd), Str.isNonEmpty)
+          if (lines.length === 0) return Result.failVoid
+          const inlines: Array<Document.Inline> = []
+          for (let i = 0; i < lines.length; i++) {
+            if (i > 0) inlines.push(Document.hardBreak)
+            inlines.push(Document.text(lines[i]!))
+          }
+          return Result.succeed<Document.Block>({ _tag: "Paragraph", children: inlines })
+        }
+      )
+    }
+  }
+
+  const first = bodyBlocks[0]
+  const hasMatchingTitleHeading = subj !== undefined &&
+    first !== undefined &&
+    first._tag === "Heading" &&
+    Str.trim(Document.inlinesText(first.children)) === Str.trim(subj)
+  const blocks = subj !== undefined && Str.isNonEmpty(Str.trim(subj)) && !hasMatchingTitleHeading
+    ? [Document.heading(1, subj), ...bodyBlocks]
+    : bodyBlocks
+  return Document.make(blocks, meta)
+}
+
+/**
+ * Extracts text pages and metadata from a `Pdf.Document` into a semantic
+ * {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const pdfToDocument = (doc: Pdf.Document): Effect.Effect<Document.Document, OfficeError> =>
+  doc.pipe(
+    Pdf.extractText,
+    Effect.map((pages) => {
+      const meta = Pdf.metadata(doc)
+      const docMeta: Document.Metadata | undefined = meta.title !== undefined || meta.author !== undefined ||
+          meta.subject !== undefined
+        ? {
+          ...(meta.title === undefined ? {} : { title: meta.title }),
+          ...(meta.author === undefined ? {} : { author: meta.author }),
+          ...(meta.subject === undefined ? {} : { subject: meta.subject })
+        }
+        : undefined
+      const blocks: Array<Document.Block> = []
+      for (const pageText of pages) {
+        const paras = Arr.filter(Arr.map(Str.split(/\r?\n\s*\r?\n/)(pageText), Str.trim), Str.isNonEmpty)
+        if (paras.length === 0) continue
+        if (blocks.length > 0) blocks.push(Document.rule)
+        for (const para of paras) blocks.push(Document.paragraph(para))
+      }
+      return Document.make(blocks, docMeta)
+    })
+  )
+
+/**
+ * Converts one worksheet of an Excel workbook into a semantic
+ * {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const xlsxSheetToDocument: {
+  (sheet: string): (workbook: Xlsx.Workbook) => Document.Document
+  (workbook: Xlsx.Workbook, sheet: string): Document.Document
+} = dual(2, (workbook: Xlsx.Workbook, sheet: string): Document.Document => readXlsxSheet(workbook, sheet))
+
+/**
+ * Converts one worksheet of an OpenDocument Spreadsheet into a semantic
+ * {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const odsSheetToDocument: {
+  (sheet: string): (workbook: Ods.Workbook) => Document.Document
+  (workbook: Ods.Workbook, sheet: string): Document.Document
+} = dual(2, (workbook: Ods.Workbook, sheet: string): Document.Document => readOdsSheet(workbook, sheet))
+
+/**
+ * Converts CSV (or TSV) text into a semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const csvToDocument: {
+  (options: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }): (
+    csv: string
+  ) => Effect.Effect<Document.Document, Csv.CsvError | OfficeError>
+  (
+    csv: string,
+    options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+  ): Effect.Effect<Document.Document, Csv.CsvError | OfficeError>
+} = dual(
+  (args) => typeof args[0] === "string",
+  (
+    csv: string,
+    options?: { readonly delimiter?: string | undefined; readonly ignoreEmptyLines?: boolean | undefined }
+  ): Effect.Effect<Document.Document, Csv.CsvError | OfficeError> => readCsv(csv, options)
+)
+
+/**
+ * Synchronously converts any decoded prose, presentation, book, or email value
+ * into a semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const toDocument = (input: ConvertibleDocument): Document.Document => {
+  switch (input._tag) {
+    case "SemanticDocument":
+      return input
+    case "Document":
+      return readDocx(input)
+    case "Markdown":
+      return readMarkdown(input)
+    case "Book":
+      return readEpub(input)
+    case "OdtDocument":
+      return readOdt(input)
+    case "Presentation":
+      return readPptx(input)
+    case "OdpPresentation":
+      return readOdp(input)
+    case "Email":
+      return emlToDocument(input)
+  }
+}
+
+/**
+ * Converts a semantic {@link Document.Document} into a Word (`Docx.Document`).
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const documentToDocx = (doc: Document.Document): Docx.Document => writeDocx(doc)
+
+/**
+ * Appends a semantic {@link Document.Document} onto an existing Word document
+ * or template, reusing its styles and page setup.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const appendDocumentToDocx: {
+  (doc: Document.Document): (target: Docx.Document) => Docx.Document
+  (target: Docx.Document, doc: Document.Document): Docx.Document
+} = dual(2, (target: Docx.Document, doc: Document.Document): Docx.Document => appendDocx(target, doc))
+
+/**
+ * Converts a semantic {@link Document.Document} into a `Markdown.Document`.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const documentToMarkdown = (doc: Document.Document): Markdown.Document => writeMarkdown(doc)
+
+/**
+ * Converts a semantic {@link Document.Document} into escaped semantic HTML.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const documentToHtml: {
+  (options: HtmlOptions): (doc: Document.Document) => string
+  (doc: Document.Document, options?: HtmlOptions): string
+} = dual(
+  (args) => Document.isDocument(args[0]),
+  (doc: Document.Document, options?: HtmlOptions): string => writeHtml(doc, options)
+)
+
+/**
+ * Converts a semantic {@link Document.Document} into a paginated `Pdf.Document`.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const documentToPdf = (doc: Document.Document): Pdf.Document => writePdf(doc)
+
+/**
+ * Converts a semantic {@link Document.Document} into an EPUB 3 `Epub.Book`.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const documentToEpub: {
+  (options: EpubOptions): (doc: Document.Document) => Epub.Book
+  (doc: Document.Document, options?: EpubOptions): Epub.Book
+} = dual(
+  (args) => Document.isDocument(args[0]),
+  (doc: Document.Document, options?: EpubOptions): Epub.Book => writeEpub(doc, options)
+)
+
+/**
+ * Converts a semantic {@link Document.Document} into an OpenDocument Text
+ * (`Odt.Document`).
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const documentToOdt = (doc: Document.Document): Odt.Document => writeOdt(doc)
+
+const readAllWorkbookSheets = (
+  names: ReadonlyArray<string>,
+  readOne: (name: string) => Document.Document,
+  meta?: Document.Metadata
+): Document.Document => {
+  if (names.length === 0) return Document.make([], meta)
+  if (names.length === 1) {
+    const single = readOne(names[0]!)
+    return meta === undefined ? single : Document.setMetadata(single, meta)
+  }
+  const blocks: Array<Document.Block> = []
+  for (const name of names) {
+    const sheetDoc = readOne(name)
+    if (sheetDoc.blocks.length === 0) continue
+    if (blocks.length > 0) blocks.push(Document.rule)
+    blocks.push(Document.heading(2, name))
+    for (const b of sheetDoc.blocks) blocks.push(b)
+  }
+  return Document.make(blocks, meta)
+}
+
+/**
+ * Auto-detects (or uses `options.format`) and decodes raw bytes into a
+ * semantic {@link Document.Document}.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const decodeDocument = (
+  bytes: Uint8Array,
+  options?: DecodeDocumentOptions
+): Effect.Effect<Document.Document, OfficeError> =>
+  Effect.gen(function*() {
+    const format: Detect.FormatId = options?.format !== undefined
+      ? options.format
+      : yield* Effect.flatMap(
+        Detect.detect(bytes, { filename: options?.filename, mimeType: options?.mimeType }),
+        Option.match({
+          onNone: () =>
+            Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: "Could not detect document format; pass options.format, filename, or mimeType"
+                })
+              })
+            ),
+          onSome: (found) => Effect.succeed(found.format)
+        })
+      )
+
+    switch (format) {
+      case "docx":
+      case "dotx":
+      case "docm": {
+        const doc = yield* Docx.decode(bytes)
+        return yield* tryOfficeSync(() => readDocx(doc))
+      }
+      case "odt": {
+        const doc = yield* Odt.decode(bytes)
+        return yield* tryOfficeSync(() => readOdt(doc))
+      }
+      case "epub": {
+        const book = yield* Epub.decode(bytes)
+        return yield* tryOfficeSync(() => readEpub(book))
+      }
+      case "pptx":
+      case "potx":
+      case "pptm": {
+        const deck = yield* Pptx.decode(bytes)
+        return yield* tryOfficeSync(() => readPptx(deck))
+      }
+      case "odp": {
+        const deck = yield* Odp.decode(bytes)
+        return yield* tryOfficeSync(() => readOdp(deck))
+      }
+      case "xlsx":
+      case "xltx":
+      case "xlsm": {
+        const wb = yield* Xlsx.decode(bytes)
+        return yield* tryOfficeSync(() => {
+          if (options?.sheet !== undefined) return readXlsxSheet(wb, options.sheet)
+          const core = Xlsx.metadata(wb)
+          const meta: Document.Metadata | undefined = core.title !== undefined || core.author !== undefined
+            ? {
+              ...(core.title === undefined ? {} : { title: core.title }),
+              ...(core.author === undefined ? {} : { author: core.author })
+            }
+            : undefined
+          return readAllWorkbookSheets(Xlsx.sheetNames(wb), (name) => readXlsxSheet(wb, name), meta)
+        })
+      }
+      case "ods": {
+        const wb = yield* Ods.decode(bytes)
+        return yield* tryOfficeSync(() => {
+          if (options?.sheet !== undefined) return readOdsSheet(wb, options.sheet)
+          const core = Ods.metadata(wb)
+          const meta: Document.Metadata | undefined = core.title !== undefined || core.author !== undefined
+            ? {
+              ...(core.title === undefined ? {} : { title: core.title }),
+              ...(core.author === undefined ? {} : { author: core.author })
+            }
+            : undefined
+          return readAllWorkbookSheets(Ods.sheetNames(wb), (name) => readOdsSheet(wb, name), meta)
+        })
+      }
+      case "pdf": {
+        const pdf = yield* Pdf.decode(
+          bytes,
+          options?.password === undefined ? undefined : { password: options.password }
+        )
+        return yield* pdfToDocument(pdf)
+      }
+      case "eml": {
+        const email = yield* Eml.decode(bytes)
+        return yield* tryOfficeSync(() => emlToDocument(email))
+      }
+      case "html":
+        return yield* tryOfficeSync(() => readHtml(utf8Decode(bytes)))
+      case "markdown": {
+        const md = yield* Markdown.decode(bytes)
+        return yield* tryOfficeSync(() => readMarkdown(md))
+      }
+      default:
+        return yield* OfficeError.make({
+          reason: Unsupported.make({ message: `Format "${format}" cannot be decoded into a semantic Document` })
+        })
+    }
+  })
+
+/**
+ * Encodes a semantic {@link Document.Document} directly into target format
+ * bytes (`docx`, `odt`, `epub`, `pdf`, `html`, or `markdown`).
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const encodeDocument: {
+  (format: DocumentOutputFormat, options?: EncodeDocumentOptions): (
+    doc: Document.Document
+  ) => Effect.Effect<Uint8Array, OfficeError>
+  (
+    doc: Document.Document,
+    format: DocumentOutputFormat,
+    options?: EncodeDocumentOptions
+  ): Effect.Effect<Uint8Array, OfficeError>
+} = dual(
+  (args) => Document.isDocument(args[0]),
+  (
+    doc: Document.Document,
+    format: DocumentOutputFormat,
+    options?: EncodeDocumentOptions
+  ): Effect.Effect<Uint8Array, OfficeError> => {
+    switch (format) {
+      case "docx":
+        return Effect.flatMap(tryOfficeSync(() => writeDocx(doc)), Docx.encode)
+      case "odt":
+        return Effect.flatMap(tryOfficeSync(() => writeOdt(doc)), Odt.encode)
+      case "epub":
+        return Effect.flatMap(tryOfficeSync(() => writeEpub(doc, options?.epub)), Epub.encode)
+      case "pdf":
+        return Effect.flatMap(tryOfficeSync(() => writePdf(doc)), Pdf.encode)
+      case "html":
+        return tryOfficeSync(() => utf8Encode(writeHtml(doc, options?.html)))
+      case "markdown":
+        return Effect.flatMap(tryOfficeSync(() => writeMarkdown(doc)), Markdown.encode)
+    }
+  }
+)
+
+/**
+ * Auto-detects the input format of raw bytes, decodes it through the semantic
+ * {@link Document.Document} IR, and encodes it into `to`.
+ *
+ * @stability experimental
+ * @category Document IR
+ * @since 0.4.0
+ */
+export const convert: {
+  (to: DocumentOutputFormat, options?: ConvertOptions): (
+    bytes: Uint8Array
+  ) => Effect.Effect<Uint8Array, OfficeError>
+  (
+    bytes: Uint8Array,
+    to: DocumentOutputFormat,
+    options?: ConvertOptions
+  ): Effect.Effect<Uint8Array, OfficeError>
+} = dual(
+  (args) => args[0] instanceof Uint8Array,
+  (
+    bytes: Uint8Array,
+    to: DocumentOutputFormat,
+    options?: ConvertOptions
+  ): Effect.Effect<Uint8Array, OfficeError> =>
+    Effect.flatMap(decodeDocument(bytes, options), (doc) => encodeDocument(doc, to, options))
 )

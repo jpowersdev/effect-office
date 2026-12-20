@@ -7,7 +7,7 @@ import * as Ods from "../Ods.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Xlsx from "../Xlsx.ts"
 import { decodeCsvGrid, isNumericText } from "./csv.ts"
-import type { IrAlign, IrDocument, IrInline } from "./document.ts"
+import { type IrAlign, type IrDocument, type IrInline, makeDocument } from "./document.ts"
 
 const maxRectangularCells = 500_000
 
@@ -17,9 +17,9 @@ const tableFromStringGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
   title?: string
 ): IrDocument => {
-  if (grid.length === 0) return title === undefined ? { blocks: [] } : { metadata: { title }, blocks: [] }
+  if (grid.length === 0) return makeDocument([], title === undefined ? undefined : { title })
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
-  if (cols === 0) return title === undefined ? { blocks: [] } : { metadata: { title }, blocks: [] }
+  if (cols === 0) return makeDocument([], title === undefined ? undefined : { title })
   if (cols > Math.floor(maxRectangularCells / grid.length)) {
     throw OfficeError.make({
       reason: Unsupported.make({
@@ -44,10 +44,7 @@ const tableFromStringGrid = (
 
   const headers = Arr.makeBy(cols, (c) => toInline(grid[0]![c] ?? ""))
   const rows = Arr.map(bodyRows, (row) => Arr.makeBy(cols, (c) => toInline(row[c] ?? "")))
-  return {
-    ...(title === undefined ? {} : { metadata: { title } }),
-    blocks: [{ _tag: "Table", headers, align, rows }]
-  }
+  return makeDocument([{ _tag: "Table", headers, align, rows }], title === undefined ? undefined : { title })
 }
 
 export const readCsv = (

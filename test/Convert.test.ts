@@ -6,6 +6,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as fs from "node:fs"
 import * as Convert from "../src/Convert.ts"
+import * as Document from "../src/Document.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
@@ -819,4 +820,178 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     // ODT reader preserves empty list items so ordered numbering is not shifted
     const emptyOdtList = Odt.empty.pipe(Odt.append([Odt.numbered(["A", "", "C"])]))
     assert.strictEqual(Convert.odtToHtml(emptyOdtList), "<ol>\n<li>A</li>\n<li></li>\n<li>C</li>\n</ol>")
+  }))
+
+it.effect("routes conversions through public Document IR and auto-detecting Convert.decodeDocument/encodeDocument/convert", () =>
+  Effect.gen(function*() {
+    const enc = new TextEncoder()
+    const dec = new TextDecoder()
+
+    // 1. Underline, superscript, subscript, and blockquote callouts round-trip through HTML and Document IR
+    const richHtml =
+      "<p><u>under</u> x<sup>2</sup> H<sub>2</sub>O</p><blockquote data-callout=\"warning\"><p>Careful</p></blockquote>"
+    const richDoc = Convert.htmlToDocument(richHtml)
+    assert.isTrue(Document.isDocument(richDoc))
+    assert.strictEqual(
+      Convert.documentToHtml(richDoc),
+      "<p><u>under</u> x<sup>2</sup> H<sub>2</sub>O</p>\n<blockquote data-callout=\"warning\">\n<p>Careful</p>\n</blockquote>"
+    )
+    const richDocx = Convert.documentToDocx(richDoc)
+    assert.isTrue(descendants(Opc.getXml(richDocx.package, richDocx.main)!, "w:u").length >= 1)
+
+    // 2. Polymorphic Convert.toDocument handles all decoded formats including Eml with inline cid: image
+    const png1x1 = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x08,
+      0x06,
+      0x00,
+      0x00,
+      0x00,
+      0x1f,
+      0x15,
+      0xc4,
+      0x89,
+      0x00,
+      0x00,
+      0x00,
+      0x0a,
+      0x49,
+      0x44,
+      0x41,
+      0x54,
+      0x78,
+      0x9c,
+      0x63,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x05,
+      0x00,
+      0x01,
+      0x0d,
+      0x0a,
+      0x2d,
+      0xb4,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x49,
+      0x45,
+      0x4e,
+      0x44,
+      0xae,
+      0x42,
+      0x60,
+      0x82
+    ])
+    const email = Eml.make({
+      from: "alice@example.com",
+      to: "bob@example.com",
+      subject: "Quarterly Update",
+      html: "<p>See logo: <img src=\"cid:logo@example.com\" alt=\"Logo\"></p>",
+      inline: [{ cid: "logo@example.com", contentType: "image/png", bytes: png1x1 }]
+    })
+    const emailDoc = Convert.toDocument(email)
+    assert.strictEqual(emailDoc.metadata?.title, "Quarterly Update")
+    assert.strictEqual(Document.headings(emailDoc)[0]?.text, "Quarterly Update")
+    const emailImgs = Document.images(emailDoc)
+    assert.strictEqual(emailImgs.length, 1)
+    assert.deepStrictEqual(emailImgs[0]?.bytes, png1x1)
+
+    // Plain-text EML also decodes cleanly via Convert.convert(bytes, "markdown")
+    const plainEmlBytes = yield* Eml.encode(
+      Eml.make({
+        from: "a@example.com",
+        to: "b@example.com",
+        subject: "Hello",
+        text: "Line one\nLine two\n\nSecond para"
+      })
+    )
+    const emlMdBytes = yield* Convert.convert(plainEmlBytes, "markdown")
+    const emlMdText = dec.decode(emlMdBytes)
+    assert.include(emlMdText, "# Hello")
+    assert.include(emlMdText, "Second para")
+
+    // 3. Auto-detecting Convert.convert across DOCX, HTML, Markdown (filename hint), multi-sheet XLSX, and PDF
+    const docxBytes = yield* Docx.empty.pipe(
+      Docx.setMetadata({ title: "Status Report", author: "Ada" }),
+      Docx.append([Docx.heading(1, "Status Report"), Docx.paragraph("All systems green.")]),
+      Docx.encode
+    )
+    const docxToPdfBytes = yield* Convert.convert(docxBytes, "pdf")
+    const pdfBack = yield* Pdf.decode(docxToPdfBytes)
+    const pdfDoc = yield* Convert.pdfToDocument(pdfBack)
+    assert.include(Document.plainText(pdfDoc), "Status Report")
+    assert.include(Document.plainText(pdfDoc), "All systems green.")
+
+    const docxToEpubBytes = yield* Convert.convert(docxBytes, "epub", { epub: { language: "en" } })
+    const epubBack = yield* Epub.decode(docxToEpubBytes)
+    assert.strictEqual(epubBack.metadata.title, "Status Report")
+
+    const mdBytes = enc.encode("# Launch\n\nShipped **0.4.0**.")
+    const mdToHtmlBytes = yield* Convert.convert(mdBytes, "html", {
+      filename: "launch.md",
+      html: { standalone: true }
+    })
+    assert.include(dec.decode(mdToHtmlBytes), "<!doctype html>")
+    assert.include(dec.decode(mdToHtmlBytes), "<strong>0.4.0</strong>")
+
+    // Multi-sheet XLSX emits headed sections when sheet is omitted, or single sheet when specified
+    const multiSheetXlsx = yield* Xlsx.empty.pipe(
+      Xlsx.addSheet("Summary", [["Metric", "Val"], ["Users", 42]]),
+      Xlsx.addSheet("Details", [["Region", "Sales"], ["North", 100]]),
+      Xlsx.encode
+    )
+    const allSheetsDoc = yield* Convert.decodeDocument(multiSheetXlsx)
+    assert.deepStrictEqual(Document.headings(allSheetsDoc), [
+      { level: 2, text: "Summary" },
+      { level: 2, text: "Details" }
+    ])
+    const oneSheetDoc = yield* Convert.decodeDocument(multiSheetXlsx, { sheet: "Details" })
+    assert.strictEqual(Document.headings(oneSheetDoc).length, 0)
+    assert.include(Document.plainText(oneSheetDoc), "North\t100")
+
+    // appendDocumentToDocx preserves existing template content
+    const template = Docx.empty.pipe(Docx.append([Docx.paragraph("Header note")]))
+    const appended = Convert.appendDocumentToDocx(template, Document.make([Document.paragraph("Injected body")]))
+    assert.deepStrictEqual(appended.pipe(Docx.nodes, Arr.map((n) => n.text)), ["Header note", "Injected body"])
+
+    // Typed OfficeError failures on unknown plain text without hint and non-document formats (ICS)
+    const unknownRes = yield* Convert.decodeDocument(enc.encode("just text")).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(unknownRes))
+    if (Result.isFailure(unknownRes)) {
+      assert.isTrue(Schema.is(OfficeError)(unknownRes.failure))
+      assert.strictEqual(unknownRes.failure.reason._tag, "Unsupported")
+    }
+    const icsRes = yield* Convert.decodeDocument(enc.encode("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"))
+      .pipe(
+        Effect.result
+      )
+    assert.isTrue(Result.isFailure(icsRes))
+    if (Result.isFailure(icsRes)) assert.strictEqual(icsRes.failure.reason._tag, "Unsupported")
   }))

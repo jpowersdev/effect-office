@@ -12,6 +12,7 @@ import {
   type IrDocument,
   type IrInline,
   isMonospaceFont,
+  makeDocument,
   normalizeInlines,
   plainBlocksText,
   plainText,
@@ -475,7 +476,7 @@ const extractTable = (
 export const readDocx = (doc: Docx.Document): IrDocument => {
   const root = Opc.getXml(doc.package, doc.main)
   const body = child(root, "w:body")
-  if (body === undefined) return { blocks: [] }
+  if (body === undefined) return makeDocument([])
 
   const styles = readStyleMap(doc)
   const numbering = readNumberingMap(doc)
@@ -611,10 +612,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
       ...(author === undefined ? {} : { author })
     }
     : undefined
-  return {
-    ...(metadata === undefined ? {} : { metadata }),
-    blocks
-  }
+  return makeDocument(blocks, metadata)
 }
 
 // -- Docx writer ------------------------------------------------------------
@@ -624,21 +622,27 @@ const toDocxInlines = (
   style: {
     readonly bold?: boolean | undefined
     readonly italic?: boolean | undefined
+    readonly underline?: boolean | undefined
     readonly strike?: boolean | undefined
   } = {}
 ): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> =>
   Arr.flatMap(inlines, (node): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> => {
     switch (node._tag) {
       case "Text":
-        return style.bold === true || style.italic === true || style.strike === true
+        return style.bold === true || style.italic === true || style.underline === true || style.strike === true
           ? [Docx.text(node.text, style)]
           : [node.text]
       case "Strong":
         return toDocxInlines(node.children, { ...style, bold: true })
       case "Emphasis":
         return toDocxInlines(node.children, { ...style, italic: true })
+      case "Underline":
+        return toDocxInlines(node.children, { ...style, underline: true })
       case "Strike":
         return toDocxInlines(node.children, { ...style, strike: true })
+      case "Superscript":
+      case "Subscript":
+        return toDocxInlines(node.children, style)
       case "Code":
         return [Docx.text(node.code, { ...style, style: "Code" })]
       case "Link": {

@@ -5,7 +5,7 @@ import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
+import { type IrBlock, type IrDocument, makeDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText, makeOdfBudget, type OdfExpansionBudget, readOdfTableGrid } from "./odf.ts"
 import { childrenNamed, descendants, elements } from "./xml.ts"
 
@@ -68,7 +68,7 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
       ...(meta.author === undefined ? {} : { author: meta.author })
     }
     : undefined
-  return { ...(metadata === undefined ? {} : { metadata }), blocks }
+  return makeDocument(blocks, metadata)
 }
 
 const isInlineableOdtFirst = (b: IrBlock): boolean =>
@@ -278,5 +278,5 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
       ...(meta.author === undefined ? {} : { author: meta.author })
     }
     : undefined
-  return { ...(metadata === undefined ? {} : { metadata }), blocks }
+  return makeDocument(blocks, metadata)
 }

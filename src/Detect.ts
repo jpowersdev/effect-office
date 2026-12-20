@@ -1,19 +1,22 @@
 /**
- * Detect which office, document, calendar, contact, or email format raw bytes
- * represent by inspecting magic bytes, archive manifests, and text headers.
+ * Detect which office, document, publishing, calendar, contact, email, or media
+ * caption format raw bytes, filenames, or MIME types represent.
  *
  * @stability experimental
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
+import * as Zip from "effect/encoding/Zip"
 import * as Option from "effect/Option"
+import * as Record from "effect/Record"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import { utf8Decode } from "./internal/text.ts"
-import { readZipFilesFiltered } from "./internal/zip.ts"
 
 /**
- * Identifier of a detected format supported by `effect-office`.
+ * Identifier of a detected format known to `effect-office`.
  *
  * @stability experimental
  * @category models
@@ -34,10 +37,26 @@ export type FormatId =
   | "odt"
   | "ods"
   | "odp"
+  | "odg"
+  | "html"
+  | "markdown"
+  | "asciidoc"
+  | "org"
+  | "rst"
+  | "latex"
+  | "typst"
+  | "fb2"
+  | "rss"
+  | "atom"
+  | "opml"
+  | "textpack"
+  | "vtt"
+  | "srt"
   | "ics"
   | "vcf"
   | "mbox"
   | "eml"
+  | "msg"
   | "rtf"
   | "doc"
   | "xls"
@@ -55,6 +74,20 @@ export interface DetectedFormat {
   readonly format: FormatId
   readonly mimeType: string
   readonly extension: string
+}
+
+/**
+ * Optional hints for {@link detect} used only when raw byte signatures are
+ * ambiguous (such as plain-text prose formats like Markdown, AsciiDoc, RST, or
+ * Typst).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.0
+ */
+export interface DetectOptions {
+  readonly filename?: string | undefined
+  readonly mimeType?: string | undefined
 }
 
 const formats: Readonly<Record<FormatId, DetectedFormat>> = {
@@ -108,10 +141,26 @@ const formats: Readonly<Record<FormatId, DetectedFormat>> = {
   odt: { format: "odt", mimeType: "application/vnd.oasis.opendocument.text", extension: ".odt" },
   ods: { format: "ods", mimeType: "application/vnd.oasis.opendocument.spreadsheet", extension: ".ods" },
   odp: { format: "odp", mimeType: "application/vnd.oasis.opendocument.presentation", extension: ".odp" },
+  odg: { format: "odg", mimeType: "application/vnd.oasis.opendocument.graphics", extension: ".odg" },
+  html: { format: "html", mimeType: "text/html", extension: ".html" },
+  markdown: { format: "markdown", mimeType: "text/markdown", extension: ".md" },
+  asciidoc: { format: "asciidoc", mimeType: "text/asciidoc", extension: ".adoc" },
+  org: { format: "org", mimeType: "text/org", extension: ".org" },
+  rst: { format: "rst", mimeType: "text/x-rst", extension: ".rst" },
+  latex: { format: "latex", mimeType: "application/x-latex", extension: ".tex" },
+  typst: { format: "typst", mimeType: "text/x-typst", extension: ".typ" },
+  fb2: { format: "fb2", mimeType: "application/x-fictionbook+xml", extension: ".fb2" },
+  rss: { format: "rss", mimeType: "application/rss+xml", extension: ".rss" },
+  atom: { format: "atom", mimeType: "application/atom+xml", extension: ".atom" },
+  opml: { format: "opml", mimeType: "text/x-opml", extension: ".opml" },
+  textpack: { format: "textpack", mimeType: "application/vnd.textpack+zip", extension: ".textpack" },
+  vtt: { format: "vtt", mimeType: "text/vtt", extension: ".vtt" },
+  srt: { format: "srt", mimeType: "application/x-subrip", extension: ".srt" },
   ics: { format: "ics", mimeType: "text/calendar", extension: ".ics" },
   vcf: { format: "vcf", mimeType: "text/vcard", extension: ".vcf" },
   mbox: { format: "mbox", mimeType: "application/mbox", extension: ".mbox" },
   eml: { format: "eml", mimeType: "message/rfc822", extension: ".eml" },
+  msg: { format: "msg", mimeType: "application/vnd.ms-outlook", extension: ".msg" },
   rtf: { format: "rtf", mimeType: "application/rtf", extension: ".rtf" },
   doc: { format: "doc", mimeType: "application/msword", extension: ".doc" },
   xls: { format: "xls", mimeType: "application/vnd.ms-excel", extension: ".xls" },
@@ -121,6 +170,124 @@ const formats: Readonly<Record<FormatId, DetectedFormat>> = {
     mimeType: "application/x-ole-storage",
     extension: ".bin"
   }
+}
+
+const extensionMap: ReadonlyMap<string, FormatId> = new Map<string, FormatId>([
+  ["docx", "docx"],
+  ["dotx", "dotx"],
+  ["docm", "docm"],
+  ["xlsx", "xlsx"],
+  ["xltx", "xltx"],
+  ["xlsm", "xlsm"],
+  ["pptx", "pptx"],
+  ["potx", "potx"],
+  ["pptm", "pptm"],
+  ["pdf", "pdf"],
+  ["epub", "epub"],
+  ["odt", "odt"],
+  ["ods", "ods"],
+  ["odp", "odp"],
+  ["odg", "odg"],
+  ["html", "html"],
+  ["htm", "html"],
+  ["xhtml", "html"],
+  ["md", "markdown"],
+  ["markdown", "markdown"],
+  ["mdown", "markdown"],
+  ["mkd", "markdown"],
+  ["adoc", "asciidoc"],
+  ["asciidoc", "asciidoc"],
+  ["asc", "asciidoc"],
+  ["org", "org"],
+  ["rst", "rst"],
+  ["rest", "rst"],
+  ["tex", "latex"],
+  ["latex", "latex"],
+  ["typ", "typst"],
+  ["typst", "typst"],
+  ["fb2", "fb2"],
+  ["rss", "rss"],
+  ["atom", "atom"],
+  ["opml", "opml"],
+  ["textpack", "textpack"],
+  ["vtt", "vtt"],
+  ["srt", "srt"],
+  ["ics", "ics"],
+  ["ical", "ics"],
+  ["ifb", "ics"],
+  ["vcf", "vcf"],
+  ["vcard", "vcf"],
+  ["mbox", "mbox"],
+  ["mbx", "mbox"],
+  ["eml", "eml"],
+  ["msg", "msg"],
+  ["rtf", "rtf"],
+  ["doc", "doc"],
+  ["xls", "xls"],
+  ["ppt", "ppt"]
+])
+
+const mimeMap: ReadonlyMap<string, FormatId> = new Map<string, FormatId>([
+  ...Arr.map(Record.values(formats), (f): readonly [string, FormatId] => [Str.toLowerCase(f.mimeType), f.format]),
+  ["application/xhtml+xml", "html"],
+  ["text/x-markdown", "markdown"],
+  ["text/x-asciidoc", "asciidoc"],
+  ["text/x-org", "org"],
+  ["text/restructuredtext", "rst"],
+  ["text/x-tex", "latex"],
+  ["application/x-tex", "latex"],
+  ["text/rtf", "rtf"],
+  ["text/x-vcard", "vcf"],
+  ["application/opml+xml", "opml"],
+  ["text/srt", "srt"]
+])
+
+/**
+ * Returns the canonical {@link DetectedFormat} metadata for a {@link FormatId}.
+ *
+ * @stability experimental
+ * @category detection
+ * @since 0.4.0
+ */
+export const info = (format: FormatId): DetectedFormat => formats[format]
+
+/**
+ * Looks up a format from a filename, path, or extension (with or without a
+ * leading dot).
+ *
+ * @stability experimental
+ * @category detection
+ * @since 0.4.0
+ */
+export const fromExtension = (filenameOrExt: string): Option.Option<DetectedFormat> => {
+  const trimmed = Str.trim(filenameOrExt)
+  if (trimmed.length === 0) return Option.none()
+  const slashIdx = Math.max(
+    Option.getOrElse(Str.lastIndexOf("/")(trimmed), () => -1),
+    Option.getOrElse(Str.lastIndexOf("\\")(trimmed), () => -1)
+  )
+  const base = slashIdx >= 0 ? Str.slice(slashIdx + 1)(trimmed) : trimmed
+  const dotIdx = Option.getOrElse(Str.lastIndexOf(".")(base), () => -1)
+  const ext = dotIdx >= 0 ? Str.slice(dotIdx + 1)(base) : (slashIdx >= 0 ? "" : base)
+  if (ext.length === 0) return Option.none()
+  const found = extensionMap.get(Str.toLowerCase(ext))
+  return found === undefined ? Option.none() : Option.some(formats[found])
+}
+
+/**
+ * Looks up a format from a MIME content type (ignoring optional parameters such
+ * as `; charset=utf-8`).
+ *
+ * @stability experimental
+ * @category detection
+ * @since 0.4.0
+ */
+export const fromMimeType = (mimeType: string): Option.Option<DetectedFormat> => {
+  const semi = Option.getOrElse(Str.indexOf(";")(mimeType), () => -1)
+  const essence = Str.toLowerCase(Str.trim(semi >= 0 ? Str.slice(0, semi)(mimeType) : mimeType))
+  if (essence.length === 0) return Option.none()
+  const found = mimeMap.get(essence)
+  return found === undefined ? Option.none() : Option.some(formats[found])
 }
 
 const isZip = (bytes: Uint8Array): boolean =>
@@ -170,6 +337,7 @@ const containsUtf16LeInRange = (bytes: Uint8Array, start: number, end: number, a
 
 const classifyOle2Slice = (bytes: Uint8Array, start: number, end: number): Option.Option<DetectedFormat> => {
   if (containsUtf16LeInRange(bytes, start, end, "EncryptedPackage")) return Option.some(formats["encrypted-ooxml"])
+  if (containsUtf16LeInRange(bytes, start, end, "__substg1.0_")) return Option.some(formats.msg)
   if (containsUtf16LeInRange(bytes, start, end, "WordDocument")) return Option.some(formats.doc)
   if (containsUtf16LeInRange(bytes, start, end, "Workbook") || containsUtf16LeInRange(bytes, start, end, "Book")) {
     return Option.some(formats.xls)
@@ -196,8 +364,49 @@ const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
   return classifyOle2Slice(bytes, 0, 65536)
 }
 
+const maxDetectZipSampleBytes = 262_144
+
+const isTextPackInfoPath = (path: string): boolean => path === "info.json" || /^[^/]+\/info\.json$/.test(path)
+
+const readBoundedEntry = (
+  body: Stream.Stream<Uint8Array, Zip.ZipError>,
+  maxBytes: number
+): Effect.Effect<Uint8Array, Zip.ZipError> =>
+  Effect.suspend(() => {
+    const chunks: Array<Uint8Array> = []
+    let collected = 0
+    return body.pipe(
+      Stream.runForEach((chunk) =>
+        Effect.sync(() => {
+          if (collected >= maxBytes) return
+          const remaining = maxBytes - collected
+          if (chunk.length <= remaining) {
+            chunks.push(chunk)
+            collected += chunk.length
+          } else {
+            chunks.push(chunk.subarray(0, remaining))
+            collected = maxBytes
+          }
+        })
+      ),
+      Effect.map(() => Bytes.concat(chunks))
+    )
+  })
+
 const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>
-  readZipFilesFiltered(bytes, (p) => p === "mimetype" || p === "[Content_Types].xml").pipe(
+  Stream.make(bytes).pipe(
+    Stream.pipeThroughChannel(Zip.decode()),
+    Stream.filter((entry) => entry.header.type === "File"),
+    Stream.mapEffect((entry): Effect.Effect<readonly [string, Uint8Array | undefined], Zip.ZipError> => {
+      const p = entry.header.path
+      if (p === "mimetype" || p === "[Content_Types].xml" || isTextPackInfoPath(p)) {
+        return readBoundedEntry(entry.body, maxDetectZipSampleBytes).pipe(
+          Effect.map((data): readonly [string, Uint8Array | undefined] => [p, data])
+        )
+      }
+      return Stream.runDrain(entry.body).pipe(Effect.as([p, undefined] as const))
+    }),
+    Stream.runCollect,
     Effect.map((entries): Option.Option<DetectedFormat> => {
       const map = new Map(entries)
       const mimeBytes = map.get("mimetype")
@@ -207,6 +416,7 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
         if (trimmed === "application/vnd.oasis.opendocument.text") return Option.some(formats.odt)
         if (trimmed === "application/vnd.oasis.opendocument.spreadsheet") return Option.some(formats.ods)
         if (trimmed === "application/vnd.oasis.opendocument.presentation") return Option.some(formats.odp)
+        if (trimmed === "application/vnd.oasis.opendocument.graphics") return Option.some(formats.odg)
       }
       const ctBytes = map.get("[Content_Types].xml")
       if (ctBytes !== undefined) {
@@ -222,17 +432,64 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
         if (Str.includes("powerpoint.presentation.macroEnabled.main+xml")(ct)) return Option.some(formats.pptm)
       }
       if (map.has("META-INF/container.xml")) return Option.some(formats.epub)
+      for (const [p, data] of map.entries()) {
+        if (isTextPackInfoPath(p) && data !== undefined) {
+          const text = utf8Decode(data)
+          if (
+            Str.includes("\"net.daringfireball.markdown\"")(text) ||
+            Str.includes("\"org.textbundle.package\"")(text) ||
+            (Str.includes("\"version\"")(text) && (map.has("text.md") || map.has("text.markdown") ||
+              Arr.some(Arr.fromIterable(map.keys()), (k) => /^[^/]+\/text\.(?:md|markdown)$/i.test(k))))
+          ) {
+            return Option.some(formats.textpack)
+          }
+        }
+      }
       return Option.none()
     }),
     Effect.orElseSucceed(() => Option.none<DetectedFormat>())
   )
 
+const stripXmlProlog = (text: string): string => {
+  let rest = Str.trimStart(text)
+  while (true) {
+    if (Str.startsWith("<?")(rest)) {
+      const end = Option.getOrElse(Str.indexOf("?>")(rest), () => -1)
+      if (end < 0) break
+      rest = Str.trimStart(Str.slice(end + 2)(rest))
+      continue
+    }
+    if (Str.startsWith("<!--")(rest)) {
+      const end = Option.getOrElse(Str.indexOf("-->")(rest), () => -1)
+      if (end < 0) break
+      rest = Str.trimStart(Str.slice(end + 3)(rest))
+      continue
+    }
+    if (/^<!doctype\b/i.test(rest)) {
+      if (/^<!doctype\s+html\b/i.test(rest)) return rest
+      const end = Option.getOrElse(Str.indexOf(">")(rest), () => -1)
+      if (end < 0) break
+      rest = Str.trimStart(Str.slice(end + 1)(rest))
+      continue
+    }
+    break
+  }
+  return rest
+}
+
 const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
   const sample = utf8Decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
-  const trimmed = Str.trimStart(sample)
+  const noBom = Str.startsWith("\uFEFF")(sample) ? Str.slice(1)(sample) : sample
+  const trimmed = Str.trimStart(noBom)
   if (Str.startsWith("{\\rtf")(trimmed)) return Option.some(formats.rtf)
-  if (Str.startsWith("BEGIN:VCALENDAR")(trimmed)) return Option.some(formats.ics)
-  if (Str.startsWith("BEGIN:VCARD")(trimmed)) return Option.some(formats.vcf)
+  if (/^BEGIN:VCALENDAR(?:\r|\n|$)/i.test(trimmed)) return Option.some(formats.ics)
+  if (/^BEGIN:VCARD(?:\r|\n|$)/i.test(trimmed)) return Option.some(formats.vcf)
+  if (/^WEBVTT(?:[ \t\r\n]|$)/.test(trimmed)) return Option.some(formats.vtt)
+  if (/^\d+\r?\n\d{2}:\d{2}:\d{2},\d{3}[ \t]+-->[ \t]+\d{2}:\d{2}:\d{2},\d{3}/.test(trimmed)) {
+    return Option.some(formats.srt)
+  }
+  if (/^\\documentclass(?:\[[^\]]*\])?\{/.test(trimmed)) return Option.some(formats.latex)
+  if (/^#\+(?:TITLE|SUBTITLE|AUTHOR|DATE|OPTIONS):/i.test(trimmed)) return Option.some(formats.org)
   if (Str.startsWith("From ")(trimmed)) {
     const rest = Str.split(/\r?\n/)(trimmed)
     if (
@@ -246,6 +503,18 @@ const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
       return Option.some(formats.mbox)
     }
   }
+  if (Str.startsWith("<")(trimmed)) {
+    const root = stripXmlProlog(trimmed)
+    if (/^<!doctype\s+html\b/i.test(root) || /^<html(?:\s|>)/i.test(root)) return Option.some(formats.html)
+    if (/^<FictionBook(?:\s|>)/.test(root)) return Option.some(formats.fb2)
+    if (/^<rss(?:\s|>)/i.test(root) || (/^<rdf:RDF(?:\s|>)/i.test(root) && Str.includes("purl.org/rss")(root))) {
+      return Option.some(formats.rss)
+    }
+    if (/^<feed(?:\s|>)/i.test(root) && Str.includes("http://www.w3.org/2005/Atom")(root)) {
+      return Option.some(formats.atom)
+    }
+    if (/^<opml(?:\s|>)/i.test(root)) return Option.some(formats.opml)
+  }
   const head = Str.split(/\r?\n\r?\n/)(trimmed)[0] ?? ""
   const headerLines = Str.split(/\r?\n/)(head)
   const emailHeaders = Arr.filter(
@@ -256,18 +525,48 @@ const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
   return Option.none()
 }
 
+const hintFromOptions = (options?: DetectOptions): Option.Option<DetectedFormat> => {
+  if (options === undefined) return Option.none()
+  if (options.mimeType !== undefined) {
+    const byMime = fromMimeType(options.mimeType)
+    if (Option.isSome(byMime)) return byMime
+  }
+  if (options.filename !== undefined) {
+    return fromExtension(options.filename)
+  }
+  return Option.none()
+}
+
 /**
  * Inspects raw bytes and returns the detected `effect-office` format, or
  * `Option.none()` when unrecognized.
+ *
+ * **Details**
+ *
+ * Binary magic bytes, ZIP manifests, OLE2 directory streams, and unambiguous
+ * text/XML headers always take precedence over `options`. When raw bytes alone
+ * are ambiguous (such as Markdown, AsciiDoc, reStructuredText, or Typst), the
+ * optional `mimeType` and `filename` hints are consulted as fallbacks.
  *
  * @stability experimental
  * @category detection
  * @since 0.1.0
  */
-export const detect = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> => {
-  if (bytes.length === 0) return Effect.succeedNone
+export const detect = (
+  bytes: Uint8Array,
+  options?: DetectOptions
+): Effect.Effect<Option.Option<DetectedFormat>> => {
+  if (bytes.length === 0) return Effect.succeed(hintFromOptions(options))
   if (isPdf(bytes)) return Effect.succeedSome(formats.pdf)
-  if (isOle2(bytes)) return Effect.succeed(classifyOle2(bytes))
-  if (isZip(bytes)) return classifyZip(bytes)
-  return Effect.succeed(classifyText(bytes))
+  if (isOle2(bytes)) {
+    const ole = classifyOle2(bytes)
+    return Effect.succeed(Option.isSome(ole) ? ole : hintFromOptions(options))
+  }
+  if (isZip(bytes)) {
+    return classifyZip(bytes).pipe(
+      Effect.map((found) => Option.isSome(found) ? found : hintFromOptions(options))
+    )
+  }
+  const text = classifyText(bytes)
+  return Effect.succeed(Option.isSome(text) ? text : hintFromOptions(options))
 }
