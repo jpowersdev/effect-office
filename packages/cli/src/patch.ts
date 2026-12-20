@@ -244,14 +244,27 @@ interface SimpleXmlNode {
   readonly children: ReadonlyArray<string | SimpleXmlNode>
 }
 
+const localName = (name: string): string =>
+  Str.indexOf(":")(name).pipe(
+    Option.map((idx) => Str.slice(idx + 1)(name)),
+    Option.getOrElse(() => name)
+  )
+
+const findRelationshipId = (attributes: Readonly<Record<string, string>>): string | undefined => {
+  for (const [k, v] of Record.toEntries(attributes)) {
+    if (k === "id" || Str.endsWith(":id")(k)) return v
+  }
+  return undefined
+}
+
 const findSheetPartPath = (wb: Xlsx.Workbook, sheetName: string): string | undefined => {
   const wbXml = Opc.getXml(wb.package, wb.main) as SimpleXmlNode | undefined
   if (wbXml === undefined) return undefined
   const lower = Str.toLowerCase(sheetName)
   const rels = Opc.relationships(wb.package, wb.main)
   const walk = (node: SimpleXmlNode): string | undefined => {
-    if (node.name === "sheet" && Str.toLowerCase(node.attributes.name ?? "") === lower) {
-      const rId = node.attributes["r:id"] ?? node.attributes.id
+    if (localName(node.name) === "sheet" && Str.toLowerCase(node.attributes.name ?? "") === lower) {
+      const rId = findRelationshipId(node.attributes)
       if (rId !== undefined) {
         const rel = Arr.findFirst(rels, (r) => r.id === rId)
         if (Option.isSome(rel)) return rel.value.path
@@ -282,57 +295,85 @@ const sqrefAttrElements = new Set(["dataValidation", "conditionalFormatting"])
 
 /**
  * Finds the highest 1-based row index `>= atRow` referenced by any worksheet
- * construct that `Xlsx.insertRows` shifts (cells, rows, merges, comments,
- * hyperlinks, filters, sort states, validations, conditional formatting, tables).
+ * construct that `Xlsx.insertRows` shifts (cells, explicit and implicit rows,
+ * merges, comments, hyperlinks, filters, sort states, validations, conditional
+ * formatting, and parsed table parts).
  */
-const maxSheetRowAtOrAfter = (wb: Xlsx.Workbook, sheetName: string, atRow: number): number => {
-  let maxRow = 0
-  const consider = (r: number): void => {
-    if (Number.isInteger(r) && r >= atRow && r > maxRow) maxRow = r
-  }
-  const considerRefText = (text: string): void => {
-    const regex = /[A-Za-z]+(\d+)/g
-    let m: RegExpExecArray | null = regex.exec(text)
-    while (m !== null) {
-      consider(Number(m[1]))
-      m = regex.exec(text)
+const maxSheetRowAtOrAfter = (
+  wb: Xlsx.Workbook,
+  sheetName: string,
+  atRow: number
+): Effect.Effect<number, CliOpError | OfficeError.OfficeError> =>
+  Effect.gen(function*() {
+    let maxRow = 0
+    const consider = (r: number): void => {
+      if (Number.isInteger(r) && r >= atRow && r > maxRow) maxRow = r
     }
-  }
-  const scanXml = (node: SimpleXmlNode): void => {
-    if (node.name === "row" && node.attributes.r !== undefined) {
-      consider(Number(node.attributes.r))
-    } else if (node.name === "c" && node.attributes.r !== undefined) {
-      considerRefText(node.attributes.r)
-    } else if (refAttrElements.has(node.name) && node.attributes.ref !== undefined) {
-      considerRefText(node.attributes.ref)
-    } else if (sqrefAttrElements.has(node.name) && node.attributes.sqref !== undefined) {
-      considerRefText(node.attributes.sqref)
-    } else if (Str.endsWith(":sqref")(node.name) || node.name === "sqref") {
-      for (const ch of node.children) {
-        if (typeof ch === "string") considerRefText(ch)
+    const considerRefText = (text: string): void => {
+      const regex = /[A-Za-z]+(\d+)/g
+      let m: RegExpExecArray | null = regex.exec(text)
+      while (m !== null) {
+        consider(Number(m[1]))
+        m = regex.exec(text)
       }
     }
-    for (const child of node.children) {
-      if (typeof child !== "string") scanXml(child)
+    const scanXml = (node: SimpleXmlNode): void => {
+      const name = localName(node.name)
+      if (name === "sheetData") {
+        let lastRow = 0
+        for (const ch of node.children) {
+          if (typeof ch === "string") continue
+          if (localName(ch.name) === "row") {
+            const explicit = ch.attributes.r === undefined ? NaN : Number(ch.attributes.r)
+            lastRow = Number.isInteger(explicit) && explicit > 0 ? explicit : lastRow + 1
+            consider(lastRow)
+          }
+          scanXml(ch)
+        }
+        return
+      }
+      if (name === "row" && node.attributes.r !== undefined) {
+        consider(Number(node.attributes.r))
+      } else if (name === "c" && node.attributes.r !== undefined) {
+        considerRefText(node.attributes.r)
+      } else if (refAttrElements.has(name) && node.attributes.ref !== undefined) {
+        considerRefText(node.attributes.ref)
+      } else if (sqrefAttrElements.has(name) && node.attributes.sqref !== undefined) {
+        considerRefText(node.attributes.sqref)
+      } else if (name === "sqref") {
+        for (const ch of node.children) {
+          if (typeof ch === "string") considerRefText(ch)
+        }
+      }
+      for (const child of node.children) {
+        if (typeof child !== "string") scanXml(child)
+      }
     }
-  }
 
-  for (const cell of Xlsx.cells(wb, sheetName)) {
-    considerRefText(cell.address)
-  }
-  const sheetPath = findSheetPartPath(wb, sheetName)
-  if (sheetPath !== undefined) {
-    const sheetXml = Opc.getXml(wb.package, sheetPath) as SimpleXmlNode | undefined
-    if (sheetXml !== undefined) scanXml(sheetXml)
-    for (const relType of ["comments", "table"] as const) {
-      for (const relPath of Opc.related(wb.package, sheetPath, relType)) {
-        const relXml = Opc.getXml(wb.package, relPath) as SimpleXmlNode | undefined
+    const sheetCells = yield* runSyncOp(() => Xlsx.cells(wb, sheetName))
+    for (const cell of sheetCells) {
+      considerRefText(cell.address)
+    }
+    const sheetPath = findSheetPartPath(wb, sheetName)
+    if (sheetPath !== undefined) {
+      const extraPaths: Array<string> = []
+      for (const relType of ["comments", "table"] as const) {
+        for (const relPath of Opc.related(wb.package, sheetPath, relType)) {
+          if (wb.package.parts.has(relPath)) extraPaths.push(relPath)
+        }
+      }
+      const parsedPkg = extraPaths.length === 0
+        ? wb.package
+        : yield* Opc.parseParts(wb.package, extraPaths)
+      const sheetXml = Opc.getXml(parsedPkg, sheetPath) as SimpleXmlNode | undefined
+      if (sheetXml !== undefined) scanXml(sheetXml)
+      for (const relPath of extraPaths) {
+        const relXml = Opc.getXml(parsedPkg, relPath) as SimpleXmlNode | undefined
         if (relXml !== undefined) scanXml(relXml)
       }
     }
-  }
-  return maxRow
-}
+    return maxRow
+  })
 
 const hasPdfEncryptMarker = (bytes: Uint8Array): boolean => {
   const latin1 = new TextDecoder("latin1").decode(bytes)
@@ -479,7 +520,7 @@ export const applyPatch = (
               if (op.at > maxExcelRow || count > maxExcelRow) {
                 return yield* failOp(`insertRows at=${op.at}, count=${count} exceeds Excel row limit (${maxExcelRow})`)
               }
-              const maxRow = yield* runSyncOp(() => maxSheetRowAtOrAfter(wb, op.sheet, op.at))
+              const maxRow = yield* maxSheetRowAtOrAfter(wb, op.sheet, op.at)
               if (maxRow > 0 && maxRow + count > maxExcelRow) {
                 return yield* failOp(
                   `insertRows (count=${count}) would push row ${maxRow} past Excel's maximum row (${maxExcelRow})`
@@ -598,7 +639,7 @@ export const applyPatch = (
       }
 
       case "pdf": {
-        const encryptedInput = options.password !== undefined || hasPdfEncryptMarker(bytes)
+        const encryptedInput = hasPdfEncryptMarker(bytes)
         if (encryptedInput && options.allowDecrypt !== true) {
           return yield* failOp(
             "PDF write encryption is unsupported; patching an encrypted PDF would remove encryption. Pass --allow-decrypt with a separate --output file to write an unencrypted copy."

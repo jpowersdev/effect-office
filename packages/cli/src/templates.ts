@@ -347,13 +347,19 @@ export const removeTemplate = (
     if (Option.isNone(entryOpt)) {
       return yield* failOp(`Template "${name}" not found`)
     }
-    const filePath = yield* resolveContainedTemplatePath(fs, pathApi, dir, name, entryOpt.value)
+    // Only delete the stored file when it is verified to live safely inside dir/files/.
+    // Always remove the manifest entry so broken or tampered entries can be cleaned up.
+    const safeFilePath = yield* resolveContainedTemplatePath(fs, pathApi, dir, name, entryOpt.value).pipe(
+      Effect.option
+    )
     const remaining: Record<string, TemplateEntry> = {}
     for (const [k, v] of Record.toEntries(registry.templates)) {
       if (k !== name) remaining[k] = v
     }
     yield* writeRegistry(dir, { templates: remaining })
-    yield* fs.remove(filePath).pipe(Effect.ignore)
+    if (Option.isSome(safeFilePath)) {
+      yield* fs.remove(safeFilePath.value).pipe(Effect.ignore)
+    }
   })
 
 export const instantiateTemplate = (
@@ -372,15 +378,6 @@ export const instantiateTemplate = (
   Effect.gen(function*() {
     const { bytes: rawBytes, entry } = yield* resolveTemplate(dir, name)
 
-    // Reject output extension mismatches against the exact instantiated format
-    const effectiveFormat = instantiatedFormatOf(entry.format)
-    const outExtFormat = Detect.fromExtension(outPath)
-    if (Option.isSome(outExtFormat) && outExtFormat.value.format !== effectiveFormat) {
-      return yield* failOp(
-        `Output extension "${outExtFormat.value.extension}" does not match instantiated format "${effectiveFormat}" for template "${name}" (${entry.format})`
-      )
-    }
-
     // Convert template content types (.potx -> .pptx, .dotx -> .docx, .xltx -> .xlsx)
     let outBytes: Uint8Array
     if (entry.format === "potx") {
@@ -398,10 +395,25 @@ export const instantiateTemplate = (
 
     if (options?.patch !== undefined && options.patch.ops.length > 0) {
       const patched = yield* applyPatch(outBytes, options.patch, {
-        filename: outPath,
+        filename: entry.file,
         baseDir: options.baseDir ?? process.cwd()
       })
       outBytes = patched.bytes
+    }
+
+    // Validate output extension against the final format AFTER template conversion and patching
+    // (so e.g. an .xlsm template patched with `asWorkbook` validates against `xlsx`, not `xlsm`).
+    const outExtFormat = Detect.fromExtension(outPath)
+    if (Option.isSome(outExtFormat)) {
+      const finalDetected = yield* Detect.detect(outBytes)
+      const actualFormat = Option.isSome(finalDetected)
+        ? finalDetected.value.format
+        : instantiatedFormatOf(entry.format)
+      if (outExtFormat.value.format !== actualFormat) {
+        return yield* failOp(
+          `Output extension "${outExtFormat.value.extension}" does not match output format "${actualFormat}" for template "${name}" (${entry.format})`
+        )
+      }
     }
 
     yield* writeFileAtomic(outPath, outBytes)

@@ -406,27 +406,25 @@ const isSameFileTarget = (
   targetPath: string
 ): Effect.Effect<boolean> =>
   Effect.gen(function*() {
-    const resolvedSrc = pathApi.resolve(sourcePath)
-    const resolvedDst = pathApi.resolve(targetPath)
-    if (resolvedSrc === resolvedDst) return true
-
-    const srcReal = yield* fs.realPath(resolvedSrc).pipe(Effect.option)
-    const dstReal = yield* fs.realPath(resolvedDst).pipe(Effect.option)
+    // Pass raw paths to realPath/stat BEFORE lexical path.resolve so symlink
+    // traversals like `nested/../a.pdf` resolve through the OS rather than lexically.
+    const srcReal = yield* fs.realPath(sourcePath).pipe(Effect.option)
+    const dstReal = yield* fs.realPath(targetPath).pipe(Effect.option)
     if (Option.isSome(srcReal) && Option.isSome(dstReal) && srcReal.value === dstReal.value) {
       return true
     }
 
-    const dstDirReal = yield* fs.realPath(pathApi.dirname(resolvedDst)).pipe(Effect.option)
+    const dstDirReal = yield* fs.realPath(pathApi.dirname(targetPath)).pipe(Effect.option)
     if (
       Option.isSome(srcReal) &&
       Option.isSome(dstDirReal) &&
-      pathApi.join(dstDirReal.value, pathApi.basename(resolvedDst)) === srcReal.value
+      pathApi.join(dstDirReal.value, pathApi.basename(targetPath)) === srcReal.value
     ) {
       return true
     }
 
-    const srcStat = yield* fs.stat(resolvedSrc).pipe(Effect.option)
-    const dstStat = yield* fs.stat(resolvedDst).pipe(Effect.option)
+    const srcStat = yield* fs.stat(sourcePath).pipe(Effect.option)
+    const dstStat = yield* fs.stat(targetPath).pipe(Effect.option)
     if (
       Option.isSome(srcStat) &&
       Option.isSome(dstStat) &&
@@ -438,7 +436,7 @@ const isSameFileTarget = (
       return true
     }
 
-    return false
+    return pathApi.resolve(sourcePath) === pathApi.resolve(targetPath)
   })
 
 const patchCommand = Command.make("patch", {
