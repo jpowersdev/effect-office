@@ -1744,6 +1744,7 @@ const streamOdsContentXml = <E, R>(
   headerXml: string,
   footerXml: string,
   sheetSpecs: ReadonlyArray<{
+    readonly name: string
     readonly spec: StreamSheet<E, R>
     readonly colStyleNames: ReadonlyArray<string>
     readonly headerStyleName: string | undefined
@@ -1754,7 +1755,7 @@ const streamOdsContentXml = <E, R>(
     let buf = headerXml
     const sheetsStream = Stream.fromIterable(sheetSpecs).pipe(
       Stream.flatMap(
-        ({ colStyleNames, headerStyleName, spec }): Stream.Stream<Uint8Array, OfficeError | E, R> =>
+        ({ colStyleNames, headerStyleName, name, spec }): Stream.Stream<Uint8Array, OfficeError | E, R> =>
           Stream.suspend(() => {
             let rowIdx = 0
             const colsXml = colStyleNames.length === 0
@@ -1763,7 +1764,7 @@ const streamOdsContentXml = <E, R>(
                 Arr.map(colStyleNames, (sn) => `<table:table-column table:style-name="${escapeOdsXmlAttr(sn)}"/>`),
                 ""
               )
-            buf += `<table:table table:name="${escapeOdsXmlAttr(spec.name)}">${colsXml}`
+            buf += `<table:table table:name="${escapeOdsXmlAttr(name)}">${colsXml}`
             const body = spec.rows.pipe(
               Stream.mapEffect((row): Effect.Effect<Uint8Array | undefined, OfficeError> => {
                 rowIdx++
@@ -1842,15 +1843,22 @@ export const encodeStream = <E = never, R = never>(
           const existingStyles = new Set(automaticStyleNames(pkg))
           let nextCellStyleId = 1
           const sheetSpecs: Array<{
+            readonly name: string
             readonly spec: StreamSheet<E, R>
             readonly colStyleNames: ReadonlyArray<string>
             readonly headerStyleName: string | undefined
           }> = []
           for (const spec of sheets) {
-            const lower = Str.toLowerCase(spec.name)
+            const sanitizedName = sanitizeXml10(spec.name)
+            if (sanitizedName.length === 0) {
+              throw OfficeError.make({
+                reason: Unsupported.make({ message: "Sheet name cannot be empty" })
+              })
+            }
+            const lower = Str.toLowerCase(sanitizedName)
             if (seenNames.has(lower)) {
               throw OfficeError.make({
-                reason: Unsupported.make({ message: `There already is a sheet "${spec.name}"` })
+                reason: Unsupported.make({ message: `There already is a sheet "${sanitizedName}"` })
               })
             }
             seenNames.add(lower)
@@ -1884,7 +1892,7 @@ export const encodeStream = <E = never, R = never>(
               pkg = addAutomaticStyle(pkg, makeCellStyleElement(candidate, spec.headerStyle))
               headerStyleName = candidate
             }
-            sheetSpecs.push({ spec, colStyleNames, headerStyleName })
+            sheetSpecs.push({ name: sanitizedName, spec, colStyleNames, headerStyleName })
           }
           return { pkg, sheetSpecs }
         },
@@ -1950,6 +1958,14 @@ const maxOdsStreamRowNodes = 65_536
 const maxOdsStreamRowCols = 65_536
 const maxOdsStreamRowChars = 4_000_000
 
+const odsAttrsCharSize = (attrs: Readonly<Record<string, string>>): number => {
+  let total = 0
+  for (const [k, v] of Record.toEntries(attrs)) {
+    total += k.length + v.length + 4
+  }
+  return total
+}
+
 const parseOdsRowElement = (
   tr: Xml.Element,
   sheetLabel: string,
@@ -1961,7 +1977,6 @@ const parseOdsRowElement = (
   const emptyRow: ReadonlyArray<CellValue> = []
   const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
   const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
-  const rowTextBudget: OdfExpansionBudget = { rows: 1, cells: maxOdsStreamRowCols, chars: maxOdsStreamRowChars }
   const cells: Array<CellValue> = []
   let pendingEmptyCols = 0
   let pendingRepeatedEmptyCols = 0
@@ -1970,7 +1985,10 @@ const parseOdsRowElement = (
     if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
     const rawColRepeat = Option.getOrElse(Num.parse(tc.attributes["table:number-columns-repeated"] ?? "1"), () => 1)
     const colRepeat = Number.isFinite(rawColRepeat) ? Math.max(1, Math.trunc(rawColRepeat)) : 1
-    const val = tc.name === "table:covered-table-cell" ? null : readCell(tc, rowTextBudget)
+    const cellTextCap = Num.clamp(maxOdsStreamRowChars - rowChars, { minimum: 0, maximum: budget.chars })
+    const cellTextBudget: OdfExpansionBudget = { rows: 1, cells: maxOdsStreamRowCols, chars: cellTextCap }
+    const val = tc.name === "table:covered-table-cell" ? null : readCell(tc, cellTextBudget)
+    budget.chars -= cellTextCap - cellTextBudget.chars
     if (val === null) {
       pendingEmptyCols = Math.min(pendingEmptyCols + colRepeat, maxOdsStreamRowCols + 1)
       pendingRepeatedEmptyCols = Math.min(pendingRepeatedEmptyCols + (colRepeat - 1), maxExpandedCells + 1)
@@ -2174,7 +2192,7 @@ export const streamRows = <E = never, R = never>(
                             })
                           })
                         }
-                        rowCharCount += ev.name.length + 2
+                        rowCharCount += ev.name.length + 2 + odsAttrsCharSize(ev.attributes)
                         if (rowCharCount > maxOdsStreamRowChars) {
                           throw OfficeError.make({
                             reason: Unsupported.make({
@@ -2192,7 +2210,15 @@ export const streamRows = <E = never, R = never>(
                         Arr.every(Arr.drop(pathStack, 4), (tag) => rowContainerTags.has(tag))
                       ) {
                         rowNodeCount = 1
-                        rowCharCount = 0
+                        rowCharCount = ev.name.length + 2 + odsAttrsCharSize(ev.attributes)
+                        if (rowCharCount > maxOdsStreamRowChars) {
+                          throw OfficeError.make({
+                            reason: Unsupported.make({
+                              message:
+                                `Sheet "${currentSheetName}" row exceeds maximum streaming text size (${maxOdsStreamRowChars} chars)`
+                            })
+                          })
+                        }
                         rowStack.push({ name: ev.name, attributes: ev.attributes, children: [] })
                       } else if (
                         !foundSheet &&

@@ -941,18 +941,18 @@ export const decodeStream = <E = never, R = never>(
   bytes: Stream.Stream<Uint8Array, E, R>
 ): Stream.Stream<ContactNode, OfficeError | E, R> =>
   Stream.suspend(() => {
-    let depth = 0
+    const compStack: Array<string> = []
     let cardLines: Array<string> = []
     let cardChars = 0
 
-    const body = streamLogicalLines(bytes).pipe(
+    const body = streamLogicalLines(bytes, (line) => Str.toUpperCase(Str.trim(line)) === "END:VCARD").pipe(
       Stream.mapEffect((logicalLine): Effect.Effect<Option.Option<ContactNode>, OfficeError> => {
         const trimmed = Str.trim(logicalLine)
         if (trimmed.length === 0) return Effect.succeedNone
         const upper = Str.toUpperCase(trimmed)
-        if (depth === 0) {
+        if (compStack.length === 0) {
           if (upper === "BEGIN:VCARD") {
-            depth = 1
+            compStack.push("VCARD")
             cardLines = [logicalLine]
             cardChars = logicalLine.length
             return Effect.succeedNone
@@ -974,9 +974,8 @@ export const decodeStream = <E = never, R = never>(
           )
         }
         cardLines.push(logicalLine)
-        if (upper === "BEGIN:VCARD") {
-          depth++
-          if (depth > maxStreamNestingDepth) {
+        if (Str.startsWith("BEGIN:")(upper)) {
+          if (compStack.length >= maxStreamNestingDepth) {
             return Effect.fail(
               OfficeError.make({
                 reason: Unsupported.make({
@@ -985,11 +984,22 @@ export const decodeStream = <E = never, R = never>(
               })
             )
           }
+          compStack.push(Str.trim(Str.slice(6)(upper)))
           return Effect.succeedNone
         }
-        if (upper === "END:VCARD") {
-          depth--
-          if (depth === 0) {
+        if (Str.startsWith("END:")(upper)) {
+          const name = Str.trim(Str.slice(4)(upper))
+          const top = compStack.pop()
+          if (top !== name) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Mismatched END:${name} (expected ${top === undefined ? "none" : `END:${top}`})`
+                })
+              })
+            )
+          }
+          if (compStack.length === 0) {
             const completed = cardLines
             cardLines = []
             cardChars = 0
@@ -1003,7 +1013,7 @@ export const decodeStream = <E = never, R = never>(
 
     const tail = Stream.fromEffect(
       Effect.suspend(() =>
-        depth > 0
+        compStack.length > 0
           ? Effect.fail(OfficeError.make({ reason: Unsupported.make({ message: "Unclosed VCARD in stream" }) }))
           : Effect.void
       )

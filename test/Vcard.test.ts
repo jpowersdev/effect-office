@@ -458,4 +458,54 @@ it.effect("streams vCards via decodeStream, encodeStream, decodeChannel, and enc
     const qpDecoded = yield* qpChunks.pipe(Vcard.decodeStream, Stream.runCollect)
     assert.strictEqual(qpDecoded.length, 1)
     assert.strictEqual(qpDecoded[0]?.note, "foobar")
+
+    // Round 2 regression checks:
+    // - Completed END:VCARD emits immediately on open streams, before upstream errors, and before oversized trailing lines
+    const oneCardBytes = enc.encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Live\r\nEND:VCARD\r\n")
+    const openTaken = yield* Stream.concat(Stream.make(oneCardBytes), Stream.never).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(openTaken.length, 1)
+    assert.strictEqual(openTaken[0]?.fullName, "Live")
+
+    const beforeErrTaken = yield* Stream.concat(Stream.make(oneCardBytes), Stream.fail("upstream-err")).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(beforeErrTaken.length, 1)
+    assert.strictEqual(beforeErrTaken[0]?.fullName, "Live")
+
+    const beforeOverflowBytes = enc.encode(
+      `BEGIN:VCARD\r\nVERSION:4.0\r\nFN:BeforeBig\r\nEND:VCARD\r\n${"X".repeat(16 * 1024 * 1024 + 16)}\r\n`
+    )
+    const beforeOverflowTaken = yield* Stream.make(beforeOverflowBytes).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(beforeOverflowTaken.length, 1)
+    assert.strictEqual(beforeOverflowTaken[0]?.fullName, "BeforeBig")
+
+    // - Arbitrary deep BEGIN:X/END:X nesting is rejected cleanly without stack overflow
+    const deepNested = [
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Deep",
+      ...Arr.makeBy(100, () => "BEGIN:X"),
+      ...Arr.makeBy(100, () => "END:X"),
+      "END:VCARD"
+    ].join("\r\n") + "\r\n"
+    const deepStreamRes = yield* Stream.make(enc.encode(deepNested)).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(deepStreamRes))
+    if (Result.isFailure(deepStreamRes)) assert.strictEqual(deepStreamRes.failure.reason._tag, "Unsupported")
+    const deepBatchRes = yield* Vcard.decodeString(deepNested).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(deepBatchRes))
+    if (Result.isFailure(deepBatchRes)) assert.strictEqual(deepBatchRes.failure.reason._tag, "Unsupported")
   }))

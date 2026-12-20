@@ -752,4 +752,24 @@ it.effect("streams iCalendar items via decodeStream, encodeStream, decodeChannel
     if (takenEvent[0]?._tag === "EventNode") {
       assert.strictEqual(takenEvent[0].summary, "Folded Marker")
     }
+
+    // Round 2 regression checks: completed END:VEVENT emits immediately on open streams and before upstream errors/overflow
+    const liveEventBytes = new TextEncoder().encode(
+      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:live@example.com\r\nDTSTART:20260601T100000Z\r\nSUMMARY:Live Event\r\nEND:VEVENT\r\n"
+    )
+    const liveTaken = yield* Stream.concat(Stream.make(liveEventBytes), Stream.never).pipe(
+      Ical.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(liveTaken.length, 1)
+    assert.strictEqual(liveTaken[0]?._tag, "EventNode")
+    if (liveTaken[0]?._tag === "EventNode") assert.strictEqual(liveTaken[0].summary, "Live Event")
+
+    const errTaken = yield* Stream.concat(Stream.make(liveEventBytes), Stream.fail("upstream-err")).pipe(
+      Ical.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(errTaken.length, 1)
   }))

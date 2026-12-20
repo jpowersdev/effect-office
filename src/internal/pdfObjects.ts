@@ -891,7 +891,7 @@ export const parsePdf = (
                   return yield* unsupported("PDF /Crypt stream filter requires V >= 4")
                 }
                 const firstParms = isArray(rawFilter)
-                  ? (isArray(rawParms) ? resolveDirect(rawParms.items[0]) : undefined)
+                  ? (isArray(rawParms) ? resolveDirect(rawParms.items[0]) : isDict(rawParms) ? rawParms : undefined)
                   : rawParms
                 const cryptName = isDict(firstParms) ? firstParms.entries.get("Name") : undefined
                 const resolvedCrypt = resolveCfMode(cryptName ?? pdfName("Identity"), false)
@@ -917,11 +917,15 @@ export const parsePdf = (
                       } else {
                         strippedEntries.delete("DecodeParms")
                       }
+                    } else if (isDict(rawParms)) {
+                      strippedEntries.delete("DecodeParms")
                     }
                   } else {
                     strippedEntries.set("Filter", { _tag: "Array", items: restFilters })
                     if (isArray(rawParms)) {
                       strippedEntries.set("DecodeParms", { _tag: "Array", items: Arr.drop(rawParms.items, 1) })
+                    } else if (isDict(rawParms)) {
+                      strippedEntries.delete("DecodeParms")
                     }
                   }
                 }

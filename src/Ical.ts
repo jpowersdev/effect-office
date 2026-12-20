@@ -1567,7 +1567,10 @@ export const decodeStream = <E = never, R = never>(
     let itemLines: Array<string> = []
     let itemChars = 0
 
-    const body = streamLogicalLines(bytes).pipe(
+    const body = streamLogicalLines(bytes, (line) => {
+      const upper = Str.toUpperCase(Str.trim(line))
+      return upper === "END:VEVENT" || upper === "END:VTODO" || upper === "END:VJOURNAL" || upper === "END:VCALENDAR"
+    }).pipe(
       Stream.mapEffect((logicalLine): Effect.Effect<Option.Option<CalendarNode>, OfficeError> => {
         const trimmed = Str.trim(logicalLine)
         if (trimmed.length === 0) return Effect.succeedNone

@@ -2059,4 +2059,24 @@ it.effect("decrypts AES-256 V5 (R=5 and R=6) PDFs with user/owner passwords, Per
     const cryptIdDoc = yield* Pdf.decode(cryptIdBytes, { password: "pw" })
     const cryptIdText = yield* Pdf.text(cryptIdDoc)
     assert.strictEqual(Str.trim(cryptIdText), "Clear Stream Override")
+
+    // Encrypted content stream with /StmF /Identity overridden by /Filter [/Crypt] + plain-dict /DecodeParms << /Name /StdCF >>
+    const cryptDictParmsBytes = yield* buildPatchedEncrypt(
+      (d) => {
+        d.set("StmF", pdfName("Identity"))
+      },
+      (s) =>
+        typeof s === "object" && s !== null && s._tag === "Stream"
+          ? pdfStream(
+            [
+              ["Filter", pdfArray([pdfName("Crypt")])],
+              ["DecodeParms", pdfDict([["Name", pdfName("StdCF")]])]
+            ],
+            s.data
+          )
+          : s
+    )
+    const cryptDictParmsDoc = yield* Pdf.decode(cryptDictParmsBytes, { password: "pw" })
+    const cryptDictParmsText = yield* Pdf.text(cryptDictParmsDoc)
+    assert.strictEqual(Str.trim(cryptDictParmsText), "Encrypted Body")
   }))

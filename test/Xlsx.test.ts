@@ -1842,5 +1842,94 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       })
       const badRowRRes = yield* Xlsx.streamRows(badRowRBytes, "P").pipe(Stream.runCollect, Effect.result)
       assert.isTrue(Result.isFailure(badRowRRes))
+
+      // 6. Round 2 regression checks:
+      // - 3-D whole-column shared formula `SUM(Jan:Mar!B:B)` and out-of-grid `YTD1:Last!A1` expand without corrupting sheet names
+      const threeDWb = Xlsx.empty.pipe(
+        Xlsx.addSheet("Calc", [[1]]),
+        Xlsx.addSheet("T", [[10, 20], [30, 40]]),
+        Xlsx.addSheet("Heavy", [[1]])
+      )
+      const calc3dPath = Opc.related(threeDWb.package, threeDWb.main, "worksheet")[0]!
+      const heavyPath = Opc.related(threeDWb.package, threeDWb.main, "worksheet")[2]!
+      const calc3dXml = Opc.getXml(threeDWb.package, calc3dPath)!
+      const heavyXml = Opc.getXml(threeDWb.package, heavyPath)!
+      // Build an unrelated sheet whose shared formula group would exceed 10M chars if unnecessarily expanded
+      const longExpr = `A1+${Arr.makeBy(1000, () => "1").join("+")}`
+      const heavyRows = Arr.makeBy(6_000, (idx) =>
+        el("row", { r: String(idx + 1) }, [
+          el(
+            "c",
+            { r: `B${idx + 1}` },
+            idx === 0
+              ? [el("f", { t: "shared", ref: "B1:B6000", si: "0" }, [longExpr]), el("v", {}, ["1"])]
+              : [el("f", { t: "shared", si: "0" }), el("v", {}, ["1"])]
+          )
+        ]))
+      const patchedRound2Wb: Xlsx.Workbook = {
+        ...threeDWb,
+        package: Opc.setXml(
+          Opc.setXml(threeDWb.package, calc3dPath, {
+            ...calc3dXml,
+            children: calc3dXml.children.map((ch) =>
+              typeof ch !== "string" && ch.name === "sheetData"
+                ? el("sheetData", {}, [
+                  el("row", { r: "1" }, [
+                    el("c", { r: "A1" }, [
+                      el("f", { t: "shared", ref: "A1:B1", si: "0" }, ["SUM(Jan:Mar!B:B)+YTD1:Last!A1"]),
+                      el("v", {}, ["1"])
+                    ]),
+                    el("c", { r: "B1" }, [el("f", { t: "shared", si: "0" }), el("v", {}, ["2"])]),
+                    el("c", { r: "C1" }, [
+                      el("f", { t: "shared", ref: "C1:C2", si: "1" }, ["T!B1"]),
+                      el("v", {}, ["20"])
+                    ])
+                  ]),
+                  el("row", { r: "2" }, [
+                    el("c", { r: "C2" }, [el("f", { t: "shared", si: "1" }), el("v", {}, ["40"])])
+                  ])
+                ])
+                : ch
+            )
+          }),
+          heavyPath,
+          {
+            ...heavyXml,
+            children: heavyXml.children.map((ch) =>
+              typeof ch !== "string" && ch.name === "sheetData" ? el("sheetData", {}, heavyRows) : ch
+            )
+          }
+        )
+      }
+      assert.strictEqual(
+        patchedRound2Wb.pipe(Xlsx.cell("Calc", "B1"), Option.getOrUndefined)?.formula,
+        "SUM(Jan:Mar!C:C)+YTD1:Last!B1"
+      )
+      // Deleting column B on T succeeds despite Heavy's unrelated large shared group, rewrites Calc!C1:C2 to #REF!, and clears stale <v>
+      const afterDelColT = Xlsx.deleteColumns(patchedRound2Wb, "T", 2, 1)
+      assert.strictEqual(afterDelColT.pipe(Xlsx.cell("Calc", "C1"), Option.getOrUndefined)?.formula, "#REF!")
+      assert.strictEqual(afterDelColT.pipe(Xlsx.cell("Calc", "C1"), Option.getOrUndefined)?.value, null)
+      assert.strictEqual(afterDelColT.pipe(Xlsx.cell("Calc", "C2"), Option.getOrUndefined)?.formula, "#REF!")
+      assert.strictEqual(afterDelColT.pipe(Xlsx.cell("Calc", "C2"), Option.getOrUndefined)?.value, null)
+
+      // - streamRows ignores foreign-namespace <ext:v> and rejects oversized XML attributes inside a row
+      const foreignNsXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:ext=\"urn:vendor\"><sheetData><row r=\"1\"><c r=\"A1\"><ext:v>42</ext:v><v>1</v></c></row></sheetData></worksheet>"
+      const foreignNsBytes = yield* Opc.encode({
+        parts: new Map([...prefWb.package.parts, [pPath, { bytes: new TextEncoder().encode(foreignNsXml) }]])
+      })
+      const foreignNsRows = yield* Xlsx.streamRows(foreignNsBytes, "P").pipe(Stream.runCollect)
+      assert.deepStrictEqual(foreignNsRows, [[1]])
+
+      const hugeAttr = "a".repeat(33_000)
+      const hugeAttrCells = Arr.makeBy(510, (i) => `<c r="A${i + 1}" x="${hugeAttr}"><v>1</v></c>`).join("")
+      const hugeAttrXml =
+        `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${hugeAttrCells}</row></sheetData></worksheet>`
+      const hugeAttrBytes = yield* Opc.encode({
+        parts: new Map([...prefWb.package.parts, [pPath, { bytes: new TextEncoder().encode(hugeAttrXml) }]])
+      })
+      const hugeAttrRes = yield* Xlsx.streamRows(hugeAttrBytes, "P").pipe(Stream.runCollect, Effect.result)
+      assert.isTrue(Result.isFailure(hugeAttrRes))
+      if (Result.isFailure(hugeAttrRes)) assert.strictEqual(hugeAttrRes.failure.reason._tag, "Unsupported")
     }))
 })

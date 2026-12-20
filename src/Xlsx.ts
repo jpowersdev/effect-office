@@ -621,9 +621,18 @@ export const cells: {
 } = dual(2, (self: Workbook, sheet: string): ReadonlyArray<Cell> => {
   const { xml } = getSheet(self, sheet)
   const reader = makeReader(self)
+  const sheetRows = rowsOf(xml)
   const sharedMasters = collectSharedMasters(xml)
-  const formulaBudget = makeFormulaExpansionBudget()
-  return Arr.flatMap(rowsOf(xml), (row) =>
+  let formulaCellCount = 0
+  if (sharedMasters.size > 0) {
+    for (const r of sheetRows) {
+      for (const c of cellsOf(r.element)) {
+        if (child(c.element, "f") !== undefined) formulaCellCount++
+      }
+    }
+  }
+  const formulaBudget = makeFormulaExpansionBudget(formulaCellCount)
+  return Arr.flatMap(sheetRows, (row) =>
     Arr.flatMap(cellsOf(row.element), ({ element, index }) => {
       const value = readValue(reader, element)
       const formula = child(element, "f")
@@ -2674,7 +2683,7 @@ const shiftSingleCell = (
 const spacedExcelFunctions = new Set(["LOG10", "LOG2"])
 
 const makeFormulaRefRegex = (): RegExp =>
-  /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3})(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*)(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*))(?![\p{L}\p{N}_.!(])|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
+  /(?<![\p{L}\p{N}_.!'[\]\\])(?:(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*(?:\s*:\s*(?:\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*)?|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!(?:\$?[A-Za-z]{1,3}\$?[1-9]\d*\s*:\s*\$?[A-Za-z]{1,3}\$?[1-9]\d*|\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3}|\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)|(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?:(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?:(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*))?|(\$?)([A-Za-z]{1,3})(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([A-Za-z]{1,3})|(\$?)([1-9]\d*)(\s*:\s*)(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(\$?)([1-9]\d*))|[\p{L}_][\p{L}\p{N}_.]*:[\p{L}_][\p{L}\p{N}_.]*!\$?[A-Za-z]{1,3}\$?[1-9]\d*)(?![\p{L}\p{N}_.!(])|'(?:[^']|'')+'!|\[[^\]]+\][\p{L}_][\p{L}\p{N}_.]*(?::[\p{L}_][\p{L}\p{N}_.]*)?!)/gu
 
 const expandSharedFormulaSegment = (
   seg: string,
@@ -2778,7 +2787,25 @@ const expandSharedFormulaSegment = (
         spacedExcelFunctions.has(Str.toUpperCase(`${col1Str!}${row1Str!}`)) &&
         /^\s+\(/.test(Str.slice(m.index + whole.length)(input))
       if (col1 === undefined || row1 === undefined || isSpacedFunctionCall) {
-        out += whole
+        // Out-of-grid sheet name in an unquoted 3-D single-cell ref (e.g. `YTD1:Last!A1`)
+        if (
+          !isSpacedFunctionCall &&
+          sheet1Raw === undefined &&
+          sheet2CellRaw !== undefined &&
+          col2Str !== undefined &&
+          row2Str !== undefined
+        ) {
+          const bangIdx = Option.getOrUndefined(Str.indexOf("!")(whole))
+          if (bangIdx !== undefined && bangIdx + 1 < whole.length) {
+            out += `${Str.slice(0, bangIdx + 1)(whole)}${
+              expandSharedFormulaSegment(Str.slice(bangIdx + 1)(whole), "", dRow, dCol)
+            }`
+          } else {
+            out += whole
+          }
+        } else {
+          out += whole
+        }
       } else if (col2Str !== undefined && row2Str !== undefined) {
         const col2 = tryParseExcelColumn(col2Str)
         const row2 = tryParseExcelRow(row2Str)
@@ -2831,12 +2858,17 @@ const expandSharedFormula = (masterFormula: string, dRow: number, dCol: number):
     )
 
 const maxExpandedFormulaChars = 10_000_000
+const formulaBudgetPerCell = 256
 
 interface FormulaExpansionBudget {
   chars: number
+  readonly limit: number
 }
 
-const makeFormulaExpansionBudget = (): FormulaExpansionBudget => ({ chars: maxExpandedFormulaChars })
+const makeFormulaExpansionBudget = (formulaCellCount = 0): FormulaExpansionBudget => {
+  const limit = Math.max(maxExpandedFormulaChars, formulaCellCount * formulaBudgetPerCell)
+  return { chars: limit, limit }
+}
 
 const normalizeSharedIndex = (si: string): string => /^\d+$/.test(si) ? String(Number(si)) : si
 
@@ -2882,32 +2914,35 @@ const resolveCellFormula = (
   const dRow = row - master.row
   const dCol = col - master.col
   if (dRow === 0 && dCol === 0) return master.formula
-  if (budget !== undefined) {
-    if (master.formula.length > budget.chars) {
-      throw OfficeError.make({
-        reason: Unsupported.make({
-          message: `Shared formula expansion exceeds the maximum character budget (${maxExpandedFormulaChars})`
-        })
-      })
-    }
-  }
   const cacheKey = `${dRow},${dCol}`
-  let expanded = master.cache.get(cacheKey)
-  if (expanded === undefined) {
-    expanded = expandSharedFormula(master.formula, dRow, dCol)
-    master.cache.set(cacheKey, expanded)
+  const cached = master.cache.get(cacheKey)
+  if (cached !== undefined) return cached
+  if (budget !== undefined && master.formula.length > budget.chars) {
+    throw OfficeError.make({
+      reason: Unsupported.make({
+        message: `Shared formula expansion exceeds the maximum character budget (${budget.limit})`
+      })
+    })
   }
+  const expanded = expandSharedFormula(master.formula, dRow, dCol)
   if (budget !== undefined) {
     if (expanded.length > budget.chars) {
       throw OfficeError.make({
         reason: Unsupported.make({
-          message: `Shared formula expansion exceeds the maximum character budget (${maxExpandedFormulaChars})`
+          message: `Shared formula expansion exceeds the maximum character budget (${budget.limit})`
         })
       })
     }
     budget.chars -= expanded.length
   }
+  master.cache.set(cacheKey, expanded)
   return expanded
+}
+
+const clearCellCachedValue = (cellEl: Xml.Element): Xml.Element => {
+  const nextAttrs = Record.filter(cellEl.attributes, (_v, k) => k !== "t")
+  const nextChildren = Arr.filter(elements(cellEl), (ch) => ch.name !== "v")
+  return el(cellEl.name, nextAttrs, nextChildren)
 }
 
 const standaloneFormulaElement = (f: Xml.Element, formulaText: string): Xml.Element =>
@@ -3277,11 +3312,20 @@ const shiftSheetGrid = (
   colDelta: number
 ): Workbook => {
   const { path, xml } = getSheet(self, sheet)
+  const editedRows = rowsOf(xml)
   const sharedMasters = collectSharedMasters(xml)
-  const formulaBudget = makeFormulaExpansionBudget()
+  let editedFormulaCount = 0
+  if (sharedMasters.size > 0) {
+    for (const r of editedRows) {
+      for (const c of cellsOf(r.element)) {
+        if (child(c.element, "f") !== undefined) editedFormulaCount++
+      }
+    }
+  }
+  const formulaBudget = makeFormulaExpansionBudget(editedFormulaCount)
   const nextRows: Array<Xml.Element> = []
   let touchedFormula = false
-  for (const r of rowsOf(xml)) {
+  for (const r of editedRows) {
     const rowDeleted = rowDelta < 0 && r.index >= rowFrom && r.index < rowFrom - rowDelta
     const newRow = rowDelta !== 0 && r.index >= rowFrom ? r.index + rowDelta : r.index
     if (rowDeleted || newRow > maxExcelRow) {
@@ -3324,6 +3368,9 @@ const shiftSheetGrid = (
             : withChildren(withAttributes(f, { ref: nextFRef }), [shifted])
         }
         cellEl = updateChild(cellEl, "f", ["v"], () => nextF)
+        if (shifted !== rawFormula || Str.includes("#REF!")(shifted)) {
+          cellEl = clearCellCachedValue(cellEl)
+        }
       }
       nextCells.push(cellEl)
     }
@@ -3662,27 +3709,55 @@ const shiftSheetGrid = (
   }
 
   // Shift cross-sheet formula references on all other sheets (cells, data validations, conditional formatting) targeting `sheet`
+  const sheetLower = Str.toLowerCase(sheet)
+  const sheetQuotedLower = Str.replaceAll("'", "''")(sheetLower)
+  const mayReferenceSheet = (formula: string): boolean => {
+    const lower = Str.toLowerCase(formula)
+    return Str.includes(sheetLower)(lower) ||
+      (sheetQuotedLower !== sheetLower && Str.includes(sheetQuotedLower)(lower))
+  }
   for (const otherName of allSheetNames) {
     if (isNamed(sheet)(otherName)) continue
     const other = getSheet(self, otherName)
     let otherXml = other.xml
     let otherChanged = false
     let otherRowsChanged = false
+    const otherRawRows = rowsOf(otherXml)
     const otherMasters = collectSharedMasters(otherXml)
+    const candidateSharedGroups = new Set<string>()
+    for (const [siKey, master] of otherMasters.entries()) {
+      if (mayReferenceSheet(master.formula)) candidateSharedGroups.add(siKey)
+    }
     const affectedSharedGroups = new Set<string>()
-    if (otherMasters.size > 0) {
-      for (const r of rowsOf(otherXml)) {
+    const shiftedSharedCells = new Map<string, { readonly resolved: string; readonly shifted: string }>()
+    if (candidateSharedGroups.size > 0) {
+      let candidateCellCount = 0
+      for (const r of otherRawRows) {
+        for (const c of cellsOf(r.element)) {
+          const f = child(c.element, "f")
+          if (
+            f !== undefined && f.attributes.t === "shared" && f.attributes.si !== undefined &&
+            candidateSharedGroups.has(normalizeSharedIndex(f.attributes.si))
+          ) {
+            candidateCellCount++
+          }
+        }
+      }
+      const otherFormulaBudget = makeFormulaExpansionBudget(candidateCellCount)
+      for (const r of otherRawRows) {
         for (const c of cellsOf(r.element)) {
           const f = child(c.element, "f")
           if (f === undefined || f.attributes.t !== "shared" || f.attributes.si === undefined) continue
           const siKey = normalizeSharedIndex(f.attributes.si)
-          const resolved = resolveCellFormula(otherMasters, f, r.index, c.index, formulaBudget)
+          if (!candidateSharedGroups.has(siKey)) continue
+          const resolved = resolveCellFormula(otherMasters, f, r.index, c.index, otherFormulaBudget)
           const shifted = shiftFormulaRefs(resolved, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          shiftedSharedCells.set(`${r.index},${c.index}`, { resolved, shifted })
           if (shifted !== resolved) affectedSharedGroups.add(siKey)
         }
       }
     }
-    const otherRows = Arr.map(rowsOf(otherXml), (r) => {
+    const otherRows = Arr.map(otherRawRows, (r) => {
       let rowChanged = false
       const otherCells = Arr.map(cellsOf(r.element), (c) => {
         const f = child(c.element, "f")
@@ -3692,22 +3767,32 @@ const shiftSheetGrid = (
           f.attributes.si !== undefined &&
           affectedSharedGroups.has(normalizeSharedIndex(f.attributes.si))
         ) {
-          const resolved = resolveCellFormula(otherMasters, f, r.index, c.index, formulaBudget)
-          const shifted = shiftFormulaRefs(resolved, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
+          const cached = shiftedSharedCells.get(`${r.index},${c.index}`)
+          const resolved = cached !== undefined
+            ? cached.resolved
+            : resolveCellFormula(otherMasters, f, r.index, c.index)
+          const shifted = cached !== undefined
+            ? cached.shifted
+            : shiftFormulaRefs(resolved, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
           rowChanged = true
           otherRowsChanged = true
           otherChanged = true
           touchedFormula = true
-          return updateChild(c.element, "f", ["v"], () => standaloneFormulaElement(f, shifted))
+          const withFormula = updateChild(c.element, "f", ["v"], () => standaloneFormulaElement(f, shifted))
+          return shifted !== resolved || Str.includes("#REF!")(shifted)
+            ? clearCellCachedValue(withFormula)
+            : withFormula
         }
         const orig = ownText(f)
+        if (!mayReferenceSheet(orig)) return c.element
         const shifted = shiftFormulaRefs(orig, sheet, false, rowFrom, rowDelta, colFrom, colDelta)
         if (shifted === orig) return c.element
         rowChanged = true
         otherRowsChanged = true
         otherChanged = true
         touchedFormula = true
-        return updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
+        const withFormula = updateChild(c.element, "f", ["v"], () => withChildren(f, [shifted]))
+        return clearCellCachedValue(withFormula)
       })
       return rowChanged ? withChildren(r.element, otherCells) : r.element
     })
@@ -4837,6 +4922,20 @@ const xmlLocalName = (name: string): string => {
   return colon === undefined ? name : Str.slice(colon + 1)(name)
 }
 
+const smlNamespaces = new Set([
+  "",
+  "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+  "http://purl.oclc.org/ooxml/spreadsheetml/main"
+])
+
+const attrsCharSize = (attrs: Readonly<Record<string, string>>): number => {
+  let total = 0
+  for (const [k, v] of Record.toEntries(attrs)) {
+    total += k.length + v.length + 4
+  }
+  return total
+}
+
 const streamSheetRowElements = (
   bytes: Uint8Array,
   sheetPath: string
@@ -4874,8 +4973,11 @@ const streamSheetRowElements = (
                 tryOffice(() => {
                   if (ev._tag === "StartElement") {
                     const local = ev.localName ?? xmlLocalName(ev.name)
+                    const ns = ev.namespace ?? ""
+                    const isSml = smlNamespaces.has(ns)
+                    const pathKey = isSml ? local : `{${ns}}${local}`
                     if (pathStack.length === 0) {
-                      if (local !== "worksheet") {
+                      if (!isSml || local !== "worksheet") {
                         throw OfficeError.make({
                           reason: Unsupported.make({
                             message: `Worksheet "${sheetPath}" root must be <worksheet>, got <${ev.name}>`
@@ -4883,11 +4985,13 @@ const streamSheetRowElements = (
                         })
                       }
                       sawWorksheetRoot = true
-                    } else if (pathStack.length === 1 && pathStack[0] === "worksheet" && local === "sheetData") {
+                    } else if (
+                      pathStack.length === 1 && pathStack[0] === "worksheet" && isSml && local === "sheetData"
+                    ) {
                       sawSheetData = true
                     }
                     if (rowStack.length > 0) {
-                      if (rowStack.length === 1 && local === "c") {
+                      if (rowStack.length === 1 && isSml && local === "c") {
                         rowCellCount++
                         if (rowCellCount > maxExcelColumn) {
                           throw OfficeError.make({
@@ -4897,7 +5001,7 @@ const streamSheetRowElements = (
                           })
                         }
                       }
-                      rowCharCount += local.length + 2
+                      rowCharCount += pathKey.length + 2 + attrsCharSize(ev.attributes)
                       if (rowCharCount > maxStreamRowChars) {
                         throw OfficeError.make({
                           reason: Unsupported.make({
@@ -4905,18 +5009,26 @@ const streamSheetRowElements = (
                           })
                         })
                       }
-                      rowStack.push({ name: local, attributes: ev.attributes, children: [] })
+                      rowStack.push({ name: pathKey, attributes: ev.attributes, children: [] })
                     } else if (
                       pathStack.length === 2 &&
                       pathStack[0] === "worksheet" &&
                       pathStack[1] === "sheetData" &&
+                      isSml &&
                       local === "row"
                     ) {
                       rowCellCount = 0
-                      rowCharCount = 0
+                      rowCharCount = 5 + attrsCharSize(ev.attributes)
+                      if (rowCharCount > maxStreamRowChars) {
+                        throw OfficeError.make({
+                          reason: Unsupported.make({
+                            message: `Worksheet row exceeds the maximum streaming row size (${maxStreamRowChars} chars)`
+                          })
+                        })
+                      }
                       rowStack.push({ name: "row", attributes: ev.attributes, children: [] })
                     }
-                    pathStack.push(local)
+                    pathStack.push(pathKey)
                     return Option.none()
                   }
                   if (ev._tag === "Text") {

@@ -1296,4 +1296,53 @@ it.effect("streams ODS workbooks end-to-end via Ods.encodeStream, Ods.streamRows
       assert.strictEqual(bigMimeRes.failure.reason._tag, "Unsupported")
       assert.isBelow(bigMimeRes.failure.message.length, 256)
     }
+
+    // Round 2 regression checks:
+    // - encodeStream rejects post-sanitization duplicate and empty sheet names
+    const dupSanRes = yield* Ods.encodeStream([
+      { name: "S", rows: Stream.empty },
+      { name: "S\uFFFF", rows: Stream.empty }
+    ]).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(dupSanRes))
+    if (Result.isFailure(dupSanRes)) assert.strictEqual(dupSanRes.failure.reason._tag, "Unsupported")
+
+    const emptySanRes = yield* Ods.encodeStream([
+      { name: "\uFFFF", rows: Stream.empty }
+    ]).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(emptySanRes))
+    if (Result.isFailure(emptySanRes)) assert.strictEqual(emptySanRes.failure.reason._tag, "Unsupported")
+
+    // - streamRows enforces row char limit on XML attributes and sheet-wide <text:s> budget across rows
+    const hugeOdsAttr = "a".repeat(33_000)
+    const hugeOdsCells = Arr.makeBy(130, () => `<table:table-cell x="${hugeOdsAttr}"/>`).join("")
+    const hugeOdsAttrXml =
+      `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="A"><table:table-row>${hugeOdsCells}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`
+    const hugeOdsAttrZip = yield* Stream.make(
+      Zip.file("mimetype", expectedMime),
+      Zip.file("content.xml", hugeOdsAttrXml)
+    ).pipe(Stream.pipeThroughChannel(Zip.encode()), Stream.runCollect)
+    const hugeOdsAttrRes = yield* Ods.streamRows(Stream.fromIterable(hugeOdsAttrZip), "A").pipe(
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(hugeOdsAttrRes))
+    if (Result.isFailure(hugeOdsAttrRes)) assert.strictEqual(hugeOdsAttrRes.failure.reason._tag, "Unsupported")
+
+    const spaceRowsXml = Arr.makeBy(
+      4,
+      () =>
+        "<table:table-row><table:table-cell office:value-type=\"string\"><text:p><text:s text:c=\"3000000\"/></text:p></table:table-cell></table:table-row>"
+    ).join("")
+    const spaceBombXml =
+      `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Spaces">${spaceRowsXml}</table:table></office:spreadsheet></office:body></office:document-content>`
+    const spaceBombZip = yield* Stream.make(
+      Zip.file("mimetype", expectedMime),
+      Zip.file("content.xml", spaceBombXml)
+    ).pipe(Stream.pipeThroughChannel(Zip.encode()), Stream.runCollect)
+    const spaceBombRes = yield* Ods.streamRows(Stream.fromIterable(spaceBombZip), "Spaces").pipe(
+      Stream.runCollect,
+      Effect.result
+    )
+    assert.isTrue(Result.isFailure(spaceBombRes))
+    if (Result.isFailure(spaceBombRes)) assert.strictEqual(spaceBombRes.failure.reason._tag, "Unsupported")
   }))
