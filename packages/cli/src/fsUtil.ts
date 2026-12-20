@@ -3,25 +3,29 @@ import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Path from "effect/Path"
+import type * as PlatformError from "effect/PlatformError"
 import * as Random from "effect/Random"
 import * as Str from "effect/String"
 import { type CliOpError, failOp } from "./errors.ts"
 
 const maxSymlinkHops = 40
 
-const splitRawSegments = (value: string): Array<string> => {
+const splitRawSegments = (value: string, sep: string): Array<string> => {
+  const parts = sep === "\\" ? Str.split(/[\\/]+/)(value) : Str.split("/")(value)
   const out: Array<string> = []
-  for (const part of Str.split(/[\\/]+/)(value)) {
+  for (const part of parts) {
     if (part.length > 0) out.push(part)
   }
   return out
 }
 
+const isNotFound = (err: PlatformError.PlatformError): boolean => err.reason._tag === "NotFound"
+
 /**
  * Resolves `rawPath` following symlinks segment-by-segment in POSIX/OS order
- * (expanding each symlink before processing subsequent `..` segments), unlike
- * Node's JS `fs.realpath` which collapses `..` lexically first. Works even
- * when trailing path segments do not yet exist (including dangling symlinks).
+ * (expanding each symlink before processing subsequent `..` segments), using
+ * platform-specific path separators and validating intermediate directory
+ * components so non-directory or missing `..` traversals fail like the OS.
  */
 export const resolveWriteTarget = (
   rawPath: string
@@ -29,40 +33,72 @@ export const resolveWriteTarget = (
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
+    const sep = pathApi.sep
     const isAbs = pathApi.isAbsolute(rawPath)
     const base = isAbs ? rawPath : process.cwd()
-    const root = pathApi.parse(base).root || pathApi.sep
+    const root = pathApi.parse(base).root || sep
     let current = root
     const queue: Array<string> = isAbs
-      ? splitRawSegments(Str.slice(root.length)(rawPath))
-      : [...splitRawSegments(Str.slice(root.length)(process.cwd())), ...splitRawSegments(rawPath)]
+      ? splitRawSegments(Str.slice(root.length)(rawPath), sep)
+      : [...splitRawSegments(Str.slice(root.length)(process.cwd()), sep), ...splitRawSegments(rawPath, sep)]
+    const endsWithSep = (p: string): boolean => Str.endsWith("/")(p) || (sep === "\\" && Str.endsWith("\\")(p))
+    let mustBeDir = endsWithSep(rawPath)
+
+    const requireExistingDir = (dirPath: string): Effect.Effect<void, CliOpError> =>
+      fs.lstat(dirPath).pipe(
+        Effect.mapError((err) => failOp(`Invalid path "${rawPath}": cannot traverse "${dirPath}": ${String(err)}`)),
+        Effect.flatMap((st) =>
+          st.type === "Directory"
+            ? Effect.void
+            : Effect.fail(failOp(`Not a directory: "${dirPath}" while resolving "${rawPath}"`))
+        )
+      )
 
     let hops = 0
     while (queue.length > 0) {
       const seg = queue.shift()!
-      if (seg === ".") continue
+      if (seg === ".") {
+        yield* requireExistingDir(current)
+        continue
+      }
       if (seg === "..") {
+        yield* requireExistingDir(current)
         current = pathApi.dirname(current)
         continue
       }
       const candidate = pathApi.join(current, seg)
-      const st = yield* fs.lstat(candidate).pipe(Effect.option)
-      if (Option.isSome(st) && st.value.type === "SymbolicLink") {
-        hops++
-        if (hops > maxSymlinkHops) {
-          return yield* failOp(`Too many levels of symbolic links while resolving "${rawPath}"`)
-        }
-        const linkTarget = yield* fs.readLink(candidate).pipe(
-          Effect.mapError((err) => failOp(`Could not read symlink "${candidate}": ${String(err)}`))
+      const stOpt = yield* fs.lstat(candidate).pipe(
+        Effect.asSome,
+        Effect.catch((err) =>
+          isNotFound(err)
+            ? Effect.succeed(Option.none<FileSystem.File.Info>())
+            : Effect.fail(failOp(`Could not inspect path "${candidate}" while resolving "${rawPath}": ${String(err)}`))
         )
-        if (pathApi.isAbsolute(linkTarget)) {
-          const linkRoot = pathApi.parse(linkTarget).root || pathApi.sep
-          current = linkRoot
-          const nextSegs = splitRawSegments(Str.slice(linkRoot.length)(linkTarget))
-          queue.unshift(...nextSegs)
+      )
+      if (Option.isSome(stOpt)) {
+        const st = stOpt.value
+        if (st.type === "SymbolicLink") {
+          hops++
+          if (hops > maxSymlinkHops) {
+            return yield* failOp(`Too many levels of symbolic links while resolving "${rawPath}"`)
+          }
+          const linkTarget = yield* fs.readLink(candidate).pipe(
+            Effect.mapError((err) => failOp(`Could not read symlink "${candidate}": ${String(err)}`))
+          )
+          if (queue.length === 0 && endsWithSep(linkTarget)) mustBeDir = true
+          if (pathApi.isAbsolute(linkTarget)) {
+            const linkRoot = pathApi.parse(linkTarget).root || sep
+            current = linkRoot
+            const nextSegs = splitRawSegments(Str.slice(linkRoot.length)(linkTarget), sep)
+            queue.unshift(...nextSegs)
+          } else {
+            const nextSegs = splitRawSegments(linkTarget, sep)
+            queue.unshift(...nextSegs)
+          }
+        } else if (st.type !== "Directory" && (queue.length > 0 || mustBeDir)) {
+          return yield* failOp(`Not a directory: "${candidate}" while resolving "${rawPath}"`)
         } else {
-          const nextSegs = splitRawSegments(linkTarget)
-          queue.unshift(...nextSegs)
+          current = candidate
         }
       } else {
         current = candidate

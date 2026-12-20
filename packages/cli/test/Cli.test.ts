@@ -637,6 +637,44 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           assert.isTrue(Fs.existsSync(cwdDistinct))
           assert.deepStrictEqual(Fs.readFileSync(encInOrig), origEncBefore)
 
+          // POSIX backslash filename symlink (`a\b.pdf` -> enc.pdf) must still be recognized as same file
+          if (Path.sep === "/") {
+            const bsLink = Path.join(dir, "a\\b.pdf")
+            Fs.symlinkSync(encInOrig, bsLink)
+            assert.notStrictEqual(
+              runBin([
+                "patch",
+                bsLink,
+                "--spec",
+                specFile,
+                "--password",
+                "1234",
+                "--allow-decrypt",
+                "-o",
+                encInOrig
+              ]).status,
+              0
+            )
+            assert.deepStrictEqual(Fs.readFileSync(encInOrig), origEncBefore)
+          }
+
+          // Invalid `..` traversal through a regular file or missing dir must fail without overwriting unrelated files
+          const plainPdfPath = Path.join(dir, "plain.pdf")
+          Fs.writeFileSync(plainPdfPath, pdfBytes)
+          const regularFile = Path.join(dir, "regular")
+          Fs.writeFileSync(regularFile, "not a dir")
+          const innocentFile = Path.join(dir, "innocent.pdf")
+          Fs.writeFileSync(innocentFile, "unchanged")
+          const badFileLink = Path.join(dir, "badlink")
+          Fs.symlinkSync("regular/../innocent.pdf", badFileLink)
+          assert.notStrictEqual(runBin(["patch", plainPdfPath, "--spec", specFile, "-o", badFileLink]).status, 0)
+          assert.strictEqual(Fs.readFileSync(innocentFile, "utf8"), "unchanged")
+          assert.notStrictEqual(
+            runBin(["patch", plainPdfPath, "--spec", specFile, "-o", `${dir}/missing/../innocent.pdf`]).status,
+            0
+          )
+          assert.strictEqual(Fs.readFileSync(innocentFile, "utf8"), "unchanged")
+
           const allowed = runBin([
             "patch",
             encCopy,
