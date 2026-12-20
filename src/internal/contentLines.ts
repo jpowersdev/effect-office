@@ -1,7 +1,9 @@
 import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
 import { pipe } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Encode } from "./text.ts"
@@ -245,11 +247,12 @@ interface MutableComponent {
   readonly children: Array<Component>
 }
 
-/** Parses `BEGIN:X` ... `END:X` component trees from RFC 5545 / RFC 6350 text. */
-export const parseComponents = (text: string): Result.Result<ReadonlyArray<Component>, OfficeError> => {
+/** Parses `BEGIN:X` ... `END:X` component trees from already-unfolded logical lines. */
+export const parseUnfoldedComponents = (
+  rawLines: ReadonlyArray<string>
+): Result.Result<ReadonlyArray<Component>, OfficeError> => {
   const roots: Array<Component> = []
   const stack: Array<MutableComponent> = []
-  const rawLines = unfold(text)
   for (const [index, raw] of rawLines.entries()) {
     const parsed = parseLine(raw, index + 1)
     if (Result.isFailure(parsed)) return Result.fail(parsed.failure)
@@ -307,3 +310,176 @@ export const line = (
   value: string,
   params: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = []
 ): ContentLine => ({ name, params, value })
+
+/** Parses `BEGIN:X` ... `END:X` component trees from RFC 5545 / RFC 6350 text. */
+export const parseComponents = (text: string): Result.Result<ReadonlyArray<Component>, OfficeError> =>
+  parseUnfoldedComponents(unfold(text))
+
+export const maxStreamLineLength = 16 * 1024 * 1024
+export const maxStreamComponentChars = 32 * 1024 * 1024
+export const maxStreamNestingDepth = 64
+
+/**
+ * Streams unfolded logical content lines in O(n) time from arbitrary UTF-8 byte
+ * chunks, handling CRLF/CR/LF boundaries, empty chunks, BOM, RFC 5545/6350
+ * folding, and vCard 2.1 quoted-printable soft breaks without rescanning
+ * accumulated fragments. Emits every completed logical line before surfacing
+ * any subsequent line-length error.
+ */
+export const streamLogicalLines = <E = never, R = never>(
+  bytes: Stream.Stream<Uint8Array, E, R>
+): Stream.Stream<string, OfficeError | E, R> =>
+  Stream.suspend(() => {
+    let atStart = true
+    let trailingCr = false
+    let pendingParts: Array<string> = []
+    let pendingLen = 0
+
+    let hasCurrent = false
+    let currentParts: Array<string> = []
+    let currentLen = 0
+    let qpContinuation = false
+    let failed = false
+
+    const stripTrailingEqFromCurrent = (): void => {
+      for (let i = currentParts.length - 1; i >= 0; i--) {
+        const p = currentParts[i]!
+        if (p.length > 0) {
+          currentParts[i] = Str.slice(0, -1)(p)
+          currentLen -= 1
+          return
+        }
+      }
+    }
+
+    const pushPhysicalLine = (phys: string, out: Array<Result.Result<string, OfficeError>>): boolean => {
+      if (qpContinuation && hasCurrent) {
+        stripTrailingEqFromCurrent()
+        if (currentLen + phys.length > maxStreamLineLength) {
+          out.push(
+            Result.fail(syntaxError(`Streamed content line exceeds maximum length (${maxStreamLineLength} chars)`))
+          )
+          failed = true
+          return false
+        }
+        if (phys.length > 0) {
+          currentParts.push(phys)
+          currentLen += phys.length
+        }
+        qpContinuation = Str.endsWith("=")(phys)
+        return true
+      }
+      if ((Str.startsWith(" ")(phys) || Str.startsWith("\t")(phys)) && hasCurrent) {
+        const cont = Str.slice(1)(phys)
+        if (currentLen + cont.length > maxStreamLineLength) {
+          out.push(
+            Result.fail(syntaxError(`Streamed content line exceeds maximum length (${maxStreamLineLength} chars)`))
+          )
+          failed = true
+          return false
+        }
+        if (cont.length > 0) {
+          currentParts.push(cont)
+          currentLen += cont.length
+        }
+        return true
+      }
+      if (phys.length > 0) {
+        if (hasCurrent) {
+          out.push(Result.succeed(currentParts.length === 1 ? currentParts[0]! : Arr.join(currentParts, "")))
+        }
+        currentParts = [phys]
+        currentLen = phys.length
+        hasCurrent = true
+        qpContinuation = isQuotedPrintableLine(phys) && Str.endsWith("=")(phys)
+      }
+      return true
+    }
+
+    const body = bytes.pipe(
+      Stream.decodeText(),
+      Stream.map((chunk): ReadonlyArray<Result.Result<string, OfficeError>> => {
+        if (failed || chunk.length === 0) return []
+        let text = chunk
+        if (atStart) {
+          atStart = false
+          if (Str.startsWith("\uFEFF")(text)) text = Str.slice(1)(text)
+          if (text.length === 0) return []
+        }
+        let start = 0
+        if (trailingCr) {
+          trailingCr = false
+          if (text[0] === "\n") start = 1
+        }
+        const out: Array<Result.Result<string, OfficeError>> = []
+        let segStart = start
+        for (let i = start; i < text.length; i++) {
+          const ch = text[i]
+          if (ch === "\r" || ch === "\n") {
+            const slice = Str.slice(segStart, i)(text)
+            if (pendingLen + slice.length > maxStreamLineLength) {
+              out.push(
+                Result.fail(syntaxError(`Streamed content line exceeds maximum length (${maxStreamLineLength} chars)`))
+              )
+              failed = true
+              return out
+            }
+            const phys = pendingParts.length === 0
+              ? slice
+              : (pendingParts.push(slice), Arr.join(pendingParts, ""))
+            pendingParts = []
+            pendingLen = 0
+            if (!pushPhysicalLine(phys, out)) return out
+            if (ch === "\r") {
+              if (i + 1 < text.length && text[i + 1] === "\n") {
+                i++
+              } else if (i + 1 === text.length) {
+                trailingCr = true
+              }
+            }
+            segStart = i + 1
+          }
+        }
+        if (segStart < text.length) {
+          const rem = Str.slice(segStart)(text)
+          if (pendingLen + rem.length > maxStreamLineLength) {
+            out.push(
+              Result.fail(syntaxError(`Streamed content line exceeds maximum length (${maxStreamLineLength} chars)`))
+            )
+            failed = true
+            return out
+          }
+          pendingParts.push(rem)
+          pendingLen += rem.length
+        }
+        return out
+      }),
+      Stream.flatMap((batch) => Stream.fromIterable(batch)),
+      Stream.mapEffect(Effect.fromResult)
+    )
+
+    const tail = Stream.fromEffect(
+      Effect.sync((): ReadonlyArray<Result.Result<string, OfficeError>> => {
+        if (failed) return []
+        const out: Array<Result.Result<string, OfficeError>> = []
+        if (pendingParts.length > 0) {
+          const phys = pendingParts.length === 1 ? pendingParts[0]! : Arr.join(pendingParts, "")
+          pendingParts = []
+          pendingLen = 0
+          if (!pushPhysicalLine(phys, out)) return out
+        }
+        if (hasCurrent) {
+          out.push(Result.succeed(currentParts.length === 1 ? currentParts[0]! : Arr.join(currentParts, "")))
+          currentParts = []
+          currentLen = 0
+          hasCurrent = false
+        }
+        return out
+      })
+    ).pipe(
+      Stream.flatMap((batch) => Stream.fromIterable(batch)),
+      Stream.mapEffect(Effect.fromResult)
+    )
+
+    return Stream.concat(body, tail)
+  })

@@ -18,6 +18,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Pull from "effect/Pull"
+import * as Result from "effect/Result"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import {
@@ -29,7 +30,11 @@ import {
   getLines,
   getParam,
   line,
+  maxStreamComponentChars,
+  maxStreamNestingDepth,
   parseComponents,
+  parseUnfoldedComponents,
+  streamLogicalLines,
   unescapeText
 } from "./internal/contentLines.ts"
 import { utf8Decode, utf8Encode } from "./internal/text.ts"
@@ -1517,7 +1522,7 @@ export interface StreamCalendarOptions {
 }
 
 const decodeOneCalendarNode = (lines: ReadonlyArray<string>): Effect.Effect<CalendarNode, OfficeError> =>
-  Effect.fromResult(parseComponents(Arr.join(lines, "\r\n"))).pipe(
+  Effect.fromResult(parseUnfoldedComponents(lines)).pipe(
     Effect.flatMap((components): Effect.Effect<CalendarNode, OfficeError> => {
       const comp = components[0]
       if (comp === undefined) {
@@ -1543,9 +1548,10 @@ const isStreamedCalendarComponent = (name: string): boolean =>
  *
  * **Details**
  *
- * Handles arbitrary chunk boundaries, CRLF/LF line endings, RFC 5545 folded
- * continuations, and nested `VALARM` / `VTIMEZONE` blocks, emitting each
- * `EventNode`, `TodoNode`, or `JournalNode` as soon as its `END:` line arrives.
+ * Handles arbitrary chunk boundaries in linear time, CRLF/LF/CR line endings,
+ * RFC 5545 folded continuations (including folded component markers), and
+ * nested `VALARM` / `VTIMEZONE` blocks, emitting each `EventNode`, `TodoNode`,
+ * or `JournalNode` immediately when its `END:` line arrives.
  *
  * @stability experimental
  * @category decoding
@@ -1555,124 +1561,140 @@ export const decodeStream = <E = never, R = never>(
   bytes: Stream.Stream<Uint8Array, E, R>
 ): Stream.Stream<CalendarNode, OfficeError | E, R> =>
   Stream.suspend(() => {
-    let pending = ""
-    let trailingCr = false
     let sawAnyLine = false
     let sawCalendar = false
     const compStack: Array<string> = []
     let itemLines: Array<string> = []
+    let itemChars = 0
 
-    const pushLine = (rawLine: string, out: Array<ReadonlyArray<string>>): Effect.Effect<void, OfficeError> => {
-      const isFolded = Str.startsWith(" ")(rawLine) || Str.startsWith("\t")(rawLine)
-      if (!isFolded && Str.trim(rawLine).length === 0) return Effect.void
-      sawAnyLine = true
+    const body = streamLogicalLines(bytes).pipe(
+      Stream.mapEffect((logicalLine): Effect.Effect<Option.Option<CalendarNode>, OfficeError> => {
+        const trimmed = Str.trim(logicalLine)
+        if (trimmed.length === 0) return Effect.succeedNone
+        sawAnyLine = true
+        const upper = Str.toUpperCase(trimmed)
 
-      if (isFolded) {
-        if (itemLines.length > 0) itemLines.push(rawLine)
-        return Effect.void
-      }
-
-      const trimmed = Str.trim(rawLine)
-      const upper = Str.toUpperCase(trimmed)
-      if (Str.startsWith("BEGIN:")(upper)) {
-        const name = Str.trim(Str.slice(6)(upper))
-        if (compStack.length === 0) {
-          if (name !== "VCALENDAR") {
+        if (Str.startsWith("BEGIN:")(upper)) {
+          const name = Str.trim(Str.slice(6)(upper))
+          if (compStack.length === 0) {
+            if (name !== "VCALENDAR") {
+              return Effect.fail(
+                OfficeError.make({
+                  reason: Unsupported.make({ message: `Expected BEGIN:VCALENDAR, got ${logicalLine}` })
+                })
+              )
+            }
+            sawCalendar = true
+            compStack.push("VCALENDAR")
+            return Effect.succeedNone
+          }
+          if (compStack.length >= maxStreamNestingDepth) {
             return Effect.fail(
-              OfficeError.make({ reason: Unsupported.make({ message: `Expected BEGIN:VCALENDAR, got ${rawLine}` }) })
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Streamed iCalendar exceeds maximum nesting depth (${maxStreamNestingDepth})`
+                })
+              })
             )
           }
-          sawCalendar = true
-          compStack.push("VCALENDAR")
-          return Effect.void
+          if (compStack.length === 1 && compStack[0] === "VCALENDAR" && isStreamedCalendarComponent(name)) {
+            itemLines = [logicalLine]
+            itemChars = logicalLine.length
+          } else if (itemLines.length > 0) {
+            itemChars += logicalLine.length
+            if (itemChars > maxStreamComponentChars) {
+              return Effect.fail(
+                OfficeError.make({
+                  reason: Unsupported.make({
+                    message: `Streamed iCalendar component exceeds maximum size (${maxStreamComponentChars} chars)`
+                  })
+                })
+              )
+            }
+            itemLines.push(logicalLine)
+          }
+          compStack.push(name)
+          return Effect.succeedNone
         }
-        if (compStack.length === 1 && compStack[0] === "VCALENDAR" && isStreamedCalendarComponent(name)) {
-          itemLines = [rawLine]
-        } else if (itemLines.length > 0) {
-          itemLines.push(rawLine)
-        }
-        compStack.push(name)
-        return Effect.void
-      }
 
-      if (Str.startsWith("END:")(upper)) {
-        const name = Str.trim(Str.slice(4)(upper))
-        const top = compStack.pop()
-        if (top !== name) {
+        if (Str.startsWith("END:")(upper)) {
+          const name = Str.trim(Str.slice(4)(upper))
+          const top = compStack.pop()
+          if (top !== name) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Mismatched END:${name} (expected ${top === undefined ? "none" : `END:${top}`})`
+                })
+              })
+            )
+          }
+          if (itemLines.length > 0) {
+            itemChars += logicalLine.length
+            if (itemChars > maxStreamComponentChars) {
+              return Effect.fail(
+                OfficeError.make({
+                  reason: Unsupported.make({
+                    message: `Streamed iCalendar component exceeds maximum size (${maxStreamComponentChars} chars)`
+                  })
+                })
+              )
+            }
+            itemLines.push(logicalLine)
+            if (compStack.length === 1 && compStack[0] === "VCALENDAR") {
+              const completed = itemLines
+              itemLines = []
+              itemChars = 0
+              return decodeOneCalendarNode(completed).pipe(Effect.asSome)
+            }
+          }
+          return Effect.succeedNone
+        }
+
+        if (compStack.length === 0) {
           return Effect.fail(
             OfficeError.make({
-              reason: Unsupported.make({
-                message: `Mismatched END:${name} (expected ${top === undefined ? "none" : `END:${top}`})`
-              })
+              reason: Unsupported.make({ message: `Unexpected iCalendar line outside VCALENDAR: ${logicalLine}` })
             })
           )
         }
         if (itemLines.length > 0) {
-          itemLines.push(rawLine)
-          if (compStack.length === 1 && compStack[0] === "VCALENDAR") {
-            out.push(itemLines)
-            itemLines = []
+          itemChars += logicalLine.length
+          if (itemChars > maxStreamComponentChars) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Streamed iCalendar component exceeds maximum size (${maxStreamComponentChars} chars)`
+                })
+              })
+            )
           }
+          itemLines.push(logicalLine)
         }
-        return Effect.void
-      }
-
-      if (compStack.length === 0) {
-        return Effect.fail(
-          OfficeError.make({
-            reason: Unsupported.make({ message: `Unexpected iCalendar line outside VCALENDAR: ${rawLine}` })
-          })
-        )
-      }
-      if (itemLines.length > 0) itemLines.push(rawLine)
-      return Effect.void
-    }
-
-    const body = bytes.pipe(
-      Stream.decodeText(),
-      Stream.mapEffect((chunk): Effect.Effect<ReadonlyArray<CalendarNode>, OfficeError> =>
-        Effect.gen(function*() {
-          let text = chunk
-          if (trailingCr) {
-            trailingCr = false
-            if (Str.startsWith("\n")(text)) text = Str.slice(1)(text)
-          }
-          if (text.length === 0) return []
-          if (Str.endsWith("\r")(text)) trailingCr = true
-          const combined = `${pending}${text}`
-          const lines = [...Str.split(/\r\n|\r|\n/)(combined)]
-          pending = trailingCr ? "" : (lines.pop() ?? "")
-          if (trailingCr && lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
-          const completed: Array<ReadonlyArray<string>> = []
-          for (const l of lines) {
-            yield* pushLine(l, completed)
-          }
-          return yield* Effect.forEach(completed, decodeOneCalendarNode, { concurrency: 1 })
-        })
-      ),
-      Stream.flatMap((items) => Stream.fromIterable(items))
+        return Effect.succeedNone
+      }),
+      Stream.filterMap((opt) => Option.isSome(opt) ? Result.succeed(opt.value) : Result.failVoid)
     )
 
     const tail = Stream.fromEffect(
-      Effect.gen(function*() {
-        const completed: Array<ReadonlyArray<string>> = []
-        if (pending.length > 0) {
-          yield* pushLine(pending, completed)
-          pending = ""
-        }
+      Effect.suspend(() => {
         if (compStack.length > 0) {
-          return yield* OfficeError.make({
-            reason: Unsupported.make({ message: `Unclosed ${compStack[compStack.length - 1]!} in iCalendar stream` })
-          })
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message: `Unclosed ${compStack[compStack.length - 1]!} in iCalendar stream`
+              })
+            })
+          )
         }
         if (sawAnyLine && !sawCalendar) {
-          return yield* OfficeError.make({
-            reason: Unsupported.make({ message: "Input does not contain a VCALENDAR" })
-          })
+          return Effect.fail(
+            OfficeError.make({ reason: Unsupported.make({ message: "Input does not contain a VCALENDAR" }) })
+          )
         }
-        return yield* Effect.forEach(completed, decodeOneCalendarNode, { concurrency: 1 })
+        return Effect.void
       })
-    ).pipe(Stream.flatMap((items) => Stream.fromIterable(items)))
+    ).pipe(Stream.drain)
 
     return Stream.concat(body, tail)
   })

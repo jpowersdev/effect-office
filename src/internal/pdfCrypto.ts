@@ -8,6 +8,7 @@
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Encode } from "./text.ts"
@@ -382,18 +383,74 @@ const computeV5Hash = (
     ? computeR6Hash(passwordBytes, salt8, u48)
     : shaDigest("SHA-256", Bytes.concat(u48 === undefined ? [passwordBytes, salt8] : [passwordBytes, salt8, u48]))
 
+const saslMappedToNothing = new Set<number>([
+  0x00ad,
+  0x034f,
+  0x1806,
+  0x180b,
+  0x180c,
+  0x180d,
+  0x200b,
+  0x200c,
+  0x200d,
+  0x2060,
+  0xfe00,
+  0xfe01,
+  0xfe02,
+  0xfe03,
+  0xfe04,
+  0xfe05,
+  0xfe06,
+  0xfe07,
+  0xfe08,
+  0xfe09,
+  0xfe0a,
+  0xfe0b,
+  0xfe0c,
+  0xfe0d,
+  0xfe0e,
+  0xfe0f,
+  0xfeff
+])
+
+const saslNonAsciiSpaces = new Set<number>([
+  0x00a0,
+  0x1680,
+  0x2000,
+  0x2001,
+  0x2002,
+  0x2003,
+  0x2004,
+  0x2005,
+  0x2006,
+  0x2007,
+  0x2008,
+  0x2009,
+  0x200a,
+  0x202f,
+  0x205f,
+  0x3000
+])
+
 /**
- * Resolves the file encryption key for V5 (R=5 or R=6, AES-256) using either the
- * user password or owner password, and validates `/Perms` when present.
- * Returns `undefined` when the password does not match.
+ * RFC 4013 SASLprep mapping (Table B.1 mapped-to-nothing, Table C.1.2 non-ASCII
+ * spaces to U+0020, and Unicode NFKC normalization) used by ISO 32000-2 R=6.
  */
-export const resolveV5FileKey = (
+const saslPrep = (input: string): string => {
+  let mapped = ""
+  for (const ch of input) {
+    const cp = Option.getOrElse(Str.codePointAt(0)(ch), () => 0)
+    if (saslMappedToNothing.has(cp)) continue
+    mapped += saslNonAsciiSpaces.has(cp) ? " " : ch
+  }
+  return Str.normalize("NFKC")(mapped)
+}
+
+const tryV5PasswordBytes = (
   info: PdfEncryptionInfo,
-  password: string
+  pwBytes: Uint8Array
 ): Effect.Effect<Uint8Array | undefined, OfficeError> =>
   Effect.gen(function*() {
-    if (info.u.length < 48 || info.o.length < 48) return undefined
-    const pwBytes = utf8Encode(Str.normalize("NFKC")(password)).subarray(0, 127)
     let fileKey: Uint8Array | undefined = undefined
 
     // 1. Try user password (Algorithm 2.A step 1 / R=5)
@@ -413,6 +470,32 @@ export const resolveV5FileKey = (
         const ownerKeyEncKey = yield* computeV5Hash(info.r, pwBytes, info.o.subarray(40, 48), u48)
         fileKey = yield* aesCbcDecryptNoPad(ownerKeyEncKey, zeroIv, info.oe)
       }
+    }
+
+    return fileKey
+  })
+
+/**
+ * Resolves the file encryption key for V5 (R=5 or R=6, AES-256) using either the
+ * user password or owner password, and validates `/Perms` when present (required
+ * for R=6). Returns `undefined` when the password does not match.
+ */
+export const resolveV5FileKey = (
+  info: PdfEncryptionInfo,
+  password: string
+): Effect.Effect<Uint8Array | undefined, OfficeError> =>
+  Effect.gen(function*() {
+    if (info.u.length < 48 || info.o.length < 48) return undefined
+    if (info.r >= 6 && (info.perms === undefined || info.perms.length !== 16)) return undefined
+
+    const saslBytes = utf8Encode(saslPrep(password)).subarray(0, 127)
+    const rawBytes = utf8Encode(password).subarray(0, 127)
+    const primary = info.r >= 6 ? saslBytes : rawBytes
+    const secondary = info.r >= 6 ? rawBytes : saslBytes
+
+    let fileKey = yield* tryV5PasswordBytes(info, primary)
+    if (fileKey === undefined && !Bytes.Equivalence(primary, secondary)) {
+      fileKey = yield* tryV5PasswordBytes(info, secondary)
     }
 
     if (fileKey === undefined) return undefined

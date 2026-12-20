@@ -767,7 +767,10 @@ export const parsePdf = (
       const cfVal = encDict.entries.get("CF")
       const stmFVal = encDict.entries.get("StmF")
       const strFVal = encDict.entries.get("StrF")
-      const resolveCfMode = (filterName: PdfValue | undefined): PdfCipherMode | undefined => {
+      const resolveCfMode = (
+        filterName: PdfValue | undefined,
+        requireDocOpen: boolean
+      ): PdfCipherMode | undefined => {
         if (vVal < 4) return "rc4"
         if (filterName === undefined) return "none"
         if (!isName(filterName)) return undefined
@@ -775,6 +778,11 @@ export const parsePdf = (
         if (!isDict(cfVal)) return undefined
         const cfEntry = cfVal.entries.get(filterName.value)
         if (!isDict(cfEntry)) return undefined
+        const authEvent = cfEntry.entries.get("AuthEvent")
+        if (authEvent !== undefined) {
+          if (!isName(authEvent)) return undefined
+          if (requireDocOpen && authEvent.value !== "DocOpen") return undefined
+        }
         const cfm = cfEntry.entries.get("CFM")
         if (cfm === undefined) return "none"
         if (!isName(cfm)) return undefined
@@ -784,14 +792,29 @@ export const parsePdf = (
         if (cfm.value === "AESV3") return vVal === 5 ? "aes256" : undefined
         return undefined
       }
-      const stmMode = resolveCfMode(stmFVal)
-      const strMode = resolveCfMode(strFVal)
+      const stmMode = resolveCfMode(stmFVal, true)
+      const strMode = resolveCfMode(strFVal, true)
       if (stmMode === undefined || strMode === undefined) {
         return yield* unsupported("Unsupported PDF crypt filter")
       }
       const oeVal = encDict.entries.get("OE")
       const ueVal = encDict.entries.get("UE")
       const permsVal = encDict.entries.get("Perms")
+      if (vVal === 5) {
+        if (oeVal !== undefined && !isString(oeVal)) {
+          return yield* unsupported("Invalid PDF /OE entry")
+        }
+        if (ueVal !== undefined && !isString(ueVal)) {
+          return yield* unsupported("Invalid PDF /UE entry")
+        }
+        if (permsVal !== undefined) {
+          if (!isString(permsVal) || pdfStringToBytes(permsVal).length !== 16) {
+            return yield* unsupported("Invalid PDF /Perms entry")
+          }
+        } else if (rVal === 6) {
+          return yield* unsupported("PDF R6 encryption requires /Perms")
+        }
+      }
       const info: PdfEncryptionInfo = {
         v: vVal,
         r: rVal,
@@ -825,6 +848,7 @@ export const parsePdf = (
           )
         }
       }
+      const resolveDirect = (v: PdfValue | undefined): PdfValue | undefined => isRef(v) ? objects.get(v.id) : v
       const decryptValue = (objId: number, value: PdfValue): Effect.Effect<PdfValue, OfficeError> =>
         Effect.gen(function*() {
           if (!isPdfObject(value)) return value
@@ -856,7 +880,55 @@ export const parsePdf = (
                 return value
               }
               const nextDict = (yield* decryptValue(objId, value.dict)) as PdfDict
-              const plain = yield* decryptBytes(fileKey, objId, 0, value.data, stmMode)
+              let effectiveMode = stmMode
+              const rawFilter = resolveDirect(nextDict.entries.get("Filter"))
+              const rawParms = resolveDirect(nextDict.entries.get("DecodeParms"))
+              const hasLeadingCrypt = (isName(rawFilter) && rawFilter.value === "Crypt") ||
+                (isArray(rawFilter) && rawFilter.items.length > 0 && isName(rawFilter.items[0]) &&
+                  rawFilter.items[0].value === "Crypt")
+              if (hasLeadingCrypt) {
+                if (vVal < 4) {
+                  return yield* unsupported("PDF /Crypt stream filter requires V >= 4")
+                }
+                const firstParms = isArray(rawFilter)
+                  ? (isArray(rawParms) ? resolveDirect(rawParms.items[0]) : undefined)
+                  : rawParms
+                const cryptName = isDict(firstParms) ? firstParms.entries.get("Name") : undefined
+                const resolvedCrypt = resolveCfMode(cryptName ?? pdfName("Identity"), false)
+                if (resolvedCrypt === undefined) {
+                  return yield* unsupported("Unsupported PDF stream /Crypt filter")
+                }
+                effectiveMode = resolvedCrypt
+                const strippedEntries = new Map(nextDict.entries)
+                if (isName(rawFilter)) {
+                  strippedEntries.delete("Filter")
+                  strippedEntries.delete("DecodeParms")
+                } else if (isArray(rawFilter)) {
+                  const restFilters = Arr.drop(rawFilter.items, 1)
+                  if (restFilters.length === 0) {
+                    strippedEntries.delete("Filter")
+                    strippedEntries.delete("DecodeParms")
+                  } else if (restFilters.length === 1) {
+                    strippedEntries.set("Filter", restFilters[0]!)
+                    if (isArray(rawParms)) {
+                      const restParms = Arr.drop(rawParms.items, 1)
+                      if (restParms.length > 0 && restParms[0] !== null) {
+                        strippedEntries.set("DecodeParms", restParms[0]!)
+                      } else {
+                        strippedEntries.delete("DecodeParms")
+                      }
+                    }
+                  } else {
+                    strippedEntries.set("Filter", { _tag: "Array", items: restFilters })
+                    if (isArray(rawParms)) {
+                      strippedEntries.set("DecodeParms", { _tag: "Array", items: Arr.drop(rawParms.items, 1) })
+                    }
+                  }
+                }
+                const plain = yield* decryptBytes(fileKey, objId, 0, value.data, effectiveMode)
+                return { _tag: "Stream", dict: { _tag: "Dict", entries: strippedEntries }, data: plain }
+              }
+              const plain = yield* decryptBytes(fileKey, objId, 0, value.data, effectiveMode)
               return { _tag: "Stream", dict: nextDict, data: plain }
             }
           }

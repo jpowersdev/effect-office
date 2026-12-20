@@ -1267,4 +1267,33 @@ it.effect("streams ODS workbooks end-to-end via Ods.encodeStream, Ods.streamRows
       Effect.result
     )
     assert.isTrue(Result.isFailure(nanRes))
+
+    // Round 1 regression checks:
+    // - ODF 1.2 Part 3 §3.3: mimetype payload starts at exact byte offset 38 (0 local-header extra bytes)
+    const expectedMime = "application/vnd.oasis.opendocument.spreadsheet"
+    assert.strictEqual(fullBytes[28]! | (fullBytes[29]! << 8), 0)
+    assert.strictEqual(new TextDecoder().decode(fullBytes.subarray(38, 38 + expectedMime.length)), expectedMime)
+
+    // - Empty sheet emits placeholder row, preserves \r / \t / repeated spaces, strips U+FFFE/U+FFFF
+    const edgeOdsStream = () =>
+      Ods.encodeStream([
+        { name: "EmptySheet", rows: Stream.empty },
+        { name: "TextEdge", rows: Stream.make(["  a   b\tc\rd\r\ne\uFFFE\uFFFF  "] as const) }
+      ])
+    const edgeRows = yield* Ods.streamRows(edgeOdsStream(), "TextEdge").pipe(Stream.runCollect)
+    assert.deepStrictEqual(edgeRows, [["  a   b\tc\rd\r\ne  "]])
+    const emptyRows = yield* Ods.streamRows(edgeOdsStream(), "EmptySheet").pipe(Stream.runCollect)
+    assert.deepStrictEqual(emptyRows, [])
+
+    // - Oversized mimetype entry (> 256 bytes) rejected immediately with bounded error message
+    const bigMimeZip = yield* Stream.make(
+      Zip.file("mimetype", "x".repeat(4096)),
+      Zip.file("content.xml", "<office:document-content/>")
+    ).pipe(Stream.pipeThroughChannel(Zip.encode()), Stream.runCollect)
+    const bigMimeRes = yield* Ods.streamRows(Stream.fromIterable(bigMimeZip)).pipe(Stream.runCollect, Effect.result)
+    assert.isTrue(Result.isFailure(bigMimeRes))
+    if (Result.isFailure(bigMimeRes)) {
+      assert.strictEqual(bigMimeRes.failure.reason._tag, "Unsupported")
+      assert.isBelow(bigMimeRes.failure.message.length, 256)
+    }
   }))

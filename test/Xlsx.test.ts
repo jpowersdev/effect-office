@@ -1703,5 +1703,144 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const sparseWb = yield* Xlsx.decode(sparseBytes)
       const sparseStreamed = yield* Xlsx.streamRows(sparseBytes, "Sparse").pipe(Stream.runCollect)
       assert.deepStrictEqual(sparseStreamed, Xlsx.rows(sparseWb, "Sparse"))
+
+      // 5. Round 1 regression checks:
+      // - Multiple <cols> blocks shift independently
+      const multiColsWb = Xlsx.empty.pipe(Xlsx.addSheet("M", [["a", "b", "c"]]))
+      const mPath = Opc.related(multiColsWb.package, multiColsWb.main, "worksheet")[0]!
+      const mXml = Opc.getXml(multiColsWb.package, mPath)!
+      const twoColsWb: Xlsx.Workbook = {
+        ...multiColsWb,
+        package: Opc.setXml(multiColsWb.package, mPath, {
+          ...mXml,
+          children: [
+            el("cols", {}, [el("col", { min: "1", max: "1", width: "10", customWidth: "1" })]),
+            el("cols", {}, [el("col", { min: "3", max: "3", width: "20", customWidth: "1" })]),
+            ...mXml.children
+          ]
+        })
+      }
+      const shiftedTwoCols = Xlsx.insertColumns(twoColsWb, "M", 1, 1)
+      const shiftedColsAttrs = descendants(Opc.getXml(shiftedTwoCols.package, mPath)!, "col").map((c) => [
+        c.attributes.min,
+        c.attributes.max
+      ])
+      assert.deepStrictEqual(shiftedColsAttrs, [["2", "2"], ["4", "4"]])
+      const deletedFirstBlock = Xlsx.deleteColumns(twoColsWb, "M", 1, 1)
+      const afterDelColsAttrs = descendants(Opc.getXml(deletedFirstBlock.package, mPath)!, "col").map((c) => [
+        c.attributes.min,
+        c.attributes.max
+      ])
+      assert.deepStrictEqual(afterDelColsAttrs, [["2", "2"]])
+
+      // - External [1]Data!A1 & 3-D Jan:Mar!A1 shared formulas expand properly; follower text doesn't overwrite master; si="00" matches "0"
+      const shWb = Xlsx.empty.pipe(Xlsx.addSheet("S", [[1]]), Xlsx.addSheet("Kill", [[2]]))
+      const sPath = Opc.related(shWb.package, shWb.main, "worksheet")[0]!
+      const sXml = Opc.getXml(shWb.package, sPath)!
+      const shWithGroups: Xlsx.Workbook = {
+        ...shWb,
+        package: Opc.setXml(shWb.package, sPath, {
+          ...sXml,
+          children: sXml.children.map((ch) =>
+            typeof ch !== "string" && ch.name === "sheetData"
+              ? el("sheetData", {}, [
+                el("row", { r: "1" }, [
+                  el("c", { r: "A1" }, [
+                    el("f", { t: "shared", ref: "A1:A3", si: "0" }, ["[1]Data!B1+Jan:Mar!C1"]),
+                    el("v", {}, ["1"])
+                  ]),
+                  el("c", { r: "B1" }, [
+                    el("f", { t: "shared", ref: "B1:B2", si: "1" }, ["Kill!A1*2"]),
+                    el("v", {}, ["4"])
+                  ])
+                ]),
+                el("row", { r: "2" }, [
+                  el("c", { r: "A2" }, [el("f", { t: "shared", si: "00" }, ["999"]), el("v", {}, ["2"])]),
+                  el("c", { r: "B2" }, [el("f", { t: "shared", si: "1" }), el("v", {}, ["8"])])
+                ]),
+                el("row", { r: "3" }, [
+                  el("c", { r: "A3" }, [el("f", { t: "shared", si: "0" }), el("v", {}, ["3"])])
+                ])
+              ])
+              : ch
+          )
+        })
+      }
+      assert.strictEqual(
+        shWithGroups.pipe(Xlsx.cell("S", "A2"), Option.getOrUndefined)?.formula,
+        "[1]Data!B2+Jan:Mar!C2"
+      )
+      assert.strictEqual(
+        shWithGroups.pipe(Xlsx.cell("S", "A3"), Option.getOrUndefined)?.formula,
+        "[1]Data!B3+Jan:Mar!C3"
+      )
+      // removeSheet clears stale cached <v> on shared slaves too
+      const afterKill = Xlsx.removeSheet(shWithGroups, "Kill")
+      assert.strictEqual(afterKill.pipe(Xlsx.cell("S", "B2"), Option.getOrUndefined)?.formula, "#REF!*2")
+      assert.strictEqual(afterKill.pipe(Xlsx.cell("S", "B2"), Option.getOrUndefined)?.value, null)
+
+      // - encodeStream sanitizes U+FFFE/U+FFFF, preserves \r and \r\n, and keeps headerStyle on DateTime headers
+      const headerDate = DateTime.makeUnsafe("2026-01-01T00:00:00Z")
+      const sanChunks = yield* Xlsx.encodeStream([
+        {
+          name: "San",
+          headerStyle: { bold: true, fill: "FF0000" },
+          rows: Stream.make(["Hi", headerDate] as const, ["a\uFFFEb\uFFFFc", "x\ry\r\nz"] as const)
+        }
+      ]).pipe(Stream.runCollect)
+      const sanTotal = sanChunks.reduce((n, c) => n + c.length, 0)
+      const sanBytes = new Uint8Array(sanTotal)
+      let sanOff = 0
+      for (const c of sanChunks) {
+        sanBytes.set(c, sanOff)
+        sanOff += c.length
+      }
+      const sanDec = yield* Xlsx.decode(sanBytes)
+      const sanRows = Xlsx.rows(sanDec, "San")
+      assert.strictEqual(sanRows[1]?.[0], "abc")
+      assert.strictEqual(sanRows[1]?.[1], "x\ry\r\nz")
+      assert.isTrue(DateTime.isDateTime(sanRows[0]?.[1]))
+      // B1 date header uses a dedicated styled cellXf (not the plain unstyled date xf 1)
+      assert.notStrictEqual(styleOf(sanDec, "B1"), "1")
+
+      // - streamRows handles 25,000 rows with a value only in column Z (no false cumulative sparse-gap rejection)
+      const colZRow: Array<string | null> = Arr.makeBy(26, (i) => i === 25 ? "Z" : null)
+      const colZChunks = yield* Xlsx.encodeStream([
+        { name: "ColZ", rows: Stream.range(1, 25_000).pipe(Stream.map(() => colZRow)) }
+      ]).pipe(Stream.runCollect)
+      const colZTotal = colZChunks.reduce((n, c) => n + c.length, 0)
+      const colZBytes = new Uint8Array(colZTotal)
+      let colZOff = 0
+      for (const c of colZChunks) {
+        colZBytes.set(c, colZOff)
+        colZOff += c.length
+      }
+      const colZCount = yield* Xlsx.streamRows(colZBytes, "ColZ").pipe(Stream.runCount)
+      assert.strictEqual(colZCount, 25_000)
+
+      // - streamRows accepts namespace-prefixed worksheets (`x:worksheet`) and rejects invalid roots & bad `r`
+      const prefWb = Xlsx.empty.pipe(Xlsx.addSheet("P", [[1]]))
+      const pPath = Opc.related(prefWb.package, prefWb.main, "worksheet")[0]!
+      const prefXmlStr =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData><x:row r=\"1\"><x:c r=\"A1\"><x:v>123</x:v></x:c></x:row></x:sheetData></x:worksheet>"
+      const prefBytes = yield* Opc.encode({
+        parts: new Map([...prefWb.package.parts, [pPath, { bytes: new TextEncoder().encode(prefXmlStr) }]])
+      })
+      const prefRows = yield* Xlsx.streamRows(prefBytes, "P").pipe(Stream.runCollect)
+      assert.deepStrictEqual(prefRows, [[123]])
+
+      const badRootBytes = yield* Opc.encode({
+        parts: new Map([...prefWb.package.parts, [pPath, { bytes: new TextEncoder().encode("<wrong/>") }]])
+      })
+      const badRootRes = yield* Xlsx.streamRows(badRootBytes, "P").pipe(Stream.runCollect, Effect.result)
+      assert.isTrue(Result.isFailure(badRootRes))
+
+      const badRowRXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"0\"><c r=\"A1\"><v>1</v></c></row></sheetData></worksheet>"
+      const badRowRBytes = yield* Opc.encode({
+        parts: new Map([...prefWb.package.parts, [pPath, { bytes: new TextEncoder().encode(badRowRXml) }]])
+      })
+      const badRowRRes = yield* Xlsx.streamRows(badRowRBytes, "P").pipe(Stream.runCollect, Effect.result)
+      assert.isTrue(Result.isFailure(badRowRRes))
     }))
 })

@@ -730,4 +730,26 @@ it.effect("streams iCalendar items via decodeStream, encodeStream, decodeChannel
     ).pipe(Ical.decodeStream, Stream.runCollect, Effect.result)
     assert.isTrue(Result.isFailure(unclosedRes))
     if (Result.isFailure(unclosedRes)) assert.strictEqual(unclosedRes.failure.reason._tag, "Unsupported")
+
+    // Round 1 regression checks: folded BEGIN:VEVENT and chunk-independent Stream.take(1) before bogus tail
+    const foldedAndBogus = new TextEncoder().encode(
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VE",
+        " VENT",
+        "UID:folded@example.com",
+        "DTSTART:20260601T100000Z",
+        "SUMMARY:Folded Marker",
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "bogus"
+      ].join("\r\n") + "\r\n"
+    )
+    const takenEvent = yield* Stream.make(foldedAndBogus).pipe(Ical.decodeStream, Stream.take(1), Stream.runCollect)
+    assert.strictEqual(takenEvent.length, 1)
+    assert.strictEqual(takenEvent[0]?._tag, "EventNode")
+    if (takenEvent[0]?._tag === "EventNode") {
+      assert.strictEqual(takenEvent[0].summary, "Folded Marker")
+    }
   }))

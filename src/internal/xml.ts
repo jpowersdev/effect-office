@@ -1,8 +1,10 @@
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Xml from "effect/encoding/Xml"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Stream from "effect/Stream"
+import * as Str from "effect/String"
 import { InvalidXml, OfficeError } from "../OfficeError.ts"
 
 export type Node = Xml.Element | string
@@ -79,6 +81,32 @@ const invalid = (path: string) => (cause: Xml.XmlError) =>
 
 // Bounds what a small archive can expand to, with room for a sheet of a few million cells
 const maxElementSize = 256 * 1024 * 1024
+
+/** Strips characters forbidden in XML 1.0 (C0 controls except TAB/LF/CR, U+FFFE/U+FFFF, and lone surrogates). */
+export const sanitizeXml10 = (text: string): string => {
+  let out = ""
+  for (let i = 0; i < text.length; i++) {
+    const code = Option.getOrElse(Str.charCodeAt(i)(text), () => 0)
+    if (
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      continue
+    }
+    if (Num.between(code, { minimum: 0xd800, maximum: 0xdbff })) {
+      const next = i + 1 < text.length ? Option.getOrElse(Str.charCodeAt(i + 1)(text), () => 0) : 0
+      if (Num.between(next, { minimum: 0xdc00, maximum: 0xdfff })) {
+        out += text[i]! + text[i + 1]!
+        i++
+      }
+      continue
+    }
+    if (Num.between(code, { minimum: 0xdc00, maximum: 0xdfff })) continue
+    out += text[i]!
+  }
+  return out
+}
 
 export const parse = (path: string, bytes: Uint8Array): Effect.Effect<Xml.Element, OfficeError> =>
   Stream.make(bytes).pipe(

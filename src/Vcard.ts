@@ -30,7 +30,11 @@ import {
   getLines,
   getParam,
   line,
+  maxStreamComponentChars,
+  maxStreamNestingDepth,
   parseComponents,
+  parseUnfoldedComponents,
+  streamLogicalLines,
   unescapeText
 } from "./internal/contentLines.ts"
 import { utf8Decode, utf8Encode } from "./internal/text.ts"
@@ -908,7 +912,7 @@ export const encode = (self: AddressBook): Effect.Effect<Uint8Array> =>
   Effect.sync(() => self.pipe(encodeString, utf8Encode))
 
 const decodeOneCardLines = (lines: ReadonlyArray<string>): Effect.Effect<ContactNode, OfficeError> =>
-  Effect.fromResult(parseComponents(Arr.join(lines, "\r\n"))).pipe(
+  Effect.fromResult(parseUnfoldedComponents(lines)).pipe(
     Effect.flatMap((components) => {
       const card = Arr.filter(components, (item) => item.name === "VCARD")[0]
       return card === undefined
@@ -923,9 +927,11 @@ const decodeOneCardLines = (lines: ReadonlyArray<string>): Effect.Effect<Contact
  *
  * **Details**
  *
- * Streams UTF-8 chunks across arbitrary chunk boundaries, handles CRLF/LF line
- * endings, RFC 6350 folded continuations, and vCard 2.1 quoted-printable soft
- * line breaks, emitting each `ContactNode` as soon as its `END:VCARD` arrives.
+ * Streams UTF-8 chunks across arbitrary chunk boundaries in linear time,
+ * handles CRLF/LF/CR line endings, RFC 6350 folded continuations (including
+ * folded component markers), vCard 2.1 quoted-printable soft line breaks, and
+ * nested `BEGIN:VCARD` blocks (such as `AGENT`), emitting each `ContactNode`
+ * immediately when its outer `END:VCARD` arrives.
  *
  * @stability experimental
  * @category decoding
@@ -935,90 +941,73 @@ export const decodeStream = <E = never, R = never>(
   bytes: Stream.Stream<Uint8Array, E, R>
 ): Stream.Stream<ContactNode, OfficeError | E, R> =>
   Stream.suspend(() => {
-    let pending = ""
-    let trailingCr = false
-    let inCard = false
+    let depth = 0
     let cardLines: Array<string> = []
-    let qpContinues = false
+    let cardChars = 0
 
-    const isQpHeader = (l: string): boolean => {
-      const colon = Str.indexOf(":")(l)
-      if (Option.isNone(colon)) return false
-      return /(?:^|;)(?:ENCODING=)?QUOTED-PRINTABLE(?:;|$)/i.test(Str.slice(0, colon.value)(l))
-    }
-
-    const pushLine = (rawLine: string, out: Array<ReadonlyArray<string>>): Effect.Effect<void, OfficeError> => {
-      const isFolded = Str.startsWith(" ")(rawLine) || Str.startsWith("\t")(rawLine)
-      if (!inCard) {
-        if (Str.trim(rawLine).length === 0) return Effect.void
-        if (!isFolded && Str.toUpperCase(Str.trim(rawLine)) === "BEGIN:VCARD") {
-          inCard = true
-          cardLines = [rawLine]
-          qpContinues = false
-          return Effect.void
+    const body = streamLogicalLines(bytes).pipe(
+      Stream.mapEffect((logicalLine): Effect.Effect<Option.Option<ContactNode>, OfficeError> => {
+        const trimmed = Str.trim(logicalLine)
+        if (trimmed.length === 0) return Effect.succeedNone
+        const upper = Str.toUpperCase(trimmed)
+        if (depth === 0) {
+          if (upper === "BEGIN:VCARD") {
+            depth = 1
+            cardLines = [logicalLine]
+            cardChars = logicalLine.length
+            return Effect.succeedNone
+          }
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({ message: `Unexpected vCard line outside VCARD: ${logicalLine}` })
+            })
+          )
         }
-        return Effect.fail(
-          OfficeError.make({ reason: Unsupported.make({ message: `Unexpected vCard line outside VCARD: ${rawLine}` }) })
-        )
-      }
-      cardLines.push(rawLine)
-      const wasQp = qpContinues
-      if (wasQp) {
-        qpContinues = Str.endsWith("=")(rawLine)
-        return Effect.void
-      }
-      if (isFolded) return Effect.void
-      if (isQpHeader(rawLine) && Str.endsWith("=")(rawLine)) {
-        qpContinues = true
-        return Effect.void
-      }
-      if (Str.toUpperCase(Str.trim(rawLine)) === "END:VCARD") {
-        out.push(cardLines)
-        cardLines = []
-        inCard = false
-        qpContinues = false
-      }
-      return Effect.void
-    }
-
-    const body = bytes.pipe(
-      Stream.decodeText(),
-      Stream.mapEffect((chunk): Effect.Effect<ReadonlyArray<ContactNode>, OfficeError> =>
-        Effect.gen(function*() {
-          let text = chunk
-          if (trailingCr) {
-            trailingCr = false
-            if (Str.startsWith("\n")(text)) text = Str.slice(1)(text)
+        cardChars += logicalLine.length
+        if (cardChars > maxStreamComponentChars) {
+          return Effect.fail(
+            OfficeError.make({
+              reason: Unsupported.make({
+                message: `Streamed VCARD exceeds maximum size (${maxStreamComponentChars} chars)`
+              })
+            })
+          )
+        }
+        cardLines.push(logicalLine)
+        if (upper === "BEGIN:VCARD") {
+          depth++
+          if (depth > maxStreamNestingDepth) {
+            return Effect.fail(
+              OfficeError.make({
+                reason: Unsupported.make({
+                  message: `Streamed VCARD exceeds maximum nesting depth (${maxStreamNestingDepth})`
+                })
+              })
+            )
           }
-          if (text.length === 0) return []
-          if (Str.endsWith("\r")(text)) trailingCr = true
-          const combined = `${pending}${text}`
-          const lines = [...Str.split(/\r\n|\r|\n/)(combined)]
-          pending = trailingCr ? "" : (lines.pop() ?? "")
-          if (trailingCr && lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
-          const completed: Array<ReadonlyArray<string>> = []
-          for (const l of lines) {
-            yield* pushLine(l, completed)
+          return Effect.succeedNone
+        }
+        if (upper === "END:VCARD") {
+          depth--
+          if (depth === 0) {
+            const completed = cardLines
+            cardLines = []
+            cardChars = 0
+            return decodeOneCardLines(completed).pipe(Effect.asSome)
           }
-          return yield* Effect.forEach(completed, decodeOneCardLines, { concurrency: 1 })
-        })
-      ),
-      Stream.flatMap((cards) => Stream.fromIterable(cards))
+        }
+        return Effect.succeedNone
+      }),
+      Stream.filterMap((opt) => Option.isSome(opt) ? Result.succeed(opt.value) : Result.failVoid)
     )
 
     const tail = Stream.fromEffect(
-      Effect.gen(function*() {
-        const completed: Array<ReadonlyArray<string>> = []
-        if (pending.length > 0) {
-          yield* pushLine(pending, completed)
-          pending = ""
-        }
-        if (inCard) {
-          return yield* OfficeError.make({ reason: Unsupported.make({ message: "Unclosed VCARD in stream" }) })
-        }
-        return yield* Effect.forEach(completed, decodeOneCardLines, { concurrency: 1 })
-      })
-    ).pipe(Stream.flatMap((cards) => Stream.fromIterable(cards)))
+      Effect.suspend(() =>
+        depth > 0
+          ? Effect.fail(OfficeError.make({ reason: Unsupported.make({ message: "Unclosed VCARD in stream" }) }))
+          : Effect.void
+      )
+    ).pipe(Stream.drain)
 
     return Stream.concat(body, tail)
   })

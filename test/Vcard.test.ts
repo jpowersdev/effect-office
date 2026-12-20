@@ -418,4 +418,44 @@ it.effect("streams vCards via decodeStream, encodeStream, decodeChannel, and enc
       Effect.result
     )
     assert.isTrue(Result.isFailure(strayRes))
+
+    // Round 1 regression checks:
+    // - Nested vCard 2.1 AGENT, folded END:VCARD, QP split after CR with empty chunk, and chunk-independent take(1)
+    const nestedRaw = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Outer",
+      "AGENT:",
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "FN:Inner",
+      "END:VCARD",
+      "END:VCA",
+      " RD"
+    ].join("\r\n") + "\r\n"
+    const nestedDecoded = yield* Stream.make(new TextEncoder().encode(nestedRaw)).pipe(
+      Vcard.decodeStream,
+      Stream.runCollect
+    )
+    assert.strictEqual(nestedDecoded.length, 1)
+    assert.strictEqual(nestedDecoded[0]?.fullName, "Outer")
+
+    // Valid card followed by bogus line in a single chunk still yields card 1 under Stream.take(1)
+    const validThenBogus = new TextEncoder().encode(
+      "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Good\r\nEND:VCARD\r\nbogus\r\n"
+    )
+    const takenOne = yield* Stream.make(validThenBogus).pipe(Vcard.decodeStream, Stream.take(1), Stream.runCollect)
+    assert.strictEqual(takenOne.length, 1)
+    assert.strictEqual(takenOne[0]?.fullName, "Good")
+
+    // QP soft break split after CR with an intervening empty byte chunk
+    const enc = new TextEncoder()
+    const qpChunks = Stream.make(
+      enc.encode("BEGIN:VCARD\r\nVERSION:2.1\r\nFN:QP\r\nNOTE;ENCODING=QUOTED-PRINTABLE:foo=\r"),
+      new Uint8Array(0),
+      enc.encode("\nbar\r\nEND:VCARD\r\n")
+    )
+    const qpDecoded = yield* qpChunks.pipe(Vcard.decodeStream, Stream.runCollect)
+    assert.strictEqual(qpDecoded.length, 1)
+    assert.strictEqual(qpDecoded[0]?.note, "foobar")
   }))
