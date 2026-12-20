@@ -347,8 +347,100 @@ const classifyOle2Slice = (bytes: Uint8Array, start: number, end: number): Optio
   return Option.none()
 }
 
+const classifyOle2Names = (names: ReadonlyArray<string>): Option.Option<DetectedFormat> => {
+  let sawMsg = false
+  for (const name of names) {
+    if (name === "EncryptedPackage") return Option.some(formats["encrypted-ooxml"])
+    if (name === "WordDocument") return Option.some(formats.doc)
+    if (name === "Workbook" || name === "Book") return Option.some(formats.xls)
+    if (name === "PowerPoint Document") return Option.some(formats.ppt)
+    if (Str.startsWith("__substg1.0_")(name) || name === "__properties_version1.0") sawMsg = true
+  }
+  return sawMsg ? Option.some(formats.msg) : Option.none()
+}
+
+const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefined => {
+  if (bytes.length < 512) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const sectorShift = view.getUint16(0x1e, true)
+  if (sectorShift !== 9 && sectorShift !== 12) return undefined
+  const sectorSize = 1 << sectorShift
+  const firstDirSector = view.getUint32(0x30, true)
+  if (firstDirSector >= 0xfffffff0) return undefined
+
+  const sectorOffset = (sec: number): number => (sec + 1) * sectorSize
+  const entriesPerFat = sectorSize >>> 2
+
+  const readFatNext = (sec: number): number | undefined => {
+    const fatIdx = Math.floor(sec / entriesPerFat)
+    if (fatIdx >= 109) return undefined
+    const fatSec = view.getUint32(0x4c + fatIdx * 4, true)
+    if (fatSec >= 0xfffffff0) return undefined
+    const off = sectorOffset(fatSec) + (sec % entriesPerFat) * 4
+    if (off + 4 > bytes.length) return undefined
+    return view.getUint32(off, true)
+  }
+
+  const dirOffsets: Array<number> = []
+  const seenSectors = new Set<number>()
+  let curSec: number | undefined = firstDirSector
+  while (curSec !== undefined && curSec < 0xfffffff0 && !seenSectors.has(curSec) && dirOffsets.length < 64) {
+    const off = sectorOffset(curSec)
+    if (off + sectorSize > bytes.length) break
+    seenSectors.add(curSec)
+    dirOffsets.push(off)
+    const next = readFatNext(curSec)
+    if (next === undefined || next === 0xfffffffe) break
+    curSec = next
+  }
+  if (dirOffsets.length === 0) return undefined
+
+  const entriesPerSector = sectorSize >>> 7
+  const totalEntries = dirOffsets.length * entriesPerSector
+  const entryOffset = (id: number): number | undefined => {
+    if (id < 0 || id >= totalEntries) return undefined
+    const secIdx = Math.floor(id / entriesPerSector)
+    return dirOffsets[secIdx]! + (id % entriesPerSector) * 128
+  }
+
+  const rootOff = entryOffset(0)
+  if (rootOff === undefined || bytes[rootOff + 66] !== 5) return undefined
+  const rootChild = view.getUint32(rootOff + 76, true)
+  if (rootChild >= totalEntries) return undefined
+
+  const names: Array<string> = []
+  const visited = new Set<number>()
+  const stack: Array<number> = [rootChild]
+  while (stack.length > 0 && visited.size < 4096) {
+    const id = stack.pop()!
+    if (visited.has(id)) continue
+    const off = entryOffset(id)
+    if (off === undefined) continue
+    visited.add(id)
+    const objType = bytes[off + 66]!
+    if (objType === 1 || objType === 2) {
+      const byteLen = Math.min(view.getUint16(off + 64, true), 64)
+      const charCount = byteLen >= 2 ? (byteLen >>> 1) - 1 : 0
+      let name = ""
+      for (let j = 0; j < charCount; j++) {
+        const code = view.getUint16(off + j * 2, true)
+        if (code === 0) break
+        name += String.fromCharCode(code)
+      }
+      if (name.length > 0) names.push(name)
+    }
+    const left = view.getUint32(off + 68, true)
+    const right = view.getUint32(off + 72, true)
+    if (left < totalEntries && !visited.has(left)) stack.push(left)
+    if (right < totalEntries && !visited.has(right)) stack.push(right)
+  }
+  return names.length > 0 ? names : undefined
+}
+
 const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
-  // Read OLE2 CFBF header to locate the actual directory sector (works even for large files where directory sits near EOF)
+  const rootChildren = readOle2RootChildren(bytes)
+  if (rootChildren !== undefined) return classifyOle2Names(rootChildren)
+  // Fallback for truncated or minimal synthetic OLE2 headers without a full CFBF directory tree
   if (bytes.length >= 512) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, 512)
     const sectorShift = view.getUint16(0x1e, true)
@@ -369,10 +461,21 @@ const maxDetectZipEntries = 10_000
 const maxDetectZipDecompressedBytes = 16 * 1024 * 1024
 const maxDetectZipRetainedBytes = 256 * 1024
 const maxDetectInfoJsonBytes = 65_536
+const detectZipSliceSize = 65_536
 
 const isTextPackInfoPath = (path: string): boolean => path === "info.json" || /^[^/]+\/info\.json$/.test(path)
 const isTextPackMarkdownPath = (path: string): boolean =>
   path === "text.md" || path === "text.markdown" || /^[^/]+\/text\.(?:md|markdown)$/i.test(path)
+
+const dirOfPath = (path: string): string => {
+  const slash = Option.getOrElse(Str.lastIndexOf("/")(path), () => -1)
+  return slash < 0 ? "" : Str.slice(0, slash + 1)(path)
+}
+
+const isTextPackInfoText = (text: string, hasSiblingMarkdown: boolean): boolean =>
+  Str.includes("\"net.daringfireball.markdown\"")(text) ||
+  Str.includes("\"org.textbundle.package\"")(text) ||
+  (Str.includes("\"version\"")(text) && hasSiblingMarkdown)
 
 const matchOoxmlContentType = (text: string): DetectedFormat | undefined => {
   if (Str.includes("wordprocessingml.document.main+xml")(text)) return formats.docx
@@ -396,19 +499,331 @@ const matchOdfOrEpubMime = (mime: string): DetectedFormat | undefined => {
   return undefined
 }
 
+interface ZipCdEntry {
+  readonly name: string
+  readonly method: number
+  readonly compSize: number
+  readonly uncompSize: number
+  readonly localOffset: number
+}
+
+interface ZipCdScan {
+  readonly _tag: "Ok"
+  readonly mimetypeEntry: ZipCdEntry | undefined
+  readonly contentTypesEntry: ZipCdEntry | undefined
+  readonly sawContainerXml: boolean
+  readonly textPackMarkdownDirs: ReadonlySet<string>
+  readonly infoJsonEntries: ReadonlyArray<ZipCdEntry>
+}
+
+const readUint64Safe = (view: DataView, off: number): number =>
+  view.getUint32(off + 4, true) * 0x100000000 + view.getUint32(off, true)
+
+const scanZipCentralDirectory = (
+  bytes: Uint8Array
+): ZipCdScan | { readonly _tag: "LimitExceeded" } | { readonly _tag: "Invalid" } => {
+  if (bytes.length < 22) return { _tag: "Invalid" }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const minPos = Math.max(0, bytes.length - 22 - 65_535)
+  let eocdPos = -1
+  for (let pos = bytes.length - 22; pos >= minPos; pos--) {
+    if (view.getUint32(pos, true) === 0x06054b50 && pos + 22 + view.getUint16(pos + 20, true) === bytes.length) {
+      eocdPos = pos
+      break
+    }
+  }
+  if (eocdPos < 0) return { _tag: "Invalid" }
+
+  let totalEntries = view.getUint16(eocdPos + 10, true)
+  let cdSize = view.getUint32(eocdPos + 12, true)
+  let cdOffset = view.getUint32(eocdPos + 16, true)
+
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    if (eocdPos < 20 || view.getUint32(eocdPos - 20, true) !== 0x07064b50) return { _tag: "Invalid" }
+    const z64Off = readUint64Safe(view, eocdPos - 12)
+    if (z64Off < 0 || z64Off + 56 > eocdPos - 20 || view.getUint32(z64Off, true) !== 0x06064b50) {
+      return { _tag: "Invalid" }
+    }
+    totalEntries = readUint64Safe(view, z64Off + 32)
+    cdSize = readUint64Safe(view, z64Off + 40)
+    cdOffset = readUint64Safe(view, z64Off + 48)
+  }
+
+  if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > eocdPos) return { _tag: "Invalid" }
+  if (totalEntries > maxDetectZipEntries) return { _tag: "LimitExceeded" }
+
+  let off = cdOffset
+  const cdEnd = cdOffset + cdSize
+  let entryCount = 0
+  let dirPayloadBytes = 0
+  let mimetypeEntry: ZipCdEntry | undefined = undefined
+  let contentTypesEntry: ZipCdEntry | undefined = undefined
+  let sawContainerXml = false
+  const textPackMarkdownDirs = new Set<string>()
+  const infoJsonEntries: Array<ZipCdEntry> = []
+
+  while (off < cdEnd) {
+    if (off + 46 > cdEnd || view.getUint32(off, true) !== 0x02014b50) return { _tag: "Invalid" }
+    entryCount++
+    if (entryCount > maxDetectZipEntries) return { _tag: "LimitExceeded" }
+
+    const flags = view.getUint16(off + 8, true)
+    const method = view.getUint16(off + 10, true)
+    let compSize = view.getUint32(off + 20, true)
+    let uncompSize = view.getUint32(off + 24, true)
+    const nameLen = view.getUint16(off + 28, true)
+    const extraLen = view.getUint16(off + 30, true)
+    const commentLen = view.getUint16(off + 32, true)
+    let localOffset = view.getUint32(off + 42, true)
+
+    const nameStart = off + 46
+    const extraStart = nameStart + nameLen
+    const nextOff = extraStart + extraLen + commentLen
+    if (nextOff > cdEnd) return { _tag: "Invalid" }
+
+    if (uncompSize === 0xffffffff || compSize === 0xffffffff || localOffset === 0xffffffff) {
+      let ex = extraStart
+      const exEnd = extraStart + extraLen
+      while (ex + 4 <= exEnd) {
+        const headerId = view.getUint16(ex, true)
+        const dataLen = view.getUint16(ex + 2, true)
+        const fieldEnd = ex + 4 + dataLen
+        if (fieldEnd > exEnd) break
+        if (headerId === 0x0001) {
+          let p = ex + 4
+          if (uncompSize === 0xffffffff && p + 8 <= fieldEnd) {
+            uncompSize = readUint64Safe(view, p)
+            p += 8
+          }
+          if (compSize === 0xffffffff && p + 8 <= fieldEnd) {
+            compSize = readUint64Safe(view, p)
+            p += 8
+          }
+          if (localOffset === 0xffffffff && p + 8 <= fieldEnd) {
+            localOffset = readUint64Safe(view, p)
+          }
+          break
+        }
+        ex = fieldEnd
+      }
+    }
+
+    const name = utf8Decode(bytes.subarray(nameStart, extraStart))
+    if (Str.endsWith("/")(name)) {
+      dirPayloadBytes += uncompSize
+      if (dirPayloadBytes > maxDetectZipDecompressedBytes) return { _tag: "LimitExceeded" }
+    } else if ((flags & 0x01) === 0) {
+      const entry: ZipCdEntry = { name, method, compSize, uncompSize, localOffset }
+      if (name === "mimetype" && mimetypeEntry === undefined) {
+        mimetypeEntry = entry
+      } else if (name === "[Content_Types].xml" && contentTypesEntry === undefined) {
+        contentTypesEntry = entry
+      } else if (name === "META-INF/container.xml") {
+        sawContainerXml = true
+      } else if (isTextPackMarkdownPath(name)) {
+        textPackMarkdownDirs.add(dirOfPath(name))
+      } else if (isTextPackInfoPath(name)) {
+        infoJsonEntries.push(entry)
+      }
+    }
+    off = nextOff
+  }
+
+  return {
+    _tag: "Ok",
+    mimetypeEntry,
+    contentTypesEntry,
+    sawContainerXml,
+    textPackMarkdownDirs,
+    infoJsonEntries
+  }
+}
+
+const streamZipEntrySlices = (
+  bytes: Uint8Array,
+  entry: ZipCdEntry,
+  budget: { decompressedBytes: number },
+  onSlice: (slice: Uint8Array) => boolean
+): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    if (entry.localOffset < 0 || entry.localOffset + 30 > bytes.length) return Effect.void
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (view.getUint32(entry.localOffset, true) !== 0x04034b50) return Effect.void
+    const localNameLen = view.getUint16(entry.localOffset + 26, true)
+    const localExtraLen = view.getUint16(entry.localOffset + 28, true)
+    const dataStart = entry.localOffset + 30 + localNameLen + localExtraLen
+    const dataEnd = dataStart + entry.compSize
+    if (entry.compSize < 0 || !Num.between({ minimum: 0, maximum: bytes.length })(dataEnd)) return Effect.void
+    const compressed = bytes.subarray(dataStart, dataEnd)
+
+    if (entry.method === 0) {
+      return Effect.sync(() => {
+        for (let pos = 0; pos < compressed.length; pos += detectZipSliceSize) {
+          const slice = compressed.subarray(pos, Math.min(pos + detectZipSliceSize, compressed.length))
+          budget.decompressedBytes += slice.length
+          if (budget.decompressedBytes > maxDetectZipDecompressedBytes) break
+          if (!onSlice(slice)) break
+        }
+      })
+    }
+
+    if (entry.method === 8) {
+      return Effect.gen(function*() {
+        let offset = 0
+        const source = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset >= compressed.length) {
+              controller.close()
+              return
+            }
+            const end = Math.min(offset + 4096, compressed.length)
+            controller.enqueue(compressed.subarray(offset, end))
+            offset = end
+          }
+        })
+        const ds = new DecompressionStream("deflate-raw")
+        const pipePromise = source.pipeTo(ds.writable as WritableStream<Uint8Array>).catch(() => {})
+        const reader = ds.readable.getReader()
+        const cancelReader = Effect.promise(() => reader.cancel().catch(() => {}))
+        const cleanup = Effect.sync(() => {
+          reader.releaseLock()
+        }).pipe(Effect.andThen(Effect.promise(() => pipePromise)))
+
+        return yield* Effect.gen(function*() {
+          let stopped = false
+          while (!stopped) {
+            const step = yield* Effect.tryPromise({
+              try: () => reader.read(),
+              catch: () => undefined
+            })
+            if (step.done) break
+            const value = step.value
+            for (let i = 0; i < value.length; i += detectZipSliceSize) {
+              const slice = value.subarray(i, Math.min(i + detectZipSliceSize, value.length))
+              budget.decompressedBytes += slice.length
+              if (budget.decompressedBytes > maxDetectZipDecompressedBytes || !onSlice(slice)) {
+                stopped = true
+                yield* cancelReader
+                break
+              }
+            }
+          }
+        }).pipe(Effect.ensuring(cleanup))
+      }).pipe(Effect.ignore)
+    }
+
+    return Effect.void
+  })
+
+const readBoundedCdEntry = (
+  bytes: Uint8Array,
+  entry: ZipCdEntry,
+  budget: { decompressedBytes: number; retainedBytes: number },
+  entryCap: number
+): Effect.Effect<Uint8Array> =>
+  Effect.suspend(() => {
+    const limit = Num.clamp(maxDetectZipRetainedBytes - budget.retainedBytes, { minimum: 0, maximum: entryCap })
+    if (limit <= 0) return Effect.succeed(new Uint8Array(0))
+    const chunks: Array<Uint8Array> = []
+    let collected = 0
+    return streamZipEntrySlices(bytes, entry, budget, (slice) => {
+      const remaining = limit - collected
+      if (remaining <= 0) return false
+      if (slice.length <= remaining) {
+        chunks.push(slice)
+        collected += slice.length
+        budget.retainedBytes += slice.length
+      } else {
+        chunks.push(slice.subarray(0, remaining))
+        collected = limit
+        budget.retainedBytes += remaining
+        return false
+      }
+      return collected < limit
+    }).pipe(Effect.map(() => Bytes.concat(chunks)))
+  })
+
+const scanCdContentTypes = (
+  bytes: Uint8Array,
+  entry: ZipCdEntry,
+  budget: { decompressedBytes: number }
+): Effect.Effect<DetectedFormat | undefined> =>
+  Effect.suspend(() => {
+    let tail = ""
+    let matched: DetectedFormat | undefined = undefined
+    const decoder = new TextDecoder()
+    return streamZipEntrySlices(bytes, entry, budget, (slice) => {
+      const part = decoder.decode(slice, { stream: true })
+      const combined = `${tail}${part}`
+      const hit = matchOoxmlContentType(combined)
+      if (hit !== undefined) {
+        matched = hit
+        return false
+      }
+      tail = combined.length > 128 ? Str.slice(-128)(combined) : combined
+      return true
+    }).pipe(
+      Effect.map(() => {
+        if (matched !== undefined) return matched
+        const finalPart = decoder.decode()
+        if (finalPart.length > 0) {
+          matched = matchOoxmlContentType(`${tail}${finalPart}`)
+        }
+        return matched
+      })
+    )
+  })
+
+const classifyZipFromCd = (
+  bytes: Uint8Array,
+  scan: ZipCdScan
+): Effect.Effect<Option.Option<DetectedFormat>> =>
+  Effect.gen(function*() {
+    const budget = { decompressedBytes: 0, retainedBytes: 0 }
+
+    if (scan.mimetypeEntry !== undefined) {
+      const data = yield* readBoundedCdEntry(bytes, scan.mimetypeEntry, budget, 256)
+      const matched = matchOdfOrEpubMime(Str.trim(utf8Decode(data)))
+      if (matched !== undefined) return Option.some(matched)
+    }
+
+    if (scan.contentTypesEntry !== undefined) {
+      const matched = yield* scanCdContentTypes(bytes, scan.contentTypesEntry, budget)
+      if (matched !== undefined) return Option.some(matched)
+    }
+
+    if (scan.sawContainerXml) return Option.some(formats.epub)
+
+    for (const infoEntry of scan.infoJsonEntries) {
+      if (
+        budget.retainedBytes >= maxDetectZipRetainedBytes || budget.decompressedBytes > maxDetectZipDecompressedBytes
+      ) {
+        break
+      }
+      const data = yield* readBoundedCdEntry(bytes, infoEntry, budget, maxDetectInfoJsonBytes)
+      if (data.length === 0) continue
+      const text = utf8Decode(data)
+      if (isTextPackInfoText(text, scan.textPackMarkdownDirs.has(dirOfPath(infoEntry.name)))) {
+        return Option.some(formats.textpack)
+      }
+    }
+
+    return Option.none()
+  })
+
 class DetectStop {
   readonly _tag = "DetectStop"
 }
 
-const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>
+const classifyZipStreaming = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>
   Effect.suspend(() => {
     let entryCount = 0
     let decompressedBytes = 0
     let retainedBytes = 0
     let found: DetectedFormat | undefined = undefined
     let sawContainerXml = false
-    let sawTextPackMarkdown = false
-    let firstInfoJson: Uint8Array | undefined = undefined
+    const textPackMarkdownDirs = new Set<string>()
+    const pendingInfoByDir = new Set<string>()
 
     const chargeDecompressed = (n: number): Effect.Effect<void, DetectStop> => {
       decompressedBytes += n
@@ -457,15 +872,20 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
         const decoder = new TextDecoder()
         return body.pipe(
           Stream.runForEach((chunk) =>
-            Effect.flatMap(chargeDecompressed(chunk.length), () => {
-              const part = decoder.decode(chunk, { stream: true })
-              const combined = `${tail}${part}`
-              const matched = matchOoxmlContentType(combined)
-              if (matched !== undefined) {
-                found = matched
-                return Effect.fail(new DetectStop())
+            Effect.suspend((): Effect.Effect<void, DetectStop> => {
+              for (let pos = 0; pos < chunk.length; pos += detectZipSliceSize) {
+                const slice = chunk.subarray(pos, Math.min(pos + detectZipSliceSize, chunk.length))
+                decompressedBytes += slice.length
+                if (decompressedBytes > maxDetectZipDecompressedBytes) return Effect.fail(new DetectStop())
+                const part = decoder.decode(slice, { stream: true })
+                const combined = `${tail}${part}`
+                const matched = matchOoxmlContentType(combined)
+                if (matched !== undefined) {
+                  found = matched
+                  return Effect.fail(new DetectStop())
+                }
+                tail = combined.length > 128 ? Str.slice(-128)(combined) : combined
               }
-              tail = combined.length > 128 ? Str.slice(-128)(combined) : combined
               return Effect.void
             })
           ),
@@ -485,10 +905,10 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
 
     return Stream.make(bytes).pipe(
       Stream.pipeThroughChannel(Zip.decode()),
-      Stream.filter((entry) => entry.header.type === "File"),
       Stream.runForEach((entry): Effect.Effect<void, Zip.ZipError | DetectStop> => {
         entryCount++
         if (entryCount > maxDetectZipEntries) return Effect.fail(new DetectStop())
+        if (entry.header.type !== "File") return drainEntry(entry.body)
         const p = entry.header.path
         if (p === "mimetype") {
           return readSmallEntry(entry.body, 256).pipe(
@@ -510,17 +930,26 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
           return drainEntry(entry.body)
         }
         if (isTextPackMarkdownPath(p)) {
-          sawTextPackMarkdown = true
+          textPackMarkdownDirs.add(dirOfPath(p))
           return drainEntry(entry.body)
         }
-        if (isTextPackInfoPath(p) && firstInfoJson === undefined) {
+        if (isTextPackInfoPath(p) && retainedBytes < maxDetectZipRetainedBytes) {
           return readSmallEntry(entry.body, maxDetectInfoJsonBytes).pipe(
-            Effect.tap((data) =>
-              Effect.sync(() => {
-                firstInfoJson = data
-              })
-            ),
-            Effect.asVoid
+            Effect.flatMap((data) => {
+              const text = utf8Decode(data)
+              const dir = dirOfPath(p)
+              if (
+                Str.includes("\"net.daringfireball.markdown\"")(text) ||
+                Str.includes("\"org.textbundle.package\"")(text)
+              ) {
+                found = formats.textpack
+                return Effect.fail(new DetectStop())
+              }
+              if (Str.includes("\"version\"")(text)) {
+                pendingInfoByDir.add(dir)
+              }
+              return Effect.void
+            })
           )
         }
         return drainEntry(entry.body)
@@ -532,21 +961,21 @@ const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFor
       Effect.map((): Option.Option<DetectedFormat> => {
         if (found !== undefined) return Option.some(found)
         if (sawContainerXml) return Option.some(formats.epub)
-        if (firstInfoJson !== undefined) {
-          const text = utf8Decode(firstInfoJson)
-          if (
-            Str.includes("\"net.daringfireball.markdown\"")(text) ||
-            Str.includes("\"org.textbundle.package\"")(text) ||
-            (Str.includes("\"version\"")(text) && sawTextPackMarkdown)
-          ) {
-            return Option.some(formats.textpack)
-          }
+        for (const dir of pendingInfoByDir) {
+          if (textPackMarkdownDirs.has(dir)) return Option.some(formats.textpack)
         }
         return Option.none()
       }),
       Effect.orElseSucceed(() => Option.none<DetectedFormat>())
     )
   })
+
+const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> => {
+  const cdScan = scanZipCentralDirectory(bytes)
+  if (cdScan._tag === "LimitExceeded") return Effect.succeedNone
+  if (cdScan._tag === "Ok") return classifyZipFromCd(bytes, cdScan)
+  return classifyZipStreaming(bytes)
+}
 
 const stripXmlProlog = (text: string): string => {
   let rest = Str.trimStart(text)
@@ -616,13 +1045,26 @@ const textFormats = new Set<FormatId>([
   "rtf"
 ])
 
+const hasUtf16Bom = (bytes: Uint8Array): boolean =>
+  bytes.length >= 2 &&
+  ((bytes[0] === 0xff && bytes[1] === 0xfe && !(bytes.length >= 4 && bytes[2] === 0 && bytes[3] === 0)) ||
+    (bytes[0] === 0xfe && bytes[1] === 0xff))
+
 const hasBinaryNulByte = (bytes: Uint8Array): boolean => {
   const limit = Math.min(bytes.length, 4096)
+  if (hasUtf16Bom(bytes)) {
+    for (let i = 2; i + 1 < limit; i += 2) {
+      if (bytes[i] === 0 && bytes[i + 1] === 0) return true
+    }
+    return false
+  }
   for (let i = 0; i < limit; i++) {
     if (bytes[i] === 0) return true
   }
   return false
 }
+
+const rfc5322HeaderRe = /^[\x21-\x39\x3B-\x7E]+:[ \t]*/
 
 const classifyText = (bytes: Uint8Array, textHint?: DetectedFormat): Option.Option<DetectedFormat> => {
   const sample = utf8Decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
@@ -662,24 +1104,35 @@ const classifyText = (bytes: Uint8Array, textHint?: DetectedFormat): Option.Opti
     }
     if (/^<opml(?:\s|>)/i.test(root)) return Option.some(formats.opml)
   }
-  // Strict RFC 5322 header block check: line 0 must be a header, every line before the first blank
-  // line must be a header or folded continuation, and at least 2 known email headers must appear.
-  const head = Str.split(/\r?\n\r?\n/)(trimmed)[0] ?? ""
-  const headerLines = Str.split(/\r?\n/)(head)
-  if (headerLines.length >= 2 && /^[A-Za-z0-9-]+:[ \t]*/.test(headerLines[0]!)) {
+  // Strict RFC 5322 header block check: line 0 (without stripping leading blank lines) must be a header,
+  // every line before the first blank line must be a valid ftext header or folded continuation, and at
+  // least 2 known email headers must appear. Drop a potentially truncated trailing line when the 4 KiB
+  // sample cuts before the header/body blank line.
+  const blankSep = /\r?\n\r?\n/.exec(noBom)
+  const head = blankSep === null ? noBom : Str.slice(0, blankSep.index)(noBom)
+  const rawHeaderLines = Str.split(/\r?\n/)(head)
+  const headerLines = blankSep === null
+    ? bytes.length > 4096 || (rawHeaderLines.length > 0 && rawHeaderLines[rawHeaderLines.length - 1] === "")
+      ? Arr.dropRight(rawHeaderLines, 1)
+      : rawHeaderLines
+    : rawHeaderLines
+  if (headerLines.length >= 2 && rfc5322HeaderRe.test(headerLines[0]!)) {
     let allValidHeaders = true
     let knownEmailHeaders = 0
     let hasStrongEmailHeader = false
     for (let i = 0; i < headerLines.length; i++) {
       const line = headerLines[i]!
       if (i > 0 && (Str.startsWith(" ")(line) || Str.startsWith("\t")(line))) continue
-      if (!/^[A-Za-z0-9-]+:[ \t]*/.test(line)) {
+      if (!rfc5322HeaderRe.test(line)) {
         allValidHeaders = false
         break
       }
       if (/^(?:From|To|Subject|Date|Message-ID|MIME-Version|Return-Path|Delivered-To|Received):/i.test(line)) {
         knownEmailHeaders++
-        if (/^(?:From|To|Message-ID|MIME-Version|Return-Path|Delivered-To|Received):/i.test(line)) {
+        if (
+          /^(?:Message-ID|MIME-Version|Return-Path|Delivered-To|Received):/i.test(line) ||
+          (/^(?:From|To):/i.test(line) && Str.includes("@")(line))
+        ) {
           hasStrongEmailHeader = true
         }
       }
@@ -693,22 +1146,25 @@ const classifyText = (bytes: Uint8Array, textHint?: DetectedFormat): Option.Opti
   return Option.none()
 }
 
-const hintFromOptions = (options?: DetectOptions): Option.Option<DetectedFormat> => {
+const compatibleHint = (
+  options: DetectOptions | undefined,
+  allowed?: ReadonlySet<FormatId>
+): Option.Option<DetectedFormat> => {
   if (options === undefined) return Option.none()
   if (options.mimeType !== undefined) {
     const byMime = fromMimeType(options.mimeType)
-    if (Option.isSome(byMime)) return byMime
+    if (Option.isSome(byMime) && (allowed === undefined || allowed.has(byMime.value.format))) {
+      return byMime
+    }
   }
   if (options.filename !== undefined) {
-    return fromExtension(options.filename)
+    const byExt = fromExtension(options.filename)
+    if (Option.isSome(byExt) && (allowed === undefined || allowed.has(byExt.value.format))) {
+      return byExt
+    }
   }
   return Option.none()
 }
-
-const filterHint = (
-  hint: Option.Option<DetectedFormat>,
-  allowed: ReadonlySet<FormatId>
-): Option.Option<DetectedFormat> => Option.filter(hint, (f) => allowed.has(f.format))
 
 /**
  * Inspects raw bytes and returns the detected `effect-office` format, or
@@ -730,20 +1186,19 @@ export const detect = (
   bytes: Uint8Array,
   options?: DetectOptions
 ): Effect.Effect<Option.Option<DetectedFormat>> => {
-  const hint = hintFromOptions(options)
-  if (bytes.length === 0) return Effect.succeed(hint)
+  if (bytes.length === 0) return Effect.succeed(compatibleHint(options))
   if (isPdf(bytes)) return Effect.succeedSome(formats.pdf)
   if (isOle2(bytes)) {
     const ole = classifyOle2(bytes)
-    return Effect.succeed(Option.isSome(ole) ? ole : filterHint(hint, ole2Formats))
+    return Effect.succeed(Option.isSome(ole) ? ole : compatibleHint(options, ole2Formats))
   }
   if (isZip(bytes)) {
     return classifyZip(bytes).pipe(
-      Effect.map((found) => Option.isSome(found) ? found : filterHint(hint, zipFormats))
+      Effect.map((found) => Option.isSome(found) ? found : compatibleHint(options, zipFormats))
     )
   }
   if (hasBinaryNulByte(bytes)) return Effect.succeedNone
-  const textHint = Option.getOrUndefined(filterHint(hint, textFormats))
-  const text = classifyText(bytes, textHint)
-  return Effect.succeed(Option.isSome(text) ? text : filterHint(hint, textFormats))
+  const textHint = compatibleHint(options, textFormats)
+  const text = classifyText(bytes, Option.getOrUndefined(textHint))
+  return Effect.succeed(Option.isSome(text) ? text : textHint)
 }

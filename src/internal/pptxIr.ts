@@ -147,10 +147,14 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
   const coreMeta = Pptx.metadata(presentation)
   const title = coreMeta.title ?? titleText
   const author = coreMeta.author
-  const metadata = title !== undefined || author !== undefined
+  const subject = coreMeta.subject
+  const description = coreMeta.description
+  const metadata = title !== undefined || author !== undefined || subject !== undefined || description !== undefined
     ? {
       ...(title === undefined ? {} : { title }),
-      ...(author === undefined ? {} : { author })
+      ...(author === undefined ? {} : { author }),
+      ...(subject === undefined ? {} : { subject }),
+      ...(description === undefined ? {} : { description })
     }
     : undefined
   return makeDocument(blocks, metadata)

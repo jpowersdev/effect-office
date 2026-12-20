@@ -21,6 +21,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { decodeHtmlEntityAt } from "./internal/html.ts"
+import { depthExceededDocs } from "./internal/markdownState.ts"
 import { normalizeNewlines, utf8Decode, utf8Encode } from "./internal/text.ts"
 
 // -- models -----------------------------------------------------------------
@@ -781,7 +782,8 @@ const collectLinkDefs = (lines: ReadonlyArray<string>): {
 const parseBlocks = (
   lines: ReadonlyArray<string>,
   refs?: ReadonlyMap<string, string>,
-  depth = 0
+  depth = 0,
+  state?: { depthExceeded: boolean }
 ): ReadonlyArray<Block> => {
   const blocks: Array<Block> = []
   const parseInl = (s: string) => parseInlinesWithRefs(s, refs)
@@ -858,9 +860,10 @@ const parseBlocks = (
         i++
       }
       if (depth >= maxMarkdownBlockDepth) {
+        if (state !== undefined) state.depthExceeded = true
         blocks.push({ _tag: "Paragraph", children: parseInl(Arr.join(inner, "\n")) })
       } else {
-        blocks.push(blockquote(parseBlocks(inner, refs, depth + 1)))
+        blocks.push(blockquote(parseBlocks(inner, refs, depth + 1, state)))
       }
       continue
     }
@@ -1002,7 +1005,10 @@ const extractFrontmatter = (
 export const decodeString = (text: string): Document => {
   const { body, frontmatter } = extractFrontmatter(Str.split("\n")(normalizeNewlines(text)))
   const { bodyLines, refs } = collectLinkDefs(body)
-  return make(parseBlocks(bodyLines, refs), frontmatter)
+  const state = { depthExceeded: false }
+  const doc = make(parseBlocks(bodyLines, refs, 0, state), frontmatter)
+  if (state.depthExceeded) depthExceededDocs.add(doc)
+  return doc
 }
 
 /**

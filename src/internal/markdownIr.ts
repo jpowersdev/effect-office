@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array"
 import * as Markdown from "../Markdown.ts"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
 import {
   flattenListItems,
   type IrBlock,
@@ -165,7 +166,12 @@ const toMarkdownInlines = (
     }
   })
 
-const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdown.Block> =>
+const maxMarkdownTablePaddingCells = 500_000
+
+const toMarkdownBlocks = (
+  blocks: ReadonlyArray<IrBlock>,
+  paddingBudget: { remaining: number }
+): ReadonlyArray<Markdown.Block> =>
   Arr.map(blocks, (block): Markdown.Block => {
     switch (block._tag) {
       case "Heading":
@@ -179,7 +185,7 @@ const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdow
           code: block.code
         }
       case "Blockquote":
-        return { _tag: "Blockquote", blocks: toMarkdownBlocks(block.blocks) }
+        return { _tag: "Blockquote", blocks: toMarkdownBlocks(block.blocks, paddingBudget) }
       case "List":
         return {
           _tag: "List",
@@ -190,6 +196,18 @@ const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdow
       case "Table": {
         const cols = Arr.reduce(block.rows, block.headers.length, (max, row) => Math.max(max, row.length))
         if (cols === 0) return { _tag: "Table", headers: [], align: [], rows: [] }
+        const totalRows = 1 + block.rows.length
+        const authoredCells = Arr.reduce(block.rows, block.headers.length, (sum, row) => sum + row.length)
+        if (cols > Math.floor((authoredCells + paddingBudget.remaining) / totalRows)) {
+          throw OfficeError.make({
+            reason: Unsupported.make({
+              message:
+                `Markdown table (${totalRows} rows x ${cols} columns) exceeds the maximum implicit padding limit (${maxMarkdownTablePaddingCells} cells)`
+            })
+          })
+        }
+        const addedPadding = cols * totalRows - authoredCells
+        if (addedPadding > 0) paddingBudget.remaining -= addedPadding
         return {
           _tag: "Table",
           headers: Arr.makeBy(cols, (c) => toMarkdownInlines(block.headers[c] ?? [], true)),
@@ -203,4 +221,4 @@ const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdow
   })
 
 export const writeMarkdown = (ir: IrDocument): Markdown.Document =>
-  Markdown.append(Markdown.empty, toMarkdownBlocks(ir.blocks))
+  Markdown.append(Markdown.empty, toMarkdownBlocks(ir.blocks, { remaining: maxMarkdownTablePaddingCells }))

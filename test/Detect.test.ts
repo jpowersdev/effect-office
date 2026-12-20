@@ -205,4 +205,124 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
     const docWithMsg = makeOle2("WordDocument__substg1.0_0037")
     const docWithMsgDetected = yield* Detect.detect(docWithMsg)
     assert.strictEqual(Option.getOrUndefined(docWithMsgDetected)?.format, "doc")
+
+    // Round 2 hardening checks:
+    // - EML with >4 KiB headers (cut landing mid-header-name) + RFC 5322 ftext names (_, .)
+    const longHeaders = [
+      "From: sender@example.com",
+      "To: recipient@example.com",
+      "X-Spam_score_int: 12",
+      "X_Tag: Test",
+      "X-Foo.Bar: baz",
+      ...Array.from({ length: 85 }, (_, i) => `X-Trace-${i}: ${"a".repeat(40)}`),
+      "Subject: After 4KiB",
+      "",
+      "Body text"
+    ].join("\r\n")
+    const longEmlDetected = yield* Detect.detect(enc.encode(longHeaders))
+    assert.strictEqual(Option.getOrUndefined(longEmlDetected)?.format, "eml")
+
+    // - Leading blank lines are NOT treated as valid RFC 5322 headers
+    const leadingBlankEml = enc.encode("\r\nFrom: a@example.com\r\nTo: b@example.com\r\n\r\nBody")
+    const leadingBlankDetected = yield* Detect.detect(leadingBlankEml)
+    assert.isTrue(Option.isNone(leadingBlankDetected))
+
+    // - Plain prose memo starting with To:/From: respects explicit .md hint
+    const mdMemo = enc.encode("To: Team\nFrom: Alice\n\n# Weekly Notes\n")
+    const mdMemoDetected = yield* Detect.detect(mdMemo, { filename: "memo.md" })
+    assert.strictEqual(Option.getOrUndefined(mdMemoDetected)?.format, "markdown")
+
+    // - Incompatible MIME hint does not discard a compatible filename hint
+    const fallbackHintDetected = yield* Detect.detect(plainMd, {
+      mimeType: "application/pdf",
+      filename: "guide.md"
+    })
+    assert.strictEqual(Option.getOrUndefined(fallbackHintDetected)?.format, "markdown")
+
+    // - UTF-16LE / UTF-16BE BOM text files work with text hints
+    const utf16Le = new Uint8Array([0xff, 0xfe, 0x23, 0x00, 0x20, 0x00, 0x48, 0x00, 0x69, 0x00])
+    const utf16Detected = yield* Detect.detect(utf16Le, { filename: "notes.md" })
+    assert.strictEqual(Option.getOrUndefined(utf16Detected)?.format, "markdown")
+
+    // - Large openpyxl-style ZIP (>17 MiB sheet before [Content_Types].xml) detects as xlsx via CD
+    const bigSheet = new Uint8Array(18 * 1024 * 1024)
+    bigSheet.fill(0x20)
+    const bigOpenpyxlZip = yield* writeZipFiles([
+      Zip.file("xl/worksheets/sheet1.xml", bigSheet),
+      Zip.file(
+        "[Content_Types].xml",
+        enc.encode(
+          "<Types><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>"
+        )
+      )
+    ])
+    const bigOpenpyxlDetected = yield* Detect.detect(bigOpenpyxlZip)
+    assert.strictEqual(Option.getOrUndefined(bigOpenpyxlDetected)?.format, "xlsx")
+
+    // - Oversized STORE [Content_Types].xml (>16 MiB) with early DOCX marker still detects as docx
+    const storedPrefix = enc.encode(
+      "<Types><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+    )
+    const storedHugeCt = new Uint8Array(17 * 1024 * 1024)
+    storedHugeCt.fill(0x20)
+    storedHugeCt.set(storedPrefix, 0)
+    const storedCtZip = yield* writeZipFiles([
+      Zip.file("[Content_Types].xml", storedHugeCt, { method: "Store" })
+    ])
+    const storedCtDetected = yield* Detect.detect(storedCtZip)
+    assert.strictEqual(Option.getOrUndefined(storedCtDetected)?.format, "docx")
+
+    // - 10,000 directory entries + [Content_Types].xml exceeds maxDetectZipEntries
+    const manyDirsZip = yield* writeZipFiles([
+      ...Array.from({ length: 10_000 }, (_, i) => Zip.directory(`d${i}/`)),
+      Zip.file(
+        "[Content_Types].xml",
+        enc.encode(
+          "<Types><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"
+        )
+      )
+    ])
+    const manyDirsDetected = yield* Detect.detect(manyDirsZip)
+    assert.isTrue(Option.isNone(manyDirsDetected))
+
+    // - Unrelated root info.json does not hide nested TextBundle manifest
+    const nestedTextpackZip = yield* writeZipFiles([
+      Zip.file("info.json", enc.encode("{\"unrelated\":true}")),
+      Zip.file("notes.textbundle/info.json", enc.encode("{\"version\":2,\"type\":\"net.daringfireball.markdown\"}")),
+      Zip.file("notes.textbundle/text.md", enc.encode("# Notes"))
+    ])
+    const nestedTpDetected = yield* Detect.detect(nestedTextpackZip)
+    assert.strictEqual(Option.getOrUndefined(nestedTpDetected)?.format, "textpack")
+
+    // - Real CFBF directory: .msg root storage with __substg1.0_ wins over embedded attachment mentioning WordDocument
+    const msgCfbf = new Uint8Array(2048)
+    msgCfbf.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0)
+    const msgView = new DataView(msgCfbf.buffer)
+    msgView.setUint16(0x1e, 9, true) // 512-byte sectors
+    msgView.setUint32(0x30, 0, true) // firstDirSector = 0 (offset 512)
+    msgView.setUint32(0x4c, 0xffffffff, true) // no FAT sector needed for single-sector dir
+    const writeDirEntry = (
+      idx: number,
+      name: string,
+      objType: number,
+      left: number,
+      right: number,
+      child: number
+    ) => {
+      const off = 512 + idx * 128
+      for (let i = 0; i < name.length; i++) {
+        msgView.setUint16(off + i * 2, name.charCodeAt(i), true)
+      }
+      msgView.setUint16(off + 64, (name.length + 1) * 2, true)
+      msgCfbf[off + 66] = objType
+      msgView.setUint32(off + 68, left, true)
+      msgView.setUint32(off + 72, right, true)
+      msgView.setUint32(off + 76, child, true)
+    }
+    writeDirEntry(0, "Root Entry", 5, 0xffffffff, 0xffffffff, 1)
+    writeDirEntry(1, "__substg1.0_0037001F", 2, 0xffffffff, 0xffffffff, 0xffffffff)
+    // Put "WordDocument" inside entry 2 (not linked under Root Entry's direct children)
+    writeDirEntry(2, "WordDocument", 2, 0xffffffff, 0xffffffff, 0xffffffff)
+    const msgCfbfDetected = yield* Detect.detect(msgCfbf)
+    assert.strictEqual(Option.getOrUndefined(msgCfbfDetected)?.format, "msg")
   }))

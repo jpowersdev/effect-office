@@ -33,6 +33,7 @@ import { readEpub, writeEpub } from "./internal/epubIr.ts"
 import { type HtmlTheme as InternalHtmlTheme, readHtml, writeHtml } from "./internal/html.ts"
 import { tryInspectImage } from "./internal/images.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
+import { depthExceededDocs } from "./internal/markdownState.ts"
 import { readOdp, readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
@@ -1154,37 +1155,6 @@ const xlsxWorksheetNames = (wb: Xlsx.Workbook): ReadonlyArray<string> => {
   })
 }
 
-const checkMarkdownQuoteDepth = (text: string): void => {
-  let inFence: string | undefined = undefined
-  for (const line of Str.split(/\r?\n/)(text)) {
-    const trimmed = Str.trimStart(line)
-    if (inFence !== undefined) {
-      if (Str.startsWith(inFence)(trimmed)) inFence = undefined
-      continue
-    }
-    const fence = /^(`{3,}|~{3,})/.exec(trimmed)
-    if (fence !== null) {
-      inFence = fence[1]!
-      continue
-    }
-    let depth = 0
-    for (let pos = 0; pos < line.length; pos++) {
-      const ch = line[pos]!
-      if (ch === " " || ch === "\t") continue
-      if (ch === ">") {
-        depth++
-        if (depth > 128) {
-          throw OfficeError.make({
-            reason: Unsupported.make({ message: "Markdown blockquote nesting exceeds maximum depth (128)" })
-          })
-        }
-        continue
-      }
-      break
-    }
-  }
-}
-
 const readAllWorkbookSheets = (
   names: ReadonlyArray<string>,
   readOne: (name: string) => Document.Document,
@@ -1310,9 +1280,13 @@ export const decodeDocument = (
         return yield* tryOfficeSync(() => readHtml(utf8Decode(bytes)))
       case "markdown":
         return yield* tryOfficeSync(() => {
-          const raw = utf8Decode(bytes)
-          checkMarkdownQuoteDepth(raw)
-          return readMarkdown(Markdown.decodeString(raw))
+          const md = Markdown.decodeString(utf8Decode(bytes))
+          if (depthExceededDocs.has(md)) {
+            throw OfficeError.make({
+              reason: Unsupported.make({ message: "Markdown blockquote nesting exceeds maximum depth (128)" })
+            })
+          }
+          return readMarkdown(md)
         })
       default:
         return yield* OfficeError.make({

@@ -1165,4 +1165,74 @@ it.effect("routes conversions through public Document IR and auto-detecting Conv
 
     // - Untyped Pdf.Document passed to toDocument throws typed OfficeError instead of raw TypeError
     assert.throws(() => Convert.toDocument(Pdf.empty as unknown as Convert.ConvertibleDocument))
+
+    // Round 2 hardening checks:
+    // - Ragged table padding in Markdown rejects excessive implicit expansion with typed OfficeError
+    const wideRow = `<tr>${"<td>x</td>".repeat(1_000)}</tr>`
+    const narrowRows = "<tr><td>y</td></tr>".repeat(600)
+    const raggedHtml = enc.encode(`<table>${wideRow}${narrowRows}</table>`)
+    const raggedMdRes = yield* Convert.convert(raggedHtml, "markdown", { format: "html" }).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(raggedMdRes))
+    if (Result.isFailure(raggedMdRes)) assert.strictEqual(raggedMdRes.failure.reason._tag, "Unsupported")
+
+    // - DOCX and PPTX preserve subject & description on read and across Document conversions
+    const metaDocxBytes = yield* Docx.empty.pipe(
+      Docx.setMetadata({ title: "Spec", author: "Ada", subject: "Architecture", description: "Detailed overview" }),
+      Docx.append([Docx.paragraph("Hello")]),
+      Docx.encode
+    )
+    const decodedMetaDocx = yield* Convert.decodeDocument(metaDocxBytes)
+    assert.strictEqual(decodedMetaDocx.metadata?.subject, "Architecture")
+    assert.strictEqual(decodedMetaDocx.metadata?.description, "Detailed overview")
+    const docxToEpubMeta = yield* Convert.convert(metaDocxBytes, "epub").pipe(Effect.flatMap(Epub.decode))
+    assert.strictEqual(docxToEpubMeta.metadata.description, "Detailed overview")
+
+    const metaPptx = Pptx.empty.pipe(
+      Pptx.setMetadata({ title: "Deck", author: "Bob", subject: "Q4", description: "Board review" }),
+      Pptx.append([Pptx.slide("Title Slide", { title: "Intro" })])
+    )
+    const decodedMetaPptx = Convert.pptxToDocument(metaPptx)
+    assert.strictEqual(decodedMetaPptx.metadata?.subject, "Q4")
+    assert.strictEqual(decodedMetaPptx.metadata?.description, "Board review")
+
+    // - EPUB resolves relative images against chapter subdirectory (including percent-encoding)
+    const nestedEpubZip = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/epub+zip"), { method: "Store" }),
+      Zip.file(
+        "META-INF/container.xml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/content.opf",
+        enc.encode(
+          "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Nested</dc:title><dc:language>en</dc:language></metadata><manifest><item id=\"c1\" href=\"text/chapter-1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"img1\" href=\"text/img/a%20b.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/text/chapter-1.xhtml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch 1</title></head><body><p><img src=\"img/a%20b.png\" alt=\"Pic\"/></p></body></html>"
+        )
+      ),
+      Zip.file("OEBPS/text/img/a b.png", png1x1)
+    ])
+    const nestedEpubDoc = yield* Convert.decodeDocument(nestedEpubZip)
+    assert.isDefined(Document.images(nestedEpubDoc)[0]?.bytes)
+    const nestedEpubRoundTrip = yield* Convert.convert(nestedEpubZip, "epub").pipe(Effect.flatMap(Epub.decode))
+    assert.strictEqual(nestedEpubRoundTrip.assets.length, 1)
+
+    // - Markdown quote depth check shares parser newline and fenced-code semantics
+    const crDeepQuote = yield* Convert.decodeDocument(enc.encode(`hi\r${"> ".repeat(129)}x`), {
+      format: "markdown"
+    }).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(crDeepQuote))
+    if (Result.isFailure(crDeepQuote)) assert.strictEqual(crDeepQuote.failure.reason._tag, "Unsupported")
+
+    const fencedQuoteCode = yield* Convert.decodeDocument(
+      enc.encode(`> \`\`\`\n> ${"> ".repeat(130)}literal\n> \`\`\``),
+      { format: "markdown" }
+    )
+    assert.strictEqual(fencedQuoteCode.blocks[0]?._tag, "Blockquote")
   }))

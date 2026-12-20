@@ -141,7 +141,7 @@ export const writeEpub = (ir: IrDocument, options?: EpubOptions): Epub.Book => {
   return book
 }
 
-const normalizeAssetPath = (raw: string): string => {
+const normalizeAssetPath = (raw: string, baseFile?: string): string => {
   const noQuery = Str.split(/[?#]/)(raw)[0] ?? raw
   let decoded = noQuery
   try {
@@ -149,8 +149,25 @@ const normalizeAssetPath = (raw: string): string => {
   } catch {
     decoded = noQuery
   }
+  const normalizedRaw = Str.replaceAll("\\", "/")(decoded)
   const parts: Array<string> = []
-  for (const seg of Str.split("/")(Str.replaceAll("\\", "/")(decoded))) {
+  if (
+    baseFile !== undefined &&
+    baseFile.length > 0 &&
+    !Str.startsWith("/")(normalizedRaw) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(normalizedRaw)
+  ) {
+    const baseSegs = Str.split("/")(Str.replaceAll("\\", "/")(baseFile))
+    for (const seg of Arr.dropRight(baseSegs, 1)) {
+      if (seg.length === 0 || seg === ".") continue
+      if (seg === "..") {
+        if (parts.length > 0) parts.pop()
+      } else {
+        parts.push(seg)
+      }
+    }
+  }
+  for (const seg of Str.split("/")(normalizedRaw)) {
     if (seg.length === 0 || seg === ".") continue
     if (seg === "..") {
       if (parts.length > 0) parts.pop()
@@ -170,20 +187,24 @@ export const readEpub = (book: Epub.Book): IrDocument => {
     if (!assetByPath.has(lower)) assetByPath.set(lower, asset)
   }
 
-  const resolveChapterAssets = (doc: IrDocument): IrDocument =>
+  const lookupAsset = (path: string): Epub.Asset | undefined =>
+    assetByPath.get(path) ?? assetByPath.get(Str.toLowerCase(path))
+
+  const resolveChapterAssets = (doc: IrDocument, chapterPath?: string): IrDocument =>
     assetByPath.size === 0
       ? doc
       : Document.mapInlines(doc, (node) => {
         if (node._tag !== "Image" || node.bytes !== undefined) return node
-        const norm = normalizeAssetPath(node.url)
-        const asset = assetByPath.get(norm) ?? assetByPath.get(Str.toLowerCase(norm))
+        const asset =
+          (chapterPath === undefined ? undefined : lookupAsset(normalizeAssetPath(node.url, chapterPath))) ??
+            lookupAsset(normalizeAssetPath(node.url))
         return asset === undefined ? node : { ...node, bytes: asset.bytes, mimeType: asset.mediaType }
       })
 
   const blocks: Array<IrBlock> = []
   const visit = (chapters: ReadonlyArray<Epub.Chapter>): void => {
     for (const ch of chapters) {
-      const parsed = resolveChapterAssets(readHtml(ch.html))
+      const parsed = resolveChapterAssets(readHtml(ch.html), ch.path)
       if (parsed.blocks.length > 0) {
         if (blocks.length > 0) blocks.push({ _tag: "Rule" })
         for (const b of parsed.blocks) blocks.push(b)
