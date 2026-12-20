@@ -5,7 +5,7 @@ import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { type IrBlock, type IrDocument, plainBlocksText, plainText } from "./document.ts"
+import { type IrBlock, type IrDocument, makeDocument, plainBlocksText, plainText } from "./document.ts"
 import { collectOdfText, makeOdfBudget, type OdfExpansionBudget, readOdfTableGrid } from "./odf.ts"
 import { childrenNamed, descendants, elements } from "./xml.ts"
 
@@ -62,13 +62,16 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
     }
   }
   const meta = Odt.metadata(doc)
-  const metadata = meta.title !== undefined || meta.author !== undefined
+  const metadata = meta.title !== undefined || meta.author !== undefined || meta.subject !== undefined ||
+      meta.description !== undefined
     ? {
       ...(meta.title === undefined ? {} : { title: meta.title }),
-      ...(meta.author === undefined ? {} : { author: meta.author })
+      ...(meta.author === undefined ? {} : { author: meta.author }),
+      ...(meta.subject === undefined ? {} : { subject: meta.subject }),
+      ...(meta.description === undefined ? {} : { description: meta.description })
     }
     : undefined
-  return { ...(metadata === undefined ? {} : { metadata }), blocks }
+  return makeDocument(blocks, metadata)
 }
 
 const isInlineableOdtFirst = (b: IrBlock): boolean =>
@@ -176,7 +179,9 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
     ? Odt.empty
     : Odt.setMetadata(Odt.empty, {
       ...(ir.metadata.title === undefined ? {} : { title: ir.metadata.title }),
-      ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author })
+      ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author }),
+      ...(ir.metadata.subject === undefined ? {} : { subject: ir.metadata.subject }),
+      ...(ir.metadata.description === undefined ? {} : { description: ir.metadata.description })
     })
   return Odt.append(base, odtBlocks)
 }
@@ -272,11 +277,14 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
     }
   }
   const meta = Odp.metadata(deck)
-  const metadata = meta.title !== undefined || meta.author !== undefined
+  const metadata = meta.title !== undefined || meta.author !== undefined || meta.subject !== undefined ||
+      meta.description !== undefined
     ? {
       ...(meta.title === undefined ? {} : { title: meta.title }),
-      ...(meta.author === undefined ? {} : { author: meta.author })
+      ...(meta.author === undefined ? {} : { author: meta.author }),
+      ...(meta.subject === undefined ? {} : { subject: meta.subject }),
+      ...(meta.description === undefined ? {} : { description: meta.description })
     }
     : undefined
-  return { ...(metadata === undefined ? {} : { metadata }), blocks }
+  return makeDocument(blocks, metadata)
 }

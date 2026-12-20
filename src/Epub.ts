@@ -56,6 +56,7 @@ export interface Chapter {
   readonly id?: string | undefined
   readonly title: string
   readonly html: string
+  readonly path?: string | undefined
   readonly children?: ReadonlyArray<Chapter> | undefined
 }
 
@@ -441,7 +442,10 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Book, OfficeError> = E
         const raw = files.get(fullPath)
         if (raw === undefined) continue
         const parsed = extractBodyHtml(utf8Decode(raw))
-        const ch = chapter(parsed.title ?? `Chapter ${idx}`, parsed.body, idref)
+        const ch: Chapter = {
+          ...chapter(parsed.title ?? `Chapter ${idx}`, parsed.body, idref),
+          path: stripPrefix(fullPath, opfDir)
+        }
         flatChapters.push(ch)
         byFullPath.set(fullPath, ch)
         idx++

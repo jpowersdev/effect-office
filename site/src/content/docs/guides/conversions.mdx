@@ -5,11 +5,32 @@ sidebar:
   order: 3
 ---
 
-[`Convert`](/effect-office/api/convert/) maps between formats through a semantic IR (headings, paragraphs, emphasis, strikethrough, code, links, images, blockquotes, nested lists, tables, rules, and metadata).
+[`Convert`](/effect-office/api/convert/) maps between formats through the public [`Document`](/effect-office/api/document/) semantic IR (headings, paragraphs, bold/italic/underline/strikethrough/super/subscript, code, links, images, blockquotes/callouts, nested lists, tables, rules, and metadata).
 
 :::note[Lossy by design]
-Cross-format conversions preserve semantic structure, not page layout, custom Word styles, or arbitrary CSS.
+Cross-format conversions preserve semantic structure, not page layout, custom Word styles, or arbitrary CSS. Target formats preserve only the features they natively represent (for example, GFM Markdown flattens underline, superscript, subscript, callout kinds, and frontmatter metadata; PDF preserves `title`, `author`, and `subject`; EPUB preserves `title`, `author`, `language`, `description`, and `keywords`; DOCX/ODT preserve `title`, `author`, `subject`, and `description`).
 :::
+
+## Unified O(N) `Document` IR & Auto-Detecting `Convert.convert`
+
+Instead of wiring pairwise converters for every input/output combination, decode any supported file into [`Document.Document`](/effect-office/api/document/) (or auto-detect and convert raw bytes directly in one call):
+
+```ts
+import { Convert, Document } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const program = (uploadedBytes: Uint8Array, filename: string) =>
+  Effect.gen(function*() {
+    // Auto-detect DOCX, ODT, EPUB, PPTX, ODP, XLSX, ODS, PDF, EML, HTML, or Markdown
+    const doc = yield* Convert.decodeDocument(uploadedBytes, { filename })
+    const outline = Document.headings(doc)
+    const pdfBytes = yield* Convert.encodeDocument(doc, "pdf")
+
+    // Or convert raw bytes directly in one step
+    const markdownBytes = yield* Convert.convert(uploadedBytes, "markdown", { filename })
+    return { outline, pdfBytes, markdownBytes }
+  })
+```
 
 ## Markdown, frontmatter, and HTML theming
 

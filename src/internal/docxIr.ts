@@ -12,10 +12,12 @@ import {
   type IrDocument,
   type IrInline,
   isMonospaceFont,
+  makeDocument,
   normalizeInlines,
   plainBlocksText,
   plainText,
-  trimInlines
+  trimInlines,
+  unwrapFormattingInline
 } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
 import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
@@ -271,6 +273,7 @@ const extractRunInlines = (
   const bold = !rawCode && !code && isToggleOn(child(rPr, "w:b"))
   const italic = !rawCode && !code && isToggleOn(child(rPr, "w:i"))
   const strike = !rawCode && !code && isToggleOn(child(rPr, "w:strike"))
+  const vertAlign = !rawCode && !code ? child(rPr, "w:vertAlign")?.attributes["w:val"] : undefined
 
   const parts: Array<IrInline> = []
   for (const node of elements(run)) {
@@ -290,6 +293,8 @@ const extractRunInlines = (
 
   let wrapped: ReadonlyArray<IrInline> = normalizeInlines(parts)
   if (wrapped.length === 0) return []
+  if (vertAlign === "superscript") wrapped = [{ _tag: "Superscript", children: wrapped }]
+  else if (vertAlign === "subscript") wrapped = [{ _tag: "Subscript", children: wrapped }]
   if (strike) wrapped = [{ _tag: "Strike", children: wrapped }]
   if (italic) wrapped = [{ _tag: "Emphasis", children: wrapped }]
   if (bold) wrapped = [{ _tag: "Strong", children: wrapped }]
@@ -475,7 +480,7 @@ const extractTable = (
 export const readDocx = (doc: Docx.Document): IrDocument => {
   const root = Opc.getXml(doc.package, doc.main)
   const body = child(root, "w:body")
-  if (body === undefined) return { blocks: [] }
+  if (body === undefined) return makeDocument([])
 
   const styles = readStyleMap(doc)
   const numbering = readNumberingMap(doc)
@@ -605,16 +610,17 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
     : undefined
   const title = coreMeta.title ?? firstHeading
   const author = coreMeta.author
-  const metadata = title !== undefined || author !== undefined
+  const subject = coreMeta.subject
+  const description = coreMeta.description
+  const metadata = title !== undefined || author !== undefined || subject !== undefined || description !== undefined
     ? {
       ...(title === undefined ? {} : { title }),
-      ...(author === undefined ? {} : { author })
+      ...(author === undefined ? {} : { author }),
+      ...(subject === undefined ? {} : { subject }),
+      ...(description === undefined ? {} : { description })
     }
     : undefined
-  return {
-    ...(metadata === undefined ? {} : { metadata }),
-    blocks
-  }
+  return makeDocument(blocks, metadata)
 }
 
 // -- Docx writer ------------------------------------------------------------
@@ -624,21 +630,30 @@ const toDocxInlines = (
   style: {
     readonly bold?: boolean | undefined
     readonly italic?: boolean | undefined
+    readonly underline?: boolean | undefined
     readonly strike?: boolean | undefined
+    readonly vertAlign?: "superscript" | "subscript" | undefined
   } = {}
 ): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> =>
   Arr.flatMap(inlines, (node): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> => {
     switch (node._tag) {
       case "Text":
-        return style.bold === true || style.italic === true || style.strike === true
+        return style.bold === true || style.italic === true || style.underline === true || style.strike === true ||
+            style.vertAlign !== undefined
           ? [Docx.text(node.text, style)]
           : [node.text]
       case "Strong":
         return toDocxInlines(node.children, { ...style, bold: true })
       case "Emphasis":
         return toDocxInlines(node.children, { ...style, italic: true })
+      case "Underline":
+        return toDocxInlines(node.children, { ...style, underline: true })
       case "Strike":
         return toDocxInlines(node.children, { ...style, strike: true })
+      case "Superscript":
+        return toDocxInlines(node.children, { ...style, vertAlign: "superscript" })
+      case "Subscript":
+        return toDocxInlines(node.children, { ...style, vertAlign: "subscript" })
       case "Code":
         return [Docx.text(node.code, { ...style, style: "Code" })]
       case "Link": {
@@ -676,14 +691,11 @@ const renderDocxBlocks = (
         return [Docx.heading(level, content)]
       }
       case "Paragraph": {
-        if (
-          block.children.length === 1 &&
-          block.children[0]!._tag === "Image" &&
-          block.children[0]!.bytes !== undefined &&
-          tryInspectImage(block.children[0]!.bytes) !== undefined
-        ) {
-          const img = block.children[0]!
-          return [Docx.image(img.bytes!, { width: 220, ...(img.alt.length > 0 ? { alt: img.alt } : {}) })]
+        if (block.children.length === 1) {
+          const single = unwrapFormattingInline(block.children[0]!)
+          if (single._tag === "Image" && single.bytes !== undefined && tryInspectImage(single.bytes) !== undefined) {
+            return [Docx.image(single.bytes, { width: 220, ...(single.alt.length > 0 ? { alt: single.alt } : {}) })]
+          }
         }
         return [Docx.paragraph(toDocxInlines(block.children))]
       }
@@ -895,7 +907,9 @@ export const writeDocx = (ir: IrDocument): Docx.Document =>
         ? doc
         : Docx.setMetadata(doc, {
           ...(ir.metadata.title === undefined ? {} : { title: ir.metadata.title }),
-          ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author })
+          ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author }),
+          ...(ir.metadata.subject === undefined ? {} : { subject: ir.metadata.subject }),
+          ...(ir.metadata.description === undefined ? {} : { description: ir.metadata.description })
         }),
     (doc) => appendDocx(doc, ir)
   )

@@ -1,15 +1,19 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Zip from "effect/encoding/Zip"
 import { pipe } from "effect/Function"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as fs from "node:fs"
+import * as vm from "node:vm"
 import * as Convert from "../src/Convert.ts"
+import * as Document from "../src/Document.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
 import { descendants, el } from "../src/internal/xml.ts"
+import { writeZipFiles } from "../src/internal/zip.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
@@ -819,4 +823,464 @@ it.effect("supports custom HtmlTheme tokens, odpToMarkdown/Html, odtToPdf, and e
     // ODT reader preserves empty list items so ordered numbering is not shifted
     const emptyOdtList = Odt.empty.pipe(Odt.append([Odt.numbered(["A", "", "C"])]))
     assert.strictEqual(Convert.odtToHtml(emptyOdtList), "<ol>\n<li>A</li>\n<li></li>\n<li>C</li>\n</ol>")
+  }))
+
+it.effect("routes conversions through public Document IR and auto-detecting Convert.decodeDocument/encodeDocument/convert", () =>
+  Effect.gen(function*() {
+    const enc = new TextEncoder()
+    const dec = new TextDecoder()
+
+    // 1. Underline, superscript, subscript, and blockquote callouts round-trip through HTML and Document IR
+    const richHtml =
+      "<p><u>under</u> x<sup>2</sup> H<sub>2</sub>O</p><blockquote data-callout=\"warning\"><p>Careful</p></blockquote>"
+    const richDoc = Convert.htmlToDocument(richHtml)
+    assert.isTrue(Document.isDocument(richDoc))
+    assert.strictEqual(
+      Convert.documentToHtml(richDoc),
+      "<p><u>under</u> x<sup>2</sup> H<sub>2</sub>O</p>\n<blockquote data-callout=\"warning\">\n<p>Careful</p>\n</blockquote>"
+    )
+    const richDocx = Convert.documentToDocx(richDoc)
+    assert.isTrue(descendants(Opc.getXml(richDocx.package, richDocx.main)!, "w:u").length >= 1)
+
+    // 2. Polymorphic Convert.toDocument handles all decoded formats including Eml with inline cid: image
+    const png1x1 = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x08,
+      0x06,
+      0x00,
+      0x00,
+      0x00,
+      0x1f,
+      0x15,
+      0xc4,
+      0x89,
+      0x00,
+      0x00,
+      0x00,
+      0x0a,
+      0x49,
+      0x44,
+      0x41,
+      0x54,
+      0x78,
+      0x9c,
+      0x63,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x05,
+      0x00,
+      0x01,
+      0x0d,
+      0x0a,
+      0x2d,
+      0xb4,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x49,
+      0x45,
+      0x4e,
+      0x44,
+      0xae,
+      0x42,
+      0x60,
+      0x82
+    ])
+    const email = Eml.make({
+      from: "alice@example.com",
+      to: "bob@example.com",
+      subject: "Quarterly Update",
+      html: "<p>See logo: <img src=\"cid:logo@example.com\" alt=\"Logo\"></p>",
+      inline: [{ cid: "logo@example.com", contentType: "image/png", bytes: png1x1 }]
+    })
+    const emailDoc = Convert.toDocument(email)
+    assert.strictEqual(emailDoc.metadata?.title, "Quarterly Update")
+    assert.strictEqual(Document.headings(emailDoc)[0]?.text, "Quarterly Update")
+    const emailImgs = Document.images(emailDoc)
+    assert.strictEqual(emailImgs.length, 1)
+    assert.deepStrictEqual(emailImgs[0]?.bytes, png1x1)
+
+    // Plain-text EML also decodes cleanly via Convert.convert(bytes, "markdown")
+    const plainEmlBytes = yield* Eml.encode(
+      Eml.make({
+        from: "a@example.com",
+        to: "b@example.com",
+        subject: "Hello",
+        text: "Line one\nLine two\n\nSecond para"
+      })
+    )
+    const emlMdBytes = yield* Convert.convert(plainEmlBytes, "markdown")
+    const emlMdText = dec.decode(emlMdBytes)
+    assert.include(emlMdText, "# Hello")
+    assert.include(emlMdText, "Second para")
+
+    // 3. Auto-detecting Convert.convert across DOCX, HTML, Markdown (filename hint), multi-sheet XLSX, and PDF
+    const docxBytes = yield* Docx.empty.pipe(
+      Docx.setMetadata({ title: "Status Report", author: "Ada" }),
+      Docx.append([Docx.heading(1, "Status Report"), Docx.paragraph("All systems green.")]),
+      Docx.encode
+    )
+    const docxToPdfBytes = yield* Convert.convert(docxBytes, "pdf")
+    const pdfBack = yield* Pdf.decode(docxToPdfBytes)
+    const pdfDoc = yield* Convert.pdfToDocument(pdfBack)
+    assert.include(Document.plainText(pdfDoc), "Status Report")
+    assert.include(Document.plainText(pdfDoc), "All systems green.")
+
+    const docxToEpubBytes = yield* Convert.convert(docxBytes, "epub", { epub: { language: "en" } })
+    const epubBack = yield* Epub.decode(docxToEpubBytes)
+    assert.strictEqual(epubBack.metadata.title, "Status Report")
+
+    const mdBytes = enc.encode("# Launch\n\nShipped **0.4.0**.")
+    const mdToHtmlBytes = yield* Convert.convert(mdBytes, "html", {
+      filename: "launch.md",
+      html: { standalone: true }
+    })
+    assert.include(dec.decode(mdToHtmlBytes), "<!doctype html>")
+    assert.include(dec.decode(mdToHtmlBytes), "<strong>0.4.0</strong>")
+
+    // Multi-sheet XLSX emits headed sections when sheet is omitted, or single sheet when specified
+    const multiSheetXlsx = yield* Xlsx.empty.pipe(
+      Xlsx.addSheet("Summary", [["Metric", "Val"], ["Users", 42]]),
+      Xlsx.addSheet("Details", [["Region", "Sales"], ["North", 100]]),
+      Xlsx.encode
+    )
+    const allSheetsDoc = yield* Convert.decodeDocument(multiSheetXlsx)
+    assert.deepStrictEqual(Document.headings(allSheetsDoc), [
+      { level: 2, text: "Summary" },
+      { level: 2, text: "Details" }
+    ])
+    const oneSheetDoc = yield* Convert.decodeDocument(multiSheetXlsx, { sheet: "Details" })
+    assert.strictEqual(Document.headings(oneSheetDoc).length, 0)
+    assert.include(Document.plainText(oneSheetDoc), "North\t100")
+
+    // appendDocumentToDocx preserves existing template content
+    const template = Docx.empty.pipe(Docx.append([Docx.paragraph("Header note")]))
+    const appended = Convert.appendDocumentToDocx(template, Document.make([Document.paragraph("Injected body")]))
+    assert.deepStrictEqual(appended.pipe(Docx.nodes, Arr.map((n) => n.text)), ["Header note", "Injected body"])
+
+    // Typed OfficeError failures on unknown plain text without hint and non-document formats (ICS)
+    const unknownRes = yield* Convert.decodeDocument(enc.encode("just text")).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(unknownRes))
+    if (Result.isFailure(unknownRes)) {
+      assert.isTrue(Schema.is(OfficeError)(unknownRes.failure))
+      assert.strictEqual(unknownRes.failure.reason._tag, "Unsupported")
+    }
+    const icsRes = yield* Convert.decodeDocument(enc.encode("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"))
+      .pipe(
+        Effect.result
+      )
+    assert.isTrue(Result.isFailure(icsRes))
+    if (Result.isFailure(icsRes)) assert.strictEqual(icsRes.failure.reason._tag, "Unsupported")
+
+    // 4. Round 1 review hardening checks:
+    // - Untrusted malformed heading level cannot inject HTML attributes
+    const spoofedHeading = Document.make([
+      { _tag: "Heading", level: "2 data-x=1" as unknown as 2, children: [Document.text("Hi")] }
+    ])
+    assert.strictEqual(Convert.documentToHtml(spoofedHeading), "<h6>Hi</h6>")
+
+    // - Markdown unwraps u/sup/sub BEFORE normalizing adjacent bold/italic/code runs
+    assert.strictEqual(
+      Markdown.encodeString(Convert.htmlToMarkdown("<b>H</b><sub><b>2</b></sub><b>O</b>")).trim(),
+      "**H2O**"
+    )
+    assert.strictEqual(
+      Markdown.encodeString(Convert.htmlToMarkdown("<em>x</em><sup><em>2</em></sup>")).trim(),
+      "*x2*"
+    )
+    assert.strictEqual(
+      Markdown.encodeString(Convert.htmlToMarkdown("<code>a</code><sub><code>b</code></sub>")).trim(),
+      "`ab`"
+    )
+
+    // - Headerless table converts to valid GFM Markdown table without dropping cells
+    const headerlessMd = Document.make([Document.table([], [["a", "b"]])]).pipe(
+      Convert.documentToMarkdown,
+      Markdown.encodeString
+    )
+    const reparsedHeaderless = Markdown.decodeString(headerlessMd)
+    assert.strictEqual(reparsedHeaderless.blocks[0]?._tag, "Table")
+
+    // - Underlined standalone link and PNG image still produce PDF link annotation & image
+    const underlinedLinkPdf = yield* Convert.htmlToPdf("<p><u><a href=\"https://example.com/x\">click</a></u></p>")
+      .pipe(
+        Pdf.encode
+      )
+    assert.include(new TextDecoder("latin1").decode(underlinedLinkPdf), "https://example.com/x")
+    const underlinedImgPdf = Convert.htmlToPdf(`<p><u><img src="${tinyPngDataUrl}" alt="pic"></u></p>`)
+    const underlinedImgText = (yield* Pdf.extractText(underlinedImgPdf)).join("")
+    assert.notInclude(underlinedImgText, "pic")
+
+    // - DOCX preserves superscript & subscript via w:vertAlign
+    const supSubDocx = Convert.htmlToDocx("<p>x<sup>2</sup> + H<sub>2</sub>O</p>")
+    const supSubXml = Opc.getXml(supSubDocx.package, supSubDocx.main)!
+    assert.deepStrictEqual(
+      Arr.map(descendants(supSubXml, "w:vertAlign"), (v) => v.attributes["w:val"]),
+      ["superscript", "subscript"]
+    )
+    assert.include(Convert.docxToHtml(supSubDocx), "<sup>2</sup>")
+    assert.include(Convert.docxToHtml(supSubDocx), "<sub>2</sub>")
+
+    // - EPUB preserves language + embedded assets on round-trip, and deduplicates distinct images by bytes (not URL)
+    const pngAlt = new Uint8Array(tinyPng)
+    const frEpub = yield* Epub.empty.pipe(
+      Epub.setMetadata({ title: "Bonjour", author: "Camille", language: "fr" }),
+      Epub.addAsset({ path: "images/logo.png", mediaType: "image/png", bytes: png1x1 }),
+      Epub.append([Epub.chapter("Ch 1", "<p><img src=\"images/logo.png\" alt=\"Logo\"></p>")]),
+      Epub.encode
+    )
+    const frRoundTripBytes = yield* Convert.convert(frEpub, "epub")
+    const frRoundTrip = yield* Epub.decode(frRoundTripBytes)
+    assert.strictEqual(frRoundTrip.metadata.language, "fr")
+    assert.strictEqual(frRoundTrip.assets.length, 1)
+
+    const docxImgA = Docx.empty.pipe(Docx.append([Docx.image(png1x1, { width: 10, alt: "A" })]))
+    const docxImgB = Docx.empty.pipe(Docx.append([Docx.image(pngAlt, { width: 10, alt: "B" })]))
+    const mergedEpub = docxImgA.pipe(
+      Convert.docxToDocument,
+      Document.concat(Convert.docxToDocument(docxImgB)),
+      Convert.documentToEpub
+    )
+    assert.strictEqual(mergedEpub.assets.length, 2)
+
+    // - Percent-encoded cid: resolves and renders as data: URI in HTML
+    const encodedCidEmail = Eml.make({
+      from: "a@example.com",
+      to: "b@example.com",
+      subject: "CID Test",
+      html: "<p><img src=\"cid:logo%40example.com\" alt=\"Logo\"></p>",
+      inline: [{ cid: "logo@example.com", contentType: "image/png", bytes: png1x1 }]
+    })
+    const cidDoc = Convert.emlToDocument(encodedCidEmail)
+    assert.isDefined(Document.images(cidDoc)[0]?.bytes)
+    assert.include(Convert.documentToHtml(cidDoc), "src=\"data:image/png;base64,")
+
+    // - Cross-realm Uint8Array works in Convert.convert
+    const crossRealmBytes = vm.runInNewContext("new Uint8Array([35, 32, 72, 105])") as Uint8Array
+    const crossRealmHtml = yield* Convert.convert(crossRealmBytes, "html", { format: "markdown" })
+    assert.strictEqual(dec.decode(crossRealmHtml), "<h1>Hi</h1>")
+
+    // - Deeply nested Markdown returns typed OfficeError from decodeDocument (no stack overflow)
+    const deepMdRes = yield* Convert.decodeDocument(enc.encode(`${"> ".repeat(5_000)}quoted`), {
+      format: "markdown"
+    }).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(deepMdRes))
+    if (Result.isFailure(deepMdRes)) assert.strictEqual(deepMdRes.failure.reason._tag, "Unsupported")
+
+    // - Multi-sheet ODS enforces shared 500k cell budget across sheets
+    const twoBigOdsSheets = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"S1\"><table:table-row table:number-rows-repeated=\"500\"><table:table-cell table:number-columns-repeated=\"501\" office:value-type=\"string\"><text:p>x</text:p></table:table-cell></table:table-row></table:table>",
+      "<table:table table:name=\"S2\"><table:table-row table:number-rows-repeated=\"500\"><table:table-cell table:number-columns-repeated=\"501\" office:value-type=\"string\"><text:p>x</text:p></table:table-cell></table:table-row></table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const bigOdsBytes = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/vnd.oasis.opendocument.spreadsheet"), { method: "Store" }),
+      Zip.file("content.xml", enc.encode(twoBigOdsSheets))
+    ])
+    const bigOdsRes = yield* Convert.decodeDocument(bigOdsBytes).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(bigOdsRes))
+    if (Result.isFailure(bigOdsRes)) assert.strictEqual(bigOdsRes.failure.reason._tag, "Unsupported")
+
+    // - Chart sheet in XLSX workbook is skipped cleanly during decodeDocument
+    const chartWbBase = Xlsx.empty.pipe(Xlsx.addSheet("Data", [["K", "V"], ["x", 1]]))
+    const chartPkg = Opc.addPart(chartWbBase.package, chartWbBase.main, {
+      path: "xl/chartsheets/sheet1.xml",
+      type: "chartsheet",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml",
+      xml: el("chartsheet", { xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main" })
+    })
+    const chartRelId = Opc.relationships(chartPkg, chartWbBase.main).find((r) => r.type === "chartsheet")!.id
+    const chartMainXml = Opc.getXml(chartPkg, chartWbBase.main)!
+    const chartWb: Xlsx.Workbook = {
+      ...chartWbBase,
+      package: Opc.setXml(chartPkg, chartWbBase.main, {
+        ...chartMainXml,
+        children: chartMainXml.children.map((ch) =>
+          typeof ch !== "string" && ch.name === "sheets"
+            ? {
+              ...ch,
+              children: [
+                ...ch.children,
+                el("sheet", {
+                  name: "Chart1",
+                  sheetId: "2",
+                  "r:id": chartRelId,
+                  "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                })
+              ]
+            }
+            : ch
+        )
+      })
+    }
+    const chartWbBytes = yield* Xlsx.encode(chartWb)
+    const chartDecoded = yield* Convert.decodeDocument(chartWbBytes)
+    assert.include(Document.plainText(chartDecoded), "x\t1")
+
+    // - Metadata round-trips: explicit sheet keeps workbook metadata, PDF keeps subject
+    const metaXlsx = yield* Xlsx.empty.pipe(
+      Xlsx.setMetadata({ title: "Report", author: "Alice" }),
+      Xlsx.addSheet("Summary", [["A"], [1]]),
+      Xlsx.encode
+    )
+    const explicitSheetDoc = yield* Convert.decodeDocument(metaXlsx, { sheet: "Summary" })
+    assert.strictEqual(explicitSheetDoc.metadata?.title, "Report")
+    assert.strictEqual(explicitSheetDoc.metadata?.author, "Alice")
+
+    const subjPdfBytes = yield* Convert.encodeDocument(
+      Document.make([Document.paragraph("Body")], { subject: "Quarterly" }),
+      "pdf"
+    )
+    const subjPdf = yield* Pdf.decode(subjPdfBytes)
+    assert.strictEqual(subjPdf.metadata.subject, "Quarterly")
+
+    // - Untyped Pdf.Document passed to toDocument throws typed OfficeError instead of raw TypeError
+    assert.throws(() => Convert.toDocument(Pdf.empty as unknown as Convert.ConvertibleDocument))
+
+    // Round 2 hardening checks:
+    // - Ragged table padding in Markdown rejects excessive implicit expansion with typed OfficeError
+    const wideRow = `<tr>${"<td>x</td>".repeat(1_000)}</tr>`
+    const narrowRows = "<tr><td>y</td></tr>".repeat(600)
+    const raggedHtml = enc.encode(`<table>${wideRow}${narrowRows}</table>`)
+    const raggedMdRes = yield* Convert.convert(raggedHtml, "markdown", { format: "html" }).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(raggedMdRes))
+    if (Result.isFailure(raggedMdRes)) assert.strictEqual(raggedMdRes.failure.reason._tag, "Unsupported")
+
+    // - DOCX and PPTX preserve subject & description on read and across Document conversions
+    const metaDocxBytes = yield* Docx.empty.pipe(
+      Docx.setMetadata({ title: "Spec", author: "Ada", subject: "Architecture", description: "Detailed overview" }),
+      Docx.append([Docx.paragraph("Hello")]),
+      Docx.encode
+    )
+    const decodedMetaDocx = yield* Convert.decodeDocument(metaDocxBytes)
+    assert.strictEqual(decodedMetaDocx.metadata?.subject, "Architecture")
+    assert.strictEqual(decodedMetaDocx.metadata?.description, "Detailed overview")
+    const docxToEpubMeta = yield* Convert.convert(metaDocxBytes, "epub").pipe(Effect.flatMap(Epub.decode))
+    assert.strictEqual(docxToEpubMeta.metadata.description, "Detailed overview")
+
+    const metaPptx = Pptx.empty.pipe(
+      Pptx.setMetadata({ title: "Deck", author: "Bob", subject: "Q4", description: "Board review" }),
+      Pptx.append([Pptx.slide("Title Slide", { title: "Intro" })])
+    )
+    const decodedMetaPptx = Convert.pptxToDocument(metaPptx)
+    assert.strictEqual(decodedMetaPptx.metadata?.subject, "Q4")
+    assert.strictEqual(decodedMetaPptx.metadata?.description, "Board review")
+
+    // - EPUB resolves relative images against chapter subdirectory (including percent-encoding)
+    const nestedEpubZip = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/epub+zip"), { method: "Store" }),
+      Zip.file(
+        "META-INF/container.xml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/content.opf",
+        enc.encode(
+          "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Nested</dc:title><dc:language>en</dc:language></metadata><manifest><item id=\"c1\" href=\"text/chapter-1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"img1\" href=\"text/img/a%20b.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/text/chapter-1.xhtml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch 1</title></head><body><p><img src=\"img/a%20b.png\" alt=\"Pic\"/></p></body></html>"
+        )
+      ),
+      Zip.file("OEBPS/text/img/a b.png", png1x1)
+    ])
+    const nestedEpubDoc = yield* Convert.decodeDocument(nestedEpubZip)
+    assert.isDefined(Document.images(nestedEpubDoc)[0]?.bytes)
+    const nestedEpubRoundTrip = yield* Convert.convert(nestedEpubZip, "epub").pipe(Effect.flatMap(Epub.decode))
+    assert.strictEqual(nestedEpubRoundTrip.assets.length, 1)
+
+    // - Markdown quote depth check shares parser newline and fenced-code semantics
+    const crDeepQuote = yield* Convert.decodeDocument(enc.encode(`hi\r${"> ".repeat(129)}x`), {
+      format: "markdown"
+    }).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(crDeepQuote))
+    if (Result.isFailure(crDeepQuote)) assert.strictEqual(crDeepQuote.failure.reason._tag, "Unsupported")
+
+    const fencedQuoteCode = yield* Convert.decodeDocument(
+      enc.encode(`> \`\`\`\n> ${"> ".repeat(130)}literal\n> \`\`\``),
+      { format: "markdown" }
+    )
+    assert.strictEqual(fencedQuoteCode.blocks[0]?._tag, "Blockquote")
+
+    // Round 3 hardening checks:
+    // - UTF-16LE and UTF-16BE Markdown decode cleanly via BOM-aware text decoding
+    const mdText = "# Hello"
+    const utf16LeMd = new Uint8Array(2 + mdText.length * 2)
+    utf16LeMd[0] = 0xff
+    utf16LeMd[1] = 0xfe
+    const utf16BeMd = new Uint8Array(2 + mdText.length * 2)
+    utf16BeMd[0] = 0xfe
+    utf16BeMd[1] = 0xff
+    for (let i = 0; i < mdText.length; i++) {
+      utf16LeMd[2 + i * 2] = mdText.charCodeAt(i)
+      utf16BeMd[2 + i * 2 + 1] = mdText.charCodeAt(i)
+    }
+    const leHtml = yield* Convert.convert(utf16LeMd, "html", { filename: "notes.md" })
+    const beHtml = yield* Convert.convert(utf16BeMd, "html", { filename: "notes.md" })
+    assert.strictEqual(dec.decode(leHtml), "<h1>Hello</h1>")
+    assert.strictEqual(dec.decode(beHtml), "<h1>Hello</h1>")
+
+    // - EPUB archive filenames with literal # and %20 do not get double URL-decoded
+    const specialEpubZip = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/epub+zip"), { method: "Store" }),
+      Zip.file(
+        "META-INF/container.xml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/content.opf",
+        enc.encode(
+          "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Special</dc:title><dc:language>en</dc:language></metadata><manifest><item id=\"c1\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"i1\" href=\"text/img/p%23ic.png\" media-type=\"image/png\"/><item id=\"i2\" href=\"text/img/pic%2520.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>"
+        )
+      ),
+      Zip.file(
+        "OEBPS/text/ch1.xhtml",
+        enc.encode(
+          "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch 1</title></head><body><p><img src=\"img/p%23ic.png\" alt=\"Hash\"/><img src=\"img/pic%2520.png\" alt=\"Pct\"/></p></body></html>"
+        )
+      ),
+      Zip.file("OEBPS/text/img/p#ic.png", png1x1),
+      Zip.file("OEBPS/text/img/pic%20.png", pngAlt)
+    ])
+    const specialEpubDoc = yield* Convert.decodeDocument(specialEpubZip)
+    const specialImgs = Document.images(specialEpubDoc)
+    assert.strictEqual(specialImgs.length, 2)
+    assert.isDefined(specialImgs[0]?.bytes)
+    assert.isDefined(specialImgs[1]?.bytes)
   }))

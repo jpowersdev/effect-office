@@ -14,12 +14,20 @@
 export * as Convert from "./Convert.ts"
 
 /**
- * File format detection from raw bytes.
+ * File format detection from raw bytes, filenames, or MIME types.
  *
  * @stability experimental
  * @since 0.1.0
  */
 export * as Detect from "./Detect.ts"
+
+/**
+ * Format-agnostic semantic document intermediate representation.
+ *
+ * @stability experimental
+ * @since 0.4.0
+ */
+export * as Document from "./Document.ts"
 
 /**
  * Word documents.

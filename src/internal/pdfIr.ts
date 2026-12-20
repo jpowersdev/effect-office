@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array"
 import * as Pdf from "../Pdf.ts"
-import { flattenListItems, type IrDocument, plainBlocksText, plainText } from "./document.ts"
+import { flattenListItems, type IrDocument, plainBlocksText, plainText, unwrapFormattingInline } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
 
 export const writePdf = (ir: IrDocument): Pdf.Document => {
@@ -19,17 +19,14 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
         return [Pdf.heading(block.level <= 2 ? 1 : 2, text)]
       }
       case "Paragraph": {
-        if (
-          block.children.length === 1 &&
-          block.children[0]!._tag === "Image" &&
-          block.children[0]!.bytes !== undefined &&
-          tryInspectImage(block.children[0]!.bytes) !== undefined
-        ) {
-          return [Pdf.image(block.children[0]!.bytes, { width: 160 })]
-        }
-        if (block.children.length === 1 && block.children[0]!._tag === "Link") {
-          const link = block.children[0]!
-          return [Pdf.paragraph(plainText(link.children), { link: link.url })]
+        if (block.children.length === 1) {
+          const single = unwrapFormattingInline(block.children[0]!)
+          if (single._tag === "Image" && single.bytes !== undefined && tryInspectImage(single.bytes) !== undefined) {
+            return [Pdf.image(single.bytes, { width: 160 })]
+          }
+          if (single._tag === "Link") {
+            return [Pdf.paragraph(plainText(single.children), { link: single.url })]
+          }
         }
         return [Pdf.paragraph(plainText(block.children))]
       }
@@ -66,9 +63,11 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
 
   const doc = Pdf.empty.pipe(Pdf.append(Pdf.flow(pdfBlocks)))
   const author = ir.metadata?.author
-  if (titleText === undefined && author === undefined) return doc
+  const subject = ir.metadata?.subject
+  if (titleText === undefined && author === undefined && subject === undefined) return doc
   return Pdf.setMetadata(doc, {
     ...(titleText === undefined ? {} : { title: titleText }),
-    ...(author === undefined ? {} : { author })
+    ...(author === undefined ? {} : { author }),
+    ...(subject === undefined ? {} : { subject })
   })
 }
