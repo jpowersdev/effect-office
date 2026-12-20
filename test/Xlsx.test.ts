@@ -1965,15 +1965,23 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       )
       assert.strictEqual(afterUnrelatedInsert.pipe(Xlsx.cell("Lit", "A1"), Option.getOrUndefined)?.value, "#REF!")
 
-      // - Unicode case-equivalent sheet names (İ vs i\u0307) still shift cross-sheet references
+      // - Unicode case-equivalent sheet names (İ vs i\u0307) and Greek final-sigma context (`Start:'Σ'!B1`) still shift cross-sheet references
       const dottedWb = Xlsx.empty.pipe(
         Xlsx.addSheet("İ", [[1, 2]]),
-        Xlsx.addSheet("Ref", [[Xlsx.formula("'İ'!B1")]])
+        Xlsx.addSheet("Σ", [[1, 2]]),
+        Xlsx.addSheet("Ref", [[Xlsx.formula("'İ'!B1"), Xlsx.formula("SUM(Start:'Σ'!B1)")]])
       )
-      const afterDottedInsert = Xlsx.insertRows(dottedWb, "i\u0307", 1, 1)
+      const afterDottedInsert = dottedWb.pipe(
+        Xlsx.insertRows("i\u0307", 1, 1),
+        Xlsx.insertRows("Σ", 1, 1)
+      )
       assert.strictEqual(
         afterDottedInsert.pipe(Xlsx.cell("Ref", "A1"), Option.getOrUndefined)?.formula,
         "'İ'!B2"
+      )
+      assert.strictEqual(
+        afterDottedInsert.pipe(Xlsx.cell("Ref", "B1"), Option.getOrUndefined)?.formula,
+        "SUM(Start:'Σ'!B2)"
       )
 
       // - Namespace reset `<v xmlns="">42</v><v>1</v>` inside a namespaced worksheet ignores the empty-namespace `<v>`
