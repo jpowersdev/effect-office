@@ -1,12 +1,14 @@
 /**
- * Pure-TypeScript PDF Standard Security Handler decryption (V1/V2 RC4-40/128, V4 AES-128-CBC).
- * Zero runtime dependencies: pure MD5 + RC4 + Web Crypto AES-CBC.
+ * Pure-TypeScript PDF Standard Security Handler decryption
+ * (V1/V2 RC4-40/128, V4 AES-128-CBC, V5 R5/R6 AES-256-CBC).
+ * Zero runtime dependencies: pure MD5 + RC4 + Web Crypto SHA-256/384/512 & AES-CBC.
  *
  * @internal
  */
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
+import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Encode } from "./text.ts"
 
@@ -207,16 +209,22 @@ const padPassword = (password: string): Uint8Array => {
   return out
 }
 
+export type PdfCipherMode = "none" | "rc4" | "aes128" | "aes256"
+
 export interface PdfEncryptionInfo {
   readonly v: number
   readonly r: number
   readonly keyLengthBytes: number
   readonly o: Uint8Array
   readonly u: Uint8Array
+  readonly oe?: Uint8Array | undefined
+  readonly ue?: Uint8Array | undefined
+  readonly perms?: Uint8Array | undefined
   readonly p: number
   readonly fileId: Uint8Array
   readonly encryptMetadata: boolean
-  readonly aes: boolean
+  readonly stmMode: PdfCipherMode
+  readonly strMode: PdfCipherMode
 }
 
 export const computeEncryptionKey = (
@@ -270,16 +278,172 @@ export const computeObjectKey = (
   return digest.subarray(0, Math.min(16, fileKey.length + 5))
 }
 
+const zeroIv = new Uint8Array(16)
+
+const cryptoFail = (cause: unknown): OfficeError =>
+  OfficeError.make({
+    reason: Unsupported.make({ message: `AES-256 PDF key derivation failed: ${String(cause)}` })
+  })
+
+const shaDigest = (
+  algorithm: "SHA-256" | "SHA-384" | "SHA-512",
+  data: Uint8Array
+): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.tryPromise({
+    try: () => crypto.subtle.digest(algorithm, data as Uint8Array<ArrayBuffer>).then((buf) => new Uint8Array(buf)),
+    catch: cryptoFail
+  })
+
+export const aesCbcEncryptNoPad = (
+  key: Uint8Array,
+  iv: Uint8Array,
+  plaintext: Uint8Array
+): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.tryPromise({
+    try: () =>
+      crypto.subtle
+        .importKey("raw", key as Uint8Array<ArrayBuffer>, "AES-CBC", false, ["encrypt"])
+        .then((cryptoKey) =>
+          crypto.subtle.encrypt(
+            { name: "AES-CBC", iv: iv as Uint8Array<ArrayBuffer> },
+            cryptoKey,
+            plaintext as Uint8Array<ArrayBuffer>
+          )
+        )
+        .then((buf) => new Uint8Array(buf).subarray(0, plaintext.length)),
+    catch: cryptoFail
+  })
+
+const aesCbcDecryptNoPad = (
+  key: Uint8Array,
+  iv: Uint8Array,
+  ciphertext: Uint8Array
+): Effect.Effect<Uint8Array, OfficeError> => {
+  if (ciphertext.length === 0) return Effect.succeed(new Uint8Array(0))
+  const lastBlock = ciphertext.subarray(ciphertext.length - 16)
+  return Effect.tryPromise({
+    try: () =>
+      crypto.subtle
+        .importKey("raw", key as Uint8Array<ArrayBuffer>, "AES-CBC", false, ["encrypt", "decrypt"])
+        .then((cryptoKey) =>
+          // Synthesize a valid PKCS#7 padding block chained off `lastBlock` so Web Crypto strips it cleanly
+          crypto.subtle
+            .encrypt(
+              { name: "AES-CBC", iv: lastBlock as Uint8Array<ArrayBuffer> },
+              cryptoKey,
+              new Uint8Array(0)
+            )
+            .then((padBuf) => {
+              const combined = Bytes.concat([ciphertext, new Uint8Array(padBuf)])
+              return crypto.subtle.decrypt(
+                { name: "AES-CBC", iv: iv as Uint8Array<ArrayBuffer> },
+                cryptoKey,
+                combined as Uint8Array<ArrayBuffer>
+              )
+            })
+        )
+        .then((plain) => new Uint8Array(plain)),
+    catch: cryptoFail
+  })
+}
+
+/** ISO 32000-2 §7.6.4.3.4 Algorithm 2.B (hardened SHA-256/384/512 + AES-128-CBC loop for R=6). */
+export const computeR6Hash = (
+  passwordBytes: Uint8Array,
+  salt8: Uint8Array,
+  u48?: Uint8Array
+): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.gen(function*() {
+    let k = yield* shaDigest(
+      "SHA-256",
+      Bytes.concat(u48 === undefined ? [passwordBytes, salt8] : [passwordBytes, salt8, u48])
+    )
+    for (let round = 1;; round++) {
+      const unit = Bytes.concat(u48 === undefined ? [passwordBytes, k] : [passwordBytes, k, u48])
+      const k1 = new Uint8Array(unit.length * 64)
+      for (let i = 0; i < 64; i++) k1.set(unit, i * unit.length)
+      const e = yield* aesCbcEncryptNoPad(k.subarray(0, 16), k.subarray(16, 32), k1)
+      let mod3 = 0
+      for (let i = 0; i < 16; i++) mod3 = (mod3 + e[i]!) % 3
+      const alg = mod3 === 0 ? "SHA-256" : mod3 === 1 ? "SHA-384" : "SHA-512"
+      k = yield* shaDigest(alg, e)
+      if (round >= 64 && e[e.length - 1]! <= round - 32) break
+    }
+    return k.subarray(0, 32)
+  })
+
+const computeV5Hash = (
+  r: number,
+  passwordBytes: Uint8Array,
+  salt8: Uint8Array,
+  u48?: Uint8Array
+): Effect.Effect<Uint8Array, OfficeError> =>
+  r >= 6
+    ? computeR6Hash(passwordBytes, salt8, u48)
+    : shaDigest("SHA-256", Bytes.concat(u48 === undefined ? [passwordBytes, salt8] : [passwordBytes, salt8, u48]))
+
+/**
+ * Resolves the file encryption key for V5 (R=5 or R=6, AES-256) using either the
+ * user password or owner password, and validates `/Perms` when present.
+ * Returns `undefined` when the password does not match.
+ */
+export const resolveV5FileKey = (
+  info: PdfEncryptionInfo,
+  password: string
+): Effect.Effect<Uint8Array | undefined, OfficeError> =>
+  Effect.gen(function*() {
+    if (info.u.length < 48 || info.o.length < 48) return undefined
+    const pwBytes = utf8Encode(Str.normalize("NFKC")(password)).subarray(0, 127)
+    let fileKey: Uint8Array | undefined = undefined
+
+    // 1. Try user password (Algorithm 2.A step 1 / R=5)
+    if (info.ue !== undefined && info.ue.length === 32) {
+      const userValHash = yield* computeV5Hash(info.r, pwBytes, info.u.subarray(32, 40))
+      if (Bytes.Equivalence(userValHash, info.u.subarray(0, 32))) {
+        const userKeyEncKey = yield* computeV5Hash(info.r, pwBytes, info.u.subarray(40, 48))
+        fileKey = yield* aesCbcDecryptNoPad(userKeyEncKey, zeroIv, info.ue)
+      }
+    }
+
+    // 2. Fall back to owner password
+    if (fileKey === undefined && info.oe !== undefined && info.oe.length === 32) {
+      const u48 = info.u.subarray(0, 48)
+      const ownerValHash = yield* computeV5Hash(info.r, pwBytes, info.o.subarray(32, 40), u48)
+      if (Bytes.Equivalence(ownerValHash, info.o.subarray(0, 32))) {
+        const ownerKeyEncKey = yield* computeV5Hash(info.r, pwBytes, info.o.subarray(40, 48), u48)
+        fileKey = yield* aesCbcDecryptNoPad(ownerKeyEncKey, zeroIv, info.oe)
+      }
+    }
+
+    if (fileKey === undefined) return undefined
+
+    // 3. Verify /Perms when present (ISO 32000-2 §7.6.4.3.3 Algorithm 2.A step 3)
+    if (info.perms !== undefined) {
+      if (info.perms.length !== 16) return undefined
+      const permsPlain = yield* aesCbcDecryptNoPad(fileKey, zeroIv, info.perms)
+      if (permsPlain[9] !== 0x61 || permsPlain[10] !== 0x64 || permsPlain[11] !== 0x62) return undefined
+      const permsP = new DataView(permsPlain.buffer, permsPlain.byteOffset, 4).getInt32(0, true)
+      if (permsP !== (info.p | 0)) return undefined
+      const expectedMetaByte = info.encryptMetadata ? 0x54 : 0x46 // 'T' or 'F'
+      if (permsPlain[8] !== expectedMetaByte) return undefined
+    }
+
+    return fileKey
+  })
+
 export const decryptBytes = (
   fileKey: Uint8Array,
   objNum: number,
   genNum: number,
   data: Uint8Array,
-  aes: boolean
+  mode: PdfCipherMode
 ): Effect.Effect<Uint8Array, OfficeError> => {
-  if (data.length === 0) return Effect.succeed(data)
-  const objKey = computeObjectKey(fileKey, objNum, genNum, aes)
-  if (!aes) return Effect.succeed(rc4(objKey, data))
+  if (mode === "none" || data.length === 0) return Effect.succeed(data)
+  if (mode === "rc4") {
+    const objKey = computeObjectKey(fileKey, objNum, genNum, false)
+    return Effect.succeed(rc4(objKey, data))
+  }
+  const aesKey = mode === "aes256" ? fileKey : computeObjectKey(fileKey, objNum, genNum, true)
   if (data.length < 16) {
     return Effect.fail(OfficeError.make({ reason: Unsupported.make({ message: "Truncated AES-encrypted PDF data" }) }))
   }
@@ -289,7 +453,7 @@ export const decryptBytes = (
   return Effect.tryPromise({
     try: () =>
       crypto.subtle
-        .importKey("raw", objKey as Uint8Array<ArrayBuffer>, "AES-CBC", false, ["decrypt"])
+        .importKey("raw", aesKey as Uint8Array<ArrayBuffer>, "AES-CBC", false, ["decrypt"])
         .then((cryptoKey) =>
           crypto.subtle.decrypt(
             { name: "AES-CBC", iv: iv as Uint8Array<ArrayBuffer> },

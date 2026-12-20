@@ -87,4 +87,4 @@ const inspectAndEdit = (bytes: Uint8Array, password?: string) =>
   })
 ```
 
-`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Password-protected PDFs using Standard Security Handler RC4 (40/128-bit) or AES-128 open via `Pdf.decode(bytes, { password })` (user password; re-encoding writes an unencrypted PDF). Wrong passwords or unsupported revisions (such as AES-256) fail with `OfficeError` (`Unsupported`).
+`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Password-protected PDFs using Standard Security Handler V1–V5 / R2–R6 — RC4 (40/128-bit), AES-128, and AES-256 (R5 SHA-256 and R6 ISO 32000-2 Algorithm 2.B, with user or owner passwords and `/Perms` verification) — open via `Pdf.decode(bytes, { password })` (re-encoding writes an unencrypted PDF). Wrong passwords, tampered `/Perms`, or unsupported security handlers fail with `OfficeError` (`Unsupported`).

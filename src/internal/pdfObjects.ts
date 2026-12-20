@@ -9,7 +9,14 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { computeEncryptionKey, decryptBytes, type PdfEncryptionInfo, verifyUserPassword } from "./pdfCrypto.ts"
+import {
+  computeEncryptionKey,
+  decryptBytes,
+  type PdfCipherMode,
+  type PdfEncryptionInfo,
+  resolveV5FileKey,
+  verifyUserPassword
+} from "./pdfCrypto.ts"
 import { binaryStringToBytes, bytesToBinaryString, utf16beDecode, utf8Decode, winAnsiDecode } from "./text.ts"
 
 const pdfStringToBytes = (s: PdfString): Uint8Array => {
@@ -745,7 +752,8 @@ export const parsePdf = (
         !isString(oVal) ||
         !isString(uVal) ||
         typeof pVal !== "number" ||
-        (vVal !== 1 && vVal !== 2 && vVal !== 4)
+        (vVal !== 1 && vVal !== 2 && vVal !== 4 && vVal !== 5) ||
+        (vVal === 5 && rVal !== 5 && rVal !== 6)
       ) {
         return yield* unsupported("Unsupported PDF encryption version")
       }
@@ -753,34 +761,69 @@ export const parsePdf = (
       const fileId = isArray(idArr) && isString(idArr.items[0])
         ? pdfStringToBytes(idArr.items[0])
         : new Uint8Array(0)
-      const keyLengthBits = typeof lenVal === "number" ? lenVal : vVal === 1 ? 40 : 128
+      const keyLengthBits = typeof lenVal === "number" ? lenVal : vVal === 1 ? 40 : vVal === 5 ? 256 : 128
       const encMetaVal = encDict.entries.get("EncryptMetadata")
       const encryptMetadata = encMetaVal !== false
       const cfVal = encDict.entries.get("CF")
       const stmFVal = encDict.entries.get("StmF")
-      let aes = false
-      if (vVal === 4 && isDict(cfVal) && isName(stmFVal)) {
-        const stdCf = cfVal.entries.get(stmFVal.value)
-        const cfm = isDict(stdCf) ? stdCf.entries.get("CFM") : undefined
-        if (isName(cfm) && cfm.value === "AESV2") aes = true
+      const strFVal = encDict.entries.get("StrF")
+      const resolveCfMode = (filterName: PdfValue | undefined): PdfCipherMode | undefined => {
+        if (vVal < 4) return "rc4"
+        if (filterName === undefined) return "none"
+        if (!isName(filterName)) return undefined
+        if (filterName.value === "Identity") return "none"
+        if (!isDict(cfVal)) return undefined
+        const cfEntry = cfVal.entries.get(filterName.value)
+        if (!isDict(cfEntry)) return undefined
+        const cfm = cfEntry.entries.get("CFM")
+        if (cfm === undefined) return "none"
+        if (!isName(cfm)) return undefined
+        if (cfm.value === "None") return "none"
+        if (cfm.value === "V2") return vVal === 4 ? "rc4" : undefined
+        if (cfm.value === "AESV2") return vVal === 4 ? "aes128" : undefined
+        if (cfm.value === "AESV3") return vVal === 5 ? "aes256" : undefined
+        return undefined
       }
+      const stmMode = resolveCfMode(stmFVal)
+      const strMode = resolveCfMode(strFVal)
+      if (stmMode === undefined || strMode === undefined) {
+        return yield* unsupported("Unsupported PDF crypt filter")
+      }
+      const oeVal = encDict.entries.get("OE")
+      const ueVal = encDict.entries.get("UE")
+      const permsVal = encDict.entries.get("Perms")
       const info: PdfEncryptionInfo = {
         v: vVal,
         r: rVal,
         keyLengthBytes: Math.floor(keyLengthBits / 8),
         o: pdfStringToBytes(oVal),
         u: pdfStringToBytes(uVal),
+        ...(isString(oeVal) ? { oe: pdfStringToBytes(oeVal) } : {}),
+        ...(isString(ueVal) ? { ue: pdfStringToBytes(ueVal) } : {}),
+        ...(isString(permsVal) ? { perms: pdfStringToBytes(permsVal) } : {}),
         p: pVal,
         fileId,
         encryptMetadata,
-        aes
+        stmMode,
+        strMode
       }
       const password = options?.password ?? ""
-      const fileKey = computeEncryptionKey(info, password)
-      if (!verifyUserPassword(info, fileKey)) {
-        return yield* unsupported(
-          options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
-        )
+      let fileKey: Uint8Array
+      if (vVal === 5) {
+        const resolved = yield* resolveV5FileKey(info, password)
+        if (resolved === undefined) {
+          return yield* unsupported(
+            options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
+          )
+        }
+        fileKey = resolved
+      } else {
+        fileKey = computeEncryptionKey(info, password)
+        if (!verifyUserPassword(info, fileKey)) {
+          return yield* unsupported(
+            options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
+          )
+        }
       }
       const decryptValue = (objId: number, value: PdfValue): Effect.Effect<PdfValue, OfficeError> =>
         Effect.gen(function*() {
@@ -790,7 +833,7 @@ export const parsePdf = (
             case "Ref":
               return value
             case "String": {
-              const plain = yield* decryptBytes(fileKey, objId, 0, pdfStringToBytes(value), aes)
+              const plain = yield* decryptBytes(fileKey, objId, 0, pdfStringToBytes(value), strMode)
               return pdfString(bytesToBinaryString(plain))
             }
             case "Array": {
@@ -813,7 +856,7 @@ export const parsePdf = (
                 return value
               }
               const nextDict = (yield* decryptValue(objId, value.dict)) as PdfDict
-              const plain = yield* decryptBytes(fileKey, objId, 0, value.data, aes)
+              const plain = yield* decryptBytes(fileKey, objId, 0, value.data, stmMode)
               return { _tag: "Stream", dict: nextDict, data: plain }
             }
           }
