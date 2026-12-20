@@ -1,5 +1,11 @@
 # @jpowersdev/effect-office
 
+## 0.2.1
+
+### Patch Changes
+
+- [`cb8b35a`](https://github.com/jpowersdev/effect-office/commit/cb8b35afad25ce1cca1979aee6058611ea0d3c1b) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Use standard relative `Target` paths in OPC `.rels` relationship files instead of root-relative leading-slash targets, fixing DOCX/XLSX/PPTX compatibility with macOS Cocoa readers (`textutil`, Preview, QuickLook, Pages, and TextEdit).
+
 ## 0.2.0
 
 ### Minor Changes
