@@ -3368,7 +3368,7 @@ const shiftSheetGrid = (
             : withChildren(withAttributes(f, { ref: nextFRef }), [shifted])
         }
         cellEl = updateChild(cellEl, "f", ["v"], () => nextF)
-        if (shifted !== rawFormula || Str.includes("#REF!")(shifted)) {
+        if (shifted !== rawFormula) {
           cellEl = clearCellCachedValue(cellEl)
         }
       }
@@ -3709,13 +3709,12 @@ const shiftSheetGrid = (
   }
 
   // Shift cross-sheet formula references on all other sheets (cells, data validations, conditional formatting) targeting `sheet`
-  const sheetLower = Str.toLowerCase(sheet)
-  const sheetQuotedLower = Str.replaceAll("'", "''")(sheetLower)
-  const mayReferenceSheet = (formula: string): boolean => {
-    const lower = Str.toLowerCase(formula)
-    return Str.includes(sheetLower)(lower) ||
-      (sheetQuotedLower !== sheetLower && Str.includes(sheetQuotedLower)(lower))
-  }
+  const escapeRegExp = (s: string): string => Str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")(s)
+  const sheetRefHint = new RegExp(
+    `(?:(?<![\\p{L}\\p{N}_.])${escapeRegExp(sheet)}|'${escapeRegExp(Str.replaceAll("'", "''")(sheet))}')!`,
+    "iu"
+  )
+  const mayReferenceSheet = (formula: string): boolean => sheetRefHint.test(formula)
   for (const otherName of allSheetNames) {
     if (isNamed(sheet)(otherName)) continue
     const other = getSheet(self, otherName)
@@ -3779,7 +3778,7 @@ const shiftSheetGrid = (
           otherChanged = true
           touchedFormula = true
           const withFormula = updateChild(c.element, "f", ["v"], () => standaloneFormulaElement(f, shifted))
-          return shifted !== resolved || Str.includes("#REF!")(shifted)
+          return shifted !== resolved
             ? clearCellCachedValue(withFormula)
             : withFormula
         }
@@ -4958,6 +4957,7 @@ const streamSheetRowElements = (
               attributes: Readonly<Record<string, string>>
               children: Array<string | Xml.Element>
             }> = []
+            let rootNamespace: string | undefined = undefined
             let rowCellCount = 0
             let rowCharCount = 0
             return entry.body.pipe(
@@ -4974,7 +4974,7 @@ const streamSheetRowElements = (
                   if (ev._tag === "StartElement") {
                     const local = ev.localName ?? xmlLocalName(ev.name)
                     const ns = ev.namespace ?? ""
-                    const isSml = smlNamespaces.has(ns)
+                    const isSml = pathStack.length === 0 ? smlNamespaces.has(ns) : ns === rootNamespace
                     const pathKey = isSml ? local : `{${ns}}${local}`
                     if (pathStack.length === 0) {
                       if (!isSml || local !== "worksheet") {
@@ -4984,6 +4984,7 @@ const streamSheetRowElements = (
                           })
                         })
                       }
+                      rootNamespace = ns
                       sawWorksheetRoot = true
                     } else if (
                       pathStack.length === 1 && pathStack[0] === "worksheet" && isSml && local === "sheetData"

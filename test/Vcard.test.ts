@@ -508,4 +508,24 @@ it.effect("streams vCards via decodeStream, encodeStream, decodeChannel, and enc
     const deepBatchRes = yield* Vcard.decodeString(deepNested).pipe(Effect.result)
     assert.isTrue(Result.isFailure(deepBatchRes))
     if (Result.isFailure(deepBatchRes)) assert.strictEqual(deepBatchRes.failure.reason._tag, "Unsupported")
+
+    // Round 3 regression checks:
+    // - Large single-chunk batch (>130k vCards) does not overflow JS call stack in Stream.fromArrays
+    const hugeBatchBytes = enc.encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:a\r\nEND:VCARD\r\n".repeat(135_000))
+    const hugeBatchFirst = yield* Stream.make(hugeBatchBytes).pipe(
+      Vcard.decodeStream,
+      Stream.take(1),
+      Stream.runCollect
+    )
+    assert.strictEqual(hugeBatchFirst.length, 1)
+    assert.strictEqual(hugeBatchFirst[0]?.fullName, "a")
+
+    // - Deeply folded long line stays linear O(n) (4,000 × 70-char continuations)
+    const foldedPayload = "a".repeat(70)
+    const foldedCard = `BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Fold\r\nNOTE:${foldedPayload}\r\n${
+      ` ${foldedPayload}\r\n`.repeat(3_999)
+    }END:VCARD\r\n`
+    const foldedOut = yield* Stream.make(enc.encode(foldedCard)).pipe(Vcard.decodeStream, Stream.runCollect)
+    assert.strictEqual(foldedOut.length, 1)
+    assert.strictEqual(foldedOut[0]?.note?.length, 280_000)
   }))

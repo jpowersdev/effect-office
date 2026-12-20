@@ -1931,5 +1931,47 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const hugeAttrRes = yield* Xlsx.streamRows(hugeAttrBytes, "P").pipe(Stream.runCollect, Effect.result)
       assert.isTrue(Result.isFailure(hugeAttrRes))
       if (Result.isFailure(hugeAttrRes)) assert.strictEqual(hugeAttrRes.failure.reason._tag, "Unsupported")
+
+      // 7. Round 3 regression checks:
+      // - Editing sheet "A" does not trigger Heavy's unrelated `A1+...` shared formula group
+      const renamedForSheetA = Xlsx.renameSheet(patchedRound2Wb, "T", "A")
+      const afterDelColA = Xlsx.deleteColumns(renamedForSheetA, "A", 2, 1)
+      assert.strictEqual(afterDelColA.pipe(Xlsx.cell("Calc", "C1"), Option.getOrUndefined)?.formula, "#REF!")
+      assert.strictEqual(afterDelColA.pipe(Xlsx.cell("Calc", "C1"), Option.getOrUndefined)?.value, null)
+
+      // - Unchanged formula containing literal "#REF!" preserves its cached string value on unrelated row insert
+      const literalRefBase = Xlsx.empty.pipe(Xlsx.addSheet("Lit", [[1]]))
+      const litPath = Opc.related(literalRefBase.package, literalRefBase.main, "worksheet")[0]!
+      const litXml = Opc.getXml(literalRefBase.package, litPath)!
+      const literalRefWb: Xlsx.Workbook = {
+        ...literalRefBase,
+        package: Opc.setXml(literalRefBase.package, litPath, {
+          ...litXml,
+          children: litXml.children.map((ch) =>
+            typeof ch !== "string" && ch.name === "sheetData"
+              ? el("sheetData", {}, [
+                el("row", { r: "1" }, [
+                  el("c", { r: "A1", t: "str" }, [el("f", {}, ["\"#REF!\""]), el("v", {}, ["#REF!"])])
+                ])
+              ])
+              : ch
+          )
+        })
+      }
+      const afterUnrelatedInsert = Xlsx.insertRows(literalRefWb, "Lit", 10, 1)
+      assert.strictEqual(
+        afterUnrelatedInsert.pipe(Xlsx.cell("Lit", "A1"), Option.getOrUndefined)?.formula,
+        "\"#REF!\""
+      )
+      assert.strictEqual(afterUnrelatedInsert.pipe(Xlsx.cell("Lit", "A1"), Option.getOrUndefined)?.value, "#REF!")
+
+      // - Namespace reset `<v xmlns="">42</v><v>1</v>` inside a namespaced worksheet ignores the empty-namespace `<v>`
+      const nsResetXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v xmlns=\"\">42</v><v>1</v></c></row></sheetData></worksheet>"
+      const nsResetBytes = yield* Opc.encode({
+        parts: new Map([...prefWb.package.parts, [pPath, { bytes: new TextEncoder().encode(nsResetXml) }]])
+      })
+      const nsResetRows = yield* Xlsx.streamRows(nsResetBytes, "P").pipe(Stream.runCollect)
+      assert.deepStrictEqual(nsResetRows, [[1]])
     }))
 })

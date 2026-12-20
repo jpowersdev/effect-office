@@ -371,7 +371,7 @@ export const streamLogicalLines = <E = never, R = never>(
       chunks: Array<Array<Result.Result<string, OfficeError>>>,
       cur: Array<Result.Result<string, OfficeError>>
     ): Array<Result.Result<string, OfficeError>> => {
-      if (hasCurrent && !qpContinuation && shouldFlushImmediately !== undefined) {
+      if (hasCurrent && !qpContinuation && shouldFlushImmediately !== undefined && currentLen <= 256) {
         const joined = currentParts.length === 1 ? currentParts[0]! : Arr.join(currentParts, "")
         if (shouldFlushImmediately(joined)) {
           cur.push(Result.succeed(joined))
@@ -446,7 +446,11 @@ export const streamLogicalLines = <E = never, R = never>(
     const emitChunks = (
       chunks: ReadonlyArray<ReadonlyArray<Result.Result<string, OfficeError>>>
     ): Stream.Stream<Result.Result<string, OfficeError>> =>
-      chunks.length === 0 ? Stream.empty : Stream.fromArrays(...chunks)
+      chunks.length === 0
+        ? Stream.empty
+        : chunks.length === 1
+        ? Stream.fromArray(chunks[0]!)
+        : Stream.fromIterable(chunks).pipe(Stream.flatMap((c) => Stream.fromArray(c)))
 
     const body = bytes.pipe(
       Stream.decodeText(),
