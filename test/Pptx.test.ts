@@ -2,7 +2,9 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
-import { descendants, el, ownText } from "../src/internal/xml.ts"
+import * as Convert from "../src/Convert.ts"
+import { child, descend, descendants, el, ownText } from "../src/internal/xml.ts"
+import * as Markdown from "../src/Markdown.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
 import { changedParts, fixture } from "./utils.ts"
@@ -412,5 +414,755 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
           ])
         )
       )
+    }))
+
+  it.effect("exposes structured layoutInfo slots and inherits missing boxes from slideMaster", () =>
+    Effect.gen(function*() {
+      const builtIn = Pptx.layoutInfo(Pptx.empty)
+      const names = Arr.map(builtIn, (l) => l.name)
+      assert.deepStrictEqual(names, [
+        "Title Slide",
+        "Title and Content",
+        "Title Only",
+        "Blank",
+        "Section Header",
+        "Two Content",
+        "Comparison",
+        "Picture with Caption"
+      ])
+      // Built-in heading/caption placeholders suppress bullets via a:buNone
+      const compLayoutXml = Opc.getXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout7.xml")!
+      assert.strictEqual(descendants(compLayoutXml, "a:buNone").length, 2)
+      const picLayoutXml = Opc.getXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout8.xml")!
+      assert.strictEqual(descendants(picLayoutXml, "a:buNone").length, 1)
+      const comparison = builtIn.find((l) => l.name === "Comparison")!
+      assert.deepStrictEqual(comparison.placeholders, ["title", "body", "obj", "body", "obj"])
+      assert.deepStrictEqual(
+        Arr.map(comparison.slots, (s) => ({ name: s.name, type: s.type, idx: s.idx })),
+        [
+          { name: "Title", type: "title", idx: undefined },
+          { name: "Left Heading", type: "body", idx: 1 },
+          { name: "Left Content", type: "obj", idx: 2 },
+          { name: "Right Heading", type: "body", idx: 3 },
+          { name: "Right Content", type: "obj", idx: 4 }
+        ]
+      )
+      assert.isDefined(comparison.slots[2]?.box)
+
+      // Real PowerPoint template: Title and Content omits xfrm on layout and inherits from slideMaster
+      const foreignBytes = yield* fixture("foreign.pptx")
+      const foreign = yield* Pptx.decode(foreignBytes)
+      const foreignInfo = Pptx.layoutInfo(foreign)
+      const titleAndContent = foreignInfo.find((l) => l.name === "Title and Content")!
+      const titleSlot = titleAndContent.slots.find((s) => s.type === "title")!
+      const contentSlot = titleAndContent.slots.find((s) => s.idx === 1)!
+      const dateSlot = titleAndContent.slots.find((s) => s.type === "dt")!
+      assert.isDefined(titleSlot.box)
+      assert.isDefined(contentSlot.box)
+      assert.isDefined(dateSlot.box)
+      assert.closeTo(titleSlot.box!.x, 0.5, 0.01)
+      assert.closeTo(contentSlot.box!.width, 9, 0.01)
+      // Date placeholder (idx=10) inherits from master dt (idx=2) by type, not by idx
+      assert.closeTo(dateSlot.box!.y, 6.95, 0.05)
+
+      const picLayout = foreignInfo.find((l) => l.name === "Picture with Caption")!
+      assert.deepStrictEqual(
+        Arr.map(picLayout.slots.slice(0, 3), (s) => ({ name: s.name, type: s.type, idx: s.idx })),
+        [
+          { name: "Title 1", type: "title", idx: undefined },
+          { name: "Picture Placeholder 2", type: "pic", idx: 1 },
+          { name: "Text Placeholder 3", type: "body", idx: 2 }
+        ]
+      )
+    }))
+
+  it.effect("populates multi-placeholder layouts by name, idx, and unique type with text, tables, and images", () =>
+    Effect.gen(function*() {
+      // 4x2 (2:1) PNG header
+      const widePng = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x0d,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0x00,
+        0x00,
+        0x00,
+        0x04,
+        0x00,
+        0x00,
+        0x00,
+        0x02
+      ])
+      // 2x4 (1:2) PNG header
+      const tallPng = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x0d,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0x00,
+        0x00,
+        0x00,
+        0x02,
+        0x00,
+        0x00,
+        0x00,
+        0x04
+      ])
+
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          // By shape name + mixed rich-text paragraphs + undefined skipping
+          Pptx.slide("Two Content", {
+            title: "Before vs After",
+            placeholders: {
+              "Left Content": [[Pptx.text("Old ", { bold: true }), "approach"], "Mutable state"],
+              "Right Content": Pptx.placeholderTable(
+                [
+                  ["Metric", "Value"],
+                  ["Deps", Pptx.cell("0", { bold: true })]
+                ],
+                { header: true }
+              ),
+              unused: undefined
+            }
+          }),
+          // By numeric idx on 5-slot Comparison layout
+          Pptx.slide("Comparison", {
+            title: "Q3 vs Q4",
+            placeholders: {
+              1: Pptx.text("Q3", { bold: true }),
+              2: ["$1.2M revenue", "42% margin"],
+              3: "Q4",
+              4: ["$1.5M revenue", "46% margin"]
+            }
+          }),
+          // By unique type: Picture with Caption (contain, default)
+          Pptx.slide("Picture with Caption", {
+            placeholders: {
+              title: "Architecture",
+              pic: Pptx.placeholderImage(widePng, { alt: "Wide diagram" }),
+              body: ["Zero runtime deps", "Pure TypeScript"]
+            }
+          }),
+          // Picture with Caption: cover (crops horizontally for wide image into ~1.45:1 slot)
+          Pptx.slide("Picture with Caption", {
+            title: "Cover Wide",
+            placeholders: {
+              1: Pptx.placeholderImage(widePng, { fit: "cover" }),
+              2: "Cropped wide"
+            }
+          }),
+          // Picture with Caption: cover (crops vertically for tall image) + stretch
+          Pptx.slide("Picture with Caption", {
+            title: "Cover Tall",
+            placeholders: {
+              1: Pptx.placeholderImage(tallPng, { fit: "cover" }),
+              2: "Cropped tall"
+            }
+          }),
+          Pptx.slide("Picture with Caption", {
+            title: "Stretch",
+            placeholders: {
+              1: Pptx.placeholderImage(widePng, { fit: "stretch" })
+            }
+          }),
+          // Mixing body (fills idx=1) + placeholders[2] (fills idx=2)
+          Pptx.slide("Two Content", {
+            title: "Mixed",
+            body: ["Left via body"],
+            placeholders: { 2: ["Right via idx"] }
+          })
+        ])
+      )
+
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const slideNodes = Pptx.nodes(reopened)
+      assert.strictEqual(slideNodes.length, 7)
+
+      // Slide 1: Two Content (text + table)
+      assert.strictEqual(slideNodes[0]!.title, "Before vs After")
+      assert.include(slideNodes[0]!.text, "Old approach")
+      assert.include(slideNodes[0]!.text, "Mutable state")
+      assert.include(slideNodes[0]!.text, "Metric")
+      const s1Xml = Opc.getXml(reopened.package, slideNodes[0]!.path)!
+      const s1Frame = descendants(s1Xml, "p:graphicFrame")[0]!
+      const s1Ph = descend(s1Frame, "p:nvGraphicFramePr", "p:nvPr", "p:ph")!
+      assert.strictEqual(s1Ph.attributes.idx, "2")
+      assert.strictEqual(descend(s1Frame, "p:xfrm", "a:off")?.attributes.x, String(Math.round(6.83 * 914_400)))
+
+      // Slide 2: Comparison (4 content slots)
+      assert.strictEqual(slideNodes[1]!.title, "Q3 vs Q4")
+      assert.include(slideNodes[1]!.text, "$1.2M revenue")
+      assert.include(slideNodes[1]!.text, "$1.5M revenue")
+      const s2Xml = Opc.getXml(reopened.package, slideNodes[1]!.path)!
+      const s2Idxs = Arr.map(descendants(s2Xml, "p:ph"), (p) => p.attributes.idx)
+      assert.deepStrictEqual(s2Idxs, [undefined, "1", "2", "3", "4"])
+
+      // Slide 3: Picture with Caption (contain preserves 2:1 aspect centered inside 7.4 x 5.1 box)
+      assert.strictEqual(slideNodes[2]!.title, "Architecture")
+      const s3Xml = Opc.getXml(reopened.package, slideNodes[2]!.path)!
+      const s3Pic = descendants(s3Xml, "p:pic")[0]!
+      assert.strictEqual(descend(s3Pic, "p:nvPicPr", "p:nvPr", "p:ph")?.attributes.type, "pic")
+      assert.strictEqual(descend(s3Pic, "p:nvPicPr", "p:cNvPr")?.attributes.descr, "Wide diagram")
+      const s3Ext = descend(s3Pic, "p:spPr", "a:xfrm", "a:ext")!
+      const s3Off = descend(s3Pic, "p:spPr", "a:xfrm", "a:off")!
+      assert.closeTo(Number(s3Ext.attributes.cx) / 914_400, 7.4, 0.01)
+      assert.closeTo(Number(s3Ext.attributes.cy) / 914_400, 3.7, 0.01)
+      assert.closeTo(Number(s3Off.attributes.y) / 914_400, 1.7 + (5.1 - 3.7) / 2, 0.01)
+
+      // Slide 4: cover wide -> l/r crop on a:srcRect and empty p:spPr
+      const s4Xml = Opc.getXml(reopened.package, slideNodes[3]!.path)!
+      const s4Pic = descendants(s4Xml, "p:pic")[0]!
+      const s4Crop = descend(s4Pic, "p:blipFill", "a:srcRect")!
+      assert.isDefined(s4Crop.attributes.l)
+      assert.strictEqual(s4Crop.attributes.l, s4Crop.attributes.r)
+      assert.strictEqual(child(s4Pic, "p:spPr")?.children.length, 0)
+
+      // Slide 5: cover tall -> t/b crop on a:srcRect and empty p:spPr
+      const s5Xml = Opc.getXml(reopened.package, slideNodes[4]!.path)!
+      const s5Pic = descendants(s5Xml, "p:pic")[0]!
+      const s5Crop = descend(s5Pic, "p:blipFill", "a:srcRect")!
+      assert.isDefined(s5Crop.attributes.t)
+      assert.strictEqual(s5Crop.attributes.t, s5Crop.attributes.b)
+
+      // Slide 6: stretch -> no a:srcRect and empty p:spPr
+      const s6Xml = Opc.getXml(reopened.package, slideNodes[5]!.path)!
+      const s6Pic = descendants(s6Xml, "p:pic")[0]!
+      assert.isUndefined(descend(s6Pic, "p:blipFill", "a:srcRect"))
+      assert.strictEqual(child(s6Pic, "p:spPr")?.children.length, 0)
+
+      // Slide 7: mixed body + placeholders[2]
+      assert.include(slideNodes[6]!.text, "Left via body")
+      assert.include(slideNodes[6]!.text, "Right via idx")
+
+      // Image deduplication across placeholder slides (widePng reused 3x + tallPng 1x = 2 files)
+      const media = Arr.filter(Arr.fromIterable(reopened.package.parts.keys()), (p) => p.startsWith("ppt/media/"))
+      assert.strictEqual(media.length, 2)
+
+      // Convert.pptxToMarkdown reads multi-placeholder text and placeholder tables
+      const md = reopened.pipe(Convert.pptxToMarkdown, Markdown.encodeString)
+      assert.include(md, "## Q3 vs Q4")
+      assert.include(md, "| **Metric** | **Value** |")
+
+      // Real foreign.pptx Comparison + Picture with Caption templates
+      const foreignBytes = yield* fixture("foreign.pptx")
+      const foreign = yield* Pptx.decode(foreignBytes)
+      const editedForeign = foreign.pipe(
+        Pptx.append([
+          Pptx.slide("Comparison", {
+            title: "Foreign Compare",
+            placeholders: {
+              "Text Placeholder 2": "Column A",
+              "Content Placeholder 3": ["Item A1", "Item A2"],
+              "Text Placeholder 4": "Column B",
+              "Content Placeholder 5": Pptx.placeholderTable([["K", "V"], ["x", "1"]], { header: true })
+            }
+          }),
+          Pptx.slide("Picture with Caption", {
+            title: "Foreign Pic",
+            placeholders: {
+              pic: Pptx.placeholderImage(widePng, { alt: "Hero" }),
+              body: "Caption under picture"
+            }
+          })
+        ])
+      )
+      const editedBytes = yield* Pptx.encode(editedForeign)
+      const foreignRoundTrip = yield* Pptx.decode(editedBytes)
+      const lastTwo = Pptx.nodes(foreignRoundTrip).slice(-2)
+      assert.strictEqual(lastTwo[0]!.title, "Foreign Compare")
+      assert.include(lastTwo[0]!.text, "Item A2")
+      assert.include(lastTwo[0]!.text, "Column B")
+      assert.strictEqual(lastTwo[1]!.title, "Foreign Pic")
+      assert.include(lastTwo[1]!.text, "Caption under picture")
+    }))
+
+  it("rejects unknown, ambiguous, duplicate, and incompatible placeholder fills", () => {
+    const png = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x0d,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      0x00,
+      0x00,
+      0x00,
+      0x02,
+      0x00,
+      0x00,
+      0x00,
+      0x02
+    ])
+    // Unknown placeholder key lists available slots
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { placeholders: { Nope: "x" } })]),
+      /Left Content.*Right Content/
+    )
+    // Ambiguous type ("obj" matches both Left Content and Right Content)
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { placeholders: { obj: "x" } })]),
+      /matches multiple slots/
+    )
+    // Duplicate fill: title + placeholders.Title
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { title: "A", placeholders: { Title: "B" } })]),
+      /filled more than once/
+    )
+    // Duplicate fill: body + placeholders[1]
+    assert.throws(
+      () => Pptx.append(Pptx.empty, [Pptx.slide("Two Content", { body: ["A"], placeholders: { 1: ["B"] } })]),
+      /filled more than once/
+    )
+    // Duplicate fill: name + idx for same slot
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", { placeholders: { "Left Content": "A", 1: "B" } })
+        ]),
+      /filled more than once/
+    )
+    // Incompatible content: image in title, table in pic, text in pic
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Title Only", { placeholders: { title: Pptx.placeholderImage(png) } })
+        ]),
+      /cannot hold an image/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Picture with Caption", {
+            placeholders: { pic: Pptx.placeholderTable([["A"]]) }
+          })
+        ]),
+      /cannot hold a table/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Picture with Caption", { placeholders: { pic: "plain text" } })
+        ]),
+      /cannot hold text/
+    )
+    // Invalid columnWidths on PlaceholderTable
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [2, 0] }) }
+          })
+        ]),
+      /positive finite/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [Number.MAX_VALUE, 1] }) }
+          })
+        ]),
+      /positive finite/
+    )
+    // Partial columnWidths exceeding placeholder width or rounding to 0 EMUs
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [6] }) }
+          })
+        ]),
+      /must be less than placeholder width/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [1, 20_000_000] }) }
+          })
+        ]),
+      /at least 1 EMU/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [5.7499999] }) }
+          })
+        ]),
+      /at least 1 EMU/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Blank", {
+            shapes: [Pptx.table({ x: Number.MAX_VALUE, y: 1, width: 4, height: 1 }, [["A"]])]
+          })
+        ]),
+      /safe EMU bounds/
+    )
+    // Body placeholders (like Comparison headings / Caption) reject images and tables
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Comparison", { placeholders: { "Left Heading": Pptx.placeholderImage(png) } })
+        ]),
+      /cannot hold an image/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Comparison", { placeholders: { "Left Heading": Pptx.placeholderTable([["A"]]) } })
+        ]),
+      /cannot hold a table/
+    )
+    // Table dimension bounds: 1..1000 rows and columns
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", { placeholders: { 1: Pptx.placeholderTable([]) } })
+        ]),
+      /at least 1 row/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable(Arr.makeBy(1001, () => ["x"])) }
+          })
+        ]),
+      /exceeds the maximum/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([[Pptx.cell("x", { colSpan: 1001 })]]) }
+          })
+        ]),
+      /finite number <= 1000/
+    )
+  })
+
+  it.effect("preserves layout reading order, ph attributes, default idx=0, rectangular merges, and lenient master decode", () =>
+    Effect.gen(function*() {
+      // 1. Reading order follows layout slots even when numeric keys precede string keys in JS objects
+      const orderedDeck = Pptx.empty.pipe(
+        Pptx.append([
+          Pptx.slide("Two Content", {
+            placeholders: {
+              Title: "Header",
+              1: "Left",
+              2: "Right"
+            }
+          }),
+          // Default idx=0 resolves the omitted-idx Title placeholder
+          Pptx.slide("Title Only", {
+            placeholders: { 0: "Zero Title" }
+          }),
+          // Rectangular 2x2 merge + proportional columnWidths + partial columnWidths + bounded row height
+          Pptx.slide("Two Content", {
+            title: "Tables",
+            placeholders: {
+              1: Pptx.placeholderTable(
+                [[Pptx.cell("A", { colSpan: 2, rowSpan: 2 })], []],
+                { columnWidths: [6, 6] }
+              ),
+              2: Pptx.placeholderTable([["L", "R"]], { columnWidths: [4] })
+            }
+          })
+        ])
+      )
+      const slide0 = Pptx.nodes(orderedDeck)[0]!
+      assert.strictEqual(slide0.text, "Header\nLeft\nRight")
+      const md = orderedDeck.pipe(Convert.pptxToMarkdown, Markdown.encodeString)
+      assert.isTrue(md.startsWith("# Header\n"))
+      assert.strictEqual(Pptx.nodes(orderedDeck)[1]!.title, "Zero Title")
+
+      // Verify rectangular merge attributes & fitted widths/heights on slide 3
+      const tblSlideXml = Opc.getXml(orderedDeck.package, Pptx.nodes(orderedDeck)[2]!.path)!
+      const frames = descendants(tblSlideXml, "p:graphicFrame")
+      assert.strictEqual(frames.length, 2)
+      const frame1Tcs = descendants(frames[0]!, "a:tc")
+      assert.strictEqual(frame1Tcs[0]!.attributes.gridSpan, "2")
+      assert.strictEqual(frame1Tcs[0]!.attributes.rowSpan, "2")
+      assert.strictEqual(frame1Tcs[1]!.attributes.rowSpan, "2")
+      assert.strictEqual(frame1Tcs[1]!.attributes.hMerge, "1")
+      assert.strictEqual(frame1Tcs[2]!.attributes.gridSpan, "2")
+      assert.strictEqual(frame1Tcs[2]!.attributes.vMerge, "1")
+      assert.strictEqual(frame1Tcs[3]!.attributes.hMerge, "1")
+      assert.strictEqual(frame1Tcs[3]!.attributes.vMerge, "1")
+      // Scaled [6, 6] fits 5.75" exactly, and 2 rows use 0.45" each (0.9" total, not 5")
+      const f1Grid = Arr.map(descendants(frames[0]!, "a:gridCol"), (g) => Number(g.attributes.w))
+      assert.closeTo((f1Grid[0]! + f1Grid[1]!) / 914_400, 5.75, 0.01)
+      const f1Cy = Number(descend(frames[0]!, "p:xfrm", "a:ext")?.attributes.cy) / 914_400
+      assert.closeTo(f1Cy, 0.9, 0.01)
+      // Partial [4] in 5.75" produces [4, 1.75]
+      const f2Grid = Arr.map(descendants(frames[1]!, "a:gridCol"), (g) => Number(g.attributes.w) / 914_400)
+      assert.closeTo(f2Grid[0]!, 4, 0.01)
+      assert.closeTo(f2Grid[1]!, 1.75, 0.01)
+
+      // 2. Preserve orient and sz attributes from foreign.pptx layouts
+      const foreignBytes = yield* fixture("foreign.pptx")
+      const foreign = yield* Pptx.decode(foreignBytes)
+      const withVert = foreign.pipe(
+        Pptx.append([
+          Pptx.slide("Title and Vertical Text", {
+            title: "Vert",
+            placeholders: { 1: ["Vertical text"] }
+          }),
+          Pptx.slide("Two Content", {
+            title: "Halves",
+            placeholders: { 1: ["Left"], 2: ["Right"] }
+          })
+        ])
+      )
+      const vertSlideXml = Opc.getXml(withVert.package, Pptx.nodes(withVert)[2]!.path)!
+      const vertPhs = descendants(vertSlideXml, "p:ph")
+      assert.isTrue(vertPhs.some((p) => p.attributes.orient === "vert"))
+      const halvesXml = Opc.getXml(withVert.package, Pptx.nodes(withVert)[3]!.path)!
+      assert.isTrue(descendants(halvesXml, "p:ph").some((p) => p.attributes.sz === "half"))
+
+      // 3. Lenient slideMaster decode: missing or malformed slideMaster does not fail Pptx.decode
+      const withoutMasterParts = new Map(foreign.package.parts)
+      withoutMasterParts.delete("ppt/slideMasters/slideMaster1.xml")
+      const missingMasterBytes = yield* Opc.encode({ parts: withoutMasterParts })
+      const decodedMissingMaster = yield* Pptx.decode(missingMasterBytes)
+      assert.isAtLeast(Pptx.layouts(decodedMissingMaster).length, 1)
+
+      const brokenMasterParts = new Map(foreign.package.parts)
+      brokenMasterParts.set("ppt/slideMasters/slideMaster1.xml", {
+        bytes: new TextEncoder().encode("<p:sldMaster")
+      })
+      const brokenMasterBytes = yield* Opc.encode({ parts: brokenMasterParts })
+      const decodedBrokenMaster = yield* Pptx.decode(brokenMasterBytes)
+      assert.isAtLeast(Pptx.layouts(decodedBrokenMaster).length, 1)
+
+      // 4. Master box inheritance does not match a title placeholder with colliding idx=2 for an obj slot
+      const masterXml = Opc.getXml(Pptx.empty.package, "ppt/slideMasters/slideMaster1.xml")!
+      const titleSp = descendants(masterXml, "p:sp")[0]!
+      const bodySp = descendants(masterXml, "p:sp")[1]!
+      const modifiedMaster = el("p:sldMaster", masterXml.attributes, [
+        el("p:cSld", {}, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            // Master title with idx="2" at y=0.4"
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "2", name: "Title" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "title", idx: "2" })])
+              ]),
+              child(titleSp, "p:spPr")!,
+              child(titleSp, "p:txBody")!
+            ]),
+            // Master body at y=1.8"
+            bodySp
+          ])
+        ])
+      ])
+      const noXfrmLayout = el("p:sldLayout", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", { name: "NoXfrm" }, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "3", name: "Right Slot" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { idx: "2" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ])
+          ])
+        ])
+      ])
+      const customPkg = Opc.setXml(
+        Opc.setXml(Pptx.empty.package, "ppt/slideMasters/slideMaster1.xml", modifiedMaster),
+        "ppt/slideLayouts/slideLayout6.xml",
+        noXfrmLayout
+      )
+      const customDeck: Pptx.Presentation = { ...Pptx.empty, package: customPkg }
+      const noXfrmSlot = Pptx.layoutInfo(customDeck).find((l) => l.name === "NoXfrm")!.slots[0]!
+      // Inherits body box (y=1.8"), NOT title box (y=0.4")
+      assert.closeTo(noXfrmSlot.box!.y, 1.8, 0.01)
+
+      // 5. Two masters with identically named layouts resolve the one matching requested placeholders
+      const secondLayout = el("p:sldLayout", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", { name: "Title Only" }, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "2", name: "Special Slot" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "7" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ])
+          ])
+        ])
+      ])
+      const withSecondMaster = Opc.addPart(Pptx.empty.package, "ppt/presentation.xml", {
+        path: "ppt/slideMasters/slideMaster2.xml",
+        type: "slideMaster",
+        contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml",
+        xml: masterXml
+      })
+      const secondMasterPkg = Opc.addPart(withSecondMaster, "ppt/slideMasters/slideMaster2.xml", {
+        path: "ppt/slideLayouts/slideLayout99.xml",
+        type: "slideLayout",
+        contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+        xml: secondLayout
+      })
+      const twoMasterDeck: Pptx.Presentation = { ...Pptx.empty, package: secondMasterPkg }
+      const filledSecond = twoMasterDeck.pipe(
+        Pptx.append([Pptx.slide("Title Only", { placeholders: { "Special Slot": "Matched Master 2" } })])
+      )
+      assert.strictEqual(Pptx.nodes(filledSecond)[0]!.text, "Matched Master 2")
+      assert.deepStrictEqual(
+        Opc.related(filledSecond.package, Pptx.nodes(filledSecond)[0]!.path, "slideLayout"),
+        ["ppt/slideLayouts/slideLayout99.xml"]
+      )
+
+      // 6. Same-named layout fallback also accounts for table width fitting
+      const wideTwoContent = el("p:sldLayout", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", { name: "Two Content" }, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "2", name: "Left Content" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "1" })])
+              ]),
+              el("p:spPr", {}, [
+                el("a:xfrm", {}, [
+                  el("a:off", { x: String(Math.round(0.75 * 914_400)), y: String(Math.round(1.8 * 914_400)) }),
+                  el("a:ext", { cx: String(Math.round(11.83 * 914_400)), cy: String(Math.round(5 * 914_400)) })
+                ])
+              ]),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ])
+          ])
+        ])
+      ])
+      const wideCandidatePkg = Opc.addPart(withSecondMaster, "ppt/slideMasters/slideMaster2.xml", {
+        path: "ppt/slideLayouts/slideLayout100.xml",
+        type: "slideLayout",
+        contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+        xml: wideTwoContent
+      })
+      const wideCandidateDeck: Pptx.Presentation = { ...Pptx.empty, package: wideCandidatePkg }
+      const fittedWide = wideCandidateDeck.pipe(
+        Pptx.append([
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [6] }) }
+          })
+        ])
+      )
+      assert.deepStrictEqual(
+        Opc.related(fittedWide.package, Pptx.nodes(fittedWide)[0]!.path, "slideLayout"),
+        ["ppt/slideLayouts/slideLayout100.xml"]
+      )
+      const wideGrid = Arr.map(
+        descendants(Opc.getXml(fittedWide.package, Pptx.nodes(fittedWide)[0]!.path)!, "a:gridCol"),
+        (g) => Number(g.attributes.w) / 914_400
+      )
+      assert.closeTo(wideGrid[0]!, 6, 0.01)
+      assert.closeTo(wideGrid[1]!, 5.83, 0.01)
+
+      // 7. Unparseable idx="+1" is not treated as omitted idx=0
+      const weirdIdxLayout = el("p:sldLayout", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", { name: "WeirdIdx" }, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "2", name: "Title" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "title" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ]),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "3", name: "Content" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "+1" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ])
+          ])
+        ])
+      ])
+      const weirdIdxDeck: Pptx.Presentation = {
+        ...Pptx.empty,
+        package: Opc.setXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout6.xml", weirdIdxLayout)
+      }
+      const weirdFilled = weirdIdxDeck.pipe(
+        Pptx.append([Pptx.slide("WeirdIdx", { placeholders: { 0: "Resolved Title" } })])
+      )
+      assert.strictEqual(Pptx.nodes(weirdFilled)[0]!.title, "Resolved Title")
     }))
 })

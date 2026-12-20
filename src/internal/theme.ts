@@ -69,6 +69,7 @@ interface Placeholder extends Box {
   readonly type: string
   readonly index?: string
   readonly center?: boolean
+  readonly noBullet?: boolean
 }
 
 const placeholder = (options: Placeholder, id: number): Xml.Element =>
@@ -88,6 +89,8 @@ const placeholder = (options: Placeholder, id: number): Xml.Element =>
         {},
         options.center === true
           ? [el("a:lvl1pPr", { marL: "0", indent: "0", algn: "ctr" }, [el("a:buNone")])]
+          : options.noBullet === true
+          ? [el("a:lvl1pPr", { marL: "0", indent: "0" }, [el("a:buNone")])]
           : []
       ),
       el("a:p", {}, [el("a:r", {}, [el("a:rPr", { lang: "en-US" }), el("a:t", {}, [options.name])])])
@@ -97,13 +100,14 @@ const placeholder = (options: Placeholder, id: number): Xml.Element =>
 const title: Placeholder = { name: "Title", type: "title", x: 0.75, y: 0.4, width: 11.83, height: 1.2 }
 const content: Placeholder = {
   name: "Content",
-  type: "body",
+  type: "obj",
   index: "1",
   x: 0.75,
   y: 1.8,
   width: 11.83,
   height: 5
 }
+const masterBody: Placeholder = { ...content, type: "body" }
 
 const common = (shapes: ReadonlyArray<Placeholder>, attributes: { readonly [name: string]: string } = {}) =>
   el("p:cSld", attributes, [shapeTree(Arr.map(shapes, placeholder))])
@@ -120,7 +124,28 @@ export const layouts = [
   ]),
   layout("Title and Content", "obj", [title, content]),
   layout("Title Only", "titleOnly", [title]),
-  layout("Blank", "blank", [])
+  layout("Blank", "blank", []),
+  layout("Section Header", "secHead", [
+    { name: "Title", type: "title", center: true, x: 1.2, y: 2.3, width: 10.93, height: 1.5 },
+    { name: "Subtitle", type: "body", index: "1", center: true, x: 1.2, y: 4.0, width: 10.93, height: 1.2 }
+  ]),
+  layout("Two Content", "twoObj", [
+    title,
+    { name: "Left Content", type: "obj", index: "1", x: 0.75, y: 1.8, width: 5.75, height: 5 },
+    { name: "Right Content", type: "obj", index: "2", x: 6.83, y: 1.8, width: 5.75, height: 5 }
+  ]),
+  layout("Comparison", "twoTxTwoObj", [
+    title,
+    { name: "Left Heading", type: "body", index: "1", noBullet: true, x: 0.75, y: 1.7, width: 5.75, height: 0.65 },
+    { name: "Left Content", type: "obj", index: "2", x: 0.75, y: 2.45, width: 5.75, height: 4.35 },
+    { name: "Right Heading", type: "body", index: "3", noBullet: true, x: 6.83, y: 1.7, width: 5.75, height: 0.65 },
+    { name: "Right Content", type: "obj", index: "4", x: 6.83, y: 2.45, width: 5.75, height: 4.35 }
+  ]),
+  layout("Picture with Caption", "picTx", [
+    { name: "Title", type: "title", x: 0.75, y: 0.4, width: 11.83, height: 1.1 },
+    { name: "Picture", type: "pic", index: "1", x: 0.75, y: 1.7, width: 7.4, height: 5.1 },
+    { name: "Caption", type: "body", index: "2", noBullet: true, x: 8.45, y: 1.7, width: 4.13, height: 5.1 }
+  ])
 ]
 
 const textLevel = (level: number, size: number, bullet: boolean, bold = false) =>
@@ -142,7 +167,7 @@ export const master = (layoutIds: ReadonlyArray<string>): Xml.Element =>
   el("p:sldMaster", xmlns, [
     el("p:cSld", {}, [
       el("p:bg", {}, [el("p:bgPr", {}, [schemeFill("bg1"), el("a:effectLst")])]),
-      shapeTree(Arr.map([title, content], placeholder))
+      shapeTree(Arr.map([title, masterBody], placeholder))
     ]),
     el("p:clrMap", {
       bg1: "lt1",
