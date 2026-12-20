@@ -11,8 +11,7 @@
 <p align="center">
   <a href="https://jpowersdev.github.io/effect-office/">Documentation</a> ·
   <a href="https://jpowersdev.github.io/effect-office/api/">API Reference</a> ·
-  <a href="https://github.com/jpowersdev/effect-office/tree/main/examples">Examples</a> ·
-  <a href="https://github.com/jpowersdev/effect-office/blob/main/ROADMAP.md">Roadmap</a>
+  <a href="https://github.com/jpowersdev/effect-office/tree/main/examples">Examples</a>
 </p>
 
 Zero runtime dependencies beyond `effect` (`^4.2.0`); requires Node.js `>= 24`. Scripts and their generated output are in [examples/](https://github.com/jpowersdev/effect-office/tree/main/examples) (`pnpm example` regenerates them).
