@@ -411,9 +411,10 @@ const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefi
   let curSec: number | undefined = firstDirSector
   while (curSec !== undefined && curSec < 0xfffffff0 && !seenSectors.has(curSec) && dirOffsets.length < 4096) {
     const off = sectorOffset(curSec)
-    if (off + sectorSize > bytes.length) break
+    if (off + 128 > bytes.length) break
     seenSectors.add(curSec)
     dirOffsets.push(off)
+    if (off + sectorSize > bytes.length) break
     const next = readFatNext(curSec)
     if (next === undefined || next === 0xfffffffe) break
     curSec = next
@@ -425,7 +426,8 @@ const readOle2RootChildren = (bytes: Uint8Array): ReadonlyArray<string> | undefi
   const entryOffset = (id: number): number | undefined => {
     if (id < 0 || id >= totalEntries) return undefined
     const secIdx = Math.floor(id / entriesPerSector)
-    return dirOffsets[secIdx]! + (id % entriesPerSector) * 128
+    const off = dirOffsets[secIdx]! + (id % entriesPerSector) * 128
+    return off + 128 <= bytes.length ? off : undefined
   }
 
   const rootOff = entryOffset(0)

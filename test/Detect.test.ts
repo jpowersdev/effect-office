@@ -472,4 +472,26 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
     ])
     const exhaustedDetected = yield* Detect.detect(exhaustedZip)
     assert.isTrue(Option.isNone(exhaustedDetected))
+
+    // - Truncated 4096-byte OLE2 directory sector with complete type-5 root still resolves tree (no raw fallback)
+    const truncV4 = new Uint8Array(4096 * 2 - 1)
+    truncV4.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0)
+    const tvView = new DataView(truncV4.buffer)
+    tvView.setUint16(0x1e, 12, true) // 4096-byte sectors
+    tvView.setUint32(0x30, 0, true) // firstDirSector = 0 (offset 4096, 4095 bytes available)
+    const writeTvDir = (idx: number, name: string, objType: number, right: number, child: number) => {
+      const off = 4096 + idx * 128
+      for (let i = 0; i < name.length; i++) tvView.setUint16(off + i * 2, name.charCodeAt(i), true)
+      tvView.setUint16(off + 64, (name.length + 1) * 2, true)
+      truncV4[off + 66] = objType
+      tvView.setUint32(off + 68, 0xffffffff, true)
+      tvView.setUint32(off + 72, right, true)
+      tvView.setUint32(off + 76, child, true)
+    }
+    writeTvDir(0, "Root Entry", 5, 0xffffffff, 1)
+    writeTvDir(1, "Embedded", 1, 3, 2)
+    writeTvDir(2, "WordDocument", 2, 0xffffffff, 0xffffffff)
+    writeTvDir(3, "Workbook", 2, 0xffffffff, 0xffffffff)
+    const truncV4Detected = yield* Detect.detect(truncV4)
+    assert.strictEqual(Option.getOrUndefined(truncV4Detected)?.format, "xls")
   }))
