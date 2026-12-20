@@ -23,6 +23,7 @@
     "circular": "pnpm --filter @jpowersdev/effect-office circular && pnpm --filter @jpowersdev/effect-office-cli circular",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
+    "release:publish": "pnpm build && pnpm changeset publish",
     "example": "pnpm --filter @jpowersdev/effect-office build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts && node examples/archive.ts && node examples/handbook.ts && node examples/open-doc.ts"
   },
   "devDependencies": {

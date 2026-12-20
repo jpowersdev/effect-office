@@ -399,6 +399,48 @@ const replaceCommand = Command.make("replace", {
 
 // -- patch ------------------------------------------------------------------
 
+const isSameFileTarget = (
+  fs: FileSystem.FileSystem,
+  pathApi: Path.Path,
+  sourcePath: string,
+  targetPath: string
+): Effect.Effect<boolean> =>
+  Effect.gen(function*() {
+    const resolvedSrc = pathApi.resolve(sourcePath)
+    const resolvedDst = pathApi.resolve(targetPath)
+    if (resolvedSrc === resolvedDst) return true
+
+    const srcReal = yield* fs.realPath(resolvedSrc).pipe(Effect.option)
+    const dstReal = yield* fs.realPath(resolvedDst).pipe(Effect.option)
+    if (Option.isSome(srcReal) && Option.isSome(dstReal) && srcReal.value === dstReal.value) {
+      return true
+    }
+
+    const dstDirReal = yield* fs.realPath(pathApi.dirname(resolvedDst)).pipe(Effect.option)
+    if (
+      Option.isSome(srcReal) &&
+      Option.isSome(dstDirReal) &&
+      pathApi.join(dstDirReal.value, pathApi.basename(resolvedDst)) === srcReal.value
+    ) {
+      return true
+    }
+
+    const srcStat = yield* fs.stat(resolvedSrc).pipe(Effect.option)
+    const dstStat = yield* fs.stat(resolvedDst).pipe(Effect.option)
+    if (
+      Option.isSome(srcStat) &&
+      Option.isSome(dstStat) &&
+      srcStat.value.dev === dstStat.value.dev &&
+      Option.isSome(srcStat.value.ino) &&
+      Option.isSome(dstStat.value.ino) &&
+      srcStat.value.ino.value === dstStat.value.ino.value
+    ) {
+      return true
+    }
+
+    return false
+  })
+
 const patchCommand = Command.make("patch", {
   file: Argument.String("file").pipe(Argument.withDescription("Input file path")),
   spec: Flag.String("spec").pipe(
@@ -425,7 +467,7 @@ const patchCommand = Command.make("patch", {
     const fs = yield* FileSystem.FileSystem
     const pathApi = yield* Path.Path
     const targetPath = yield* resolveTargetPath(file, output, inPlace)
-    const isSameFile = inPlace || pathApi.resolve(targetPath) === pathApi.resolve(file)
+    const isSameFile = inPlace || (yield* isSameFileTarget(fs, pathApi, file, targetPath))
     if (allowDecrypt && isSameFile) {
       return yield* failOp(
         "--allow-decrypt cannot overwrite the input file; pass a separate --output path to keep the encrypted original intact"
@@ -480,7 +522,7 @@ const diffCommand = Command.make("diff", {
     } else if (result.equal) {
       yield* Console.log("No differences.")
     } else {
-      yield* Console.log(Str.trimEnd(result.unified))
+      yield* Console.log(stripSingleTrailingNewline(result.unified))
     }
     if (exitCode && !result.equal) {
       return yield* CliSilentFailure.make({ code: 1 })

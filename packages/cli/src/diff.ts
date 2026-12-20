@@ -91,7 +91,7 @@ const extractComparableText = (
                   Order.mapInput(Order.Number, (f: { readonly row: number; readonly col: number }) => f.col)
                 )
               ),
-              Arr.map((f) => `R${f.row + 1}C${f.col + 1}=${f.formula}`)
+              Arr.map((f) => `R${f.row}C${f.col}=${f.formula}`)
             )
           )
           const block = formulaLines.length === 0

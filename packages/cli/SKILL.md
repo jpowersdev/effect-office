@@ -71,7 +71,7 @@ Supported ops: `setMetadata`, `replaceText`, `setTableCell` (0-based `tableIndex
 
 ### Excel (`.xlsx` / `.xltx` / `.xlsm`)
 
-Supported ops: `setMetadata`, `addSheet`, `renameSheet`, `removeSheet`, `setCells` (values or `{ "formula": "SUM(B2:B5)" }`), `appendRows`, `insertRows` (1-based `atRow`), `deleteRows` (1-based `atRow`), `setColumns`, `mergeCells`, `freezePanes`, `asWorkbook`.
+Supported ops: `setMetadata`, `addSheet`, `renameSheet`, `removeSheet`, `setCells` (values or `{ "formula": "SUM(B2:B5)" }`), `appendRows`, `insertRows` (1-based `at`), `deleteRows` (1-based `at`), `setColumns`, `mergeCells`, `freezePanes`, `asWorkbook`.
 
 ### PDF (`.pdf`)
 

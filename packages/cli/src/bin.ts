@@ -16,6 +16,15 @@ import { CliOpError, CliSilentFailure, failOp } from "./errors.ts"
 
 const rawArgs = process.argv.slice(2)
 
+const handlePipeError = (err: NodeJS.ErrnoException): void => {
+  if (err.code === "EPIPE") {
+    process.exit(0)
+  }
+  throw err
+}
+process.stdout.on("error", handlePipeError)
+process.stderr.on("error", handlePipeError)
+
 const extractExitCode = (exit: Exit.Exit<unknown, unknown>): number => {
   if (Exit.isSuccess(exit)) return 0
   const err = Cause.findErrorOption(exit.cause)
@@ -70,7 +79,20 @@ program.pipe(
           next()
           return
         }
-        stream.write("", () => next())
+        let settled = false
+        const done = () => {
+          if (!settled) {
+            settled = true
+            next()
+          }
+        }
+        stream.write("", (err) => {
+          if (err !== null && err !== undefined && (err as NodeJS.ErrnoException).code === "EPIPE") {
+            done()
+            return
+          }
+          done()
+        })
       }
       // Flush stdout & stderr before exiting so large piped output is never truncated
       flush(process.stdout, () => {

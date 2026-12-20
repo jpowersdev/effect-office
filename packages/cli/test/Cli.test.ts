@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
-import { Detect, Docx, Epub, Odp, Opc, Pdf, Pptx, Xlsx } from "@jpowersdev/effect-office"
+import { Detect, Docx, Epub, Odp, Ods, Opc, Pdf, Pptx, Xlsx } from "@jpowersdev/effect-office"
 import { applyPatch, decodePatchJson, diffBytes, inspectBytes } from "@jpowersdev/effect-office-cli"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -380,7 +380,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         )
         assert.isTrue(Exit.isFailure(badCellExit))
 
-        // Excel insertRows pushing past 1,048,576 rejected
+        // Excel insertRows pushing cells, comments, or merged ranges past 1,048,576 rejected
         const wbBytes = yield* Xlsx.empty.pipe(
           Xlsx.addSheet("Data", [["Header"]]),
           Xlsx.setCells("Data", { A1048576: "Bottom" }),
@@ -393,6 +393,24 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           Effect.exit
         )
         assert.isTrue(Exit.isFailure(badInsertExit))
+
+        const wbCommentBytes = yield* Xlsx.empty.pipe(
+          Xlsx.addSheet("Data", [["Header"]]),
+          Xlsx.setComment("Data", "A1048576", "Edge note"),
+          Xlsx.encode
+        )
+        const badCommentInsert = yield* applyPatch(wbCommentBytes, badInsertSpec, { filename: "c.xlsx", baseDir: dir })
+          .pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(badCommentInsert))
+
+        const wbMergeBytes = yield* Xlsx.empty.pipe(
+          Xlsx.addSheet("Data", [["Header"]]),
+          Xlsx.mergeCells("Data", "A1048576:B1048576"),
+          Xlsx.encode
+        )
+        const badMergeInsert = yield* applyPatch(wbMergeBytes, badInsertSpec, { filename: "m.xlsx", baseDir: dir })
+          .pipe(Effect.exit)
+        assert.isTrue(Exit.isFailure(badMergeInsert))
 
         // Zero-page and out-of-range PDF page operations rejected
         const pdfBytes = yield* Pdf.empty.pipe(
@@ -436,6 +454,19 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           runBin(["patch", encCopy, "--spec", specFile, "--password", "1234", "--allow-decrypt", "-o", encCopy]).status,
           0
         )
+        const origDir = Path.join(dir, "orig-pdf")
+        Fs.mkdirSync(origDir, { recursive: true })
+        const aliasDir = Path.join(dir, "alias-pdf")
+        Fs.symlinkSync(origDir, aliasDir)
+        const encInOrig = Path.join(origDir, "enc.pdf")
+        Fs.copyFileSync(encryptedFixture, encInOrig)
+        const encViaAlias = Path.join(aliasDir, "enc.pdf")
+        assert.notStrictEqual(
+          runBin(["patch", encInOrig, "--spec", specFile, "--password", "1234", "--allow-decrypt", "-o", encViaAlias])
+            .status,
+          0
+        )
+
         const allowed = runBin([
           "patch",
           encCopy,
@@ -515,6 +546,25 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         assert.isFalse(fDiff.equal)
         assert.include(fDiff.unified, "-A1=1+1")
         assert.include(fDiff.unified, "+A1=9+9")
+
+        // ODS formula diff uses 1-based R1C1 coordinates
+        const ods1 = yield* Ods.empty.pipe(Ods.addSheet("S", [[Ods.formula("=1+1")]]), Ods.encode)
+        const ods2 = yield* Ods.empty.pipe(Ods.addSheet("S", [[Ods.formula("=2+2")]]), Ods.encode)
+        const odsDiff = yield* diffBytes(ods1, ods2, { leftName: "a.ods", rightName: "b.ods" })
+        assert.include(odsDiff.unified, "-R1C1=")
+        assert.include(odsDiff.unified, "+R1C1=")
+
+        // Plain-text diff preserves trailing spaces on the final line
+        const spA = Path.join(dir, "sp-a.xlsx")
+        const spB = Path.join(dir, "sp-b.xlsx")
+        const spABytes = yield* Xlsx.empty.pipe(Xlsx.addSheet("S", [["abc"]]), Xlsx.encode)
+        const spBBytes = yield* Xlsx.empty.pipe(Xlsx.addSheet("S", [["abc  "]]), Xlsx.encode)
+        Fs.writeFileSync(spA, spABytes)
+        Fs.writeFileSync(spB, spBBytes)
+        const spDiffRes = runBin(["diff", spA, spB])
+        assert.strictEqual(spDiffRes.status, 0, spDiffRes.stderr)
+        assert.include(spDiffRes.stdout, "-abc\n")
+        assert.include(spDiffRes.stdout, "+abc  \n")
 
         const v1 = new TextEncoder().encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada\r\nTEL:111\r\nEND:VCARD\r\n")
         const v2 = new TextEncoder().encode("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada\r\nTEL:222\r\nEND:VCARD\r\n")
@@ -597,10 +647,11 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         assert.strictEqual(missingCheck.status, 1)
         assert.strictEqual(JSON.parse(missingCheck.stdout).ok, false)
 
-        // 5. mutually exclusive -o and -i rejected on replace and patch
+        // 5. mutually exclusive -o and -i rejected, and in-place writes preserve 0600 permissions
         const dPath = Path.join(dir, "m.docx")
         const mBytes = yield* Docx.empty.pipe(Docx.append([Docx.paragraph("hi")]), Docx.encode)
-        Fs.writeFileSync(dPath, mBytes)
+        Fs.writeFileSync(dPath, mBytes, { mode: 0o600 })
+        Fs.chmodSync(dPath, 0o600)
         assert.strictEqual(runBin(["replace", dPath, "hi", "bye", "-o", Path.join(dir, "o.docx"), "-i"]).status, 1)
         assert.strictEqual(
           runBin(["patch", dPath, "--spec", "-", "-o", Path.join(dir, "o.docx"), "-i"], {
@@ -608,8 +659,11 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           }).status,
           1
         )
+        const inPlaceRes = runBin(["replace", dPath, "hi", "bye", "-i"])
+        assert.strictEqual(inPlaceRes.status, 0, inPlaceRes.stderr)
+        assert.strictEqual(Fs.statSync(dPath).mode & 0o777, 0o600)
 
-        // 6. template safety: prototype names, stale file cleanup, output extension mismatch, tampered registry path containment
+        // 6. template safety: prototype names, stale file cleanup, exact extension match, symlinked files/ containment
         const regDir = Path.join(dir, "safe-reg")
         const docxTpl = Path.join(dir, "tpl.docx")
         const docxTplBytes = yield* Docx.empty.pipe(Docx.append([Docx.paragraph("Doc")]), Docx.encode)
@@ -621,14 +675,22 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         assert.strictEqual(runBin(["template", "inspect", "constructor", "--dir", regDir]).status, 1)
         assert.strictEqual(runBin(["template", "add", "constructor", docxTpl, "--dir", regDir]).status, 0)
         assert.strictEqual(runBin(["template", "inspect", "constructor", "--dir", regDir]).status, 0)
+        assert.strictEqual(
+          runBin(["template", "new", "constructor", Path.join(dir, "wrong.dotx"), "--dir", regDir]).status,
+          1
+        )
         // Re-add same name with different format cleans up old .docx file
         assert.strictEqual(runBin(["template", "add", "constructor", xlsxTpl, "--dir", regDir]).status, 0)
         assert.isFalse(Fs.existsSync(Path.join(regDir, "files", "constructor.docx")))
         assert.isTrue(Fs.existsSync(Path.join(regDir, "files", "constructor.xlsx")))
 
-        // Mismatched output extensions rejected
+        // Mismatched output extensions rejected (including same-family .xlsm for .xlsx)
         assert.strictEqual(
           runBin(["template", "new", "constructor", Path.join(dir, "wrong.pptx"), "--dir", regDir]).status,
+          1
+        )
+        assert.strictEqual(
+          runBin(["template", "new", "constructor", Path.join(dir, "wrong.xlsm"), "--dir", regDir]).status,
           1
         )
         assert.strictEqual(
@@ -636,7 +698,20 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           1
         )
 
+        // Symlinked registry/files directory rejected on inspect AND remove (external file stays intact)
+        const extDir = Path.join(dir, "external-files")
+        Fs.mkdirSync(extDir, { recursive: true })
+        const extFile = Path.join(extDir, "constructor.xlsx")
+        Fs.copyFileSync(Path.join(regDir, "files", "constructor.xlsx"), extFile)
+        Fs.rmSync(Path.join(regDir, "files"), { recursive: true, force: true })
+        Fs.symlinkSync(extDir, Path.join(regDir, "files"))
+        assert.strictEqual(runBin(["template", "inspect", "constructor", "--dir", regDir]).status, 1)
+        assert.strictEqual(runBin(["template", "remove", "constructor", "--dir", regDir]).status, 1)
+        assert.isTrue(Fs.existsSync(extFile))
+
         // Tampered registry pointing outside files/ refused on inspect AND remove
+        Fs.unlinkSync(Path.join(regDir, "files"))
+        Fs.mkdirSync(Path.join(regDir, "files"), { recursive: true })
         const outsideVictim = Path.join(dir, "victim.txt")
         Fs.writeFileSync(outsideVictim, "precious")
         const regFile = Path.join(regDir, "registry.json")

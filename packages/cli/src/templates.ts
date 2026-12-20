@@ -71,37 +71,103 @@ const assertValidName = (name: string): Effect.Effect<void, CliOpError> =>
       )
     )
 
-/** Validates that a manifest `entry.file` matches the expected `files/<name><ext>` inside `dir/files`. */
+/**
+ * Validates that a manifest `entry.file` matches `files/<name><ext>` AND that
+ * neither `dir/files` nor the stored file is a symlink escaping `dir/files`.
+ */
 const resolveContainedTemplatePath = (
+  fs: FileSystem.FileSystem,
   pathApi: Path.Path,
   dir: string,
   name: string,
   entry: TemplateEntry
-): Effect.Effect<string, CliOpError> => {
-  if (!validTemplateName.test(name) || !Arr.contains(supportedExtensions, entry.extension)) {
-    return Effect.fail(failOp(`Refusing invalid template manifest entry for "${name}"`))
-  }
-  const expectedRel = `files/${name}${entry.extension}`
-  const normalizedRel = Str.replace(/\\/g, "/")(entry.file)
-  if (normalizedRel !== expectedRel) {
-    return Effect.fail(
-      failOp(`Refusing unsafe template path "${entry.file}" for "${name}" (expected "${expectedRel}")`)
-    )
-  }
-  const filesRoot = pathApi.resolve(dir, "files")
-  const resolved = pathApi.resolve(dir, expectedRel)
-  const prefix = Str.endsWith(pathApi.sep)(filesRoot) ? filesRoot : `${filesRoot}${pathApi.sep}`
-  if (!Str.startsWith(prefix)(resolved)) {
-    return Effect.fail(failOp(`Refusing template path outside registry: "${entry.file}"`))
-  }
-  return Effect.succeed(resolved)
-}
+): Effect.Effect<string, CliOpError> =>
+  Effect.gen(function*() {
+    if (!validTemplateName.test(name) || !Arr.contains(supportedExtensions, entry.extension)) {
+      return yield* failOp(`Refusing invalid template manifest entry for "${name}"`)
+    }
+    const expectedRel = `files/${name}${entry.extension}`
+    const normalizedRel = Str.replace(/\\/g, "/")(entry.file)
+    if (normalizedRel !== expectedRel) {
+      return yield* failOp(`Refusing unsafe template path "${entry.file}" for "${name}" (expected "${expectedRel}")`)
+    }
+    const filesRoot = pathApi.resolve(dir, "files")
+    const resolved = pathApi.resolve(dir, expectedRel)
+    const prefix = Str.endsWith(pathApi.sep)(filesRoot) ? filesRoot : `${filesRoot}${pathApi.sep}`
+    if (!Str.startsWith(prefix)(resolved)) {
+      return yield* failOp(`Refusing template path outside registry: "${entry.file}"`)
+    }
 
-const familyOf = (format: string): "presentation" | "document" | "workbook" | undefined => {
-  if (format === "potx" || format === "pptx" || format === "pptm") return "presentation"
-  if (format === "dotx" || format === "docx" || format === "docm") return "document"
-  if (format === "xltx" || format === "xlsx" || format === "xlsm") return "workbook"
-  return undefined
+    const realDir = yield* fs.realPath(dir).pipe(
+      Effect.mapError((err) => failOp(`Could not resolve template registry directory "${dir}": ${String(err)}`))
+    )
+    const filesStat = yield* fs.lstat(filesRoot).pipe(
+      Effect.mapError((err) => failOp(`Could not inspect template storage directory for "${name}": ${String(err)}`))
+    )
+    if (filesStat.type === "SymbolicLink" || filesStat.type !== "Directory") {
+      return yield* failOp(`Refusing symlinked or non-directory template storage at "${filesRoot}"`)
+    }
+    const realFilesRoot = yield* fs.realPath(filesRoot).pipe(
+      Effect.mapError((err) => failOp(`Could not resolve template storage directory: ${String(err)}`))
+    )
+    const expectedRealFilesRoot = pathApi.join(realDir, "files")
+    if (realFilesRoot !== expectedRealFilesRoot) {
+      return yield* failOp(`Refusing template storage directory outside registry: "${filesRoot}"`)
+    }
+
+    const fileStat = yield* fs.lstat(resolved).pipe(
+      Effect.mapError((err) => failOp(`Could not inspect stored template "${name}": ${String(err)}`))
+    )
+    if (fileStat.type === "SymbolicLink" || fileStat.type !== "File") {
+      return yield* failOp(`Refusing symlinked or non-file stored template "${entry.file}"`)
+    }
+    const realResolved = yield* fs.realPath(resolved).pipe(
+      Effect.mapError((err) => failOp(`Could not resolve stored template "${name}": ${String(err)}`))
+    )
+    const realFilesPrefix = Str.endsWith(pathApi.sep)(realFilesRoot)
+      ? realFilesRoot
+      : `${realFilesRoot}${pathApi.sep}`
+    if (!Str.startsWith(realFilesPrefix)(realResolved)) {
+      return yield* failOp(`Refusing stored template path escaping registry: "${entry.file}"`)
+    }
+    return realResolved
+  })
+
+/** Verifies `dir/files` and the destination file path are not symlinks before writing. */
+const assertSafeStorageTarget = (
+  fs: FileSystem.FileSystem,
+  pathApi: Path.Path,
+  dir: string,
+  targetPath: string
+): Effect.Effect<void, CliOpError> =>
+  Effect.gen(function*() {
+    const filesRoot = pathApi.resolve(dir, "files")
+    const filesStat = yield* fs.lstat(filesRoot).pipe(Effect.option)
+    if (Option.isSome(filesStat)) {
+      if (filesStat.value.type === "SymbolicLink" || filesStat.value.type !== "Directory") {
+        return yield* failOp(`Refusing symlinked or non-directory template storage at "${filesRoot}"`)
+      }
+      const realDir = yield* fs.realPath(dir).pipe(
+        Effect.mapError((err) => failOp(`Could not resolve template registry directory: ${String(err)}`))
+      )
+      const realFilesRoot = yield* fs.realPath(filesRoot).pipe(
+        Effect.mapError((err) => failOp(`Could not resolve template storage directory: ${String(err)}`))
+      )
+      if (realFilesRoot !== pathApi.join(realDir, "files")) {
+        return yield* failOp(`Refusing template storage directory outside registry: "${filesRoot}"`)
+      }
+    }
+    const targetStat = yield* fs.lstat(targetPath).pipe(Effect.option)
+    if (Option.isSome(targetStat) && targetStat.value.type === "SymbolicLink") {
+      return yield* failOp(`Refusing to overwrite symlinked template file "${targetPath}"`)
+    }
+  })
+
+const instantiatedFormatOf = (format: string): string => {
+  if (format === "potx") return "pptx"
+  if (format === "dotx") return "docx"
+  if (format === "xltx") return "xlsx"
+  return format
 }
 
 export const defaultRegistryDir: Effect.Effect<string, never, Path.Path> = Effect.gen(function*() {
@@ -191,6 +257,7 @@ export const addTemplate = (
 
     const storedRel = `files/${name}${detected.extension}`
     const storedPath = pathApi.resolve(dir, storedRel)
+    yield* assertSafeStorageTarget(fs, pathApi, dir, storedPath)
     yield* writeFileAtomic(storedPath, bytes)
 
     const now = yield* DateTime.now
@@ -214,7 +281,7 @@ export const addTemplate = (
 
     // Clean up stale file when replacing a template with a different extension
     if (Option.isSome(previousOpt) && previousOpt.value.file !== storedRel) {
-      const prevPath = yield* resolveContainedTemplatePath(pathApi, dir, name, previousOpt.value).pipe(
+      const prevPath = yield* resolveContainedTemplatePath(fs, pathApi, dir, name, previousOpt.value).pipe(
         Effect.option
       )
       if (Option.isSome(prevPath)) {
@@ -260,7 +327,7 @@ export const resolveTemplate = (
       )
     }
     const entry = entryOpt.value
-    const filePath = yield* resolveContainedTemplatePath(pathApi, dir, name, entry)
+    const filePath = yield* resolveContainedTemplatePath(fs, pathApi, dir, name, entry)
     const bytes = yield* fs.readFile(filePath).pipe(
       Effect.mapError((err) => failOp(`Could not read stored template "${name}": ${String(err)}`))
     )
@@ -280,7 +347,7 @@ export const removeTemplate = (
     if (Option.isNone(entryOpt)) {
       return yield* failOp(`Template "${name}" not found`)
     }
-    const filePath = yield* resolveContainedTemplatePath(pathApi, dir, name, entryOpt.value)
+    const filePath = yield* resolveContainedTemplatePath(fs, pathApi, dir, name, entryOpt.value)
     const remaining: Record<string, TemplateEntry> = {}
     for (const [k, v] of Record.toEntries(registry.templates)) {
       if (k !== name) remaining[k] = v
@@ -305,16 +372,13 @@ export const instantiateTemplate = (
   Effect.gen(function*() {
     const { bytes: rawBytes, entry } = yield* resolveTemplate(dir, name)
 
-    // Reject obvious output extension mismatches (e.g., writing an .xlsx template to .pptx or .pdf)
+    // Reject output extension mismatches against the exact instantiated format
+    const effectiveFormat = instantiatedFormatOf(entry.format)
     const outExtFormat = Detect.fromExtension(outPath)
-    if (Option.isSome(outExtFormat)) {
-      const expectedFamily = familyOf(entry.format)
-      const targetFamily = familyOf(outExtFormat.value.format)
-      if (expectedFamily !== undefined && targetFamily !== expectedFamily) {
-        return yield* failOp(
-          `Output extension "${outExtFormat.value.extension}" does not match template "${name}" (${entry.format})`
-        )
-      }
+    if (Option.isSome(outExtFormat) && outExtFormat.value.format !== effectiveFormat) {
+      return yield* failOp(
+        `Output extension "${outExtFormat.value.extension}" does not match instantiated format "${effectiveFormat}" for template "${name}" (${entry.format})`
+      )
     }
 
     // Convert template content types (.potx -> .pptx, .dotx -> .docx, .xltx -> .xlsx)
