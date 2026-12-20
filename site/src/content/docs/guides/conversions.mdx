@@ -8,7 +8,7 @@ sidebar:
 [`Convert`](/effect-office/api/convert/) maps between formats through the public [`Document`](/effect-office/api/document/) semantic IR (headings, paragraphs, bold/italic/underline/strikethrough/super/subscript, code, links, images, blockquotes/callouts, nested lists, tables, rules, and metadata).
 
 :::note[Lossy by design]
-Cross-format conversions preserve semantic structure, not page layout, custom Word styles, or arbitrary CSS.
+Cross-format conversions preserve semantic structure, not page layout, custom Word styles, or arbitrary CSS. Target formats preserve only the features they natively represent (for example, GFM Markdown flattens underline, superscript, subscript, callout kinds, and frontmatter metadata; PDF preserves `title`, `author`, and `subject`; EPUB preserves `title`, `author`, `language`, `description`, and `keywords`; DOCX/ODT preserve `title`, `author`, `subject`, and `description`).
 :::
 
 ## Unified O(N) `Document` IR & Auto-Detecting `Convert.convert`

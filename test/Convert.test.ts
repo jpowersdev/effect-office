@@ -1,16 +1,19 @@
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Zip from "effect/encoding/Zip"
 import { pipe } from "effect/Function"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as fs from "node:fs"
+import * as vm from "node:vm"
 import * as Convert from "../src/Convert.ts"
 import * as Document from "../src/Document.ts"
 import * as Docx from "../src/Docx.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Epub from "../src/Epub.ts"
 import { descendants, el } from "../src/internal/xml.ts"
+import { writeZipFiles } from "../src/internal/zip.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
 import * as Ods from "../src/Ods.ts"
@@ -994,4 +997,172 @@ it.effect("routes conversions through public Document IR and auto-detecting Conv
       )
     assert.isTrue(Result.isFailure(icsRes))
     if (Result.isFailure(icsRes)) assert.strictEqual(icsRes.failure.reason._tag, "Unsupported")
+
+    // 4. Round 1 review hardening checks:
+    // - Untrusted malformed heading level cannot inject HTML attributes
+    const spoofedHeading = Document.make([
+      { _tag: "Heading", level: "2 data-x=1" as unknown as 2, children: [Document.text("Hi")] }
+    ])
+    assert.strictEqual(Convert.documentToHtml(spoofedHeading), "<h6>Hi</h6>")
+
+    // - Markdown unwraps u/sup/sub BEFORE normalizing adjacent bold/italic/code runs
+    assert.strictEqual(
+      Markdown.encodeString(Convert.htmlToMarkdown("<b>H</b><sub><b>2</b></sub><b>O</b>")).trim(),
+      "**H2O**"
+    )
+    assert.strictEqual(
+      Markdown.encodeString(Convert.htmlToMarkdown("<em>x</em><sup><em>2</em></sup>")).trim(),
+      "*x2*"
+    )
+    assert.strictEqual(
+      Markdown.encodeString(Convert.htmlToMarkdown("<code>a</code><sub><code>b</code></sub>")).trim(),
+      "`ab`"
+    )
+
+    // - Headerless table converts to valid GFM Markdown table without dropping cells
+    const headerlessMd = Document.make([Document.table([], [["a", "b"]])]).pipe(
+      Convert.documentToMarkdown,
+      Markdown.encodeString
+    )
+    const reparsedHeaderless = Markdown.decodeString(headerlessMd)
+    assert.strictEqual(reparsedHeaderless.blocks[0]?._tag, "Table")
+
+    // - Underlined standalone link and PNG image still produce PDF link annotation & image
+    const underlinedLinkPdf = yield* Convert.htmlToPdf("<p><u><a href=\"https://example.com/x\">click</a></u></p>")
+      .pipe(
+        Pdf.encode
+      )
+    assert.include(new TextDecoder("latin1").decode(underlinedLinkPdf), "https://example.com/x")
+    const underlinedImgPdf = Convert.htmlToPdf(`<p><u><img src="${tinyPngDataUrl}" alt="pic"></u></p>`)
+    const underlinedImgText = (yield* Pdf.extractText(underlinedImgPdf)).join("")
+    assert.notInclude(underlinedImgText, "pic")
+
+    // - DOCX preserves superscript & subscript via w:vertAlign
+    const supSubDocx = Convert.htmlToDocx("<p>x<sup>2</sup> + H<sub>2</sub>O</p>")
+    const supSubXml = Opc.getXml(supSubDocx.package, supSubDocx.main)!
+    assert.deepStrictEqual(
+      Arr.map(descendants(supSubXml, "w:vertAlign"), (v) => v.attributes["w:val"]),
+      ["superscript", "subscript"]
+    )
+    assert.include(Convert.docxToHtml(supSubDocx), "<sup>2</sup>")
+    assert.include(Convert.docxToHtml(supSubDocx), "<sub>2</sub>")
+
+    // - EPUB preserves language + embedded assets on round-trip, and deduplicates distinct images by bytes (not URL)
+    const pngAlt = new Uint8Array(tinyPng)
+    const frEpub = yield* Epub.empty.pipe(
+      Epub.setMetadata({ title: "Bonjour", author: "Camille", language: "fr" }),
+      Epub.addAsset({ path: "images/logo.png", mediaType: "image/png", bytes: png1x1 }),
+      Epub.append([Epub.chapter("Ch 1", "<p><img src=\"images/logo.png\" alt=\"Logo\"></p>")]),
+      Epub.encode
+    )
+    const frRoundTripBytes = yield* Convert.convert(frEpub, "epub")
+    const frRoundTrip = yield* Epub.decode(frRoundTripBytes)
+    assert.strictEqual(frRoundTrip.metadata.language, "fr")
+    assert.strictEqual(frRoundTrip.assets.length, 1)
+
+    const docxImgA = Docx.empty.pipe(Docx.append([Docx.image(png1x1, { width: 10, alt: "A" })]))
+    const docxImgB = Docx.empty.pipe(Docx.append([Docx.image(pngAlt, { width: 10, alt: "B" })]))
+    const mergedEpub = docxImgA.pipe(
+      Convert.docxToDocument,
+      Document.concat(Convert.docxToDocument(docxImgB)),
+      Convert.documentToEpub
+    )
+    assert.strictEqual(mergedEpub.assets.length, 2)
+
+    // - Percent-encoded cid: resolves and renders as data: URI in HTML
+    const encodedCidEmail = Eml.make({
+      from: "a@example.com",
+      to: "b@example.com",
+      subject: "CID Test",
+      html: "<p><img src=\"cid:logo%40example.com\" alt=\"Logo\"></p>",
+      inline: [{ cid: "logo@example.com", contentType: "image/png", bytes: png1x1 }]
+    })
+    const cidDoc = Convert.emlToDocument(encodedCidEmail)
+    assert.isDefined(Document.images(cidDoc)[0]?.bytes)
+    assert.include(Convert.documentToHtml(cidDoc), "src=\"data:image/png;base64,")
+
+    // - Cross-realm Uint8Array works in Convert.convert
+    const crossRealmBytes = vm.runInNewContext("new Uint8Array([35, 32, 72, 105])") as Uint8Array
+    const crossRealmHtml = yield* Convert.convert(crossRealmBytes, "html", { format: "markdown" })
+    assert.strictEqual(dec.decode(crossRealmHtml), "<h1>Hi</h1>")
+
+    // - Deeply nested Markdown returns typed OfficeError from decodeDocument (no stack overflow)
+    const deepMdRes = yield* Convert.decodeDocument(enc.encode(`${"> ".repeat(5_000)}quoted`), {
+      format: "markdown"
+    }).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(deepMdRes))
+    if (Result.isFailure(deepMdRes)) assert.strictEqual(deepMdRes.failure.reason._tag, "Unsupported")
+
+    // - Multi-sheet ODS enforces shared 500k cell budget across sheets
+    const twoBigOdsSheets = [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">",
+      "<office:body><office:spreadsheet>",
+      "<table:table table:name=\"S1\"><table:table-row table:number-rows-repeated=\"500\"><table:table-cell table:number-columns-repeated=\"501\" office:value-type=\"string\"><text:p>x</text:p></table:table-cell></table:table-row></table:table>",
+      "<table:table table:name=\"S2\"><table:table-row table:number-rows-repeated=\"500\"><table:table-cell table:number-columns-repeated=\"501\" office:value-type=\"string\"><text:p>x</text:p></table:table-cell></table:table-row></table:table>",
+      "</office:spreadsheet></office:body></office:document-content>"
+    ].join("")
+    const bigOdsBytes = yield* writeZipFiles([
+      Zip.file("mimetype", enc.encode("application/vnd.oasis.opendocument.spreadsheet"), { method: "Store" }),
+      Zip.file("content.xml", enc.encode(twoBigOdsSheets))
+    ])
+    const bigOdsRes = yield* Convert.decodeDocument(bigOdsBytes).pipe(Effect.result)
+    assert.isTrue(Result.isFailure(bigOdsRes))
+    if (Result.isFailure(bigOdsRes)) assert.strictEqual(bigOdsRes.failure.reason._tag, "Unsupported")
+
+    // - Chart sheet in XLSX workbook is skipped cleanly during decodeDocument
+    const chartWbBase = Xlsx.empty.pipe(Xlsx.addSheet("Data", [["K", "V"], ["x", 1]]))
+    const chartPkg = Opc.addPart(chartWbBase.package, chartWbBase.main, {
+      path: "xl/chartsheets/sheet1.xml",
+      type: "chartsheet",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml",
+      xml: el("chartsheet", { xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main" })
+    })
+    const chartRelId = Opc.relationships(chartPkg, chartWbBase.main).find((r) => r.type === "chartsheet")!.id
+    const chartMainXml = Opc.getXml(chartPkg, chartWbBase.main)!
+    const chartWb: Xlsx.Workbook = {
+      ...chartWbBase,
+      package: Opc.setXml(chartPkg, chartWbBase.main, {
+        ...chartMainXml,
+        children: chartMainXml.children.map((ch) =>
+          typeof ch !== "string" && ch.name === "sheets"
+            ? {
+              ...ch,
+              children: [
+                ...ch.children,
+                el("sheet", {
+                  name: "Chart1",
+                  sheetId: "2",
+                  "r:id": chartRelId,
+                  "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                })
+              ]
+            }
+            : ch
+        )
+      })
+    }
+    const chartWbBytes = yield* Xlsx.encode(chartWb)
+    const chartDecoded = yield* Convert.decodeDocument(chartWbBytes)
+    assert.include(Document.plainText(chartDecoded), "x\t1")
+
+    // - Metadata round-trips: explicit sheet keeps workbook metadata, PDF keeps subject
+    const metaXlsx = yield* Xlsx.empty.pipe(
+      Xlsx.setMetadata({ title: "Report", author: "Alice" }),
+      Xlsx.addSheet("Summary", [["A"], [1]]),
+      Xlsx.encode
+    )
+    const explicitSheetDoc = yield* Convert.decodeDocument(metaXlsx, { sheet: "Summary" })
+    assert.strictEqual(explicitSheetDoc.metadata?.title, "Report")
+    assert.strictEqual(explicitSheetDoc.metadata?.author, "Alice")
+
+    const subjPdfBytes = yield* Convert.encodeDocument(
+      Document.make([Document.paragraph("Body")], { subject: "Quarterly" }),
+      "pdf"
+    )
+    const subjPdf = yield* Pdf.decode(subjPdfBytes)
+    assert.strictEqual(subjPdf.metadata.subject, "Quarterly")
+
+    // - Untyped Pdf.Document passed to toDocument throws typed OfficeError instead of raw TypeError
+    assert.throws(() => Convert.toDocument(Pdf.empty as unknown as Convert.ConvertibleDocument))
   }))

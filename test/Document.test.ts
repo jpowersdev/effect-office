@@ -124,4 +124,17 @@ it("builds, inspects, normalizes, and transforms semantic Document values", () =
   assert.strictEqual(joined.metadata?.title, "Doc A")
   assert.strictEqual(joined.metadata?.author, "Grace")
   assert.strictEqual(Document.plainText(joined), "First\nSecond")
+
+  // Guard rejects plain JSON spoof without pipe() or blocks array
+  assert.isFalse(Document.isDocument({ _tag: "SemanticDocument", blocks: [] }))
+  assert.isFalse(Document.isDocument({ _tag: "SemanticDocument", pipe: () => {} }))
+
+  // Linear-time normalization on thousands of adjacent wrapper runs
+  const manyUnderlines = Array.from({ length: 2_000 }, () => Document.underline(Document.hardBreak))
+  const merged = Document.normalizeInlines(manyUnderlines)
+  assert.strictEqual(merged.length, 1)
+  assert.strictEqual(merged[0]?._tag, "Underline")
+  if (merged[0]?._tag === "Underline") {
+    assert.strictEqual(merged[0].children.length, 2_000)
+  }
 })

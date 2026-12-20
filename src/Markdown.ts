@@ -451,11 +451,18 @@ const findClosing = (text: string, marker: string, from: number): number => {
   return Option.isSome(idx) ? from + idx.value : -1
 }
 
+const maxMarkdownInlineDepth = 64
+const maxMarkdownBlockDepth = 128
+
 const parseInlinesWithRefs = (
   input: string,
   refs?: ReadonlyMap<string, string>,
-  inLink = false
+  inLink = false,
+  depth = 0
 ): ReadonlyArray<Inline> => {
+  if (depth >= maxMarkdownInlineDepth) {
+    return input.length === 0 ? [] : [{ _tag: "Text", text: input }]
+  }
   const out: Array<Inline> = []
   let buffer = ""
   const flush = () => {
@@ -579,7 +586,7 @@ const parseInlinesWithRefs = (
           out.push({
             _tag: "Link",
             url: Str.trim(Str.slice(closeBracket + 2, closeParen)(input)),
-            children: parseInlinesWithRefs(Str.slice(i + 1, closeBracket)(input), refs, true)
+            children: parseInlinesWithRefs(Str.slice(i + 1, closeBracket)(input), refs, true, depth + 1)
           })
           i = closeParen + 1
           continue
@@ -595,7 +602,11 @@ const parseInlinesWithRefs = (
             const resolved = refs.get(refKey)
             if (resolved !== undefined) {
               flush()
-              out.push({ _tag: "Link", url: resolved, children: parseInlinesWithRefs(label, refs, true) })
+              out.push({
+                _tag: "Link",
+                url: resolved,
+                children: parseInlinesWithRefs(label, refs, true, depth + 1)
+              })
               i = closeRef + 1
               continue
             }
@@ -604,7 +615,11 @@ const parseInlinesWithRefs = (
           const resolved = refs.get(Str.toLowerCase(Str.trim(label)))
           if (resolved !== undefined) {
             flush()
-            out.push({ _tag: "Link", url: resolved, children: parseInlinesWithRefs(label, refs, true) })
+            out.push({
+              _tag: "Link",
+              url: resolved,
+              children: parseInlinesWithRefs(label, refs, true, depth + 1)
+            })
             i = closeBracket + 1
             continue
           }
@@ -615,7 +630,10 @@ const parseInlinesWithRefs = (
       const close = findClosing(input, "~~", i + 2)
       if (close > i + 2) {
         flush()
-        out.push({ _tag: "Strike", children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink) })
+        out.push({
+          _tag: "Strike",
+          children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink, depth + 1)
+        })
         i = close + 2
         continue
       }
@@ -630,7 +648,10 @@ const parseInlinesWithRefs = (
         }
         if (close > i + 2) {
           flush()
-          out.push({ _tag: "Strong", children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink) })
+          out.push({
+            _tag: "Strong",
+            children: parseInlinesWithRefs(Str.slice(i + 2, close)(input), refs, inLink, depth + 1)
+          })
           i = close + 2
           continue
         }
@@ -645,7 +666,10 @@ const parseInlinesWithRefs = (
         }
         if (close > i + 1 && input[i + 1] !== " ") {
           flush()
-          out.push({ _tag: "Emphasis", children: parseInlinesWithRefs(Str.slice(i + 1, close)(input), refs, inLink) })
+          out.push({
+            _tag: "Emphasis",
+            children: parseInlinesWithRefs(Str.slice(i + 1, close)(input), refs, inLink, depth + 1)
+          })
           i = close + 1
           continue
         }
@@ -754,7 +778,11 @@ const collectLinkDefs = (lines: ReadonlyArray<string>): {
   return { refs, bodyLines }
 }
 
-const parseBlocks = (lines: ReadonlyArray<string>, refs?: ReadonlyMap<string, string>): ReadonlyArray<Block> => {
+const parseBlocks = (
+  lines: ReadonlyArray<string>,
+  refs?: ReadonlyMap<string, string>,
+  depth = 0
+): ReadonlyArray<Block> => {
   const blocks: Array<Block> = []
   const parseInl = (s: string) => parseInlinesWithRefs(s, refs)
   let i = 0
@@ -829,7 +857,11 @@ const parseBlocks = (lines: ReadonlyArray<string>, refs?: ReadonlyMap<string, st
         inner.push(Str.replace(/^\s*>\s?/, "")(lines[i]!))
         i++
       }
-      blocks.push(blockquote(parseBlocks(inner, refs)))
+      if (depth >= maxMarkdownBlockDepth) {
+        blocks.push({ _tag: "Paragraph", children: parseInl(Arr.join(inner, "\n")) })
+      } else {
+        blocks.push(blockquote(parseBlocks(inner, refs, depth + 1)))
+      }
       continue
     }
     if (Str.includes("|")(raw) && i + 1 < lines.length) {

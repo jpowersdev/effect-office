@@ -147,6 +147,19 @@ export const plainBlocksText = (blocks: ReadonlyArray<IrBlock>): string =>
     "\n"
   )
 
+/** Peels pure formatting wrappers around a single inline child (for standalone image/link detection). */
+export const unwrapFormattingInline = (node: IrInline): IrInline => {
+  let cur = node
+  while (
+    (cur._tag === "Strong" || cur._tag === "Emphasis" || cur._tag === "Underline" || cur._tag === "Strike" ||
+      cur._tag === "Superscript" || cur._tag === "Subscript") &&
+    cur.children.length === 1
+  ) {
+    cur = cur.children[0]!
+  }
+  return cur
+}
+
 /** Returns true if a font family name refers to a common monospace font. */
 export const isMonospaceFont = (font: string | undefined): boolean => {
   if (font === undefined) return false

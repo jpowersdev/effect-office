@@ -62,10 +62,13 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
     }
   }
   const meta = Odt.metadata(doc)
-  const metadata = meta.title !== undefined || meta.author !== undefined
+  const metadata = meta.title !== undefined || meta.author !== undefined || meta.subject !== undefined ||
+      meta.description !== undefined
     ? {
       ...(meta.title === undefined ? {} : { title: meta.title }),
-      ...(meta.author === undefined ? {} : { author: meta.author })
+      ...(meta.author === undefined ? {} : { author: meta.author }),
+      ...(meta.subject === undefined ? {} : { subject: meta.subject }),
+      ...(meta.description === undefined ? {} : { description: meta.description })
     }
     : undefined
   return makeDocument(blocks, metadata)
@@ -176,7 +179,9 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
     ? Odt.empty
     : Odt.setMetadata(Odt.empty, {
       ...(ir.metadata.title === undefined ? {} : { title: ir.metadata.title }),
-      ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author })
+      ...(ir.metadata.author === undefined ? {} : { author: ir.metadata.author }),
+      ...(ir.metadata.subject === undefined ? {} : { subject: ir.metadata.subject }),
+      ...(ir.metadata.description === undefined ? {} : { description: ir.metadata.description })
     })
   return Odt.append(base, odtBlocks)
 }
@@ -272,10 +277,13 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
     }
   }
   const meta = Odp.metadata(deck)
-  const metadata = meta.title !== undefined || meta.author !== undefined
+  const metadata = meta.title !== undefined || meta.author !== undefined || meta.subject !== undefined ||
+      meta.description !== undefined
     ? {
       ...(meta.title === undefined ? {} : { title: meta.title }),
-      ...(meta.author === undefined ? {} : { author: meta.author })
+      ...(meta.author === undefined ? {} : { author: meta.author }),
+      ...(meta.subject === undefined ? {} : { subject: meta.subject }),
+      ...(meta.description === undefined ? {} : { description: meta.description })
     }
     : undefined
   return makeDocument(blocks, metadata)

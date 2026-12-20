@@ -98,20 +98,49 @@ export const readMarkdown = (doc: Markdown.Document): IrDocument => {
   const fm = doc.frontmatter
   const title = typeof fm?.title === "string" && fm.title.length > 0 ? fm.title : undefined
   const author = typeof fm?.author === "string" && fm.author.length > 0 ? fm.author : undefined
-  const metadata = title !== undefined || author !== undefined
+  const subject = typeof fm?.subject === "string" && fm.subject.length > 0 ? fm.subject : undefined
+  const description = typeof fm?.description === "string" && fm.description.length > 0 ? fm.description : undefined
+  const language = typeof fm?.language === "string" && fm.language.length > 0 ? fm.language : undefined
+  const keywords = Arr.isArray(fm?.keywords)
+    ? Arr.filter(fm.keywords as ReadonlyArray<unknown>, (k): k is string => typeof k === "string" && k.length > 0)
+    : undefined
+  const metadata = title !== undefined || author !== undefined || subject !== undefined || description !== undefined ||
+      language !== undefined || (keywords !== undefined && keywords.length > 0)
     ? {
       ...(title === undefined ? {} : { title }),
-      ...(author === undefined ? {} : { author })
+      ...(author === undefined ? {} : { author }),
+      ...(subject === undefined ? {} : { subject }),
+      ...(description === undefined ? {} : { description }),
+      ...(language === undefined ? {} : { language }),
+      ...(keywords === undefined || keywords.length === 0 ? {} : { keywords })
     }
     : undefined
   return makeDocument(fromMarkdownBlocks(doc.blocks), metadata)
 }
 
+const unwrapUnsupportedForMarkdown = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
+  Arr.flatMap(inlines, (node): ReadonlyArray<IrInline> => {
+    switch (node._tag) {
+      case "Underline":
+      case "Superscript":
+      case "Subscript":
+        return unwrapUnsupportedForMarkdown(node.children)
+      case "Strong":
+      case "Emphasis":
+      case "Strike":
+        return [{ _tag: node._tag, children: unwrapUnsupportedForMarkdown(node.children) }]
+      case "Link":
+        return [{ ...node, children: unwrapUnsupportedForMarkdown(node.children) }]
+      default:
+        return [node]
+    }
+  })
+
 const toMarkdownInlines = (
   inlines: ReadonlyArray<IrInline>,
   inlineOnly = false
 ): ReadonlyArray<Markdown.Inline> =>
-  Arr.flatMap(normalizeInlines(inlines), (node): ReadonlyArray<Markdown.Inline> => {
+  Arr.flatMap(normalizeInlines(unwrapUnsupportedForMarkdown(inlines)), (node): ReadonlyArray<Markdown.Inline> => {
     switch (node._tag) {
       case "Text":
         return [{ _tag: "Text", text: node.text }]
@@ -158,13 +187,16 @@ const toMarkdownBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Markdow
           items: Arr.map(flattenListItems(block.items), (item) => toMarkdownInlines(item, true)),
           ...(block.checked === undefined ? {} : { checked: block.checked })
         }
-      case "Table":
+      case "Table": {
+        const cols = Arr.reduce(block.rows, block.headers.length, (max, row) => Math.max(max, row.length))
+        if (cols === 0) return { _tag: "Table", headers: [], align: [], rows: [] }
         return {
           _tag: "Table",
-          headers: Arr.map(block.headers, (cell) => toMarkdownInlines(cell, true)),
-          align: block.align,
-          rows: Arr.map(block.rows, (row) => Arr.map(row, (cell) => toMarkdownInlines(cell, true)))
+          headers: Arr.makeBy(cols, (c) => toMarkdownInlines(block.headers[c] ?? [], true)),
+          align: Arr.makeBy(cols, (c) => block.align[c]),
+          rows: Arr.map(block.rows, (row) => Arr.makeBy(cols, (c) => toMarkdownInlines(row[c] ?? [], true)))
         }
+      }
       case "Rule":
         return { _tag: "Rule" }
     }

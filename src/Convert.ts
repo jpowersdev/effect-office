@@ -19,6 +19,7 @@ import type * as Csv from "effect/encoding/Csv"
 import { dual } from "effect/Function"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
+import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
@@ -30,17 +31,20 @@ import * as Epub from "./Epub.ts"
 import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readEpub, writeEpub } from "./internal/epubIr.ts"
 import { type HtmlTheme as InternalHtmlTheme, readHtml, writeHtml } from "./internal/html.ts"
+import { tryInspectImage } from "./internal/images.ts"
 import { readMarkdown, writeMarkdown } from "./internal/markdownIr.ts"
 import { readOdp, readOdt, writeOdt } from "./internal/odfIr.ts"
 import { writePdf } from "./internal/pdfIr.ts"
 import { readPptx } from "./internal/pptxIr.ts"
-import { readCsv, readOdsSheet, readXlsxSheet } from "./internal/tabularIr.ts"
+import { makeTabularBudget, readCsv, readOdsSheet, readXlsxSheet } from "./internal/tabularIr.ts"
 import { utf8Decode, utf8Encode } from "./internal/text.ts"
+import { child, childrenNamed } from "./internal/xml.ts"
 import * as Markdown from "./Markdown.ts"
 import * as Odp from "./Odp.ts"
 import * as Ods from "./Ods.ts"
 import * as Odt from "./Odt.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
+import * as Opc from "./Opc.ts"
 import * as Pdf from "./Pdf.ts"
 import * as Pptx from "./Pptx.ts"
 import * as Xlsx from "./Xlsx.ts"
@@ -874,9 +878,18 @@ export const emlToDocument = (email: Eml.Email): Document.Document => {
       parsed = Document.mapInlines(parsed, (node) => {
         if (node._tag !== "Image" || node.bytes !== undefined) return node
         if (!/^cid:/i.test(node.url)) return node
-        const key = Str.toLowerCase(Str.replace(/^<|>$/g, "")(Str.trim(Str.slice(4)(node.url))))
+        const rawCid = Str.slice(4)(node.url)
+        let decodedCid = rawCid
+        try {
+          decodedCid = decodeURIComponent(rawCid)
+        } catch {
+          decodedCid = rawCid
+        }
+        const key = Str.toLowerCase(Str.replace(/^<|>$/g, "")(Str.trim(decodedCid)))
         const asset = byCid.get(key)
-        return asset === undefined ? node : { ...node, bytes: asset.bytes, mimeType: asset.contentType }
+        if (asset === undefined) return node
+        const inspected = tryInspectImage(asset.bytes)
+        return { ...node, bytes: asset.bytes, mimeType: inspected?.contentType ?? asset.contentType }
       })
     }
     bodyBlocks = parsed.blocks
@@ -1004,6 +1017,11 @@ export const toDocument = (input: ConvertibleDocument): Document.Document => {
     case "SemanticDocument":
       return input
     case "Document":
+      if (!("package" in input)) {
+        throw OfficeError.make({
+          reason: Unsupported.make({ message: "Use Convert.pdfToDocument(pdf) to convert a Pdf.Document" })
+        })
+      }
       return readDocx(input)
     case "Markdown":
       return readMarkdown(input)
@@ -1100,6 +1118,73 @@ export const documentToEpub: {
  */
 export const documentToOdt = (doc: Document.Document): Odt.Document => writeOdt(doc)
 
+const workbookMetadata = (
+  core: {
+    readonly title?: string | undefined
+    readonly author?: string | undefined
+    readonly subject?: string | undefined
+    readonly description?: string | undefined
+  }
+): Document.Metadata | undefined =>
+  core.title !== undefined || core.author !== undefined || core.subject !== undefined || core.description !== undefined
+    ? {
+      ...(core.title === undefined ? {} : { title: core.title }),
+      ...(core.author === undefined ? {} : { author: core.author }),
+      ...(core.subject === undefined ? {} : { subject: core.subject }),
+      ...(core.description === undefined ? {} : { description: core.description })
+    }
+    : undefined
+
+const xlsxWorksheetNames = (wb: Xlsx.Workbook): ReadonlyArray<string> => {
+  const mainXml = Opc.getXml(wb.package, wb.main)
+  if (mainXml === undefined) return []
+  const sheetsEl = child(mainXml, "sheets")
+  if (sheetsEl === undefined) return []
+  const relsById = new Map(Arr.map(Opc.relationships(wb.package, wb.main), (r) => [r.id, r] as const))
+  return Arr.filterMap(childrenNamed(sheetsEl, "sheet"), (sheetEl) => {
+    const name = sheetEl.attributes.name
+    if (name === undefined) return Result.failVoid
+    const rid = Arr.filter(Record.toEntries(sheetEl.attributes), ([k]) => Str.endsWith(":id")(k))[0]?.[1]
+    if (rid === undefined) return Result.failVoid
+    const rel = relsById.get(rid)
+    if (rel === undefined || rel.type !== "worksheet" || Opc.getXml(wb.package, rel.path) === undefined) {
+      return Result.failVoid
+    }
+    return Result.succeed(name)
+  })
+}
+
+const checkMarkdownQuoteDepth = (text: string): void => {
+  let inFence: string | undefined = undefined
+  for (const line of Str.split(/\r?\n/)(text)) {
+    const trimmed = Str.trimStart(line)
+    if (inFence !== undefined) {
+      if (Str.startsWith(inFence)(trimmed)) inFence = undefined
+      continue
+    }
+    const fence = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (fence !== null) {
+      inFence = fence[1]!
+      continue
+    }
+    let depth = 0
+    for (let pos = 0; pos < line.length; pos++) {
+      const ch = line[pos]!
+      if (ch === " " || ch === "\t") continue
+      if (ch === ">") {
+        depth++
+        if (depth > 128) {
+          throw OfficeError.make({
+            reason: Unsupported.make({ message: "Markdown blockquote nesting exceeds maximum depth (128)" })
+          })
+        }
+        continue
+      }
+      break
+    }
+  }
+}
+
 const readAllWorkbookSheets = (
   names: ReadonlyArray<string>,
   readOne: (name: string) => Document.Document,
@@ -1181,29 +1266,33 @@ export const decodeDocument = (
       case "xlsm": {
         const wb = yield* Xlsx.decode(bytes)
         return yield* tryOfficeSync(() => {
-          if (options?.sheet !== undefined) return readXlsxSheet(wb, options.sheet)
-          const core = Xlsx.metadata(wb)
-          const meta: Document.Metadata | undefined = core.title !== undefined || core.author !== undefined
-            ? {
-              ...(core.title === undefined ? {} : { title: core.title }),
-              ...(core.author === undefined ? {} : { author: core.author })
-            }
-            : undefined
-          return readAllWorkbookSheets(Xlsx.sheetNames(wb), (name) => readXlsxSheet(wb, name), meta)
+          const meta = wb.pipe(Xlsx.metadata, workbookMetadata)
+          const budget = makeTabularBudget()
+          if (options?.sheet !== undefined) {
+            const single = readXlsxSheet(wb, options.sheet, budget)
+            return meta === undefined ? single : Document.setMetadata(single, meta)
+          }
+          return readAllWorkbookSheets(
+            xlsxWorksheetNames(wb),
+            (name) => readXlsxSheet(wb, name, budget),
+            meta
+          )
         })
       }
       case "ods": {
         const wb = yield* Ods.decode(bytes)
         return yield* tryOfficeSync(() => {
-          if (options?.sheet !== undefined) return readOdsSheet(wb, options.sheet)
-          const core = Ods.metadata(wb)
-          const meta: Document.Metadata | undefined = core.title !== undefined || core.author !== undefined
-            ? {
-              ...(core.title === undefined ? {} : { title: core.title }),
-              ...(core.author === undefined ? {} : { author: core.author })
-            }
-            : undefined
-          return readAllWorkbookSheets(Ods.sheetNames(wb), (name) => readOdsSheet(wb, name), meta)
+          const meta = wb.pipe(Ods.metadata, workbookMetadata)
+          const budget = makeTabularBudget()
+          if (options?.sheet !== undefined) {
+            const single = readOdsSheet(wb, options.sheet, budget)
+            return meta === undefined ? single : Document.setMetadata(single, meta)
+          }
+          return readAllWorkbookSheets(
+            Ods.sheetNames(wb),
+            (name) => readOdsSheet(wb, name, budget),
+            meta
+          )
         })
       }
       case "pdf": {
@@ -1219,10 +1308,12 @@ export const decodeDocument = (
       }
       case "html":
         return yield* tryOfficeSync(() => readHtml(utf8Decode(bytes)))
-      case "markdown": {
-        const md = yield* Markdown.decode(bytes)
-        return yield* tryOfficeSync(() => readMarkdown(md))
-      }
+      case "markdown":
+        return yield* tryOfficeSync(() => {
+          const raw = utf8Decode(bytes)
+          checkMarkdownQuoteDepth(raw)
+          return readMarkdown(Markdown.decodeString(raw))
+        })
       default:
         return yield* OfficeError.make({
           reason: Unsupported.make({ message: `Format "${format}" cannot be decoded into a semantic Document` })
@@ -1289,7 +1380,7 @@ export const convert: {
     options?: ConvertOptions
   ): Effect.Effect<Uint8Array, OfficeError>
 } = dual(
-  (args) => args[0] instanceof Uint8Array,
+  (args) => typeof args[0] !== "string",
   (
     bytes: Uint8Array,
     to: DocumentOutputFormat,

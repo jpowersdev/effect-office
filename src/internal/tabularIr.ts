@@ -11,16 +11,23 @@ import { type IrAlign, type IrDocument, type IrInline, makeDocument } from "./do
 
 const maxRectangularCells = 500_000
 
+export interface TabularBudget {
+  remaining: number
+}
+
+export const makeTabularBudget = (): TabularBudget => ({ remaining: maxRectangularCells })
+
 const toInline = (text: string): ReadonlyArray<IrInline> => text.length === 0 ? [] : [{ _tag: "Text", text }]
 
 const tableFromStringGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
-  title?: string
+  title?: string,
+  budget: TabularBudget = makeTabularBudget()
 ): IrDocument => {
   if (grid.length === 0) return makeDocument([], title === undefined ? undefined : { title })
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
   if (cols === 0) return makeDocument([], title === undefined ? undefined : { title })
-  if (cols > Math.floor(maxRectangularCells / grid.length)) {
+  if (cols > Math.floor(budget.remaining / grid.length)) {
     throw OfficeError.make({
       reason: Unsupported.make({
         message:
@@ -28,6 +35,7 @@ const tableFromStringGrid = (
       })
     })
   }
+  budget.remaining -= grid.length * cols
 
   const bodyRows = Arr.drop(grid, 1)
   const align: ReadonlyArray<IrAlign> = Arr.makeBy(cols, (c) => {
@@ -69,8 +77,14 @@ const formatCell = (value: Xlsx.Value | null): string => {
   return value.code
 }
 
-export const readXlsxSheet = (workbook: Xlsx.Workbook, sheet: string): IrDocument =>
-  tableFromStringGrid(workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))), sheet)
+export const readXlsxSheet = (
+  workbook: Xlsx.Workbook,
+  sheet: string,
+  budget?: TabularBudget
+): IrDocument => tableFromStringGrid(workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))), sheet, budget)
 
-export const readOdsSheet = (workbook: Ods.Workbook, sheet: string): IrDocument =>
-  tableFromStringGrid(workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))), sheet)
+export const readOdsSheet = (
+  workbook: Ods.Workbook,
+  sheet: string,
+  budget?: TabularBudget
+): IrDocument => tableFromStringGrid(workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))), sheet, budget)

@@ -164,4 +164,45 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
       "html"
     )
     assert.strictEqual(Detect.info("epub").extension, ".epub")
+
+    // Round 1 hardening checks:
+    // - Large [Content_Types].xml (>256 KiB padding before Override) still detects as docx
+    const paddedCtZip = yield* writeZipFiles([
+      Zip.file(
+        "[Content_Types].xml",
+        enc.encode(
+          `${
+            " ".repeat(300_000)
+          }<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`
+        )
+      )
+    ])
+    const paddedCtDetected = yield* Detect.detect(paddedCtZip)
+    assert.strictEqual(Option.getOrUndefined(paddedCtDetected)?.format, "docx")
+
+    // - Markdown with YAML frontmatter or heading + Date/Subject lines is NOT misdetected as eml
+    const fmMd = enc.encode("---\ntitle: Post\ndate: 2026-01-01\nsubject: Hi\n---\n\n# Post\n")
+    const fmDetected = yield* Detect.detect(fmMd, { filename: "post.md", mimeType: "text/markdown" })
+    assert.strictEqual(Option.getOrUndefined(fmDetected)?.format, "markdown")
+
+    const headingMd = enc.encode("# Meeting\nDate: 2026-01-01\nSubject: Sync\n\nNotes here")
+    const headingDetected = yield* Detect.detect(headingMd, { filename: "notes.md" })
+    assert.strictEqual(Option.getOrUndefined(headingDetected)?.format, "markdown")
+
+    // - Hints contradicting the byte family are rejected
+    const emptyZip = yield* writeZipFiles([Zip.file("a.txt", enc.encode("hi"))])
+    const zipAsPdf = yield* Detect.detect(emptyZip, { filename: "a.pdf" })
+    assert.isTrue(Option.isNone(zipAsPdf))
+    const zipAsMd = yield* Detect.detect(emptyZip, { filename: "a.md" })
+    assert.isTrue(Option.isNone(zipAsMd))
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+    const pngAsDocx = yield* Detect.detect(pngBytes, { filename: "a.docx" })
+    assert.isTrue(Option.isNone(pngAsDocx))
+    const textAsPdf = yield* Detect.detect(enc.encode("plain text"), { filename: "a.pdf" })
+    assert.isTrue(Option.isNone(textAsPdf))
+
+    // - OLE2 .doc with embedded Outlook MAPI storage still detects as doc
+    const docWithMsg = makeOle2("WordDocument__substg1.0_0037")
+    const docWithMsgDetected = yield* Detect.detect(docWithMsg)
+    assert.strictEqual(Option.getOrUndefined(docWithMsgDetected)?.format, "doc")
   }))

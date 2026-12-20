@@ -60,6 +60,7 @@ export interface Document extends Pipeable.Pipeable {
 export interface TextStyle extends RichText.TextStyle {
   readonly style?: string | undefined
   readonly complexScript?: boolean | undefined
+  readonly vertAlign?: "superscript" | "subscript" | undefined
 }
 
 /**
@@ -2349,7 +2350,8 @@ const textProperties = (style: TextStyle): ReadonlyArray<Xml.Element> => {
     ...optional(style.size, (size) => val("w:sz", Math.round(size * 2))),
     ...complex(optional(style.size, (size) => val("w:szCs", Math.round(size * 2)))),
     ...optional(style.highlight, (hl) => val("w:highlight", hl)),
-    ...optional(style.underline, (on) => val("w:u", on ? "single" : "none"))
+    ...optional(style.underline, (on) => val("w:u", on ? "single" : "none")),
+    ...optional(style.vertAlign, (va) => val("w:vertAlign", va))
   ]
 }
 

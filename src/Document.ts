@@ -383,7 +383,10 @@ export interface LinkEntry {
  * @category refinements
  * @since 0.4.0
  */
-export const isDocument = (u: unknown): u is Document => Predicate.isTagged(u, "SemanticDocument")
+export const isDocument = (u: unknown): u is Document =>
+  Predicate.isTagged(u, "SemanticDocument") &&
+  Arr.isArray((u as { readonly blocks?: unknown }).blocks) &&
+  typeof (u as { readonly pipe?: unknown }).pipe === "function"
 
 // -- Constructors -----------------------------------------------------------
 
@@ -714,8 +717,52 @@ export const inlinesText = (inlines: ReadonlyArray<Inline>): string =>
     ""
   )
 
+type InlineWrapperTag = "Strong" | "Emphasis" | "Underline" | "Strike" | "Superscript" | "Subscript"
+
+const isInlineWrapper = (
+  node: Inline
+): node is Strong | Emphasis | Underline | Strike | Superscript | Subscript =>
+  node._tag === "Strong" ||
+  node._tag === "Emphasis" ||
+  node._tag === "Underline" ||
+  node._tag === "Strike" ||
+  node._tag === "Superscript" ||
+  node._tag === "Subscript"
+
+const mergeNormalizedInto = (target: Array<Inline>, incoming: ReadonlyArray<Inline>): void => {
+  if (incoming.length === 0) return
+  let start = 0
+  if (target.length > 0) {
+    const prev = target[target.length - 1]!
+    const first = incoming[0]!
+    if (prev._tag === "Text" && first._tag === "Text") {
+      target[target.length - 1] = { _tag: "Text", text: `${prev.text}${first.text}` }
+      start = 1
+    } else if (prev._tag === "Code" && first._tag === "Code") {
+      target[target.length - 1] = { _tag: "Code", code: `${prev.code}${first.code}` }
+      start = 1
+    } else if (isInlineWrapper(prev) && prev._tag === first._tag) {
+      const mergedChildren = prev.children as Array<Inline>
+      mergeNormalizedInto(mergedChildren, (first as typeof prev).children)
+      start = 1
+    } else if (
+      prev._tag === "Link" &&
+      first._tag === "Link" &&
+      prev.url === first.url &&
+      prev.title === first.title
+    ) {
+      const mergedChildren = prev.children as Array<Inline>
+      mergeNormalizedInto(mergedChildren, first.children)
+      start = 1
+    }
+  }
+  for (let i = start; i < incoming.length; i++) {
+    target.push(incoming[i]!)
+  }
+}
+
 /**
- * Merges adjacent compatible inline nodes and drops empty runs.
+ * Merges adjacent compatible inline nodes and drops empty runs in linear time.
  *
  * @stability experimental
  * @category normalization
@@ -723,67 +770,104 @@ export const inlinesText = (inlines: ReadonlyArray<Inline>): string =>
  */
 export const normalizeInlines = (inlines: ReadonlyArray<Inline>): ReadonlyArray<Inline> => {
   const out: Array<Inline> = []
-  for (const node of inlines) {
+  let i = 0
+  while (i < inlines.length) {
+    const node = inlines[i]!
     if (node._tag === "Text") {
-      if (node.text.length === 0) continue
+      if (node.text.length === 0) {
+        i++
+        continue
+      }
+      const parts = [node.text]
+      let j = i + 1
+      while (j < inlines.length && inlines[j]!._tag === "Text") {
+        const nextText = (inlines[j]! as Text).text
+        if (nextText.length > 0) parts.push(nextText)
+        j++
+      }
+      const combined = parts.length === 1 ? parts[0]! : Arr.join(parts, "")
       const prev = out[out.length - 1]
       if (prev !== undefined && prev._tag === "Text") {
-        out[out.length - 1] = { _tag: "Text", text: `${prev.text}${node.text}` }
+        out[out.length - 1] = { _tag: "Text", text: `${prev.text}${combined}` }
       } else {
-        out.push(node)
+        out.push({ _tag: "Text", text: combined })
       }
-      continue
-    }
-    if (
-      node._tag === "Strong" ||
-      node._tag === "Emphasis" ||
-      node._tag === "Underline" ||
-      node._tag === "Strike" ||
-      node._tag === "Superscript" ||
-      node._tag === "Subscript"
-    ) {
-      const children = normalizeInlines(node.children)
-      if (children.length === 0) continue
-      const prev = out[out.length - 1]
-      if (prev !== undefined && prev._tag === node._tag) {
-        out[out.length - 1] = { _tag: node._tag, children: normalizeInlines([...prev.children, ...children]) }
-      } else {
-        out.push({ _tag: node._tag, children })
-      }
-      continue
-    }
-    if (node._tag === "Link") {
-      const children = normalizeInlines(node.children)
-      if (children.length === 0) continue
-      const prev = out[out.length - 1]
-      if (prev !== undefined && prev._tag === "Link" && prev.url === node.url && prev.title === node.title) {
-        out[out.length - 1] = {
-          _tag: "Link",
-          url: node.url,
-          ...(node.title === undefined ? {} : { title: node.title }),
-          children: normalizeInlines([...prev.children, ...children])
-        }
-      } else {
-        out.push({
-          _tag: "Link",
-          url: node.url,
-          ...(node.title === undefined ? {} : { title: node.title }),
-          children
-        })
-      }
+      i = j
       continue
     }
     if (node._tag === "Code") {
-      if (node.code.length === 0) continue
+      if (node.code.length === 0) {
+        i++
+        continue
+      }
+      const parts = [node.code]
+      let j = i + 1
+      while (j < inlines.length && inlines[j]!._tag === "Code") {
+        const nextCode = (inlines[j]! as Code).code
+        if (nextCode.length > 0) parts.push(nextCode)
+        j++
+      }
+      const combined = parts.length === 1 ? parts[0]! : Arr.join(parts, "")
       const prev = out[out.length - 1]
       if (prev !== undefined && prev._tag === "Code") {
-        out[out.length - 1] = { _tag: "Code", code: `${prev.code}${node.code}` }
+        out[out.length - 1] = { _tag: "Code", code: `${prev.code}${combined}` }
       } else {
-        out.push(node)
+        out.push({ _tag: "Code", code: combined })
       }
+      i = j
+      continue
+    }
+    if (isInlineWrapper(node)) {
+      const tag: InlineWrapperTag = node._tag
+      const combined: Array<Inline> = [...node.children]
+      let j = i + 1
+      while (j < inlines.length && inlines[j]!._tag === tag) {
+        for (const ch of (inlines[j]! as typeof node).children) combined.push(ch)
+        j++
+      }
+      const children = normalizeInlines(combined) as Array<Inline>
+      if (children.length > 0) {
+        const prev = out[out.length - 1]
+        if (prev !== undefined && prev._tag === tag) {
+          mergeNormalizedInto(prev.children as Array<Inline>, children)
+        } else {
+          out.push({ _tag: tag, children })
+        }
+      }
+      i = j
+      continue
+    }
+    if (node._tag === "Link") {
+      const combined: Array<Inline> = [...node.children]
+      let j = i + 1
+      while (j < inlines.length) {
+        const next = inlines[j]!
+        if (next._tag === "Link" && next.url === node.url && next.title === node.title) {
+          for (const ch of next.children) combined.push(ch)
+          j++
+        } else {
+          break
+        }
+      }
+      const children = normalizeInlines(combined) as Array<Inline>
+      if (children.length > 0) {
+        const prev = out[out.length - 1]
+        if (prev !== undefined && prev._tag === "Link" && prev.url === node.url && prev.title === node.title) {
+          mergeNormalizedInto(prev.children as Array<Inline>, children)
+        } else {
+          out.push({
+            _tag: "Link",
+            url: node.url,
+            ...(node.title === undefined ? {} : { title: node.title }),
+            children
+          })
+        }
+      }
+      i = j
       continue
     }
     out.push(node)
+    i++
   }
   return out
 }

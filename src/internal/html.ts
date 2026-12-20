@@ -15,6 +15,7 @@ import {
   normalizeInlines,
   trimInlines
 } from "./document.ts"
+import { tryInspectImage } from "./images.ts"
 import { normalizeNewlines } from "./text.ts"
 
 // -- HTML writer ------------------------------------------------------------
@@ -153,7 +154,14 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles
           return `<a${hrefAttr}${styleAttr(styled, styles.a)}>${renderInlines(node.children, styled, styles)}</a>`
         }
         case "Image": {
-          const safeSrc = sanitizeHtmlUrl(node.url, true)
+          let effectiveUrl = node.url
+          if (/^cid:/i.test(node.url) && node.bytes !== undefined) {
+            const inspected = tryInspectImage(node.bytes)
+            if (inspected !== undefined) {
+              effectiveUrl = `data:${inspected.contentType};base64,${Base64.encode(node.bytes)}`
+            }
+          }
+          const safeSrc = sanitizeHtmlUrl(effectiveUrl, true)
           const srcAttr = safeSrc === undefined ? "" : ` src="${escapeHtml(safeSrc)}"`
           return `<img${srcAttr} alt="${escapeHtml(node.alt)}"${styleAttr(styled, styles.img)}>`
         }
@@ -181,12 +189,19 @@ const renderListItem = (
   }\n</li>`
 }
 
+const validCallouts = new Set(["note", "tip", "important", "warning", "caution"])
+
 const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): string => {
   switch (block._tag) {
-    case "Heading":
-      return `<h${block.level}${styleAttr(styled, styles.h(block.level))}>${
+    case "Heading": {
+      const level: 1 | 2 | 3 | 4 | 5 | 6 =
+        Number.isInteger(block.level) && Num.between(block.level, { minimum: 1, maximum: 6 })
+          ? block.level
+          : 6
+      return `<h${level}${styleAttr(styled, styles.h(level))}>${
         renderInlines(block.children, styled, styles)
-      }</h${block.level}>`
+      }</h${level}>`
+    }
     case "Paragraph":
       return `<p${styleAttr(styled, styles.p)}>${renderInlines(block.children, styled, styles)}</p>`
     case "CodeBlock": {
@@ -194,7 +209,9 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): s
       return `<pre${styleAttr(styled, styles.pre)}><code${cls}>${escapeHtml(block.code)}</code></pre>`
     }
     case "Blockquote": {
-      const calloutAttr = block.callout === undefined ? "" : ` data-callout="${escapeHtml(block.callout)}"`
+      const calloutAttr = block.callout !== undefined && validCallouts.has(block.callout)
+        ? ` data-callout="${block.callout}"`
+        : ""
       return block.blocks.length === 0
         ? `<blockquote${calloutAttr}${styleAttr(styled, styles.blockquote)}></blockquote>`
         : `<blockquote${calloutAttr}${styleAttr(styled, styles.blockquote)}>\n${

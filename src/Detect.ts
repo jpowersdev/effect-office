@@ -9,6 +9,7 @@ import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import * as Zip from "effect/encoding/Zip"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import * as Stream from "effect/Stream"
@@ -337,12 +338,12 @@ const containsUtf16LeInRange = (bytes: Uint8Array, start: number, end: number, a
 
 const classifyOle2Slice = (bytes: Uint8Array, start: number, end: number): Option.Option<DetectedFormat> => {
   if (containsUtf16LeInRange(bytes, start, end, "EncryptedPackage")) return Option.some(formats["encrypted-ooxml"])
-  if (containsUtf16LeInRange(bytes, start, end, "__substg1.0_")) return Option.some(formats.msg)
   if (containsUtf16LeInRange(bytes, start, end, "WordDocument")) return Option.some(formats.doc)
   if (containsUtf16LeInRange(bytes, start, end, "Workbook") || containsUtf16LeInRange(bytes, start, end, "Book")) {
     return Option.some(formats.xls)
   }
   if (containsUtf16LeInRange(bytes, start, end, "PowerPoint Document")) return Option.some(formats.ppt)
+  if (containsUtf16LeInRange(bytes, start, end, "__substg1.0_")) return Option.some(formats.msg)
   return Option.none()
 }
 
@@ -364,91 +365,188 @@ const classifyOle2 = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
   return classifyOle2Slice(bytes, 0, 65536)
 }
 
-const maxDetectZipSampleBytes = 262_144
+const maxDetectZipEntries = 10_000
+const maxDetectZipDecompressedBytes = 16 * 1024 * 1024
+const maxDetectZipRetainedBytes = 256 * 1024
+const maxDetectInfoJsonBytes = 65_536
 
 const isTextPackInfoPath = (path: string): boolean => path === "info.json" || /^[^/]+\/info\.json$/.test(path)
+const isTextPackMarkdownPath = (path: string): boolean =>
+  path === "text.md" || path === "text.markdown" || /^[^/]+\/text\.(?:md|markdown)$/i.test(path)
 
-const readBoundedEntry = (
-  body: Stream.Stream<Uint8Array, Zip.ZipError>,
-  maxBytes: number
-): Effect.Effect<Uint8Array, Zip.ZipError> =>
-  Effect.suspend(() => {
-    const chunks: Array<Uint8Array> = []
-    let collected = 0
-    return body.pipe(
-      Stream.runForEach((chunk) =>
-        Effect.sync(() => {
-          if (collected >= maxBytes) return
-          const remaining = maxBytes - collected
-          if (chunk.length <= remaining) {
-            chunks.push(chunk)
-            collected += chunk.length
-          } else {
-            chunks.push(chunk.subarray(0, remaining))
-            collected = maxBytes
-          }
-        })
-      ),
-      Effect.map(() => Bytes.concat(chunks))
-    )
-  })
+const matchOoxmlContentType = (text: string): DetectedFormat | undefined => {
+  if (Str.includes("wordprocessingml.document.main+xml")(text)) return formats.docx
+  if (Str.includes("wordprocessingml.template.main+xml")(text)) return formats.dotx
+  if (Str.includes("word.document.macroEnabled.main+xml")(text)) return formats.docm
+  if (Str.includes("spreadsheetml.sheet.main+xml")(text)) return formats.xlsx
+  if (Str.includes("spreadsheetml.template.main+xml")(text)) return formats.xltx
+  if (Str.includes("excel.sheet.macroEnabled.main+xml")(text)) return formats.xlsm
+  if (Str.includes("presentationml.presentation.main+xml")(text)) return formats.pptx
+  if (Str.includes("presentationml.template.main+xml")(text)) return formats.potx
+  if (Str.includes("powerpoint.presentation.macroEnabled.main+xml")(text)) return formats.pptm
+  return undefined
+}
+
+const matchOdfOrEpubMime = (mime: string): DetectedFormat | undefined => {
+  if (mime === "application/epub+zip") return formats.epub
+  if (mime === "application/vnd.oasis.opendocument.text") return formats.odt
+  if (mime === "application/vnd.oasis.opendocument.spreadsheet") return formats.ods
+  if (mime === "application/vnd.oasis.opendocument.presentation") return formats.odp
+  if (mime === "application/vnd.oasis.opendocument.graphics") return formats.odg
+  return undefined
+}
+
+class DetectStop {
+  readonly _tag = "DetectStop"
+}
 
 const classifyZip = (bytes: Uint8Array): Effect.Effect<Option.Option<DetectedFormat>> =>
-  Stream.make(bytes).pipe(
-    Stream.pipeThroughChannel(Zip.decode()),
-    Stream.filter((entry) => entry.header.type === "File"),
-    Stream.mapEffect((entry): Effect.Effect<readonly [string, Uint8Array | undefined], Zip.ZipError> => {
-      const p = entry.header.path
-      if (p === "mimetype" || p === "[Content_Types].xml" || isTextPackInfoPath(p)) {
-        return readBoundedEntry(entry.body, maxDetectZipSampleBytes).pipe(
-          Effect.map((data): readonly [string, Uint8Array | undefined] => [p, data])
+  Effect.suspend(() => {
+    let entryCount = 0
+    let decompressedBytes = 0
+    let retainedBytes = 0
+    let found: DetectedFormat | undefined = undefined
+    let sawContainerXml = false
+    let sawTextPackMarkdown = false
+    let firstInfoJson: Uint8Array | undefined = undefined
+
+    const chargeDecompressed = (n: number): Effect.Effect<void, DetectStop> => {
+      decompressedBytes += n
+      return decompressedBytes > maxDetectZipDecompressedBytes ? Effect.fail(new DetectStop()) : Effect.void
+    }
+
+    const drainEntry = (
+      body: Stream.Stream<Uint8Array, Zip.ZipError>
+    ): Effect.Effect<void, Zip.ZipError | DetectStop> =>
+      body.pipe(Stream.runForEach((chunk) => chargeDecompressed(chunk.length)))
+
+    const readSmallEntry = (
+      body: Stream.Stream<Uint8Array, Zip.ZipError>,
+      entryCap: number
+    ): Effect.Effect<Uint8Array, Zip.ZipError | DetectStop> =>
+      Effect.suspend(() => {
+        const chunks: Array<Uint8Array> = []
+        let collected = 0
+        const limit = Num.clamp(maxDetectZipRetainedBytes - retainedBytes, { minimum: 0, maximum: entryCap })
+        return body.pipe(
+          Stream.runForEach((chunk) =>
+            Effect.flatMap(chargeDecompressed(chunk.length), () =>
+              Effect.sync(() => {
+                if (collected >= limit) return
+                const remaining = limit - collected
+                if (chunk.length <= remaining) {
+                  chunks.push(chunk)
+                  collected += chunk.length
+                  retainedBytes += chunk.length
+                } else {
+                  chunks.push(chunk.subarray(0, remaining))
+                  collected = limit
+                  retainedBytes += remaining
+                }
+              }))
+          ),
+          Effect.map(() => Bytes.concat(chunks))
         )
-      }
-      return Stream.runDrain(entry.body).pipe(Effect.as([p, undefined] as const))
-    }),
-    Stream.runCollect,
-    Effect.map((entries): Option.Option<DetectedFormat> => {
-      const map = new Map(entries)
-      const mimeBytes = map.get("mimetype")
-      if (mimeBytes !== undefined) {
-        const trimmed = Str.trim(utf8Decode(mimeBytes))
-        if (trimmed === "application/epub+zip") return Option.some(formats.epub)
-        if (trimmed === "application/vnd.oasis.opendocument.text") return Option.some(formats.odt)
-        if (trimmed === "application/vnd.oasis.opendocument.spreadsheet") return Option.some(formats.ods)
-        if (trimmed === "application/vnd.oasis.opendocument.presentation") return Option.some(formats.odp)
-        if (trimmed === "application/vnd.oasis.opendocument.graphics") return Option.some(formats.odg)
-      }
-      const ctBytes = map.get("[Content_Types].xml")
-      if (ctBytes !== undefined) {
-        const ct = utf8Decode(ctBytes)
-        if (Str.includes("wordprocessingml.document.main+xml")(ct)) return Option.some(formats.docx)
-        if (Str.includes("wordprocessingml.template.main+xml")(ct)) return Option.some(formats.dotx)
-        if (Str.includes("word.document.macroEnabled.main+xml")(ct)) return Option.some(formats.docm)
-        if (Str.includes("spreadsheetml.sheet.main+xml")(ct)) return Option.some(formats.xlsx)
-        if (Str.includes("spreadsheetml.template.main+xml")(ct)) return Option.some(formats.xltx)
-        if (Str.includes("excel.sheet.macroEnabled.main+xml")(ct)) return Option.some(formats.xlsm)
-        if (Str.includes("presentationml.presentation.main+xml")(ct)) return Option.some(formats.pptx)
-        if (Str.includes("presentationml.template.main+xml")(ct)) return Option.some(formats.potx)
-        if (Str.includes("powerpoint.presentation.macroEnabled.main+xml")(ct)) return Option.some(formats.pptm)
-      }
-      if (map.has("META-INF/container.xml")) return Option.some(formats.epub)
-      for (const [p, data] of map.entries()) {
-        if (isTextPackInfoPath(p) && data !== undefined) {
-          const text = utf8Decode(data)
+      })
+
+    const scanContentTypes = (
+      body: Stream.Stream<Uint8Array, Zip.ZipError>
+    ): Effect.Effect<void, Zip.ZipError | DetectStop> =>
+      Effect.suspend(() => {
+        let tail = ""
+        const decoder = new TextDecoder()
+        return body.pipe(
+          Stream.runForEach((chunk) =>
+            Effect.flatMap(chargeDecompressed(chunk.length), () => {
+              const part = decoder.decode(chunk, { stream: true })
+              const combined = `${tail}${part}`
+              const matched = matchOoxmlContentType(combined)
+              if (matched !== undefined) {
+                found = matched
+                return Effect.fail(new DetectStop())
+              }
+              tail = combined.length > 128 ? Str.slice(-128)(combined) : combined
+              return Effect.void
+            })
+          ),
+          Effect.flatMap(() => {
+            const finalPart = decoder.decode()
+            if (finalPart.length > 0) {
+              const matched = matchOoxmlContentType(`${tail}${finalPart}`)
+              if (matched !== undefined) {
+                found = matched
+                return Effect.fail(new DetectStop())
+              }
+            }
+            return Effect.void
+          })
+        )
+      })
+
+    return Stream.make(bytes).pipe(
+      Stream.pipeThroughChannel(Zip.decode()),
+      Stream.filter((entry) => entry.header.type === "File"),
+      Stream.runForEach((entry): Effect.Effect<void, Zip.ZipError | DetectStop> => {
+        entryCount++
+        if (entryCount > maxDetectZipEntries) return Effect.fail(new DetectStop())
+        const p = entry.header.path
+        if (p === "mimetype") {
+          return readSmallEntry(entry.body, 256).pipe(
+            Effect.flatMap((data) => {
+              const matched = matchOdfOrEpubMime(Str.trim(utf8Decode(data)))
+              if (matched !== undefined) {
+                found = matched
+                return Effect.fail(new DetectStop())
+              }
+              return Effect.void
+            })
+          )
+        }
+        if (p === "[Content_Types].xml") {
+          return scanContentTypes(entry.body)
+        }
+        if (p === "META-INF/container.xml") {
+          sawContainerXml = true
+          return drainEntry(entry.body)
+        }
+        if (isTextPackMarkdownPath(p)) {
+          sawTextPackMarkdown = true
+          return drainEntry(entry.body)
+        }
+        if (isTextPackInfoPath(p) && firstInfoJson === undefined) {
+          return readSmallEntry(entry.body, maxDetectInfoJsonBytes).pipe(
+            Effect.tap((data) =>
+              Effect.sync(() => {
+                firstInfoJson = data
+              })
+            ),
+            Effect.asVoid
+          )
+        }
+        return drainEntry(entry.body)
+      }),
+      Effect.catchIf(
+        (err): err is DetectStop => err instanceof DetectStop,
+        () => Effect.void
+      ),
+      Effect.map((): Option.Option<DetectedFormat> => {
+        if (found !== undefined) return Option.some(found)
+        if (sawContainerXml) return Option.some(formats.epub)
+        if (firstInfoJson !== undefined) {
+          const text = utf8Decode(firstInfoJson)
           if (
             Str.includes("\"net.daringfireball.markdown\"")(text) ||
             Str.includes("\"org.textbundle.package\"")(text) ||
-            (Str.includes("\"version\"")(text) && (map.has("text.md") || map.has("text.markdown") ||
-              Arr.some(Arr.fromIterable(map.keys()), (k) => /^[^/]+\/text\.(?:md|markdown)$/i.test(k))))
+            (Str.includes("\"version\"")(text) && sawTextPackMarkdown)
           ) {
             return Option.some(formats.textpack)
           }
         }
-      }
-      return Option.none()
-    }),
-    Effect.orElseSucceed(() => Option.none<DetectedFormat>())
-  )
+        return Option.none()
+      }),
+      Effect.orElseSucceed(() => Option.none<DetectedFormat>())
+    )
+  })
 
 const stripXmlProlog = (text: string): string => {
   let rest = Str.trimStart(text)
@@ -477,7 +575,56 @@ const stripXmlProlog = (text: string): string => {
   return rest
 }
 
-const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
+const zipFormats = new Set<FormatId>([
+  "docx",
+  "dotx",
+  "docm",
+  "xlsx",
+  "xltx",
+  "xlsm",
+  "pptx",
+  "potx",
+  "pptm",
+  "epub",
+  "odt",
+  "ods",
+  "odp",
+  "odg",
+  "textpack"
+])
+
+const ole2Formats = new Set<FormatId>(["doc", "xls", "ppt", "msg", "encrypted-ooxml"])
+
+const textFormats = new Set<FormatId>([
+  "html",
+  "markdown",
+  "asciidoc",
+  "org",
+  "rst",
+  "latex",
+  "typst",
+  "fb2",
+  "rss",
+  "atom",
+  "opml",
+  "vtt",
+  "srt",
+  "ics",
+  "vcf",
+  "mbox",
+  "eml",
+  "rtf"
+])
+
+const hasBinaryNulByte = (bytes: Uint8Array): boolean => {
+  const limit = Math.min(bytes.length, 4096)
+  for (let i = 0; i < limit; i++) {
+    if (bytes[i] === 0) return true
+  }
+  return false
+}
+
+const classifyText = (bytes: Uint8Array, textHint?: DetectedFormat): Option.Option<DetectedFormat> => {
   const sample = utf8Decode(bytes.subarray(0, Math.min(bytes.length, 4096)))
   const noBom = Str.startsWith("\uFEFF")(sample) ? Str.slice(1)(sample) : sample
   const trimmed = Str.trimStart(noBom)
@@ -515,13 +662,34 @@ const classifyText = (bytes: Uint8Array): Option.Option<DetectedFormat> => {
     }
     if (/^<opml(?:\s|>)/i.test(root)) return Option.some(formats.opml)
   }
+  // Strict RFC 5322 header block check: line 0 must be a header, every line before the first blank
+  // line must be a header or folded continuation, and at least 2 known email headers must appear.
   const head = Str.split(/\r?\n\r?\n/)(trimmed)[0] ?? ""
   const headerLines = Str.split(/\r?\n/)(head)
-  const emailHeaders = Arr.filter(
-    headerLines,
-    (line) => /^(?:From|To|Subject|Date|Message-ID|MIME-Version|Return-Path|Delivered-To):/i.test(line)
-  )
-  if (emailHeaders.length >= 2) return Option.some(formats.eml)
+  if (headerLines.length >= 2 && /^[A-Za-z0-9-]+:[ \t]*/.test(headerLines[0]!)) {
+    let allValidHeaders = true
+    let knownEmailHeaders = 0
+    let hasStrongEmailHeader = false
+    for (let i = 0; i < headerLines.length; i++) {
+      const line = headerLines[i]!
+      if (i > 0 && (Str.startsWith(" ")(line) || Str.startsWith("\t")(line))) continue
+      if (!/^[A-Za-z0-9-]+:[ \t]*/.test(line)) {
+        allValidHeaders = false
+        break
+      }
+      if (/^(?:From|To|Subject|Date|Message-ID|MIME-Version|Return-Path|Delivered-To|Received):/i.test(line)) {
+        knownEmailHeaders++
+        if (/^(?:From|To|Message-ID|MIME-Version|Return-Path|Delivered-To|Received):/i.test(line)) {
+          hasStrongEmailHeader = true
+        }
+      }
+    }
+    if (allValidHeaders && knownEmailHeaders >= 2) {
+      if (hasStrongEmailHeader || textHint === undefined || textHint.format === "eml") {
+        return Option.some(formats.eml)
+      }
+    }
+  }
   return Option.none()
 }
 
@@ -537,6 +705,11 @@ const hintFromOptions = (options?: DetectOptions): Option.Option<DetectedFormat>
   return Option.none()
 }
 
+const filterHint = (
+  hint: Option.Option<DetectedFormat>,
+  allowed: ReadonlySet<FormatId>
+): Option.Option<DetectedFormat> => Option.filter(hint, (f) => allowed.has(f.format))
+
 /**
  * Inspects raw bytes and returns the detected `effect-office` format, or
  * `Option.none()` when unrecognized.
@@ -546,7 +719,8 @@ const hintFromOptions = (options?: DetectOptions): Option.Option<DetectedFormat>
  * Binary magic bytes, ZIP manifests, OLE2 directory streams, and unambiguous
  * text/XML headers always take precedence over `options`. When raw bytes alone
  * are ambiguous (such as Markdown, AsciiDoc, reStructuredText, or Typst), the
- * optional `mimeType` and `filename` hints are consulted as fallbacks.
+ * optional `mimeType` and `filename` hints are consulted only when they are
+ * compatible with the byte family (ZIP, OLE2, or plain text).
  *
  * @stability experimental
  * @category detection
@@ -556,17 +730,20 @@ export const detect = (
   bytes: Uint8Array,
   options?: DetectOptions
 ): Effect.Effect<Option.Option<DetectedFormat>> => {
-  if (bytes.length === 0) return Effect.succeed(hintFromOptions(options))
+  const hint = hintFromOptions(options)
+  if (bytes.length === 0) return Effect.succeed(hint)
   if (isPdf(bytes)) return Effect.succeedSome(formats.pdf)
   if (isOle2(bytes)) {
     const ole = classifyOle2(bytes)
-    return Effect.succeed(Option.isSome(ole) ? ole : hintFromOptions(options))
+    return Effect.succeed(Option.isSome(ole) ? ole : filterHint(hint, ole2Formats))
   }
   if (isZip(bytes)) {
     return classifyZip(bytes).pipe(
-      Effect.map((found) => Option.isSome(found) ? found : hintFromOptions(options))
+      Effect.map((found) => Option.isSome(found) ? found : filterHint(hint, zipFormats))
     )
   }
-  const text = classifyText(bytes)
-  return Effect.succeed(Option.isSome(text) ? text : hintFromOptions(options))
+  if (hasBinaryNulByte(bytes)) return Effect.succeedNone
+  const textHint = Option.getOrUndefined(filterHint(hint, textFormats))
+  const text = classifyText(bytes, textHint)
+  return Effect.succeed(Option.isSome(text) ? text : filterHint(hint, textFormats))
 }
