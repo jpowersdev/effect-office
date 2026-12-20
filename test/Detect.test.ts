@@ -410,4 +410,66 @@ it.effect("detects all supported binary, archive, and text formats from raw byte
     writeBigDir(dirSec1, 0, "PowerPoint Document", 2, 0xffffffff, 0xffffffff, 0xffffffff)
     const bigOleDetected = yield* Detect.detect(bigOle)
     assert.strictEqual(Option.getOrUndefined(bigOleDetected)?.format, "ppt")
+
+    // Round 4 hardening checks:
+    // - 70-sector OLE2 directory with nested WordDocument finds root Workbook (no raw fallback false positive)
+    const manyDirSectors = 70
+    const manyDirFile = new Uint8Array((manyDirSectors + 3) * 512)
+    manyDirFile.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0)
+    const mdView = new DataView(manyDirFile.buffer)
+    mdView.setUint16(0x1e, 9, true)
+    mdView.setUint32(0x30, 1, true) // firstDirSector = 1
+    for (let i = 0; i < 109; i++) mdView.setUint32(0x4c + i * 4, 0xffffffff, true)
+    mdView.setUint32(0x4c, 0, true) // FAT at sector 0
+    const mdFatOff = 512
+    for (let s = 1; s < manyDirSectors; s++) mdView.setUint32(mdFatOff + s * 4, s + 1, true)
+    mdView.setUint32(mdFatOff + manyDirSectors * 4, 0xfffffffe, true)
+    const writeMdDir = (
+      entryId: number,
+      name: string,
+      objType: number,
+      left: number,
+      right: number,
+      child: number
+    ) => {
+      const sec = 1 + Math.floor(entryId / 4)
+      const off = (sec + 1) * 512 + (entryId % 4) * 128
+      for (let i = 0; i < name.length; i++) mdView.setUint16(off + i * 2, name.charCodeAt(i), true)
+      mdView.setUint16(off + 64, (name.length + 1) * 2, true)
+      manyDirFile[off + 66] = objType
+      mdView.setUint32(off + 68, left, true)
+      mdView.setUint32(off + 72, right, true)
+      mdView.setUint32(off + 76, child, true)
+    }
+    const workbookEntryId = 68 * 4 // sits in sector 69 (past old 64-sector cap)
+    writeMdDir(0, "Root Entry", 5, 0xffffffff, 0xffffffff, 1)
+    writeMdDir(1, "Embedded", 1, 0xffffffff, workbookEntryId, 2)
+    writeMdDir(2, "WordDocument", 2, 0xffffffff, 0xffffffff, 0xffffffff)
+    writeMdDir(workbookEntryId, "Workbook", 2, 0xffffffff, 0xffffffff, 0xffffffff)
+    const manyDirXlsDetected = yield* Detect.detect(manyDirFile)
+    assert.strictEqual(Option.getOrUndefined(manyDirXlsDetected)?.format, "xls")
+
+    // - 64 KiB mimetype + DOCX marker 32 KiB inside 16 MiB budget agrees for both STORE and DEFLATE
+    const bigMime = new Uint8Array(64 * 1024).fill(0x78)
+    const storeMimeZip = yield* writeZipFiles([
+      Zip.file("mimetype", bigMime, { method: "Store" }),
+      Zip.file("[Content_Types].xml", boundaryCt, { method: "Store" })
+    ])
+    const deflateMimeZip = yield* writeZipFiles([
+      Zip.file("mimetype", bigMime),
+      Zip.file("[Content_Types].xml", boundaryCt)
+    ])
+    const storeMimeDetected = yield* Detect.detect(storeMimeZip)
+    const deflateMimeDetected = yield* Detect.detect(deflateMimeZip)
+    assert.strictEqual(Option.getOrUndefined(storeMimeDetected)?.format, "docx")
+    assert.strictEqual(Option.getOrUndefined(deflateMimeDetected)?.format, "docx")
+
+    // - Exhausting the 16 MiB budget stops subsequent info.json entries (guard uses >=)
+    const empty16MiB = new Uint8Array(16 * 1024 * 1024).fill(0x20)
+    const exhaustedZip = yield* writeZipFiles([
+      Zip.file("[Content_Types].xml", empty16MiB),
+      Zip.file("info.json", enc.encode("{\"version\":2,\"type\":\"net.daringfireball.markdown\"}"))
+    ])
+    const exhaustedDetected = yield* Detect.detect(exhaustedZip)
+    assert.isTrue(Option.isNone(exhaustedDetected))
   }))
