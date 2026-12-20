@@ -672,10 +672,12 @@ const inheritMasterBox = (
   if (Arr.contains(chromePlaceholderTypes, slot.type)) {
     return Arr.filter(masterSlots, (m) => m.type === slot.type && m.box !== undefined)[0]?.box
   }
-  const effectiveIdx = slot.idx ?? 0
+  const effectiveIdx = slot.rawIdx === undefined ? 0 : slot.idx
   if (slot.type !== "obj") {
     const exactType = Arr.filter(masterSlots, (m) => m.type === slot.type && m.box !== undefined)
-    const exactWithIdx = Arr.filter(exactType, (m) => (m.idx ?? 0) === effectiveIdx)[0]
+    const exactWithIdx = effectiveIdx === undefined
+      ? undefined
+      : Arr.filter(exactType, (m) => (m.rawIdx === undefined ? 0 : m.idx) === effectiveIdx)[0]
     if (exactWithIdx?.box !== undefined) return exactWithIdx.box
     if (exactType[0]?.box !== undefined) return exactType[0].box
   }
@@ -683,7 +685,9 @@ const inheritMasterBox = (
     masterSlots,
     (m) => Arr.contains(contentPlaceholderTypes, m.type) && m.box !== undefined
   )
-  const byIdx = Arr.filter(compatibleMasters, (m) => (m.idx ?? 0) === effectiveIdx)[0]
+  const byIdx = effectiveIdx === undefined
+    ? undefined
+    : Arr.filter(compatibleMasters, (m) => (m.rawIdx === undefined ? 0 : m.idx) === effectiveIdx)[0]
   if (byIdx?.box !== undefined) return byIdx.box
   return Arr.filter(compatibleMasters, (m) => m.type === "body" || m.type === "obj")[0]?.box
 }
@@ -1133,8 +1137,11 @@ const placeholderRef = (slot: InternalSlot): Xml.Element =>
     ...(slot.rawIdx === undefined ? {} : { idx: slot.rawIdx })
   })
 
+const isSafeInches = (value: number): boolean =>
+  Number.isFinite(value) && Number.isSafeInteger(Math.round(value * emusPerInch))
+
 const isSafePositiveInches = (value: number): boolean =>
-  Number.isFinite(value) && value > 0 && Number.isSafeInteger(Math.round(value * emusPerInch))
+  isSafeInches(value) && value > 0 && Math.round(value * emusPerInch) >= 1
 
 const fallbackSlideBox = (presentation: Presentation): PlaceholderBox => {
   const sldSz = child(root(presentation), "p:sldSz")
@@ -1177,6 +1184,9 @@ const buildTableShape = (
   }
   if (tbl.rows.length > maxPptxRows) {
     throw unsupported(`Table row count (${tbl.rows.length}) exceeds the maximum (${maxPptxRows})`)
+  }
+  if (!isSafeInches(tbl.x) || !isSafeInches(tbl.y)) {
+    throw unsupported("Table x and y coordinates must be finite numbers within safe EMU bounds")
   }
   if (!isSafePositiveInches(tbl.width) || !isSafePositiveInches(tbl.height)) {
     throw unsupported("Table width and height must be positive finite numbers within safe EMU bounds")
@@ -1255,6 +1265,14 @@ const buildTableShape = (
   }
   const rowHeight = fitToBox ? Math.min(0.45, tbl.height / tbl.rows.length) : tbl.height / tbl.rows.length
   const frameHeight = fitToBox ? rowHeight * tbl.rows.length : tbl.height
+  for (const w of colWidths) {
+    if (!isSafePositiveInches(w)) {
+      throw unsupported(`Fitted table column width must round to at least 1 EMU, got ${w}`)
+    }
+  }
+  if (!isSafePositiveInches(rowHeight) || !isSafePositiveInches(frameHeight)) {
+    throw unsupported("Fitted table row height must round to at least 1 EMU")
+  }
   const borderColor = tbl.borderColor ?? "CBD5E1"
   const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
     el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
@@ -1406,7 +1424,7 @@ const resolveLayoutFills = (
       }
       if (byIdx.length === 0 && targetIdx === 0) {
         for (let i = 0; i < slots.length; i++) {
-          if (slots[i]!.idx === undefined) byIdx.push(i)
+          if (slots[i]!.rawIdx === undefined) byIdx.push(i)
         }
       }
       if (byIdx.length === 1) return byIdx[0]!
@@ -1466,43 +1484,13 @@ const resolveLayoutFills = (
   return fills
 }
 
-const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, path: string): Opc.Package => {
-  const matchingLayouts = presentation.pipe(layoutsOf, Arr.filter((l) => l.name === slide.layout))
-  if (matchingLayouts.length === 0) {
-    const names = presentation.pipe(layouts, Arr.join(", "))
-    throw notFound(`There is no layout "${slide.layout}", only: ${names}`)
-  }
-  let layout = matchingLayouts[0]!
-  let slots = slotsOfLayout(presentation, layout)
-  let fills: ReadonlyMap<number, ResolvedFill>
-  if (matchingLayouts.length === 1) {
-    fills = resolveLayoutFills(slide.layout, slots, slide)
-  } else {
-    let firstError: unknown
-    let resolved: {
-      readonly layout: Layout
-      readonly slots: ReadonlyArray<InternalSlot>
-      readonly fills: ReadonlyMap<number, ResolvedFill>
-    } | undefined
-    for (const candidate of matchingLayouts) {
-      const candidateSlots = slotsOfLayout(presentation, candidate)
-      try {
-        resolved = {
-          layout: candidate,
-          slots: candidateSlots,
-          fills: resolveLayoutFills(slide.layout, candidateSlots, slide)
-        }
-        break
-      } catch (err) {
-        if (firstError === undefined) firstError = err
-      }
-    }
-    if (resolved === undefined) throw firstError
-    layout = resolved.layout
-    slots = resolved.slots
-    fills = resolved.fills
-  }
-
+const buildPlaceholderShapes = (
+  pkg: Opc.Package,
+  presentation: Presentation,
+  path: string,
+  slots: ReadonlyArray<InternalSlot>,
+  fills: ReadonlyMap<number, ResolvedFill>
+): { readonly nextPkg: Opc.Package; readonly shapeMakers: Array<(id: number) => Xml.Element> } => {
   let nextPkg = pkg
   const shapeMakers: Array<(id: number) => Xml.Element> = []
 
@@ -1587,6 +1575,47 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         )
       )
     }
+  }
+  return { nextPkg, shapeMakers }
+}
+
+const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, path: string): Opc.Package => {
+  const matchingLayouts = presentation.pipe(layoutsOf, Arr.filter((l) => l.name === slide.layout))
+  if (matchingLayouts.length === 0) {
+    const names = presentation.pipe(layouts, Arr.join(", "))
+    throw notFound(`There is no layout "${slide.layout}", only: ${names}`)
+  }
+  let layout = matchingLayouts[0]!
+  let nextPkg = pkg
+  let shapeMakers: Array<(id: number) => Xml.Element>
+  if (matchingLayouts.length === 1) {
+    const slots = slotsOfLayout(presentation, layout)
+    const fills = resolveLayoutFills(slide.layout, slots, slide)
+    const built = buildPlaceholderShapes(pkg, presentation, path, slots, fills)
+    nextPkg = built.nextPkg
+    shapeMakers = built.shapeMakers
+  } else {
+    let firstError: unknown
+    let resolved: {
+      readonly layout: Layout
+      readonly nextPkg: Opc.Package
+      readonly shapeMakers: Array<(id: number) => Xml.Element>
+    } | undefined
+    for (const candidate of matchingLayouts) {
+      const candidateSlots = slotsOfLayout(presentation, candidate)
+      try {
+        const candidateFills = resolveLayoutFills(slide.layout, candidateSlots, slide)
+        const built = buildPlaceholderShapes(pkg, presentation, path, candidateSlots, candidateFills)
+        resolved = { layout: candidate, nextPkg: built.nextPkg, shapeMakers: built.shapeMakers }
+        break
+      } catch (err) {
+        if (firstError === undefined) firstError = err
+      }
+    }
+    if (resolved === undefined) throw firstError
+    layout = resolved.layout
+    nextPkg = resolved.nextPkg
+    shapeMakers = resolved.shapeMakers
   }
 
   for (const item of slide.shapes ?? []) {

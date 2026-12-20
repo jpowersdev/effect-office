@@ -800,7 +800,7 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         ]),
       /positive finite/
     )
-    // Partial columnWidths exceeding placeholder width
+    // Partial columnWidths exceeding placeholder width or rounding to 0 EMUs
     assert.throws(
       () =>
         Pptx.append(Pptx.empty, [
@@ -809,6 +809,33 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
           })
         ]),
       /must be less than placeholder width/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [1, 20_000_000] }) }
+          })
+        ]),
+      /at least 1 EMU/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [5.7499999] }) }
+          })
+        ]),
+      /at least 1 EMU/
+    )
+    assert.throws(
+      () =>
+        Pptx.append(Pptx.empty, [
+          Pptx.slide("Blank", {
+            shapes: [Pptx.table({ x: Number.MAX_VALUE, y: 1, width: 4, height: 1 }, [["A"]])]
+          })
+        ]),
+      /safe EMU bounds/
     )
     // Body placeholders (like Comparison headings / Caption) reject images and tables
     assert.throws(
@@ -1045,5 +1072,97 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         Opc.related(filledSecond.package, Pptx.nodes(filledSecond)[0]!.path, "slideLayout"),
         ["ppt/slideLayouts/slideLayout99.xml"]
       )
+
+      // 6. Same-named layout fallback also accounts for table width fitting
+      const wideTwoContent = el("p:sldLayout", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", { name: "Two Content" }, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "2", name: "Left Content" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "1" })])
+              ]),
+              el("p:spPr", {}, [
+                el("a:xfrm", {}, [
+                  el("a:off", { x: String(Math.round(0.75 * 914_400)), y: String(Math.round(1.8 * 914_400)) }),
+                  el("a:ext", { cx: String(Math.round(11.83 * 914_400)), cy: String(Math.round(5 * 914_400)) })
+                ])
+              ]),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ])
+          ])
+        ])
+      ])
+      const wideCandidatePkg = Opc.addPart(withSecondMaster, "ppt/slideMasters/slideMaster2.xml", {
+        path: "ppt/slideLayouts/slideLayout100.xml",
+        type: "slideLayout",
+        contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+        xml: wideTwoContent
+      })
+      const wideCandidateDeck: Pptx.Presentation = { ...Pptx.empty, package: wideCandidatePkg }
+      const fittedWide = wideCandidateDeck.pipe(
+        Pptx.append([
+          Pptx.slide("Two Content", {
+            placeholders: { 1: Pptx.placeholderTable([["A", "B"]], { columnWidths: [6] }) }
+          })
+        ])
+      )
+      assert.deepStrictEqual(
+        Opc.related(fittedWide.package, Pptx.nodes(fittedWide)[0]!.path, "slideLayout"),
+        ["ppt/slideLayouts/slideLayout100.xml"]
+      )
+      const wideGrid = Arr.map(
+        descendants(Opc.getXml(fittedWide.package, Pptx.nodes(fittedWide)[0]!.path)!, "a:gridCol"),
+        (g) => Number(g.attributes.w) / 914_400
+      )
+      assert.closeTo(wideGrid[0]!, 6, 0.01)
+      assert.closeTo(wideGrid[1]!, 5.83, 0.01)
+
+      // 7. Unparseable idx="+1" is not treated as omitted idx=0
+      const weirdIdxLayout = el("p:sldLayout", {
+        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+      }, [
+        el("p:cSld", { name: "WeirdIdx" }, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "2", name: "Title" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "title" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ]),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [
+                el("p:cNvPr", { id: "3", name: "Content" }),
+                el("p:cNvSpPr"),
+                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "+1" })])
+              ]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ])
+          ])
+        ])
+      ])
+      const weirdIdxDeck: Pptx.Presentation = {
+        ...Pptx.empty,
+        package: Opc.setXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout6.xml", weirdIdxLayout)
+      }
+      const weirdFilled = weirdIdxDeck.pipe(
+        Pptx.append([Pptx.slide("WeirdIdx", { placeholders: { 0: "Resolved Title" } })])
+      )
+      assert.strictEqual(Pptx.nodes(weirdFilled)[0]!.title, "Resolved Title")
     }))
 })
