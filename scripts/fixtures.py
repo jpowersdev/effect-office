@@ -7,7 +7,7 @@ import docx
 import openpyxl
 import pptx
 
-out = "test/fixtures/"
+out = "packages/effect-office/test/fixtures/"
 
 d = docx.Document()
 d.sections[0].header.paragraphs[0].text = "Header for {{name}}"

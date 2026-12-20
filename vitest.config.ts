@@ -5,16 +5,17 @@ export default defineConfig({
   plugins: [Doctest.plugin()],
   resolve: {
     alias: {
-      "@jpowersdev/effect-office": new URL("./src/index.ts", import.meta.url).pathname
+      "@jpowersdev/effect-office-cli": new URL("./packages/cli/src/index.ts", import.meta.url).pathname,
+      "@jpowersdev/effect-office": new URL("./packages/effect-office/src/index.ts", import.meta.url).pathname
     }
   },
   test: {
-    include: ["test/**/*.test.ts"],
+    include: ["packages/*/test/**/*.test.ts"],
     includeSource: ["README.md"],
     coverage: {
       provider: "v8",
-      include: ["src/**/*.ts"],
-      exclude: ["src/index.ts"]
+      include: ["packages/*/src/**/*.ts"],
+      exclude: ["packages/*/src/index.ts", "packages/cli/src/bin.ts"]
     }
   }
 })

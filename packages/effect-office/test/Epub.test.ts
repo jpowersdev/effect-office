@@ -54,7 +54,7 @@ it.effect("converts Markdown and Docx to EPUB and back to Markdown and HTML", ()
     assert.include(Convert.epubToHtml(reopened), "<hr>")
 
     // Convert examples/why-effect.docx -> EPUB (with embedded PNG asset)
-    const docxBytes = fs.readFileSync(`${import.meta.dirname}/../examples/why-effect.docx`)
+    const docxBytes = fs.readFileSync(`${import.meta.dirname}/../../../examples/why-effect.docx`)
     const doc = yield* Docx.decode(new Uint8Array(docxBytes))
     const book = Convert.docxToEpub(doc)
     assert.isAbove(book.assets.length, 0)

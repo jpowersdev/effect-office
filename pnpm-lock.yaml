@@ -193,6 +193,12 @@ importers:
       '@jpowersdev/effect-library-kit':
         specifier: 0.1.2
         version: 0.1.2(@effect/tsgo@0.76.2)(effect@4.2.1)(oxlint@1.97.0)(redis@6.4.0)
+      '@jpowersdev/effect-office':
+        specifier: workspace:*
+        version: link:packages/effect-office
+      '@jpowersdev/effect-office-cli':
+        specifier: workspace:*
+        version: link:packages/cli
       '@types/node':
         specifier: ^24.10.0
         version: 24.19.5
@@ -220,6 +226,24 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.5)(@vitest/coverage-v8@5.1.2)(vite@8.4.4(@types/node@24.19.5)(yaml@2.9.1))
+
+  packages/cli:
+    dependencies:
+      '@effect/platform-node':
+        specifier: ^4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@jpowersdev/effect-office':
+        specifier: workspace:*
+        version: link:../effect-office
+      effect:
+        specifier: ^4.2.0
+        version: 4.2.1
+
+  packages/effect-office:
+    dependencies:
+      effect:
+        specifier: ^4.2.0
+        version: 4.2.1
 
 packages:
 

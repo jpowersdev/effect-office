@@ -7,5 +7,5 @@
   "exclude": [
     "src/internal/**"
   ],
-  "output": ".data/jsdocs.json"
+  "output": "../../.data/jsdocs.json"
 }
