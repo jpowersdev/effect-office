@@ -1,5 +1,15 @@
 # @jpowersdev/effect-office
 
+## 0.4.0
+
+### Minor Changes
+
+- [#9](https://github.com/jpowersdev/effect-office/pull/9) [`e248fd6`](https://github.com/jpowersdev/effect-office/commit/e248fd69e918ea42f768ecd9fb8f657a3aaab4a6) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Add multi-placeholder PowerPoint template support in `Pptx`:
+  
+  - Extend `Pptx.LayoutInfo` with structured `slots` (`name`, `type`, `idx`, and resolved `box` in inches with `slideMaster` `a:xfrm` inheritance).
+  - Add `Slide.placeholders` to populate named, indexed (`idx`), or unique-type layout placeholders with text, `Pptx.placeholderImage` (`contain` / `cover` / `stretch`), or `Pptx.placeholderTable`.
+  - Add built-in `"Section Header"`, `"Two Content"`, `"Comparison"`, and `"Picture with Caption"` layouts to `Pptx.empty`.
+
 ## 0.3.0
 
 ### Minor Changes
