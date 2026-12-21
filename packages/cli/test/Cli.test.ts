@@ -1060,11 +1060,45 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
       )
 
       const odpBytes = yield* Odp.encode(Odp.empty)
-      const odpErr = yield* applyPatch(
+      const odpRevealErr = yield* applyPatch(
         odpBytes,
         { ops: [{ op: "addSlide", title: "Nope", body: ["A"], reveal: "by-paragraph" }] },
         { baseDir: process.cwd() }
       ).pipe(Effect.flip)
-      assert.include(odpErr.message, "reveal")
+      assert.include(odpRevealErr.message, "reveal")
+
+      const odpAnimErr = yield* applyPatch(
+        odpBytes,
+        { ops: [{ op: "addSlide", title: "Nope", body: ["A"], animations: [{ target: "body" }] }] },
+        { baseDir: process.cwd() }
+      ).pipe(Effect.flip)
+      assert.include(odpAnimErr.message, "animations")
+
+      // Strict JSON schema decoding for reveal and animations
+      const decodedSpec = yield* decodePatchJson(
+        JSON.stringify({
+          ops: [{
+            op: "addSlide",
+            layout: "Title and Content",
+            body: ["A"],
+            animations: [{ target: "body", effect: "flyIn", trigger: "click", byParagraph: true, fromParagraph: 0 }]
+          }]
+        })
+      )
+      assert.strictEqual(decodedSpec.ops.length, 1)
+
+      const excessErr = yield* decodePatchJson(
+        JSON.stringify({
+          ops: [{ op: "addSlide", animations: [{ target: "body", unknownField: true }] }]
+        })
+      ).pipe(Effect.flip)
+      assert.include(excessErr.message, "Invalid patch specification")
+
+      const badEnumErr = yield* decodePatchJson(
+        JSON.stringify({
+          ops: [{ op: "addSlide", reveal: "invalid-preset" }]
+        })
+      ).pipe(Effect.flip)
+      assert.include(badEnumErr.message, "Invalid patch specification")
     }))
 })

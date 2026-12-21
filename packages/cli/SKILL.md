@@ -31,7 +31,7 @@ office inspect deck.potx --json
 office inspect budget.xlsx --json
 ```
 
-For PowerPoint, `details.layouts[].slots` lists every slot's `name` and `type`, plus optional `idx` and `box` (in inches, when resolvable from the layout or slide master).
+For PowerPoint, `details.layouts[].slots` lists every slot's `name` and `type`, plus optional `idx` and `box` (in inches, when resolvable from the layout or slide master), and `details.slides[].animations` reports each slide's main-sequence animation step count.
 
 ## Declarative batch edits (`office patch`)
 
@@ -67,7 +67,7 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
 }
 ```
 
-Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`; optional `reveal`: `"by-paragraph" | "fade-by-paragraph" | "fly-in-by-paragraph"` or `animations`: `[{ target, effect?: "appear" | "fade" | "flyIn" | "wipe", trigger?: "click" | "withPrevious" | "afterPrevious", durationMs?, delayMs?, byParagraph?, fromParagraph? }]`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
+Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`; optional `reveal`: `"by-paragraph" | "fade-by-paragraph" | "fly-in-by-paragraph"` or `animations`: `[{ target, effect?: "appear" | "fade" | "flyIn" | "wipe", trigger?: "click" | "withPrevious" | "afterPrevious", durationMs?, delayMs?, byParagraph?, fromParagraph? }]` where `target` is a placeholder shape name, numeric `idx`, unique `type`, or `"title"` / `"body"` shorthand and `fromParagraph` is 0-based), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
 
 ### Word (`.docx` / `.dotx` / `.docm`)
 
