@@ -1006,4 +1006,65 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
       }),
     { timeout: 20_000 }
   )
+
+  it.effect("patch addSlide supports PowerPoint reveal/animations and rejects them on ODP", () =>
+    Effect.gen(function*() {
+      const deckBytes = yield* Pptx.encode(Pptx.empty)
+      const patched = yield* applyPatch(
+        deckBytes,
+        {
+          ops: [
+            {
+              op: "addSlide",
+              layout: "Title and Content",
+              title: "Click Bullets",
+              body: ["Bullet 1", "Bullet 2", "Bullet 3"],
+              reveal: "by-paragraph"
+            },
+            {
+              op: "addSlide",
+              layout: "Two Content",
+              title: "Custom Order",
+              placeholders: {
+                "Left Content": ["Step A", "Step B"],
+                "Right Content": ["Summary"]
+              },
+              animations: [
+                { target: "Left Content", byParagraph: true, effect: "fade", durationMs: 350 },
+                { target: "Right Content", effect: "appear", trigger: "click" }
+              ]
+            }
+          ]
+        },
+        { baseDir: process.cwd() }
+      )
+      const inspected = yield* inspectBytes(patched.bytes, { filename: "animated.pptx" })
+      const slides = inspected.details.slides as ReadonlyArray<{ readonly title?: string; readonly animations: number }>
+      assert.strictEqual(slides.length, 2)
+      assert.strictEqual(slides[0]!.animations, 3)
+      assert.strictEqual(slides[1]!.animations, 3)
+
+      const decoded = yield* Pptx.decode(patched.bytes)
+      const nodes = Pptx.nodes(decoded)
+      assert.deepStrictEqual(
+        Pptx.animations(decoded, nodes[0]!).map((a) => a.paragraphRange?.start),
+        [0, 1, 2]
+      )
+      assert.deepStrictEqual(
+        Pptx.animations(decoded, nodes[1]!).map((a) => [a.shapeName, a.effect]),
+        [
+          ["Left Content", "fade"],
+          ["Left Content", "fade"],
+          ["Right Content", "appear"]
+        ]
+      )
+
+      const odpBytes = yield* Odp.encode(Odp.empty)
+      const odpErr = yield* applyPatch(
+        odpBytes,
+        { ops: [{ op: "addSlide", title: "Nope", body: ["A"], reveal: "by-paragraph" }] },
+        { baseDir: process.cwd() }
+      ).pipe(Effect.flip)
+      assert.include(odpErr.message, "reveal")
+    }))
 })

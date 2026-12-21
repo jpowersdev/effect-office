@@ -106,6 +106,103 @@ export interface SlideTransition {
 }
 
 /**
+ * Entrance effect for a slide animation step.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export type AnimationEffect = "appear" | "fade" | "wipe"
+
+/**
+ * When an animation step starts relative to the previous step.
+ *
+ * **Details**
+ *
+ * `"click"` waits for the presenter to advance (the default), `"withPrevious"`
+ * starts at the same time as the preceding step (or on slide entry if first),
+ * and `"afterPrevious"` starts once the preceding step finishes (or on slide
+ * entry if first).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export type AnimationTrigger = "click" | "withPrevious" | "afterPrevious"
+
+/**
+ * Target of a slide animation: a layout placeholder key (shape name, numeric
+ * `idx`, unique placeholder `type`, or `"title"` / `"body"` shorthand) or
+ * `{ shape }` indexing into `Slide.shapes` (0-based).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export type AnimationTarget = string | { readonly shape: number }
+
+/**
+ * Shorthand preset for revealing bullets one click at a time on a slide.
+ *
+ * **Details**
+ *
+ * Targets every filled non-title text placeholder (and any `TextBox` in
+ * `Slide.shapes`) in reading order. The `*-after-first` variants leave the
+ * first paragraph visible on slide entry and reveal subsequent paragraphs on
+ * click.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export type SlideReveal =
+  | "by-paragraph"
+  | "by-paragraph-after-first"
+  | "fade-by-paragraph"
+  | "fade-by-paragraph-after-first"
+
+/**
+ * An entrance animation on a slide (OOXML `<p:timing>`).
+ *
+ * **Details**
+ *
+ * Set `byParagraph: true` on a text placeholder or text box to reveal each
+ * paragraph (bullet) on its own step. Set `fromParagraph` (0-based, default
+ * `0`) to `1` to keep the first bullet visible on slide entry and reveal the
+ * rest on click.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export interface SlideAnimation {
+  readonly target: AnimationTarget
+  readonly effect?: AnimationEffect | undefined
+  readonly trigger?: AnimationTrigger | undefined
+  readonly durationMs?: number | undefined
+  readonly delayMs?: number | undefined
+  readonly byParagraph?: boolean | undefined
+  readonly fromParagraph?: number | undefined
+}
+
+/**
+ * Summary of an animation step parsed from a slide's `<p:timing>`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export interface SlideAnimationInfo {
+  readonly shapeId: number
+  readonly shapeName?: string | undefined
+  readonly paragraphRange?: { readonly start: number; readonly end: number } | undefined
+  readonly effect: AnimationEffect | "other"
+  readonly trigger: AnimationTrigger
+  readonly durationMs?: number | undefined
+  readonly delayMs?: number | undefined
+}
+
+/**
  * Presentation core metadata (`docProps/core.xml`).
  *
  * @stability experimental
@@ -332,6 +429,8 @@ export interface Slide {
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
   readonly transition?: SlideTransition | undefined
+  readonly reveal?: SlideReveal | undefined
+  readonly animations?: ReadonlyArray<SlideAnimation> | undefined
 }
 
 /**
@@ -377,6 +476,8 @@ export const slide = (layout: string, options: {
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
   readonly transition?: SlideTransition | undefined
+  readonly reveal?: SlideReveal | undefined
+  readonly animations?: ReadonlyArray<SlideAnimation> | undefined
 }): Slide => ({ _tag: "Slide", layout, ...options })
 
 /**
@@ -921,6 +1022,115 @@ export const setNotes: {
     make(attachNotesPart(self.package, slide.path, text), self.main)
 )
 
+const parseTimingTrigger = (nodeType: string | undefined): AnimationTrigger | undefined =>
+  nodeType === "clickEffect"
+    ? "click"
+    : nodeType === "withEffect"
+    ? "withPrevious"
+    : nodeType === "afterEffect"
+    ? "afterPrevious"
+    : undefined
+
+const parseTimingEffect = (ctn: Xml.Element): AnimationEffect | "other" => {
+  const presetClass = ctn.attributes.presetClass
+  if (presetClass !== undefined && presetClass !== "entr") return "other"
+  const presetId = ctn.attributes.presetID
+  if (presetId === "1") return "appear"
+  if (presetId === "10") return "fade"
+  if (presetId === "22") return "wipe"
+  const animEffect = descendants(ctn, "p:animEffect")[0]
+  if (animEffect !== undefined && animEffect.attributes.transition === "in") {
+    const filter = animEffect.attributes.filter ?? ""
+    if (filter === "fade") return "fade"
+    if (Str.startsWith("wipe")(filter)) return "wipe"
+  }
+  const sets = descendants(ctn, "p:set")
+  if (
+    Arr.some(
+      sets,
+      (s) =>
+        descend(s, "p:cBhvr", "p:attrNameLst", "p:attrName") !== undefined &&
+        ownText(descend(s, "p:cBhvr", "p:attrNameLst", "p:attrName")) === "style.visibility" &&
+        descend(s, "p:to", "p:strVal")?.attributes.val === "visible"
+    )
+  ) {
+    return "appear"
+  }
+  return "other"
+}
+
+const slideShapeNames = (xml: Xml.Element): ReadonlyMap<number, string> => {
+  const spTree = descend(xml, "p:cSld", "p:spTree")
+  const names = new Map<number, string>()
+  if (spTree === undefined) return names
+  for (const node of elements(spTree)) {
+    const cNvPr = node.name === "p:sp"
+      ? descend(node, "p:nvSpPr", "p:cNvPr")
+      : node.name === "p:pic"
+      ? descend(node, "p:nvPicPr", "p:cNvPr")
+      : node.name === "p:graphicFrame"
+      ? descend(node, "p:nvGraphicFramePr", "p:cNvPr")
+      : undefined
+    const id = parsePlaceholderIdx(cNvPr?.attributes.id)
+    const name = cNvPr?.attributes.name
+    if (id !== undefined && name !== undefined && name.length > 0) {
+      names.set(id, name)
+    }
+  }
+  return names
+}
+
+/**
+ * Reads the animation steps defined in a slide's `<p:timing>` tree, in playback
+ * order.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.5.0
+ */
+export const animations: {
+  (slide: Node): (self: Presentation) => ReadonlyArray<SlideAnimationInfo>
+  (self: Presentation, slide: Node): ReadonlyArray<SlideAnimationInfo>
+} = dual(2, (self: Presentation, slide: Node): ReadonlyArray<SlideAnimationInfo> => {
+  const xml = Opc.getXml(self.package, slide.path)
+  if (xml === undefined) return []
+  const timing = child(xml, "p:timing")
+  if (timing === undefined) return []
+  const shapeNames = slideShapeNames(xml)
+  const mainSeq = Arr.filter(descendants(timing, "p:cTn"), (n) => n.attributes.nodeType === "mainSeq")[0]
+  const scope = mainSeq ?? timing
+  const out: Array<SlideAnimationInfo> = []
+  for (const ctn of descendants(scope, "p:cTn")) {
+    const trigger = parseTimingTrigger(ctn.attributes.nodeType)
+    if (trigger === undefined) continue
+    const spTgt = descendants(ctn, "p:spTgt")[0]
+    const shapeId = parsePlaceholderIdx(spTgt?.attributes.spid)
+    if (shapeId === undefined) continue
+    const pRg = spTgt === undefined ? undefined : descend(spTgt, "p:txEl", "p:pRg")
+    const pStart = parsePlaceholderIdx(pRg?.attributes.st)
+    const pEnd = parsePlaceholderIdx(pRg?.attributes.end)
+    const paragraphRange = pStart !== undefined && pEnd !== undefined
+      ? { start: pStart, end: pEnd }
+      : undefined
+    const animEffect = descendants(ctn, "p:animEffect")[0]
+    const animDur = animEffect === undefined
+      ? undefined
+      : parsePlaceholderIdx(descend(animEffect, "p:cBhvr", "p:cTn")?.attributes.dur)
+    const startDelay = parsePlaceholderIdx(descend(ctn, "p:stCondLst", "p:cond")?.attributes.delay)
+    const shapeName = shapeNames.get(shapeId)
+    out.push({
+      shapeId,
+      ...(shapeName === undefined ? {} : { shapeName }),
+      ...(paragraphRange === undefined ? {} : { paragraphRange }),
+      effect: parseTimingEffect(ctn),
+      trigger,
+      ...(animDur === undefined ? {} : { durationMs: animDur }),
+      ...(startDelay === undefined || startDelay === 0 ? {} : { delayMs: startDelay })
+    })
+  }
+  return out
+})
+
 const shapesOf = (xml: Xml.Element): ReadonlyArray<Xml.Element> =>
   childrenNamed(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree"), "p:sp")
 
@@ -1382,6 +1592,64 @@ type ResolvedFill =
   | { readonly _tag: "ImageFill"; readonly value: PlaceholderImage }
   | { readonly _tag: "TableFill"; readonly value: PlaceholderTable }
 
+const resolveSlotIndex = (
+  layoutName: string,
+  slots: ReadonlyArray<InternalSlot>,
+  key: string,
+  allowShorthands = false
+): number => {
+  if (key.length > 0) {
+    const byName: Array<number> = []
+    for (let i = 0; i < slots.length; i++) {
+      if (slots[i]!.name === key) byName.push(i)
+    }
+    if (byName.length === 1) return byName[0]!
+    if (byName.length > 1) {
+      throw unsupported(
+        `Placeholder name "${key}" matches multiple slots in layout "${layoutName}"; address it by numeric idx instead`
+      )
+    }
+  }
+  const targetIdx = parsePlaceholderIdx(key)
+  if (targetIdx !== undefined) {
+    const byIdx: Array<number> = []
+    for (let i = 0; i < slots.length; i++) {
+      if (slots[i]!.idx === targetIdx) byIdx.push(i)
+    }
+    if (byIdx.length === 0 && targetIdx === 0) {
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i]!.rawIdx === undefined) byIdx.push(i)
+      }
+    }
+    if (byIdx.length === 1) return byIdx[0]!
+    if (byIdx.length > 1) {
+      throw unsupported(
+        `Placeholder idx ${key} matches multiple slots in layout "${layoutName}"; address it by shape name instead`
+      )
+    }
+  }
+  const byType: Array<number> = []
+  for (let i = 0; i < slots.length; i++) {
+    if (slots[i]!.type === key) byType.push(i)
+  }
+  if (byType.length === 1) return byType[0]!
+  if (byType.length > 1) {
+    const matching = Arr.join(", ")(Arr.map(byType, (i) => formatSlot(slots[i]!)))
+    throw unsupported(
+      `Placeholder type "${key}" matches multiple slots in layout "${layoutName}" (${matching}); address by shape name or numeric idx instead`
+    )
+  }
+  if (allowShorthands) {
+    const shorthandTypes = key === "title" ? titleSlotTypes : key === "body" ? bodySlotTypes : undefined
+    if (shorthandTypes !== undefined) {
+      const found = Arr.findFirstIndex(slots, (s) => Arr.contains(shorthandTypes, s.type))
+      if (Option.isSome(found)) return found.value
+    }
+  }
+  const available = slots.length === 0 ? "(none)" : Arr.join(", ")(Arr.map(slots, formatSlot))
+  throw notFound(`Layout "${layoutName}" has no placeholder "${key}", available: ${available}`)
+}
+
 const resolveLayoutFills = (
   layoutName: string,
   slots: ReadonlyArray<InternalSlot>,
@@ -1403,56 +1671,10 @@ const resolveLayoutFills = (
   fillStandard("title", titleSlotTypes, slide.title === undefined ? undefined : [slide.title])
   fillStandard("body", bodySlotTypes, slide.body)
 
-  const resolveSlotIndex = (key: string): number => {
-    if (key.length > 0) {
-      const byName: Array<number> = []
-      for (let i = 0; i < slots.length; i++) {
-        if (slots[i]!.name === key) byName.push(i)
-      }
-      if (byName.length === 1) return byName[0]!
-      if (byName.length > 1) {
-        throw unsupported(
-          `Placeholder name "${key}" matches multiple slots in layout "${layoutName}"; address it by numeric idx instead`
-        )
-      }
-    }
-    const targetIdx = parsePlaceholderIdx(key)
-    if (targetIdx !== undefined) {
-      const byIdx: Array<number> = []
-      for (let i = 0; i < slots.length; i++) {
-        if (slots[i]!.idx === targetIdx) byIdx.push(i)
-      }
-      if (byIdx.length === 0 && targetIdx === 0) {
-        for (let i = 0; i < slots.length; i++) {
-          if (slots[i]!.rawIdx === undefined) byIdx.push(i)
-        }
-      }
-      if (byIdx.length === 1) return byIdx[0]!
-      if (byIdx.length > 1) {
-        throw unsupported(
-          `Placeholder idx ${key} matches multiple slots in layout "${layoutName}"; address it by shape name instead`
-        )
-      }
-    }
-    const byType: Array<number> = []
-    for (let i = 0; i < slots.length; i++) {
-      if (slots[i]!.type === key) byType.push(i)
-    }
-    if (byType.length === 1) return byType[0]!
-    if (byType.length > 1) {
-      const matching = Arr.join(", ")(Arr.map(byType, (i) => formatSlot(slots[i]!)))
-      throw unsupported(
-        `Placeholder type "${key}" matches multiple slots in layout "${layoutName}" (${matching}); address by shape name or numeric idx instead`
-      )
-    }
-    const available = slots.length === 0 ? "(none)" : Arr.join(", ")(Arr.map(slots, formatSlot))
-    throw notFound(`Layout "${layoutName}" has no placeholder "${key}", available: ${available}`)
-  }
-
   if (slide.placeholders !== undefined) {
     for (const [key, value] of Record.toEntries(slide.placeholders)) {
       if (value === undefined) continue
-      const slotIndex = resolveSlotIndex(key)
+      const slotIndex = resolveSlotIndex(layoutName, slots, key)
       const slot = slots[slotIndex]!
       if (fills.has(slotIndex)) {
         throw unsupported(
@@ -1484,21 +1706,34 @@ const resolveLayoutFills = (
   return fills
 }
 
+interface EmittedPlaceholder {
+  readonly slotIndex: number
+  readonly slot: InternalSlot
+  readonly spid: number
+  readonly paragraphCount: number | undefined
+}
+
 const buildPlaceholderShapes = (
   pkg: Opc.Package,
   presentation: Presentation,
   path: string,
   slots: ReadonlyArray<InternalSlot>,
   fills: ReadonlyMap<number, ResolvedFill>
-): { readonly nextPkg: Opc.Package; readonly shapeMakers: Array<(id: number) => Xml.Element> } => {
+): {
+  readonly nextPkg: Opc.Package
+  readonly shapeMakers: Array<(id: number) => Xml.Element>
+  readonly emitted: ReadonlyArray<EmittedPlaceholder>
+} => {
   let nextPkg = pkg
   const shapeMakers: Array<(id: number) => Xml.Element> = []
+  const emitted: Array<EmittedPlaceholder> = []
 
   // Emit filled placeholders in layout slot order (preserves reading/z-order regardless of object key order)
   for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
     const fill = fills.get(slotIndex)
     if (fill === undefined) continue
     const slot = slots[slotIndex]!
+    const spid = shapeMakers.length + 2
     const reference = placeholderRef(slot)
     const slotName = slot.name.length > 0 ? slot.name : undefined
 
@@ -1539,6 +1774,7 @@ const buildPlaceholderShapes = (
           if (crop > 0) srcRect = [el("a:srcRect", { t: String(crop), b: String(crop) })]
         }
       }
+      emitted.push({ slotIndex, slot, spid, paragraphCount: undefined })
       shapeMakers.push((id) =>
         el("p:pic", {}, [
           el("p:nvPicPr", {}, [
@@ -1556,10 +1792,12 @@ const buildPlaceholderShapes = (
       )
     } else if (fill._tag === "TableFill") {
       const box = slot.box ?? fallbackSlideBox(presentation)
+      emitted.push({ slotIndex, slot, spid, paragraphCount: undefined })
       shapeMakers.push(
         buildTableShape({ ...fill.value, ...box, _tag: "Table" }, [reference], slotName, true)
       )
     } else {
+      emitted.push({ slotIndex, slot, spid, paragraphCount: fill.paragraphs.length })
       shapeMakers.push((id) =>
         shape(
           id,
@@ -1576,7 +1814,274 @@ const buildPlaceholderShapes = (
       )
     }
   }
-  return { nextPkg, shapeMakers }
+  return { nextPkg, shapeMakers, emitted }
+}
+
+interface ExpandedAnimationStep {
+  readonly spid: number
+  readonly paragraphIndex?: number | undefined
+  readonly grpId?: number | undefined
+  readonly effect: AnimationEffect
+  readonly trigger: AnimationTrigger
+  readonly durationMs: number
+  readonly delayMs: number
+}
+
+const maxAnimationMs = 600_000
+
+const buildSlideTiming = (
+  layoutName: string,
+  slots: ReadonlyArray<InternalSlot>,
+  emittedPlaceholders: ReadonlyArray<EmittedPlaceholder>,
+  slide: Slide
+): Xml.Element | undefined => {
+  if (slide.reveal !== undefined && slide.animations !== undefined) {
+    throw unsupported("Slide cannot specify both reveal and animations")
+  }
+  if (slide.reveal === undefined && (slide.animations === undefined || slide.animations.length === 0)) {
+    return undefined
+  }
+  const placeholderCount = emittedPlaceholders.length
+  const shapes = slide.shapes ?? []
+  const bySlotIndex = new Map(Arr.map(emittedPlaceholders, (ep) => [ep.slotIndex, ep] as const))
+  const expanded: Array<ExpandedAnimationStep> = []
+
+  if (slide.reveal !== undefined) {
+    const effect: AnimationEffect = Str.startsWith("fade-")(slide.reveal) ? "fade" : "appear"
+    const fromParagraph = Str.endsWith("-after-first")(slide.reveal) ? 1 : 0
+    for (const ep of emittedPlaceholders) {
+      if (Arr.contains(titleSlotTypes, ep.slot.type)) continue
+      if (ep.paragraphCount === undefined || ep.paragraphCount <= fromParagraph) continue
+      for (let p = fromParagraph; p < ep.paragraphCount; p++) {
+        expanded.push({
+          spid: ep.spid,
+          paragraphIndex: p,
+          grpId: 0,
+          effect,
+          trigger: "click",
+          durationMs: 500,
+          delayMs: 0
+        })
+      }
+    }
+    for (let i = 0; i < shapes.length; i++) {
+      const item = shapes[i]!
+      if (item._tag !== "TextBox" || item.paragraphs.length <= fromParagraph) continue
+      const spid = placeholderCount + i + 2
+      for (let p = fromParagraph; p < item.paragraphs.length; p++) {
+        expanded.push({
+          spid,
+          paragraphIndex: p,
+          grpId: 0,
+          effect,
+          trigger: "click",
+          durationMs: 500,
+          delayMs: 0
+        })
+      }
+    }
+  } else if (slide.animations !== undefined) {
+    for (const anim of slide.animations) {
+      const effect: AnimationEffect = anim.effect ?? "appear"
+      const trigger: AnimationTrigger = anim.trigger ?? "click"
+      const durationMs = anim.durationMs ?? 500
+      if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > maxAnimationMs) {
+        throw unsupported(`Animation durationMs must be between 1 and ${maxAnimationMs}, got ${durationMs}`)
+      }
+      const delayMs = anim.delayMs ?? 0
+      if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > maxAnimationMs) {
+        throw unsupported(`Animation delayMs must be between 0 and ${maxAnimationMs}, got ${delayMs}`)
+      }
+      let spid: number
+      let paragraphCount: number | undefined
+      if (typeof anim.target === "string") {
+        const slotIndex = resolveSlotIndex(layoutName, slots, anim.target, true)
+        const ep = bySlotIndex.get(slotIndex)
+        if (ep === undefined) {
+          throw notFound(`Animated placeholder "${anim.target}" is not filled on this slide`)
+        }
+        spid = ep.spid
+        paragraphCount = ep.paragraphCount
+      } else {
+        const idx = anim.target.shape
+        if (!Number.isSafeInteger(idx) || idx < 0) {
+          throw unsupported(`Animation shape index must be a non-negative integer, got ${idx}`)
+        }
+        const item = shapes[idx]
+        if (item === undefined) {
+          throw notFound(`Animated shape index ${idx} does not exist (slide has ${shapes.length} shapes)`)
+        }
+        spid = placeholderCount + idx + 2
+        paragraphCount = item._tag === "TextBox" ? item.paragraphs.length : undefined
+      }
+      if (anim.byParagraph === true) {
+        if (paragraphCount === undefined) {
+          throw unsupported("byParagraph animation requires a text placeholder or text box")
+        }
+        const fromParagraph = anim.fromParagraph ?? 0
+        if (!Number.isSafeInteger(fromParagraph) || fromParagraph < 0) {
+          throw unsupported(`Animation fromParagraph must be a non-negative integer, got ${fromParagraph}`)
+        }
+        for (let p = fromParagraph; p < paragraphCount; p++) {
+          expanded.push({
+            spid,
+            paragraphIndex: p,
+            grpId: 0,
+            effect,
+            trigger,
+            durationMs,
+            delayMs
+          })
+        }
+      } else {
+        if (anim.fromParagraph !== undefined) {
+          throw unsupported("Animation fromParagraph requires byParagraph: true")
+        }
+        expanded.push({ spid, effect, trigger, durationMs, delayMs })
+      }
+    }
+  }
+
+  if (expanded.length === 0) return undefined
+
+  interface ClickGroup {
+    readonly waitClick: boolean
+    readonly chains: Array<Array<ExpandedAnimationStep>>
+  }
+  const clickGroups: Array<ClickGroup> = []
+  for (const step of expanded) {
+    if (clickGroups.length === 0) {
+      clickGroups.push({ waitClick: step.trigger === "click", chains: [[step]] })
+    } else if (step.trigger === "click") {
+      clickGroups.push({ waitClick: true, chains: [[step]] })
+    } else if (step.trigger === "afterPrevious") {
+      clickGroups[clickGroups.length - 1]!.chains.push([step])
+    } else {
+      const chains = clickGroups[clickGroups.length - 1]!.chains
+      chains[chains.length - 1]!.push(step)
+    }
+  }
+
+  let nextCtnId = 1
+  const tmRootId = nextCtnId++
+  const mainSeqId = nextCtnId++
+
+  const clickNodes = Arr.map(clickGroups, (group) => {
+    const clickCtnId = nextCtnId++
+    let prevChainCtnId: number | undefined
+    const chainNodes = Arr.map(group.chains, (chain) => {
+      const chainCtnId = nextCtnId++
+      const startCond = prevChainCtnId === undefined
+        ? el("p:cond", { delay: "0" })
+        : el("p:cond", { evt: "onEnd", delay: "0" }, [el("p:tn", { val: String(prevChainCtnId) })])
+      const effectNodes = Arr.map(chain, (step) => {
+        const effectCtnId = nextCtnId++
+        const nodeType = step.trigger === "click"
+          ? "clickEffect"
+          : step.trigger === "withPrevious"
+          ? "withEffect"
+          : "afterEffect"
+        const presetID = step.effect === "appear" ? "1" : step.effect === "fade" ? "10" : "22"
+        const presetSubtype = step.effect === "wipe" ? "8" : "0"
+        const spTgtChildren = step.paragraphIndex === undefined
+          ? []
+          : [el("p:txEl", {}, [el("p:pRg", { st: String(step.paragraphIndex), end: String(step.paragraphIndex) })])]
+        const makeTarget = () => el("p:tgtEl", {}, [el("p:spTgt", { spid: String(step.spid) }, spTgtChildren)])
+        const setCtnId = nextCtnId++
+        const setBehavior = el("p:set", {}, [
+          el("p:cBhvr", {}, [
+            el("p:cTn", { id: String(setCtnId), dur: "1", fill: "hold" }, [
+              el("p:stCondLst", {}, [el("p:cond", { delay: "0" })])
+            ]),
+            makeTarget(),
+            el("p:attrNameLst", {}, [el("p:attrName", {}, ["style.visibility"])])
+          ]),
+          el("p:to", {}, [el("p:strVal", { val: "visible" })])
+        ])
+        const extraBehaviors: ReadonlyArray<Xml.Element> = step.effect === "appear"
+          ? []
+          : [
+            el("p:animEffect", {
+              transition: "in",
+              filter: step.effect === "fade" ? "fade" : "wipe(right)"
+            }, [
+              el("p:cBhvr", {}, [
+                el("p:cTn", { id: String(nextCtnId++), dur: String(Math.round(step.durationMs)) }),
+                makeTarget()
+              ])
+            ])
+          ]
+        return el("p:par", {}, [
+          el("p:cTn", {
+            id: String(effectCtnId),
+            presetID,
+            presetClass: "entr",
+            presetSubtype,
+            fill: "hold",
+            ...(step.grpId === undefined ? {} : { grpId: String(step.grpId) }),
+            nodeType
+          }, [
+            el("p:stCondLst", {}, [el("p:cond", { delay: String(Math.round(step.delayMs)) })]),
+            el("p:childTnLst", {}, [setBehavior, ...extraBehaviors])
+          ])
+        ])
+      })
+      prevChainCtnId = chainCtnId
+      return el("p:par", {}, [
+        el("p:cTn", { id: String(chainCtnId), fill: "hold" }, [
+          el("p:stCondLst", {}, [startCond]),
+          el("p:childTnLst", {}, effectNodes)
+        ])
+      ])
+    })
+    return el("p:par", {}, [
+      el("p:cTn", { id: String(clickCtnId), fill: "hold" }, [
+        el("p:stCondLst", {}, [el("p:cond", { delay: group.waitClick ? "indefinite" : "0" })]),
+        el("p:childTnLst", {}, chainNodes)
+      ])
+    ])
+  })
+
+  const buildSpids: Array<number> = []
+  const seenSpids = new Set<number>()
+  for (const step of expanded) {
+    if (step.paragraphIndex !== undefined && !seenSpids.has(step.spid)) {
+      seenSpids.add(step.spid)
+      buildSpids.push(step.spid)
+    }
+  }
+  const bldLst = buildSpids.length === 0
+    ? []
+    : [
+      el(
+        "p:bldLst",
+        {},
+        Arr.map(buildSpids, (spid) => el("p:bldP", { spid: String(spid), grpId: "0", build: "p", bldLvl: "1" }))
+      )
+    ]
+
+  return el("p:timing", {}, [
+    el("p:tnLst", {}, [
+      el("p:par", {}, [
+        el("p:cTn", { id: String(tmRootId), dur: "indefinite", restart: "never", nodeType: "tmRoot" }, [
+          el("p:childTnLst", {}, [
+            el("p:seq", { concurrent: "1", nextAc: "seek" }, [
+              el("p:cTn", { id: String(mainSeqId), dur: "indefinite", nodeType: "mainSeq" }, [
+                el("p:childTnLst", {}, clickNodes)
+              ]),
+              el("p:prevCondLst", {}, [
+                el("p:cond", { evt: "onPrev", delay: "0" }, [el("p:tgtEl", {}, [el("p:sldTgt")])])
+              ]),
+              el("p:nextCondLst", {}, [
+                el("p:cond", { evt: "onNext", delay: "0" }, [el("p:tgtEl", {}, [el("p:sldTgt")])])
+              ])
+            ])
+          ])
+        ])
+      ])
+    ]),
+    ...bldLst
+  ])
 }
 
 const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, path: string): Opc.Package => {
@@ -1588,10 +2093,12 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   let layout = matchingLayouts[0]!
   let nextPkg = pkg
   let shapeMakers: Array<(id: number) => Xml.Element>
+  let timingXml: Xml.Element | undefined
   if (matchingLayouts.length === 1) {
     const slots = slotsOfLayout(presentation, layout)
     const fills = resolveLayoutFills(slide.layout, slots, slide)
     const built = buildPlaceholderShapes(pkg, presentation, path, slots, fills)
+    timingXml = buildSlideTiming(slide.layout, slots, built.emitted, slide)
     nextPkg = built.nextPkg
     shapeMakers = built.shapeMakers
   } else {
@@ -1600,13 +2107,20 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       readonly layout: Layout
       readonly nextPkg: Opc.Package
       readonly shapeMakers: Array<(id: number) => Xml.Element>
+      readonly timingXml: Xml.Element | undefined
     } | undefined
     for (const candidate of matchingLayouts) {
       const candidateSlots = slotsOfLayout(presentation, candidate)
       try {
         const candidateFills = resolveLayoutFills(slide.layout, candidateSlots, slide)
         const built = buildPlaceholderShapes(pkg, presentation, path, candidateSlots, candidateFills)
-        resolved = { layout: candidate, nextPkg: built.nextPkg, shapeMakers: built.shapeMakers }
+        const candidateTiming = buildSlideTiming(slide.layout, candidateSlots, built.emitted, slide)
+        resolved = {
+          layout: candidate,
+          nextPkg: built.nextPkg,
+          shapeMakers: built.shapeMakers,
+          timingXml: candidateTiming
+        }
         break
       } catch (err) {
         if (firstError === undefined) firstError = err
@@ -1616,6 +2130,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
     layout = resolved.layout
     nextPkg = resolved.nextPkg
     shapeMakers = resolved.shapeMakers
+    timingXml = resolved.timingXml
   }
 
   for (const item of slide.shapes ?? []) {
@@ -1727,7 +2242,8 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   const xml = el("p:sld", Theme.xmlns, [
     el("p:cSld", {}, [...background, Theme.shapeTree(Arr.map(shapeMakers, (make, index) => make(index + 2)))]),
     el("p:clrMapOvr", {}, [el("a:masterClrMapping")]),
-    ...transition
+    ...transition,
+    ...(timingXml === undefined ? [] : [timingXml])
   ])
   const withSlide = Opc.relate(addSlidePart(nextPkg, presentation.main, path, xml), path, "slideLayout", layout.path)
   return slide.notes === undefined ? withSlide : attachNotesPart(withSlide, path, slide.notes)

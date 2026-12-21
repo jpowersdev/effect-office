@@ -56,6 +56,10 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
           "rows": [["Metric", "Q4"], ["Latency", "12ms"]]
         }
       },
+      "animations": [
+        { "target": "Left Content", "byParagraph": true },
+        { "target": "Right Content", "effect": "fade" }
+      ],
       "notes": "Keep under 2 minutes."
     },
     { "op": "asPresentation" }
@@ -63,7 +67,7 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
 }
 ```
 
-Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
+Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`; optional `reveal`: `"by-paragraph" | "by-paragraph-after-first" | "fade-by-paragraph" | "fade-by-paragraph-after-first"` or `animations`: `[{ target, effect?, trigger?, durationMs?, delayMs?, byParagraph?, fromParagraph? }]`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
 
 ### Word (`.docx` / `.dotx` / `.docm`)
 

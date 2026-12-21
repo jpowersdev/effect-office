@@ -1165,4 +1165,331 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       )
       assert.strictEqual(Pptx.nodes(weirdFilled)[0]!.title, "Resolved Title")
     }))
+
+  it.effect("builds OOXML click-to-reveal timing for reveal presets and custom animations", () =>
+    Effect.gen(function*() {
+      const tinyPng = new Uint8Array([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x0d,
+        0x49,
+        0x48,
+        0x44,
+        0x52,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x08,
+        0x02,
+        0x00,
+        0x00,
+        0x00,
+        0x90,
+        0x77,
+        0x53,
+        0xde,
+        0x00,
+        0x00,
+        0x00,
+        0x0c,
+        0x49,
+        0x44,
+        0x41,
+        0x54,
+        0x08,
+        0xd7,
+        0x63,
+        0xf8,
+        0xcf,
+        0xc0,
+        0x00,
+        0x00,
+        0x03,
+        0x01,
+        0x01,
+        0x00,
+        0x18,
+        0xdd,
+        0x8d,
+        0xb0,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x49,
+        0x45,
+        0x4e,
+        0x44,
+        0xae,
+        0x42,
+        0x60,
+        0x82
+      ])
+
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          // 1. reveal: "by-paragraph" with transition (checks p:transition before p:timing)
+          Pptx.slide("Title and Content", {
+            title: "Agenda",
+            body: ["First bullet", "Second bullet", "Third bullet"],
+            transition: { kind: "fade" },
+            reveal: "by-paragraph"
+          }),
+          // 2. reveal: "fade-by-paragraph-after-first" (bullet 0 stays visible on enter)
+          Pptx.slide("Title and Content", {
+            title: "Keep First",
+            body: ["Always visible", "Click 1", "Click 2"],
+            reveal: "fade-by-paragraph-after-first"
+          }),
+          // 3. Two Content with explicit animations: byParagraph + whole-shape image + withPrevious/afterPrevious
+          Pptx.slide("Two Content", {
+            title: "Split Reveal",
+            placeholders: {
+              "Left Content": ["Point A", "Point B"],
+              "Right Content": Pptx.placeholderImage(tinyPng, { alt: "diagram" })
+            },
+            shapes: [
+              Pptx.textBox({ x: 1, y: 6.2, width: 5, height: 0.6 }, ["Callout line"])
+            ],
+            animations: [
+              { target: "Left Content", byParagraph: true, effect: "wipe", durationMs: 300 },
+              { target: "Right Content", effect: "fade", trigger: "afterPrevious", durationMs: 400, delayMs: 150 },
+              { target: { shape: 0 }, effect: "appear", trigger: "withPrevious" }
+            ]
+          }),
+          // 4. Auto-start on slide entry ("withPrevious" on first step) + "body" shorthand
+          Pptx.slide("Title and Content", {
+            title: "Auto Start",
+            body: ["Immediate bullet", "Follow-up bullet"],
+            animations: [
+              { target: "body", byParagraph: true, effect: "fade", trigger: "afterPrevious", fromParagraph: 1 }
+            ]
+          }),
+          // 5. No-op reveal (single bullet with -after-first) omits <p:timing>
+          Pptx.slide("Title and Content", {
+            title: "Single",
+            body: ["Only bullet"],
+            reveal: "by-paragraph-after-first"
+          })
+        ])
+      )
+
+      // Encode -> decode round-trip
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const slideNodes = Pptx.nodes(reopened)
+      assert.strictEqual(slideNodes.length, 5)
+
+      // Slide 1: 3 click-to-appear steps on Content placeholder, p:transition precedes p:timing
+      const s1Xml = Opc.getXml(reopened.package, slideNodes[0]!.path)!
+      const s1ChildNames = Arr.filter(s1Xml.children, (c) => typeof c !== "string").map((c) => c.name)
+      assert.deepStrictEqual(s1ChildNames, ["p:cSld", "p:clrMapOvr", "p:transition", "p:timing"])
+      const s1Timing = child(s1Xml, "p:timing")!
+      const s1Ctns = descendants(s1Timing, "p:cTn")
+      const s1Ids = Arr.map(s1Ctns, (c) => c.attributes.id)
+      assert.strictEqual(new Set(s1Ids).size, s1Ids.length)
+      const s1BldP = descendants(s1Timing, "p:bldP")
+      assert.strictEqual(s1BldP.length, 1)
+      assert.strictEqual(s1BldP[0]!.attributes.spid, "3")
+      assert.strictEqual(s1BldP[0]!.attributes.build, "p")
+      assert.strictEqual(s1BldP[0]!.attributes.grpId, "0")
+
+      const s1Anims = Pptx.animations(reopened, slideNodes[0]!)
+      assert.deepStrictEqual(s1Anims, [
+        { shapeId: 3, shapeName: "Content", paragraphRange: { start: 0, end: 0 }, effect: "appear", trigger: "click" },
+        { shapeId: 3, shapeName: "Content", paragraphRange: { start: 1, end: 1 }, effect: "appear", trigger: "click" },
+        { shapeId: 3, shapeName: "Content", paragraphRange: { start: 2, end: 2 }, effect: "appear", trigger: "click" }
+      ])
+
+      // Slide 2: fade-by-paragraph-after-first -> only paragraphs 1 and 2 animated with fade
+      const s2Anims = Pptx.animations(reopened, slideNodes[1]!)
+      assert.deepStrictEqual(s2Anims, [
+        {
+          shapeId: 3,
+          shapeName: "Content",
+          paragraphRange: { start: 1, end: 1 },
+          effect: "fade",
+          trigger: "click",
+          durationMs: 500
+        },
+        {
+          shapeId: 3,
+          shapeName: "Content",
+          paragraphRange: { start: 2, end: 2 },
+          effect: "fade",
+          trigger: "click",
+          durationMs: 500
+        }
+      ])
+
+      // Slide 3: Two Content + image + freeform shape, verifying afterPrevious onEnd link and withPrevious grouping
+      const s3Anims = Pptx.animations(reopened, slideNodes[2]!)
+      assert.deepStrictEqual(s3Anims, [
+        {
+          shapeId: 3,
+          shapeName: "Left Content",
+          paragraphRange: { start: 0, end: 0 },
+          effect: "wipe",
+          trigger: "click",
+          durationMs: 300
+        },
+        {
+          shapeId: 3,
+          shapeName: "Left Content",
+          paragraphRange: { start: 1, end: 1 },
+          effect: "wipe",
+          trigger: "click",
+          durationMs: 300
+        },
+        {
+          shapeId: 4,
+          shapeName: "Right Content",
+          effect: "fade",
+          trigger: "afterPrevious",
+          durationMs: 400,
+          delayMs: 150
+        },
+        {
+          shapeId: 5,
+          shapeName: "Text box 4",
+          effect: "appear",
+          trigger: "withPrevious"
+        }
+      ])
+      const s3Xml = Opc.getXml(reopened.package, slideNodes[2]!.path)!
+      const onEndConds = Arr.filter(
+        descendants(child(s3Xml, "p:timing")!, "p:cond"),
+        (c) => c.attributes.evt === "onEnd"
+      )
+      assert.strictEqual(onEndConds.length, 1)
+      assert.isDefined(child(onEndConds[0]!, "p:tn")?.attributes.val)
+      // Only Left Content (spid 3) has a paragraph build in bldLst
+      assert.deepStrictEqual(
+        Arr.map(descendants(child(s3Xml, "p:timing")!, "p:bldP"), (b) => b.attributes.spid),
+        ["3"]
+      )
+
+      // Slide 4: auto-start first click group uses delay="0" (not "indefinite") and "body" shorthand resolved to Content
+      const s4Xml = Opc.getXml(reopened.package, slideNodes[3]!.path)!
+      const s4MainSeq = Arr.filter(
+        descendants(child(s4Xml, "p:timing")!, "p:cTn"),
+        (n) => n.attributes.nodeType === "mainSeq"
+      )[0]!
+      const firstClickGroup = descend(s4MainSeq, "p:childTnLst", "p:par", "p:cTn")!
+      assert.strictEqual(descend(firstClickGroup, "p:stCondLst", "p:cond")?.attributes.delay, "0")
+      assert.deepStrictEqual(Pptx.animations(reopened, slideNodes[3]!), [
+        {
+          shapeId: 3,
+          shapeName: "Content",
+          paragraphRange: { start: 1, end: 1 },
+          effect: "fade",
+          trigger: "afterPrevious",
+          durationMs: 500
+        }
+      ])
+
+      // Slide 5: 0 resulting steps -> no <p:timing> emitted
+      assert.isUndefined(child(Opc.getXml(reopened.package, slideNodes[4]!.path)!, "p:timing"))
+      assert.deepStrictEqual(Pptx.animations(reopened, slideNodes[4]!), [])
+
+      // replaceText and slide duplication preserve <p:timing>
+      const replaced = reopened.pipe(
+        Pptx.replaceText("First bullet", "Updated first bullet"),
+        Pptx.flatMap((node) => node.title === "Agenda" ? [node, node] : [node])
+      )
+      const replacedNodes = Pptx.nodes(replaced)
+      assert.strictEqual(Pptx.animations(replaced, replacedNodes[0]!).length, 3)
+      assert.strictEqual(Pptx.animations(replaced, replacedNodes[1]!).length, 3)
+
+      // Validation errors
+      assert.throws(
+        () =>
+          Pptx.empty.pipe(
+            Pptx.append([
+              Pptx.slide("Title and Content", {
+                title: "Conflict",
+                body: ["A"],
+                reveal: "by-paragraph",
+                animations: [{ target: "body" }]
+              })
+            ])
+          ),
+        /both reveal and animations/i
+      )
+      assert.throws(
+        () =>
+          Pptx.empty.pipe(
+            Pptx.append([
+              Pptx.slide("Two Content", {
+                placeholders: { "Left Content": Pptx.placeholderImage(tinyPng) },
+                animations: [{ target: "Left Content", byParagraph: true }]
+              })
+            ])
+          ),
+        /byParagraph animation requires a text/i
+      )
+      assert.throws(
+        () =>
+          Pptx.empty.pipe(
+            Pptx.append([
+              Pptx.slide("Title and Content", {
+                title: "Bad fromParagraph",
+                body: ["A", "B"],
+                animations: [{ target: "body", fromParagraph: 1 }]
+              })
+            ])
+          ),
+        /fromParagraph requires byParagraph/i
+      )
+      assert.throws(
+        () =>
+          Pptx.empty.pipe(
+            Pptx.append([
+              Pptx.slide("Title and Content", {
+                title: "Unfilled",
+                animations: [{ target: "body" }]
+              })
+            ])
+          ),
+        /not filled/i
+      )
+      assert.throws(
+        () =>
+          Pptx.empty.pipe(
+            Pptx.append([
+              Pptx.slide("Title Only", {
+                title: "Bad shape",
+                animations: [{ target: { shape: 0 } }]
+              })
+            ])
+          ),
+        /shape index 0 does not exist/i
+      )
+      assert.throws(
+        () =>
+          Pptx.empty.pipe(
+            Pptx.append([
+              Pptx.slide("Title and Content", {
+                body: ["A"],
+                animations: [{ target: "body", durationMs: 0 }]
+              })
+            ])
+          ),
+        /durationMs/i
+      )
+    }))
 })

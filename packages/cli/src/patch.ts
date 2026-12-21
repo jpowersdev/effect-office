@@ -62,6 +62,23 @@ const PlaceholderValueSpec = Schema.Union([
   PlaceholderTableSpec
 ])
 
+const SlideRevealSpec = Schema.Literals([
+  "by-paragraph",
+  "by-paragraph-after-first",
+  "fade-by-paragraph",
+  "fade-by-paragraph-after-first"
+])
+
+const SlideAnimationSpec = Schema.Struct({
+  target: Schema.String,
+  effect: Schema.optional(Schema.Literals(["appear", "fade", "wipe"])),
+  trigger: Schema.optional(Schema.Literals(["click", "withPrevious", "afterPrevious"])),
+  durationMs: Schema.optional(Schema.Finite),
+  delayMs: Schema.optional(Schema.Finite),
+  byParagraph: Schema.optional(Schema.Boolean),
+  fromParagraph: Schema.optional(NonNegativeInt)
+})
+
 export const PatchOpSchema = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("setMetadata"),
@@ -162,7 +179,9 @@ export const PatchOpSchema = Schema.Union([
     body: Schema.String.pipe(Schema.Array, Schema.optional),
     placeholders: Schema.optional(Schema.Record(Schema.String, PlaceholderValueSpec)),
     notes: Schema.optional(Schema.String),
-    background: Schema.optional(Schema.String)
+    background: Schema.optional(Schema.String),
+    reveal: Schema.optional(SlideRevealSpec),
+    animations: SlideAnimationSpec.pipe(Schema.Array, Schema.optional)
   }),
   Schema.Struct({
     op: Schema.Literal("setNotes"),
@@ -641,7 +660,9 @@ export const applyPatch = (
                 ...(op.body === undefined ? {} : { body: op.body }),
                 ...(op.placeholders === undefined ? {} : { placeholders: resolvedPlaceholders }),
                 ...(op.notes === undefined ? {} : { notes: op.notes }),
-                ...(op.background === undefined ? {} : { background: op.background })
+                ...(op.background === undefined ? {} : { background: op.background }),
+                ...(op.reveal === undefined ? {} : { reveal: op.reveal }),
+                ...(op.animations === undefined ? {} : { animations: op.animations })
               })
               deck = yield* runSyncOp(() => Pptx.append(deck, [newSlide]))
               break
@@ -840,9 +861,12 @@ export const applyPatch = (
               deck = Odp.replaceText(deck, op.search, op.replacement)
               break
             case "addSlide":
-              if (op.layout !== undefined || op.placeholders !== undefined || op.background !== undefined) {
+              if (
+                op.layout !== undefined || op.placeholders !== undefined || op.background !== undefined ||
+                op.reveal !== undefined || op.animations !== undefined
+              ) {
                 return yield* failOp(
-                  `ODP addSlide only supports title, body, and notes (not layout, placeholders, or background)`
+                  `ODP addSlide only supports title, body, and notes (not layout, placeholders, background, reveal, or animations)`
                 )
               }
               deck = Odp.append(deck, [
