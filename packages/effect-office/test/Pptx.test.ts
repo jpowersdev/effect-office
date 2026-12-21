@@ -1387,11 +1387,11 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         descend(s3Click2Chains[1] as Xml.Element, "p:cTn", "p:stCondLst", "p:cond")?.attributes.delay,
         "300"
       )
+      // Text placeholders/boxes emit <p:bldP>; non-text image (spid 4) does not
       assert.deepStrictEqual(
         Arr.map(descendants(child(s3Xml, "p:timing")!, "p:bldP"), (b) => [b.attributes.spid, b.attributes.build]),
         [
           ["3", "p"],
-          ["4", undefined],
           ["5", undefined]
         ]
       )

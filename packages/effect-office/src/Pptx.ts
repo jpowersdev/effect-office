@@ -1819,6 +1819,7 @@ const buildPlaceholderShapes = (
 
 interface ExpandedAnimationStep {
   readonly spid: number
+  readonly isText: boolean
   readonly paragraphIndex?: number | undefined
   readonly grpId?: number | undefined
   readonly effect: AnimationEffect
@@ -1858,6 +1859,7 @@ const buildSlideTiming = (
       for (let p = 0; p < ep.paragraphCount; p++) {
         expanded.push({
           spid: ep.spid,
+          isText: true,
           paragraphIndex: p,
           grpId: 0,
           effect,
@@ -1874,6 +1876,7 @@ const buildSlideTiming = (
       for (let p = 0; p < item.paragraphs.length; p++) {
         expanded.push({
           spid,
+          isText: true,
           paragraphIndex: p,
           grpId: 0,
           effect,
@@ -1928,6 +1931,7 @@ const buildSlideTiming = (
         for (let p = fromParagraph; p < paragraphCount; p++) {
           expanded.push({
             spid,
+            isText: true,
             paragraphIndex: p,
             grpId: 0,
             effect,
@@ -1940,7 +1944,8 @@ const buildSlideTiming = (
         if (anim.fromParagraph !== undefined) {
           throw unsupported("Animation fromParagraph requires byParagraph: true")
         }
-        expanded.push({ spid, grpId: 0, effect, trigger, durationMs, delayMs })
+        const isText = paragraphCount !== undefined
+        expanded.push({ spid, isText, ...(isText ? { grpId: 0 } : {}), effect, trigger, durationMs, delayMs })
       }
     }
   }
@@ -2087,6 +2092,7 @@ const buildSlideTiming = (
   const buildOrder: Array<number> = []
   const buildByParagraph = new Map<number, boolean>()
   for (const step of expanded) {
+    if (!step.isText) continue
     if (!buildByParagraph.has(step.spid)) {
       buildOrder.push(step.spid)
       buildByParagraph.set(step.spid, step.paragraphIndex !== undefined)
