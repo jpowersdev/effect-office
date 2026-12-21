@@ -1006,4 +1006,99 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
       }),
     { timeout: 20_000 }
   )
+
+  it.effect("patch addSlide supports PowerPoint reveal/animations and rejects them on ODP", () =>
+    Effect.gen(function*() {
+      const deckBytes = yield* Pptx.encode(Pptx.empty)
+      const patched = yield* applyPatch(
+        deckBytes,
+        {
+          ops: [
+            {
+              op: "addSlide",
+              layout: "Title and Content",
+              title: "Click Bullets",
+              body: ["Bullet 1", "Bullet 2", "Bullet 3"],
+              reveal: "by-paragraph"
+            },
+            {
+              op: "addSlide",
+              layout: "Two Content",
+              title: "Custom Order",
+              placeholders: {
+                "Left Content": ["Step A", "Step B"],
+                "Right Content": ["Summary"]
+              },
+              animations: [
+                { target: "Left Content", byParagraph: true, effect: "flyIn", durationMs: 350 },
+                { target: "Right Content", effect: "fade", trigger: "afterPrevious" }
+              ]
+            }
+          ]
+        },
+        { baseDir: process.cwd() }
+      )
+      const inspected = yield* inspectBytes(patched.bytes, { filename: "animated.pptx" })
+      const slides = inspected.details.slides as ReadonlyArray<{ readonly title?: string; readonly animations: number }>
+      assert.strictEqual(slides.length, 2)
+      assert.strictEqual(slides[0]!.animations, 3)
+      assert.strictEqual(slides[1]!.animations, 3)
+
+      const decoded = yield* Pptx.decode(patched.bytes)
+      const nodes = Pptx.nodes(decoded)
+      assert.deepStrictEqual(
+        Pptx.animations(decoded, nodes[0]!).map((a) => a.paragraphRange?.start),
+        [0, 1, 2]
+      )
+      assert.deepStrictEqual(
+        Pptx.animations(decoded, nodes[1]!).map((a) => [a.shapeName, a.effect, a.trigger]),
+        [
+          ["Left Content", "flyIn", "click"],
+          ["Left Content", "flyIn", "click"],
+          ["Right Content", "fade", "afterPrevious"]
+        ]
+      )
+
+      const odpBytes = yield* Odp.encode(Odp.empty)
+      const odpRevealErr = yield* applyPatch(
+        odpBytes,
+        { ops: [{ op: "addSlide", title: "Nope", body: ["A"], reveal: "by-paragraph" }] },
+        { baseDir: process.cwd() }
+      ).pipe(Effect.flip)
+      assert.include(odpRevealErr.message, "reveal")
+
+      const odpAnimErr = yield* applyPatch(
+        odpBytes,
+        { ops: [{ op: "addSlide", title: "Nope", body: ["A"], animations: [{ target: "body" }] }] },
+        { baseDir: process.cwd() }
+      ).pipe(Effect.flip)
+      assert.include(odpAnimErr.message, "animations")
+
+      // Strict JSON schema decoding for reveal and animations
+      const decodedSpec = yield* decodePatchJson(
+        JSON.stringify({
+          ops: [{
+            op: "addSlide",
+            layout: "Title and Content",
+            body: ["A"],
+            animations: [{ target: "body", effect: "flyIn", trigger: "click", byParagraph: true, fromParagraph: 0 }]
+          }]
+        })
+      )
+      assert.strictEqual(decodedSpec.ops.length, 1)
+
+      const excessErr = yield* decodePatchJson(
+        JSON.stringify({
+          ops: [{ op: "addSlide", animations: [{ target: "body", unknownField: true }] }]
+        })
+      ).pipe(Effect.flip)
+      assert.include(excessErr.message, "Invalid patch specification")
+
+      const badEnumErr = yield* decodePatchJson(
+        JSON.stringify({
+          ops: [{ op: "addSlide", reveal: "invalid-preset" }]
+        })
+      ).pipe(Effect.flip)
+      assert.include(badEnumErr.message, "Invalid patch specification")
+    }))
 })

@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import type * as Xml from "effect/encoding/Xml"
 import * as Convert from "../src/Convert.ts"
 import { child, descend, descendants, el, ownText } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
@@ -1165,4 +1166,795 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       )
       assert.strictEqual(Pptx.nodes(weirdFilled)[0]!.title, "Resolved Title")
     }))
+
+  const tinyPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+    "base64"
+  )
+
+  it.effect("builds OOXML click-to-reveal timing, chained triggers, and preserves timing across edits", () =>
+    Effect.gen(function*() {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([
+          // 1. reveal: "by-paragraph" with transition and an empty spacer paragraph
+          Pptx.slide("Title and Content", {
+            title: "Agenda",
+            body: ["First bullet", "", "Third bullet"],
+            transition: { kind: "fade" },
+            reveal: "by-paragraph"
+          }),
+          // 2. reveal: "fly-in-by-paragraph" (presetID=2, ppt_x/ppt_y anims)
+          Pptx.slide("Title and Content", {
+            title: "Fly In Bullets",
+            body: ["Fly 1", "Fly 2"],
+            reveal: "fly-in-by-paragraph"
+          }),
+          // 3. Two Content + image + filled TextBox: afterPrevious cumulative delay, withPrevious, animBg
+          Pptx.slide("Two Content", {
+            title: "Split Reveal",
+            placeholders: {
+              "Left Content": ["Point A", "Point B"],
+              "Right Content": Pptx.placeholderImage(tinyPng, { alt: "diagram" })
+            },
+            shapes: [
+              Pptx.textBox({ x: 1, y: 6.2, width: 5, height: 0.6, fill: "1E293B" }, ["Callout line"]),
+              Pptx.textBox({ x: 6.5, y: 6.2, width: 3, height: 0.6, fill: "334155" }, [""])
+            ],
+            animations: [
+              { target: "Left Content", byParagraph: true, effect: "wipe", durationMs: 300 },
+              { target: "Right Content", effect: "fade", trigger: "afterPrevious", durationMs: 400, delayMs: 150 },
+              { target: { shape: 0 }, effect: "appear", trigger: "withPrevious" },
+              { target: { shape: 1 }, effect: "fade", trigger: "afterPrevious", durationMs: 250 }
+            ]
+          }),
+          // 4. Auto-start on slide entry ("afterPrevious" on first step) + "body" shorthand + fromParagraph
+          Pptx.slide("Title and Content", {
+            title: "Auto Start",
+            body: ["Immediate bullet", "Follow-up bullet"],
+            animations: [
+              { target: "body", byParagraph: true, effect: "fade", trigger: "afterPrevious", fromParagraph: 1 }
+            ]
+          }),
+          // 5. Empty/no-op animations and reveal on empty rich-text omit <p:timing>
+          Pptx.slide("Title and Content", {
+            title: "Empty",
+            body: [[]],
+            reveal: "by-paragraph",
+            animations: []
+          })
+        ])
+      )
+
+      const bytes = yield* Pptx.encode(deck)
+      const reopened = yield* Pptx.decode(bytes)
+      const slideNodes = Pptx.nodes(reopened)
+      assert.strictEqual(slideNodes.length, 5)
+
+      // Slide 1: skips empty middle paragraph while keeping pRg indices 0 and 2; p:transition precedes p:timing
+      const s1Xml = Opc.getXml(reopened.package, slideNodes[0]!.path)!
+      const s1ChildNames = Arr.filter(s1Xml.children, (c) => typeof c !== "string").map((c) => c.name)
+      assert.deepStrictEqual(s1ChildNames, ["p:cSld", "p:clrMapOvr", "p:transition", "p:timing"])
+      const s1Timing = child(s1Xml, "p:timing")!
+      const s1Ids = Arr.map(descendants(s1Timing, "p:cTn"), (c) => c.attributes.id)
+      assert.strictEqual(new Set(s1Ids).size, s1Ids.length)
+      assert.deepStrictEqual(Pptx.animations(reopened, slideNodes[0]!), [
+        { shapeId: 3, shapeName: "Content", paragraphRange: { start: 0, end: 0 }, effect: "appear", trigger: "click" },
+        { shapeId: 3, shapeName: "Content", paragraphRange: { start: 2, end: 2 }, effect: "appear", trigger: "click" }
+      ])
+
+      // Slide 2: fly-in-by-paragraph -> presetID=2 with ppt_x and ppt_y animations
+      assert.deepStrictEqual(Pptx.animations(reopened, slideNodes[1]!), [
+        {
+          shapeId: 3,
+          shapeName: "Content",
+          paragraphRange: { start: 0, end: 0 },
+          effect: "flyIn",
+          trigger: "click",
+          durationMs: 500
+        },
+        {
+          shapeId: 3,
+          shapeName: "Content",
+          paragraphRange: { start: 1, end: 1 },
+          effect: "flyIn",
+          trigger: "click",
+          durationMs: 500
+        }
+      ])
+      assert.strictEqual(
+        descendants(child(Opc.getXml(reopened.package, slideNodes[1]!.path)!, "p:timing")!, "p:anim").length,
+        4
+      )
+
+      // Slide 3: multi-chain cumulative delays (0 -> 300 -> 850) and bldP animBg/omission for image & empty shape
+      const s3Xml = Opc.getXml(reopened.package, slideNodes[2]!.path)!
+      const s3MainSeq = Arr.filter(
+        descendants(child(s3Xml, "p:timing")!, "p:cTn"),
+        (n) => n.attributes.nodeType === "mainSeq"
+      )[0]!
+      const s3Click2Chains = child(
+        descend(child(s3MainSeq, "p:childTnLst")!.children[1] as Xml.Element, "p:cTn")!,
+        "p:childTnLst"
+      )!.children
+      assert.deepStrictEqual(
+        Arr.map(s3Click2Chains, (ch) => descend(ch as Xml.Element, "p:cTn", "p:stCondLst", "p:cond")?.attributes.delay),
+        ["0", "300", "850"]
+      )
+      // spid 3 (text byParagraph), spid 5 (filled text box -> animBg="1"); spid 4 (image) & spid 6 (blank box) omitted
+      assert.deepStrictEqual(
+        Arr.map(
+          descendants(child(s3Xml, "p:timing")!, "p:bldP"),
+          (b) => [b.attributes.spid, b.attributes.build, b.attributes.animBg]
+        ),
+        [
+          ["3", "p", undefined],
+          ["5", undefined, "1"]
+        ]
+      )
+
+      // Slide 4: auto-start first click group uses delay="indefinite" + evt="onBegin" tn="2"
+      const s4Xml = Opc.getXml(reopened.package, slideNodes[3]!.path)!
+      const s4MainSeq = Arr.filter(
+        descendants(child(s4Xml, "p:timing")!, "p:cTn"),
+        (n) => n.attributes.nodeType === "mainSeq"
+      )[0]!
+      const firstConds = descendants(
+        child(descend(s4MainSeq, "p:childTnLst", "p:par", "p:cTn")!, "p:stCondLst")!,
+        "p:cond"
+      )
+      assert.strictEqual(firstConds.length, 2)
+      assert.strictEqual(firstConds[0]!.attributes.delay, "indefinite")
+      assert.strictEqual(firstConds[1]!.attributes.evt, "onBegin")
+      assert.strictEqual(child(firstConds[1]!, "p:tn")?.attributes.val, "2")
+
+      // Slide 5: empty rich-text body + reveal emits no <p:timing>
+      assert.isUndefined(child(Opc.getXml(reopened.package, slideNodes[4]!.path)!, "p:timing"))
+
+      // replaceText and slide duplication preserve <p:timing>
+      const replaced = reopened.pipe(
+        Pptx.replaceText("First bullet", "Updated first bullet"),
+        Pptx.flatMap((node) => node.title === "Agenda" ? [node, node] : [node])
+      )
+      const replacedNodes = Pptx.nodes(replaced)
+      assert.strictEqual(Pptx.animations(replaced, replacedNodes[0]!).length, 2)
+      assert.strictEqual(Pptx.animations(replaced, replacedNodes[1]!).length, 2)
+    }))
+
+  it("resolves standard body/title shorthands consistently and excludes chrome placeholders from reveal", () => {
+    // 1. Built-in Comparison layout has two type="body" headings; target: "body" matches Slide.body
+    const compDeck = Pptx.empty.pipe(
+      Pptx.append([
+        Pptx.slide("Comparison", {
+          title: "Compare",
+          body: ["Intro heading"],
+          animations: [{ target: "body", effect: "fade" }]
+        })
+      ])
+    )
+    assert.deepStrictEqual(Pptx.animations(compDeck, Pptx.nodes(compDeck)[0]!), [
+      { shapeId: 3, shapeName: "Left Heading", effect: "fade", trigger: "click", durationMs: 500 }
+    ])
+
+    // 2. Content-with-Caption layout (title, obj, body, ftr): Slide.body fills obj, NOT body caption; reveal skips ftr
+    const captionLayout = el("p:sldLayout", {
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+    }, [
+      el("p:cSld", { name: "Content with Caption" }, [
+        el("p:spTree", {}, [
+          el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+          el("p:grpSpPr"),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "2", name: "Title" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "title" })])
+            ]),
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ]),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "3", name: "Main Content" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "1" })])
+            ]),
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ]),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "4", name: "Caption" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "body", idx: "2" })])
+            ]),
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ]),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "5", name: "Footer" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "ftr", idx: "10" })])
+            ]),
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ])
+        ])
+      ])
+    ])
+    const customDeck: Pptx.Presentation = {
+      ...Pptx.empty,
+      package: Opc.setXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout6.xml", captionLayout)
+    }
+    const populated = customDeck.pipe(
+      Pptx.append([
+        // body only -> target: "body" animates Main Content (obj), not unfilled Caption (body)
+        Pptx.slide("Content with Caption", {
+          title: "Body Only",
+          body: ["Bullet 1"],
+          animations: [{ target: "body" }]
+        }),
+        // body + Caption -> target: "body" still animates Main Content (obj), not Caption
+        Pptx.slide("Content with Caption", {
+          title: "Body And Caption",
+          body: ["Bullet 1"],
+          placeholders: { Caption: "Caption text" },
+          animations: [{ target: "body" }]
+        }),
+        // reveal excludes Footer (ftr) chrome placeholder
+        Pptx.slide("Content with Caption", {
+          title: "Reveal Skips Footer",
+          body: ["Bullet 1"],
+          placeholders: { Footer: "Confidential" },
+          reveal: "by-paragraph"
+        })
+      ])
+    )
+    const nodes = Pptx.nodes(populated)
+    assert.strictEqual(Pptx.animations(populated, nodes[0]!)[0]!.shapeName, "Main Content")
+    assert.strictEqual(Pptx.animations(populated, nodes[1]!)[0]!.shapeName, "Main Content")
+    assert.deepStrictEqual(
+      Pptx.animations(populated, nodes[2]!).map((a) => a.shapeName),
+      ["Main Content"]
+    )
+  })
+
+  it(
+    "parses foreign timing trees (mc:AlternateContent, groups/connectors, trigger conditions, non-appear presets)",
+    () => {
+      const base = Pptx.empty.pipe(Pptx.append([Pptx.slide("Title Only", { title: "Foreign" })]))
+      const slidePath = Pptx.nodes(base)[0]!.path
+      const slideXml = Opc.getXml(base.package, slidePath)!
+      const withExtraShapes = el(slideXml.name, slideXml.attributes, [
+        el("p:cSld", {}, [
+          el("p:spTree", {}, [
+            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+            el("p:grpSpPr"),
+            el("p:sp", {}, [
+              el("p:nvSpPr", {}, [el("p:cNvPr", { id: "2", name: "Trigger Button" }), el("p:cNvSpPr"), el("p:nvPr")]),
+              el("p:spPr"),
+              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            ]),
+            el("p:grpSp", {}, [
+              el("p:nvGrpSpPr", {}, [
+                el("p:cNvPr", { id: "10", name: "Diagram Group" }),
+                el("p:cNvGrpSpPr"),
+                el("p:nvPr")
+              ]),
+              el("p:grpSpPr"),
+              el("p:cxnSp", {}, [
+                el("p:nvCxnSpPr", {}, [
+                  el("p:cNvPr", { id: "11", name: "Arrow Connector" }),
+                  el("p:cNvCxnSpPr"),
+                  el("p:nvPr")
+                ]),
+                el("p:spPr")
+              ])
+            ])
+          ])
+        ]),
+        el("p:clrMapOvr", {}, [el("a:masterClrMapping")]),
+        el("mc:AlternateContent", {}, [
+          el("mc:Choice", { Requires: "p14" }, [
+            el("p:timing", {}, [
+              el("p:tnLst", {}, [
+                el("p:par", {}, [
+                  el("p:cTn", { id: "1", dur: "indefinite", nodeType: "tmRoot" }, [
+                    el("p:childTnLst", {}, [
+                      el("p:seq", {}, [
+                        el("p:cTn", { id: "2", dur: "indefinite", nodeType: "mainSeq" }, [
+                          el("p:childTnLst", {}, [
+                            el("p:par", {}, [
+                              el("p:cTn", { id: "3", presetID: "3", presetClass: "entr", nodeType: "clickEffect" }, [
+                                // Start condition references shape 2; behavior targets connector shape 11 with Blinds (presetID 3)
+                                el("p:stCondLst", {}, [
+                                  el("p:cond", { evt: "onClick", delay: "0" }, [
+                                    el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                  ])
+                                ]),
+                                el("p:childTnLst", {}, [
+                                  el("p:set", {}, [
+                                    el("p:cBhvr", {}, [
+                                      el("p:cTn", { id: "4", dur: "1", fill: "hold" }),
+                                      el("p:tgtEl", {}, [el("p:spTgt", { spid: "11" })]),
+                                      el("p:attrNameLst", {}, [el("p:attrName", {}, ["style.visibility"])])
+                                    ]),
+                                    el("p:to", {}, [el("p:strVal", { val: "visible" })])
+                                  ]),
+                                  el("p:animMotion", { path: "M 0 0 L 0.5 0" }, [
+                                    el("p:cBhvr", {}, [
+                                      el("p:cTn", { id: "5", dur: "750" }),
+                                      el("p:tgtEl", {}, [el("p:spTgt", { spid: "11" })])
+                                    ])
+                                  ])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ])
+                      ])
+                    ])
+                  ])
+                ])
+              ])
+            ])
+          ]),
+          el("mc:Fallback", {}, [
+            el("p:timing", {}, [
+              el("p:tnLst", {}, [
+                el("p:par", {}, [
+                  el("p:cTn", { id: "1", dur: "indefinite", nodeType: "tmRoot" }, [
+                    el("p:childTnLst", {}, [
+                      el("p:seq", {}, [
+                        el("p:cTn", { id: "2", dur: "indefinite", nodeType: "mainSeq" }, [
+                          el("p:childTnLst", {}, [
+                            el("p:par", {}, [
+                              el("p:cTn", { id: "3", presetID: "1", presetClass: "entr", nodeType: "clickEffect" }, [
+                                el("p:childTnLst", {}, [
+                                  el("p:set", {}, [
+                                    el("p:cBhvr", {}, [
+                                      el("p:cTn", { id: "4", dur: "1" }),
+                                      el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                    ])
+                                  ])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ])
+                      ])
+                    ])
+                  ])
+                ])
+              ])
+            ])
+          ])
+        ])
+      ])
+      const foreignDeck: Pptx.Presentation = {
+        ...base,
+        package: Opc.setXml(base.package, slidePath, withExtraShapes)
+      }
+      // Reads mc:Choice (not double-counted with Fallback), ignores stCondLst spTgt, resolves grouped connector name & animMotion dur, classifies presetID 3 as "other"
+      assert.deepStrictEqual(Pptx.animations(foreignDeck, Pptx.nodes(foreignDeck)[0]!), [
+        {
+          shapeId: 11,
+          shapeName: "Arrow Connector",
+          effect: "other",
+          trigger: "click",
+          durationMs: 750
+        }
+      ])
+
+      // Interactive-only sequence (no mainSeq) returns []
+      const interactiveOnly = el(slideXml.name, slideXml.attributes, [
+        ...slideXml.children,
+        el("p:timing", {}, [
+          el("p:tnLst", {}, [
+            el("p:par", {}, [
+              el("p:cTn", { id: "1", dur: "indefinite", nodeType: "tmRoot" }, [
+                el("p:childTnLst", {}, [
+                  el("p:seq", {}, [
+                    el("p:cTn", { id: "2", dur: "indefinite", nodeType: "interactiveSeq" }, [
+                      el("p:childTnLst", {}, [
+                        el("p:par", {}, [
+                          el("p:cTn", { id: "3", presetID: "1", presetClass: "entr", nodeType: "clickEffect" }, [
+                            el("p:childTnLst", {}, [
+                              el("p:set", {}, [
+                                el("p:cBhvr", {}, [
+                                  el("p:cTn", { id: "4", dur: "1" }),
+                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ])
+                      ])
+                    ])
+                  ])
+                ])
+              ])
+            ])
+          ])
+        ])
+      ])
+      const interactiveDeck: Pptx.Presentation = {
+        ...base,
+        package: Opc.setXml(base.package, slidePath, interactiveOnly)
+      }
+      assert.deepStrictEqual(Pptx.animations(interactiveDeck, Pptx.nodes(interactiveDeck)[0]!), [])
+
+      // Nested mc:AlternateContent inside mainSeq and wrapping behaviors, plus p:cmd non-appear and undated p:anim before timed p:animEffect
+      const nestedAltXml = el(slideXml.name, slideXml.attributes, [
+        ...slideXml.children,
+        el("p:timing", {}, [
+          el("p:tnLst", {}, [
+            el("p:par", {}, [
+              el("p:cTn", { id: "1", dur: "indefinite", nodeType: "tmRoot" }, [
+                el("p:childTnLst", {}, [
+                  el("p:seq", {}, [
+                    el("p:cTn", { id: "2", dur: "indefinite", nodeType: "mainSeq" }, [
+                      el("p:childTnLst", {}, [
+                        el("mc:AlternateContent", {}, [
+                          el("mc:Choice", { Requires: "p14" }, [
+                            el("p:par", {}, [
+                              el("p:cTn", { id: "3", nodeType: "clickEffect" }, [
+                                el("mc:AlternateContent", {}, [
+                                  el("mc:Choice", { Requires: "p14" }, [
+                                    el("p:childTnLst", {}, [
+                                      el("mc:AlternateContent", {}, [
+                                        el("mc:Choice", { Requires: "p14" }, [
+                                          el("p:anim", {}, [
+                                            el("mc:AlternateContent", {}, [
+                                              el("mc:Choice", { Requires: "p14" }, [
+                                                el("p:cBhvr", {}, [
+                                                  el("p:cTn", { id: "4", dur: "indefinite" }),
+                                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                                ])
+                                              ])
+                                            ])
+                                          ]),
+                                          el("p:animEffect", { transition: "in", filter: "fade" }, [
+                                            el("mc:AlternateContent", {}, [
+                                              el("mc:Choice", { Requires: "p14" }, [
+                                                el("p:cBhvr", {}, [
+                                                  el("p:cTn", { id: "5", dur: "420" }),
+                                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                                ])
+                                              ])
+                                            ])
+                                          ])
+                                        ]),
+                                        el("mc:Fallback", {}, [
+                                          el("p:set", {}, [
+                                            el("p:cBhvr", {}, [
+                                              el("p:cTn", { id: "6", dur: "1" }),
+                                              el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                            ])
+                                          ])
+                                        ])
+                                      ])
+                                    ])
+                                  ])
+                                ])
+                              ])
+                            ])
+                          ]),
+                          el("mc:Fallback", {}, [
+                            el("p:par", {}, [
+                              el("p:cTn", { id: "7", presetID: "1", presetClass: "entr", nodeType: "clickEffect" }, [
+                                el("p:childTnLst", {}, [
+                                  el("p:set", {}, [
+                                    el("p:cBhvr", {}, [
+                                      el("p:cTn", { id: "8", dur: "1" }),
+                                      el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                    ])
+                                  ])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ]),
+                        // p:set + p:cmd without preset must report "other", not "appear"
+                        el("p:par", {}, [
+                          el("p:cTn", { id: "9", nodeType: "clickEffect" }, [
+                            el("p:childTnLst", {}, [
+                              el("p:set", {}, [
+                                el("p:cBhvr", {}, [
+                                  el("p:cTn", { id: "10", dur: "1" }),
+                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })]),
+                                  el("p:attrNameLst", {}, [el("p:attrName", {}, ["style.visibility"])])
+                                ]),
+                                el("p:to", {}, [el("p:strVal", { val: "visible" })])
+                              ]),
+                              el("p:cmd", { type: "call", cmd: "playFrom(0.0)" }, [
+                                el("p:cBhvr", {}, [
+                                  el("p:cTn", { id: "11", dur: "1" }),
+                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ])
+                      ])
+                    ])
+                  ])
+                ])
+              ])
+            ])
+          ])
+        ])
+      ])
+      const nestedAltDeck: Pptx.Presentation = {
+        ...base,
+        package: Opc.setXml(base.package, slidePath, nestedAltXml)
+      }
+      assert.deepStrictEqual(Pptx.animations(nestedAltDeck, Pptx.nodes(nestedAltDeck)[0]!), [
+        { shapeId: 2, shapeName: "Title", effect: "fade", trigger: "click", durationMs: 420 },
+        { shapeId: 2, shapeName: "Title", effect: "other", trigger: "click" }
+      ])
+    }
+  )
+
+  it("validates animation options, duplicate targets, ranges, ST_TLTime overflow, and runtime enums", () => {
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              title: "Conflict",
+              body: ["A"],
+              reveal: "by-paragraph",
+              animations: [{ target: "body" }]
+            })
+          ])
+        ),
+      /both reveal and animations/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A", "B"],
+              animations: [
+                { target: "body" },
+                { target: "Content", byParagraph: true }
+              ]
+            })
+          ])
+        ),
+      /already animated/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Two Content", {
+              placeholders: { "Left Content": Pptx.placeholderImage(tinyPng) },
+              animations: [{ target: "Left Content", byParagraph: true }]
+            })
+          ])
+        ),
+      /byParagraph animation requires a text/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A", "B"],
+              animations: [{ target: "body", fromParagraph: 1 }]
+            })
+          ])
+        ),
+      /fromParagraph requires byParagraph/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["Only one"],
+              animations: [{ target: "body", byParagraph: true, fromParagraph: 1 }]
+            })
+          ])
+        ),
+      /out of range.*1 paragraph/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["", "   "],
+              animations: [{ target: "body", byParagraph: true }]
+            })
+          ])
+        ),
+      /no visible text/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              title: "Unfilled",
+              animations: [{ target: "body" }]
+            })
+          ])
+        ),
+      /not filled/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "Bad shape",
+              animations: [{ target: { shape: 0 } }]
+            })
+          ])
+        ),
+      /shape index 0 does not exist/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: "body", durationMs: 0 }]
+            })
+          ])
+        ),
+      /durationMs/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: "body", delayMs: -1 }]
+            })
+          ])
+        ),
+      /delayMs/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: "body", effect: "zoom" as Pptx.AnimationEffect }]
+            })
+          ])
+        ),
+      /Unsupported animation effect/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              reveal: "bogus" as Pptx.SlideReveal
+            })
+          ])
+        ),
+      /Unsupported slide reveal preset/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: [],
+              animations: [{ target: "body", byParagraph: true }]
+            })
+          ])
+        ),
+      /no visible text/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: undefined as unknown as string }]
+            })
+          ])
+        ),
+      /Animation target must be/i
+    )
+    // Same-named layout fallback does not mask layout-independent freeform shape errors
+    const altTwoContent = el("p:sldLayout", {
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+    }, [
+      el("p:cSld", { name: "Two Content" }, [
+        el("p:spTree", {}, [
+          el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+          el("p:grpSpPr")
+        ])
+      ])
+    ])
+    const master2 = el("p:sldMaster", {
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+    }, [
+      el("p:cSld", {}, [
+        el("p:spTree", {}, [
+          el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+          el("p:grpSpPr")
+        ])
+      ])
+    ])
+    const withAltMaster = Opc.addPart(Pptx.empty.package, "ppt/presentation.xml", {
+      path: "ppt/slideMasters/slideMaster2.xml",
+      type: "slideMaster",
+      contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml",
+      xml: master2
+    })
+    const withAltLayout = Opc.addPart(withAltMaster, "ppt/slideMasters/slideMaster2.xml", {
+      path: "ppt/slideLayouts/slideLayout98.xml",
+      type: "slideLayout",
+      contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+      xml: altTwoContent
+    })
+    const dupLayoutDeck: Pptx.Presentation = { ...Pptx.empty, package: withAltLayout }
+    assert.throws(
+      () =>
+        dupLayoutDeck.pipe(
+          Pptx.append([
+            Pptx.slide("Two Content", {
+              placeholders: { "Missing Slot": "x" },
+              shapes: [Pptx.textBox({ x: 1, y: 1, width: 3, height: 1 }, ["Only one"])],
+              animations: [{ target: { shape: 0 }, byParagraph: true, fromParagraph: 1 }]
+            })
+          ])
+        ),
+      /fromParagraph \(1\) is out of range/i
+    )
+    assert.throws(
+      () =>
+        dupLayoutDeck.pipe(
+          Pptx.append([
+            Pptx.slide("Two Content", {
+              placeholders: { "Missing Slot": "x" },
+              shapes: [Pptx.textBox({ x: 1, y: 1, width: 3, height: 1 }, ["Only one"])],
+              animations: [{ target: { shape: 0 } }, { target: { shape: 0 } }]
+            })
+          ])
+        ),
+      /already animated/i
+    )
+    // ST_TLTime uint32 overflow (> 4_294_967_295 ms)
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: Arr.makeBy(3600, (i) => `Item ${i}`),
+              animations: [{
+                target: "body",
+                byParagraph: true,
+                effect: "fade",
+                trigger: "afterPrevious",
+                durationMs: 600_000,
+                delayMs: 600_000
+              }]
+            })
+          ])
+        ),
+      /ST_TLTime/i
+    )
+  })
 })
