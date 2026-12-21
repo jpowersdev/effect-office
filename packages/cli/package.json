@@ -1,0 +1,70 @@
+{
+  "name": "@jpowersdev/effect-office-cli",
+  "version": "0.0.0",
+  "type": "module",
+  "sideEffects": [
+    "./dist/bin.js",
+    "./dist/runHook.js"
+  ],
+  "description": "Standalone CLI (`office`) for inspecting, converting, diffing, checking, patching, and scripting Office, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files",
+  "license": "MIT",
+  "keywords": [
+    "effect",
+    "office",
+    "cli",
+    "docx",
+    "xlsx",
+    "pptx",
+    "pdf",
+    "markdown",
+    "epub",
+    "odt",
+    "ods",
+    "odp",
+    "ical",
+    "vcard",
+    "eml",
+    "mbox"
+  ],
+  "author": "Jonathan Powers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jpowersdev/effect-office.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://jpowersdev.github.io/effect-office/",
+  "bugs": {
+    "url": "https://github.com/jpowersdev/effect-office/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "office": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "SKILL.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsrs -p tsconfig.build.json && chmod +x dist/bin.js",
+    "check": "tsrs --noEmit",
+    "circular": "elk circular",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@effect/platform-node": "^4.2.1",
+    "@jpowersdev/effect-office": "workspace:*",
+    "effect": "^4.2.1"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

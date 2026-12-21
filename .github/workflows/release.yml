@@ -6,6 +6,7 @@ on:
     paths:
       - .changeset/**
       - package.json
+      - packages/*/package.json
   workflow_dispatch:
 
 concurrency:
@@ -38,5 +39,5 @@ jobs:
       - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           version-script: pnpm changeset version
-          publish-script: pnpm changeset publish
+          publish-script: pnpm release:publish
           github-token: ${{ secrets.CHANGESET_GITHUB_TOKEN || github.token }}

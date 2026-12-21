@@ -320,7 +320,7 @@ it.effect("escapes HTML in Convert.markdownToHtml and round-trips through Eml", 
 
 it.effect("converts examples/why-effect.docx cleanly to Markdown and HTML", () =>
   Effect.gen(function*() {
-    const bytes = fs.readFileSync(`${import.meta.dirname}/../examples/why-effect.docx`)
+    const bytes = fs.readFileSync(`${import.meta.dirname}/../../../examples/why-effect.docx`)
     const doc = yield* Docx.decode(new Uint8Array(bytes))
     const md = doc.pipe(Convert.docxToMarkdown, Markdown.encodeString)
     const html = Convert.docxToHtml(doc)
@@ -353,7 +353,7 @@ it.effect("appends Markdown and HTML onto an existing Docx template without clob
 
 it.effect("extracts Pptx slides and Xlsx sheets to Markdown and styled/standalone HTML", () =>
   Effect.gen(function*() {
-    const pptxBytes = fs.readFileSync(`${import.meta.dirname}/../examples/effect-ui.pptx`)
+    const pptxBytes = fs.readFileSync(`${import.meta.dirname}/../../../examples/effect-ui.pptx`)
     const deck = yield* Pptx.decode(new Uint8Array(pptxBytes))
     const deckMd = deck.pipe(Convert.pptxToMarkdown, Markdown.encodeString)
     assert.include(deckMd, "effect/ui")
@@ -363,7 +363,7 @@ it.effect("extracts Pptx slides and Xlsx sheets to Markdown and styled/standalon
     assert.include(deckHtml, "font-family:")
     assert.include(deckHtml, "<hr")
 
-    const xlsxBytes = fs.readFileSync(`${import.meta.dirname}/../examples/fibers.xlsx`)
+    const xlsxBytes = fs.readFileSync(`${import.meta.dirname}/../../../examples/fibers.xlsx`)
     const wb = yield* Xlsx.decode(new Uint8Array(xlsxBytes))
     const sheetMd = wb.pipe(Convert.xlsxSheetToMarkdown("Fibers"), Markdown.encodeString)
     assert.include(sheetMd, "| Service")

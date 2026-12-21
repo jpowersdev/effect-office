@@ -173,7 +173,7 @@ it.effect("auto-paginates long paragraphs, numbered lists, and tables with repea
 
 it.effect("extracts text from generated PDFs, examples/cheatsheet.pdf, and ToUnicode CMaps", () =>
   Effect.gen(function*() {
-    const raw = fs.readFileSync(`${import.meta.dirname}/../examples/cheatsheet.pdf`)
+    const raw = fs.readFileSync(`${import.meta.dirname}/../../../examples/cheatsheet.pdf`)
     const cheatsheet = yield* Pdf.decode(new Uint8Array(raw))
     const extracted = yield* Pdf.text(cheatsheet)
     assert.include(extracted, "Effect 4.2 Quick Reference")

@@ -6,11 +6,12 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 const root = path.resolve(import.meta.dirname, "..", "..")
+const pkgRoot = path.join(root, "packages", "effect-office")
 const out = path.resolve(import.meta.dirname, "..", "src", "content", "docs", "api")
 const dprintBin = path.join(root, "node_modules", ".bin", "dprint")
 const dprintConfig = path.resolve(import.meta.dirname, "dprint.api.json")
 const base = "/effect-office/api"
-const repo = "https://github.com/jpowersdev/effect-office/blob/main"
+const repo = "https://github.com/jpowersdev/effect-office/blob/main/packages/effect-office"
 const pkg = "@jpowersdev/effect-office"
 
 interface Description {
@@ -121,7 +122,7 @@ const moduleProse = (raw: string): string =>
     .trim()
 
 const lineOf = (file: string, offset: number): number =>
-  fs.readFileSync(path.join(root, file), "utf8").slice(0, offset).split("\n").length
+  fs.readFileSync(path.join(pkgRoot, file), "utf8").slice(0, offset).split("\n").length
 
 const yaml = (text: string): string => JSON.stringify(text.replace(/\s+/g, " "))
 

@@ -5,7 +5,7 @@ import * as Opc from "../src/Opc.ts"
 
 export const fixture = Effect.fnUntraced(function*(name: string) {
   const fs = yield* FileSystem.FileSystem
-  return yield* fs.readFile(`test/fixtures/${name}`)
+  return yield* fs.readFile(`${import.meta.dirname}/fixtures/${name}`)
 })
 
 const decoder = new TextDecoder("latin1")

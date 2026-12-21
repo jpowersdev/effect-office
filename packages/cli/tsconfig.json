@@ -1,0 +1,17 @@
+{
+  "extends": "@jpowersdev/effect-library-kit/tsconfig.base.json",
+  "include": [
+    "src",
+    "test"
+  ],
+  "compilerOptions": {
+    "paths": {
+      "@jpowersdev/effect-office": [
+        "../effect-office/src/index.ts"
+      ],
+      "@jpowersdev/effect-office-cli": [
+        "./src/index.ts"
+      ]
+    }
+  }
+}

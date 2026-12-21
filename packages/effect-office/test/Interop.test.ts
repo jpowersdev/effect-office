@@ -452,7 +452,7 @@ it.effect("validates Tier 2 rich outputs across Python zipfile/XML/email, Popple
 
 it.effect("smoke-tests all generated example artifacts across Detect, decoders, Poppler, Pandoc, xmllint, textutil, and Python", () =>
   Effect.gen(function*() {
-    const examplesDir = Path.resolve(import.meta.dirname, "../examples")
+    const examplesDir = Path.resolve(import.meta.dirname, "../../../examples")
     const readExample = (name: string): Uint8Array => new Uint8Array(Fs.readFileSync(Path.join(examplesDir, name)))
 
     // 1. Format detection and full round-trip decode across all 11 checked-in example artifacts

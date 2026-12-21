@@ -14,7 +14,8 @@ import * as Odt from "../src/Odt.ts"
 
 it.effect("detects all supported binary, archive, and text formats from raw bytes", () =>
   Effect.gen(function*() {
-    const readExample = (name: string) => new Uint8Array(fs.readFileSync(`${import.meta.dirname}/../examples/${name}`))
+    const readExample = (name: string) =>
+      new Uint8Array(fs.readFileSync(`${import.meta.dirname}/../../../examples/${name}`))
 
     const cases: ReadonlyArray<readonly [string, Uint8Array, Detect.FormatId]> = [
       ["docx", readExample("why-effect.docx"), "docx"],

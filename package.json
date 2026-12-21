@@ -1,30 +1,9 @@
 {
-  "name": "@jpowersdev/effect-office",
-  "version": "0.3.0",
+  "name": "effect-office-monorepo",
+  "private": true,
   "type": "module",
-  "sideEffects": false,
-  "description": "Create, read, edit, and convert Office, PDF, Markdown, EPUB, OpenDocument, calendar, and email files with Effect",
+  "description": "Monorepo for @jpowersdev/effect-office and @jpowersdev/effect-office-cli",
   "license": "MIT",
-  "keywords": [
-    "effect",
-    "office",
-    "docx",
-    "xlsx",
-    "pptx",
-    "pdf",
-    "markdown",
-    "epub",
-    "odt",
-    "ods",
-    "odp",
-    "ical",
-    "vcard",
-    "eml",
-    "mbox",
-    "mime",
-    "ooxml",
-    "opendocument"
-  ],
   "author": "Jonathan Powers",
   "repository": {
     "type": "git",
@@ -34,39 +13,18 @@
   "bugs": {
     "url": "https://github.com/jpowersdev/effect-office/issues"
   },
-  "publishConfig": {
-    "access": "public"
-  },
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./*": {
-      "types": "./dist/*.d.ts",
-      "default": "./dist/*.js"
-    },
-    "./internal/*": null
-  },
-  "files": [
-    "dist",
-    "src"
-  ],
   "scripts": {
-    "build": "rm -rf dist && tsrs -p tsconfig.build.json && babel dist --plugins annotate-pure-calls --out-dir dist --source-maps --quiet",
+    "build": "pnpm --filter @jpowersdev/effect-office build && pnpm --filter @jpowersdev/effect-office-cli build",
     "check": "tsrs --noEmit",
     "lint": "effect-tsgo oxlint && dprint check && elk sync --check",
     "lint-fix": "effect-tsgo oxlint --fix && dprint fmt",
-    "jsdocs": "elk jsdocs",
-    "pack-check": "elk pack-check",
-    "circular": "elk circular",
+    "jsdocs": "pnpm --filter @jpowersdev/effect-office jsdocs",
+    "pack-check": "pnpm --filter @jpowersdev/effect-office pack-check",
+    "circular": "pnpm --filter @jpowersdev/effect-office circular && pnpm --filter @jpowersdev/effect-office-cli circular",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "prepack": "pnpm build",
-    "example": "pnpm build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts && node examples/archive.ts && node examples/handbook.ts && node examples/open-doc.ts"
-  },
-  "peerDependencies": {
-    "effect": "^4.2.0"
+    "release:publish": "pnpm build && pnpm changeset publish",
+    "example": "pnpm --filter @jpowersdev/effect-office build && node examples/why-effect.ts && node examples/fibers.ts && node examples/effect-ui.ts && node examples/meetup.ts && node examples/contact.ts && node examples/invite.ts && node examples/cheatsheet.ts && node examples/release-notes.ts && node examples/archive.ts && node examples/handbook.ts && node examples/open-doc.ts"
   },
   "devDependencies": {
     "@babel/cli": "^7.29.20",
@@ -78,6 +36,8 @@
     "@effect/tsgo": "0.76.2",
     "@effect/vitest": "4.2.1",
     "@jpowersdev/effect-library-kit": "0.1.2",
+    "@jpowersdev/effect-office": "workspace:*",
+    "@jpowersdev/effect-office-cli": "workspace:*",
     "@types/node": "^24.10.0",
     "@vitest/coverage-v8": "5.1.2",
     "babel-plugin-annotate-pure-calls": "^0.5.0",
@@ -92,7 +52,13 @@
     "manage": [
       "skills",
       "agents"
-    ]
+    ],
+    "jsdocs": {
+      "publicImports": [
+        "@jpowersdev/effect-office",
+        "effect"
+      ]
+    }
   },
   "engines": {
     "node": ">=24"
