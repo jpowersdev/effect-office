@@ -1601,27 +1601,39 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
                           el("mc:Choice", { Requires: "p14" }, [
                             el("p:par", {}, [
                               el("p:cTn", { id: "3", nodeType: "clickEffect" }, [
-                                el("p:childTnLst", {}, [
-                                  el("mc:AlternateContent", {}, [
-                                    el("mc:Choice", { Requires: "p14" }, [
-                                      el("p:anim", {}, [
-                                        el("p:cBhvr", {}, [
-                                          el("p:cTn", { id: "4", dur: "indefinite" }),
-                                          el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
-                                        ])
-                                      ]),
-                                      el("p:animEffect", { transition: "in", filter: "fade" }, [
-                                        el("p:cBhvr", {}, [
-                                          el("p:cTn", { id: "5", dur: "420" }),
-                                          el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
-                                        ])
-                                      ])
-                                    ]),
-                                    el("mc:Fallback", {}, [
-                                      el("p:set", {}, [
-                                        el("p:cBhvr", {}, [
-                                          el("p:cTn", { id: "6", dur: "1" }),
-                                          el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                el("mc:AlternateContent", {}, [
+                                  el("mc:Choice", { Requires: "p14" }, [
+                                    el("p:childTnLst", {}, [
+                                      el("mc:AlternateContent", {}, [
+                                        el("mc:Choice", { Requires: "p14" }, [
+                                          el("p:anim", {}, [
+                                            el("mc:AlternateContent", {}, [
+                                              el("mc:Choice", { Requires: "p14" }, [
+                                                el("p:cBhvr", {}, [
+                                                  el("p:cTn", { id: "4", dur: "indefinite" }),
+                                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                                ])
+                                              ])
+                                            ])
+                                          ]),
+                                          el("p:animEffect", { transition: "in", filter: "fade" }, [
+                                            el("mc:AlternateContent", {}, [
+                                              el("mc:Choice", { Requires: "p14" }, [
+                                                el("p:cBhvr", {}, [
+                                                  el("p:cTn", { id: "5", dur: "420" }),
+                                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                                ])
+                                              ])
+                                            ])
+                                          ])
+                                        ]),
+                                        el("mc:Fallback", {}, [
+                                          el("p:set", {}, [
+                                            el("p:cBhvr", {}, [
+                                              el("p:cTn", { id: "6", dur: "1" }),
+                                              el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                            ])
+                                          ])
                                         ])
                                       ])
                                     ])

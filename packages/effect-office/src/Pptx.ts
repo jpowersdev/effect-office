@@ -1075,6 +1075,12 @@ const unwrapAlternateElements = (container: Xml.Element): ReadonlyArray<Xml.Elem
   return out
 }
 
+const timingChild = (node: Xml.Element | undefined, name: string): Xml.Element | undefined =>
+  node === undefined ? undefined : Arr.filter(unwrapAlternateElements(node), (ch) => ch.name === name)[0]
+
+const timingDescend = (node: Xml.Element | undefined, ...names: ReadonlyArray<string>): Xml.Element | undefined =>
+  Arr.reduce(names, node, (cur, name) => timingChild(cur, name))
+
 const timingDescendants = (root: Xml.Element, name: string): ReadonlyArray<Xml.Element> => {
   const out: Array<Xml.Element> = []
   const walk = (node: Xml.Element): void => {
@@ -1095,14 +1101,14 @@ const collectEffectBehaviors = (ctn: Xml.Element): ReadonlyArray<Xml.Element> =>
       if (Arr.contains(allBehaviorNames, node.name)) {
         out.push(node)
       } else if (node.name === "p:par" || node.name === "p:seq" || node.name === "p:excl") {
-        const innerCtn = child(node, "p:cTn")
+        const innerCtn = timingChild(node, "p:cTn")
         if (innerCtn !== undefined && parseTimingTrigger(innerCtn.attributes.nodeType) === undefined) {
-          walkList(child(innerCtn, "p:childTnLst"))
+          walkList(timingChild(innerCtn, "p:childTnLst"))
         }
       }
     }
   }
-  walkList(child(ctn, "p:childTnLst"))
+  walkList(timingChild(ctn, "p:childTnLst"))
   return out
 }
 
@@ -1132,9 +1138,9 @@ const parseTimingEffect = (ctn: Xml.Element, behaviors: ReadonlyArray<Xml.Elemen
     Arr.some(
       sets,
       (s) =>
-        descend(s, "p:cBhvr", "p:attrNameLst", "p:attrName") !== undefined &&
-        ownText(descend(s, "p:cBhvr", "p:attrNameLst", "p:attrName")) === "style.visibility" &&
-        descend(s, "p:to", "p:strVal")?.attributes.val === "visible"
+        timingDescend(s, "p:cBhvr", "p:attrNameLst", "p:attrName") !== undefined &&
+        ownText(timingDescend(s, "p:cBhvr", "p:attrNameLst", "p:attrName")) === "style.visibility" &&
+        timingDescend(s, "p:to", "p:strVal")?.attributes.val === "visible"
     )
   ) {
     return "appear"
@@ -1200,7 +1206,7 @@ export const animations: {
     const behaviors = collectEffectBehaviors(ctn)
     let spTgt: Xml.Element | undefined
     for (const behavior of behaviors) {
-      const candidate = descend(behavior, "p:cBhvr", "p:tgtEl", "p:spTgt")
+      const candidate = timingDescend(behavior, "p:cBhvr", "p:tgtEl", "p:spTgt")
       if (candidate !== undefined) {
         spTgt = candidate
         break
@@ -1208,7 +1214,7 @@ export const animations: {
     }
     const shapeId = parsePlaceholderIdx(spTgt?.attributes.spid)
     if (shapeId === undefined) continue
-    const pRg = spTgt === undefined ? undefined : descend(spTgt, "p:txEl", "p:pRg")
+    const pRg = spTgt === undefined ? undefined : timingDescend(spTgt, "p:txEl", "p:pRg")
     const pStart = parsePlaceholderIdx(pRg?.attributes.st)
     const pEnd = parsePlaceholderIdx(pRg?.attributes.end)
     const paragraphRange = pStart !== undefined && pEnd !== undefined
@@ -1217,13 +1223,13 @@ export const animations: {
     let animDur: number | undefined
     for (const behavior of behaviors) {
       if (!Arr.contains(animationBehaviorNames, behavior.name)) continue
-      const parsed = parsePlaceholderIdx(descend(behavior, "p:cBhvr", "p:cTn")?.attributes.dur)
+      const parsed = parsePlaceholderIdx(timingDescend(behavior, "p:cBhvr", "p:cTn")?.attributes.dur)
       if (parsed !== undefined) {
         animDur = parsed
         break
       }
     }
-    const startDelay = parsePlaceholderIdx(descend(ctn, "p:stCondLst", "p:cond")?.attributes.delay)
+    const startDelay = parsePlaceholderIdx(timingDescend(ctn, "p:stCondLst", "p:cond")?.attributes.delay)
     const shapeName = shapeNames.get(shapeId)
     out.push({
       shapeId,
