@@ -1059,11 +1059,39 @@ const animationBehaviorNames: ReadonlyArray<string> = [
 
 const allBehaviorNames: ReadonlyArray<string> = [...animationBehaviorNames, "p:set", "p:cmd"]
 
+const unwrapAlternateElements = (container: Xml.Element): ReadonlyArray<Xml.Element> => {
+  const out: Array<Xml.Element> = []
+  const push = (node: Xml.Element): void => {
+    if (node.name === "mc:AlternateContent") {
+      const branch = childrenNamed(node, "mc:Choice")[0] ?? child(node, "mc:Fallback")
+      if (branch !== undefined) {
+        for (const inner of elements(branch)) push(inner)
+      }
+    } else {
+      out.push(node)
+    }
+  }
+  for (const ch of elements(container)) push(ch)
+  return out
+}
+
+const timingDescendants = (root: Xml.Element, name: string): ReadonlyArray<Xml.Element> => {
+  const out: Array<Xml.Element> = []
+  const walk = (node: Xml.Element): void => {
+    for (const ch of unwrapAlternateElements(node)) {
+      if (ch.name === name) out.push(ch)
+      walk(ch)
+    }
+  }
+  walk(root)
+  return out
+}
+
 const collectEffectBehaviors = (ctn: Xml.Element): ReadonlyArray<Xml.Element> => {
   const out: Array<Xml.Element> = []
   const walkList = (list: Xml.Element | undefined): void => {
     if (list === undefined) return
-    for (const node of elements(list)) {
+    for (const node of unwrapAlternateElements(list)) {
       if (Arr.contains(allBehaviorNames, node.name)) {
         out.push(node)
       } else if (node.name === "p:par" || node.name === "p:seq" || node.name === "p:excl") {
@@ -1089,8 +1117,8 @@ const parseTimingEffect = (ctn: Xml.Element, behaviors: ReadonlyArray<Xml.Elemen
     if (presetId === "22") return "wipe"
     return "other"
   }
-  const animBehaviors = Arr.filter(behaviors, (b) => Arr.contains(animationBehaviorNames, b.name))
-  const animEffect = Arr.filter(animBehaviors, (b) => b.name === "p:animEffect")[0]
+  const nonSetBehaviors = Arr.filter(behaviors, (b) => b.name !== "p:set")
+  const animEffect = Arr.filter(nonSetBehaviors, (b) => b.name === "p:animEffect")[0]
   if (animEffect !== undefined) {
     if (animEffect.attributes.transition !== "in") return "other"
     const filter = animEffect.attributes.filter ?? ""
@@ -1098,7 +1126,7 @@ const parseTimingEffect = (ctn: Xml.Element, behaviors: ReadonlyArray<Xml.Elemen
     if (Str.startsWith("wipe")(filter)) return "wipe"
     return "other"
   }
-  if (animBehaviors.length > 0) return "other"
+  if (nonSetBehaviors.length > 0) return "other"
   const sets = Arr.filter(behaviors, (b) => b.name === "p:set")
   if (
     Arr.some(
@@ -1114,20 +1142,8 @@ const parseTimingEffect = (ctn: Xml.Element, behaviors: ReadonlyArray<Xml.Elemen
   return "other"
 }
 
-const findSlideTiming = (xml: Xml.Element): Xml.Element | undefined => {
-  const direct = child(xml, "p:timing")
-  if (direct !== undefined) return direct
-  for (const alt of childrenNamed(xml, "mc:AlternateContent")) {
-    for (const choice of childrenNamed(alt, "mc:Choice")) {
-      const found = child(choice, "p:timing")
-      if (found !== undefined) return found
-    }
-    const fallback = child(alt, "mc:Fallback")
-    const found = fallback === undefined ? undefined : child(fallback, "p:timing")
-    if (found !== undefined) return found
-  }
-  return undefined
-}
+const findSlideTiming = (xml: Xml.Element): Xml.Element | undefined =>
+  Arr.filter(unwrapAlternateElements(xml), (node) => node.name === "p:timing")[0]
 
 const slideShapeNames = (xml: Xml.Element): ReadonlyMap<number, string> => {
   const spTree = descend(xml, "p:cSld", "p:spTree")
@@ -1174,11 +1190,11 @@ export const animations: {
   if (xml === undefined) return []
   const timing = findSlideTiming(xml)
   if (timing === undefined) return []
-  const mainSeq = Arr.filter(descendants(timing, "p:cTn"), (n) => n.attributes.nodeType === "mainSeq")[0]
+  const mainSeq = Arr.filter(timingDescendants(timing, "p:cTn"), (n) => n.attributes.nodeType === "mainSeq")[0]
   if (mainSeq === undefined) return []
   const shapeNames = slideShapeNames(xml)
   const out: Array<SlideAnimationInfo> = []
-  for (const ctn of descendants(mainSeq, "p:cTn")) {
+  for (const ctn of timingDescendants(mainSeq, "p:cTn")) {
     const trigger = parseTimingTrigger(ctn.attributes.nodeType)
     if (trigger === undefined) continue
     const behaviors = collectEffectBehaviors(ctn)
@@ -1198,10 +1214,15 @@ export const animations: {
     const paragraphRange = pStart !== undefined && pEnd !== undefined
       ? { start: pStart, end: pEnd }
       : undefined
-    const animNode = Arr.filter(behaviors, (b) => Arr.contains(animationBehaviorNames, b.name))[0]
-    const animDur = animNode === undefined
-      ? undefined
-      : parsePlaceholderIdx(descend(animNode, "p:cBhvr", "p:cTn")?.attributes.dur)
+    let animDur: number | undefined
+    for (const behavior of behaviors) {
+      if (!Arr.contains(animationBehaviorNames, behavior.name)) continue
+      const parsed = parsePlaceholderIdx(descend(behavior, "p:cBhvr", "p:cTn")?.attributes.dur)
+      if (parsed !== undefined) {
+        animDur = parsed
+        break
+      }
+    }
     const startDelay = parsePlaceholderIdx(descend(ctn, "p:stCondLst", "p:cond")?.attributes.delay)
     const shapeName = shapeNames.get(shapeId)
     out.push({
@@ -1931,6 +1952,30 @@ const validTriggers: ReadonlyArray<AnimationTrigger> = ["click", "withPrevious",
 const hasVisibleText = (content: RichText.Content): boolean =>
   Arr.some(RichText.toTexts(content), (run) => Str.trim(run.text).length > 0)
 
+const validateByParagraphTarget = (
+  targetLabel: string,
+  paragraphs: ReadonlyArray<RichText.Content> | undefined,
+  fromParagraphOpt: number | undefined
+): ReadonlyArray<number> => {
+  if (paragraphs === undefined) {
+    throw unsupported("byParagraph animation requires a text placeholder or text box")
+  }
+  const fromParagraph = fromParagraphOpt ?? 0
+  if (fromParagraphOpt !== undefined && fromParagraph >= paragraphs.length) {
+    throw unsupported(
+      `Animation fromParagraph (${fromParagraph}) is out of range for target ${targetLabel} with ${paragraphs.length} paragraph(s)`
+    )
+  }
+  const indices: Array<number> = []
+  for (let p = fromParagraph; p < paragraphs.length; p++) {
+    if (hasVisibleText(paragraphs[p]!)) indices.push(p)
+  }
+  if (indices.length === 0) {
+    throw unsupported(`byParagraph animation target ${targetLabel} has no visible text paragraphs to animate`)
+  }
+  return indices
+}
+
 const validateSlideAnimationOptions = (slide: Slide): void => {
   if (slide.reveal !== undefined && slide.animations !== undefined && slide.animations.length > 0) {
     throw unsupported("Slide cannot specify both reveal and animations")
@@ -1939,6 +1984,7 @@ const validateSlideAnimationOptions = (slide: Slide): void => {
     throw unsupported(`Unsupported slide reveal preset "${String(slide.reveal)}"`)
   }
   const shapes = slide.shapes ?? []
+  const seenShapes = new Set<number>()
   for (const anim of slide.animations ?? []) {
     if (anim.effect !== undefined && !Arr.contains(validEffects, anim.effect)) {
       throw unsupported(`Unsupported animation effect "${String(anim.effect)}"`)
@@ -1963,12 +2009,27 @@ const validateSlideAnimationOptions = (slide: Slide): void => {
       throw unsupported("Animation fromParagraph requires byParagraph: true")
     }
     if (typeof anim.target !== "string") {
+      if (anim.target === null || typeof anim.target !== "object" || !("shape" in anim.target)) {
+        throw unsupported("Animation target must be a placeholder key or { shape: number }")
+      }
       const idx = anim.target.shape
       if (!Number.isSafeInteger(idx) || idx < 0) {
         throw unsupported(`Animation shape index must be a non-negative integer, got ${idx}`)
       }
-      if (shapes[idx] === undefined) {
+      const item = shapes[idx]
+      if (item === undefined) {
         throw notFound(`Animated shape index ${idx} does not exist (slide has ${shapes.length} shapes)`)
+      }
+      if (seenShapes.has(idx)) {
+        throw unsupported(`Animation target shape ${idx} refers to a shape that is already animated on this slide`)
+      }
+      seenShapes.add(idx)
+      if (anim.byParagraph === true) {
+        validateByParagraphTarget(
+          `shape ${idx}`,
+          item._tag === "TextBox" ? item.paragraphs : undefined,
+          anim.fromParagraph
+        )
       }
     }
   }
@@ -2071,19 +2132,8 @@ const buildSlideTiming = (
       }
       targetedSpids.add(spid)
       if (anim.byParagraph === true) {
-        if (paragraphs === undefined) {
-          throw unsupported("byParagraph animation requires a text placeholder or text box")
-        }
-        const fromParagraph = anim.fromParagraph ?? 0
-        if (fromParagraph >= paragraphs.length) {
-          throw unsupported(
-            `Animation fromParagraph (${fromParagraph}) is out of range for target ${targetLabel} with ${paragraphs.length} paragraph(s)`
-          )
-        }
-        let added = 0
-        for (let p = fromParagraph; p < paragraphs.length; p++) {
-          if (!hasVisibleText(paragraphs[p]!)) continue
-          added++
+        const indices = validateByParagraphTarget(targetLabel, paragraphs, anim.fromParagraph)
+        for (const p of indices) {
           expanded.push({
             spid,
             hasText: true,
@@ -2095,9 +2145,6 @@ const buildSlideTiming = (
             durationMs,
             delayMs
           })
-        }
-        if (added === 0) {
-          throw unsupported(`byParagraph animation target ${targetLabel} has no visible text paragraphs to animate`)
         }
       } else {
         const hasText = paragraphs !== undefined && Arr.some(paragraphs, hasVisibleText)

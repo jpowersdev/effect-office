@@ -1585,6 +1585,104 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         package: Opc.setXml(base.package, slidePath, interactiveOnly)
       }
       assert.deepStrictEqual(Pptx.animations(interactiveDeck, Pptx.nodes(interactiveDeck)[0]!), [])
+
+      // Nested mc:AlternateContent inside mainSeq and wrapping behaviors, plus p:cmd non-appear and undated p:anim before timed p:animEffect
+      const nestedAltXml = el(slideXml.name, slideXml.attributes, [
+        ...slideXml.children,
+        el("p:timing", {}, [
+          el("p:tnLst", {}, [
+            el("p:par", {}, [
+              el("p:cTn", { id: "1", dur: "indefinite", nodeType: "tmRoot" }, [
+                el("p:childTnLst", {}, [
+                  el("p:seq", {}, [
+                    el("p:cTn", { id: "2", dur: "indefinite", nodeType: "mainSeq" }, [
+                      el("p:childTnLst", {}, [
+                        el("mc:AlternateContent", {}, [
+                          el("mc:Choice", { Requires: "p14" }, [
+                            el("p:par", {}, [
+                              el("p:cTn", { id: "3", nodeType: "clickEffect" }, [
+                                el("p:childTnLst", {}, [
+                                  el("mc:AlternateContent", {}, [
+                                    el("mc:Choice", { Requires: "p14" }, [
+                                      el("p:anim", {}, [
+                                        el("p:cBhvr", {}, [
+                                          el("p:cTn", { id: "4", dur: "indefinite" }),
+                                          el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                        ])
+                                      ]),
+                                      el("p:animEffect", { transition: "in", filter: "fade" }, [
+                                        el("p:cBhvr", {}, [
+                                          el("p:cTn", { id: "5", dur: "420" }),
+                                          el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                        ])
+                                      ])
+                                    ]),
+                                    el("mc:Fallback", {}, [
+                                      el("p:set", {}, [
+                                        el("p:cBhvr", {}, [
+                                          el("p:cTn", { id: "6", dur: "1" }),
+                                          el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                        ])
+                                      ])
+                                    ])
+                                  ])
+                                ])
+                              ])
+                            ])
+                          ]),
+                          el("mc:Fallback", {}, [
+                            el("p:par", {}, [
+                              el("p:cTn", { id: "7", presetID: "1", presetClass: "entr", nodeType: "clickEffect" }, [
+                                el("p:childTnLst", {}, [
+                                  el("p:set", {}, [
+                                    el("p:cBhvr", {}, [
+                                      el("p:cTn", { id: "8", dur: "1" }),
+                                      el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                    ])
+                                  ])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ]),
+                        // p:set + p:cmd without preset must report "other", not "appear"
+                        el("p:par", {}, [
+                          el("p:cTn", { id: "9", nodeType: "clickEffect" }, [
+                            el("p:childTnLst", {}, [
+                              el("p:set", {}, [
+                                el("p:cBhvr", {}, [
+                                  el("p:cTn", { id: "10", dur: "1" }),
+                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })]),
+                                  el("p:attrNameLst", {}, [el("p:attrName", {}, ["style.visibility"])])
+                                ]),
+                                el("p:to", {}, [el("p:strVal", { val: "visible" })])
+                              ]),
+                              el("p:cmd", { type: "call", cmd: "playFrom(0.0)" }, [
+                                el("p:cBhvr", {}, [
+                                  el("p:cTn", { id: "11", dur: "1" }),
+                                  el("p:tgtEl", {}, [el("p:spTgt", { spid: "2" })])
+                                ])
+                              ])
+                            ])
+                          ])
+                        ])
+                      ])
+                    ])
+                  ])
+                ])
+              ])
+            ])
+          ])
+        ])
+      ])
+      const nestedAltDeck: Pptx.Presentation = {
+        ...base,
+        package: Opc.setXml(base.package, slidePath, nestedAltXml)
+      }
+      assert.deepStrictEqual(Pptx.animations(nestedAltDeck, Pptx.nodes(nestedAltDeck)[0]!), [
+        { shapeId: 2, shapeName: "Title", effect: "fade", trigger: "click", durationMs: 420 },
+        { shapeId: 2, shapeName: "Title", effect: "other", trigger: "click" }
+      ])
     }
   )
 
@@ -1737,6 +1835,94 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
           ])
         ),
       /Unsupported slide reveal preset/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: [],
+              animations: [{ target: "body", byParagraph: true }]
+            })
+          ])
+        ),
+      /no visible text/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: undefined as unknown as string }]
+            })
+          ])
+        ),
+      /Animation target must be/i
+    )
+    // Same-named layout fallback does not mask layout-independent freeform shape errors
+    const altTwoContent = el("p:sldLayout", {
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+    }, [
+      el("p:cSld", { name: "Two Content" }, [
+        el("p:spTree", {}, [
+          el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+          el("p:grpSpPr")
+        ])
+      ])
+    ])
+    const master2 = el("p:sldMaster", {
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+    }, [
+      el("p:cSld", {}, [
+        el("p:spTree", {}, [
+          el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+          el("p:grpSpPr")
+        ])
+      ])
+    ])
+    const withAltMaster = Opc.addPart(Pptx.empty.package, "ppt/presentation.xml", {
+      path: "ppt/slideMasters/slideMaster2.xml",
+      type: "slideMaster",
+      contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml",
+      xml: master2
+    })
+    const withAltLayout = Opc.addPart(withAltMaster, "ppt/slideMasters/slideMaster2.xml", {
+      path: "ppt/slideLayouts/slideLayout98.xml",
+      type: "slideLayout",
+      contentType: "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+      xml: altTwoContent
+    })
+    const dupLayoutDeck: Pptx.Presentation = { ...Pptx.empty, package: withAltLayout }
+    assert.throws(
+      () =>
+        dupLayoutDeck.pipe(
+          Pptx.append([
+            Pptx.slide("Two Content", {
+              placeholders: { "Missing Slot": "x" },
+              shapes: [Pptx.textBox({ x: 1, y: 1, width: 3, height: 1 }, ["Only one"])],
+              animations: [{ target: { shape: 0 }, byParagraph: true, fromParagraph: 1 }]
+            })
+          ])
+        ),
+      /fromParagraph \(1\) is out of range/i
+    )
+    assert.throws(
+      () =>
+        dupLayoutDeck.pipe(
+          Pptx.append([
+            Pptx.slide("Two Content", {
+              placeholders: { "Missing Slot": "x" },
+              shapes: [Pptx.textBox({ x: 1, y: 1, width: 3, height: 1 }, ["Only one"])],
+              animations: [{ target: { shape: 0 } }, { target: { shape: 0 } }]
+            })
+          ])
+        ),
+      /already animated/i
     )
     // ST_TLTime uint32 overflow (> 4_294_967_295 ms)
     assert.throws(
