@@ -1320,110 +1320,110 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       assert.strictEqual(Pptx.animations(replaced, replacedNodes[1]!).length, 2)
     }))
 
-  it.effect("resolves standard body/title shorthands consistently and excludes chrome placeholders from reveal", () =>
-    Effect.gen(function*() {
-      // 1. Built-in Comparison layout has two type="body" headings; target: "body" matches Slide.body
-      const compDeck = Pptx.empty.pipe(
-        Pptx.append([
-          Pptx.slide("Comparison", {
-            title: "Compare",
-            body: ["Intro heading"],
-            animations: [{ target: "body", effect: "fade" }]
-          })
-        ])
-      )
-      assert.deepStrictEqual(Pptx.animations(compDeck, Pptx.nodes(compDeck)[0]!), [
-        { shapeId: 3, shapeName: "Left Heading", effect: "fade", trigger: "click", durationMs: 500 }
+  it("resolves standard body/title shorthands consistently and excludes chrome placeholders from reveal", () => {
+    // 1. Built-in Comparison layout has two type="body" headings; target: "body" matches Slide.body
+    const compDeck = Pptx.empty.pipe(
+      Pptx.append([
+        Pptx.slide("Comparison", {
+          title: "Compare",
+          body: ["Intro heading"],
+          animations: [{ target: "body", effect: "fade" }]
+        })
       ])
+    )
+    assert.deepStrictEqual(Pptx.animations(compDeck, Pptx.nodes(compDeck)[0]!), [
+      { shapeId: 3, shapeName: "Left Heading", effect: "fade", trigger: "click", durationMs: 500 }
+    ])
 
-      // 2. Content-with-Caption layout (title, obj, body, ftr): Slide.body fills obj, NOT body caption; reveal skips ftr
-      const captionLayout = el("p:sldLayout", {
-        "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
-        "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-        "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
-      }, [
-        el("p:cSld", { name: "Content with Caption" }, [
-          el("p:spTree", {}, [
-            el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
-            el("p:grpSpPr"),
-            el("p:sp", {}, [
-              el("p:nvSpPr", {}, [
-                el("p:cNvPr", { id: "2", name: "Title" }),
-                el("p:cNvSpPr"),
-                el("p:nvPr", {}, [el("p:ph", { type: "title" })])
-              ]),
-              el("p:spPr"),
-              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+    // 2. Content-with-Caption layout (title, obj, body, ftr): Slide.body fills obj, NOT body caption; reveal skips ftr
+    const captionLayout = el("p:sldLayout", {
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+      "xmlns:p": "http://schemas.openxmlformats.org/presentationml/2006/main"
+    }, [
+      el("p:cSld", { name: "Content with Caption" }, [
+        el("p:spTree", {}, [
+          el("p:nvGrpSpPr", {}, [el("p:cNvPr", { id: "1", name: "" }), el("p:cNvGrpSpPr"), el("p:nvPr")]),
+          el("p:grpSpPr"),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "2", name: "Title" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "title" })])
             ]),
-            el("p:sp", {}, [
-              el("p:nvSpPr", {}, [
-                el("p:cNvPr", { id: "3", name: "Main Content" }),
-                el("p:cNvSpPr"),
-                el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "1" })])
-              ]),
-              el("p:spPr"),
-              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ]),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "3", name: "Main Content" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "obj", idx: "1" })])
             ]),
-            el("p:sp", {}, [
-              el("p:nvSpPr", {}, [
-                el("p:cNvPr", { id: "4", name: "Caption" }),
-                el("p:cNvSpPr"),
-                el("p:nvPr", {}, [el("p:ph", { type: "body", idx: "2" })])
-              ]),
-              el("p:spPr"),
-              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ]),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "4", name: "Caption" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "body", idx: "2" })])
             ]),
-            el("p:sp", {}, [
-              el("p:nvSpPr", {}, [
-                el("p:cNvPr", { id: "5", name: "Footer" }),
-                el("p:cNvSpPr"),
-                el("p:nvPr", {}, [el("p:ph", { type: "ftr", idx: "10" })])
-              ]),
-              el("p:spPr"),
-              el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
-            ])
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
+          ]),
+          el("p:sp", {}, [
+            el("p:nvSpPr", {}, [
+              el("p:cNvPr", { id: "5", name: "Footer" }),
+              el("p:cNvSpPr"),
+              el("p:nvPr", {}, [el("p:ph", { type: "ftr", idx: "10" })])
+            ]),
+            el("p:spPr"),
+            el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")])
           ])
         ])
       ])
-      const customDeck: Pptx.Presentation = {
-        ...Pptx.empty,
-        package: Opc.setXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout6.xml", captionLayout)
-      }
-      const populated = customDeck.pipe(
-        Pptx.append([
-          // body only -> target: "body" animates Main Content (obj), not unfilled Caption (body)
-          Pptx.slide("Content with Caption", {
-            title: "Body Only",
-            body: ["Bullet 1"],
-            animations: [{ target: "body" }]
-          }),
-          // body + Caption -> target: "body" still animates Main Content (obj), not Caption
-          Pptx.slide("Content with Caption", {
-            title: "Body And Caption",
-            body: ["Bullet 1"],
-            placeholders: { Caption: "Caption text" },
-            animations: [{ target: "body" }]
-          }),
-          // reveal excludes Footer (ftr) chrome placeholder
-          Pptx.slide("Content with Caption", {
-            title: "Reveal Skips Footer",
-            body: ["Bullet 1"],
-            placeholders: { Footer: "Confidential" },
-            reveal: "by-paragraph"
-          })
-        ])
-      )
-      const nodes = Pptx.nodes(populated)
-      assert.strictEqual(Pptx.animations(populated, nodes[0]!)[0]!.shapeName, "Main Content")
-      assert.strictEqual(Pptx.animations(populated, nodes[1]!)[0]!.shapeName, "Main Content")
-      assert.deepStrictEqual(
-        Pptx.animations(populated, nodes[2]!).map((a) => a.shapeName),
-        ["Main Content"]
-      )
-    }))
+    ])
+    const customDeck: Pptx.Presentation = {
+      ...Pptx.empty,
+      package: Opc.setXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout6.xml", captionLayout)
+    }
+    const populated = customDeck.pipe(
+      Pptx.append([
+        // body only -> target: "body" animates Main Content (obj), not unfilled Caption (body)
+        Pptx.slide("Content with Caption", {
+          title: "Body Only",
+          body: ["Bullet 1"],
+          animations: [{ target: "body" }]
+        }),
+        // body + Caption -> target: "body" still animates Main Content (obj), not Caption
+        Pptx.slide("Content with Caption", {
+          title: "Body And Caption",
+          body: ["Bullet 1"],
+          placeholders: { Caption: "Caption text" },
+          animations: [{ target: "body" }]
+        }),
+        // reveal excludes Footer (ftr) chrome placeholder
+        Pptx.slide("Content with Caption", {
+          title: "Reveal Skips Footer",
+          body: ["Bullet 1"],
+          placeholders: { Footer: "Confidential" },
+          reveal: "by-paragraph"
+        })
+      ])
+    )
+    const nodes = Pptx.nodes(populated)
+    assert.strictEqual(Pptx.animations(populated, nodes[0]!)[0]!.shapeName, "Main Content")
+    assert.strictEqual(Pptx.animations(populated, nodes[1]!)[0]!.shapeName, "Main Content")
+    assert.deepStrictEqual(
+      Pptx.animations(populated, nodes[2]!).map((a) => a.shapeName),
+      ["Main Content"]
+    )
+  })
 
-  it.effect("parses foreign timing trees (mc:AlternateContent, groups/connectors, trigger conditions, non-appear presets)", () =>
-    Effect.gen(function*() {
+  it(
+    "parses foreign timing trees (mc:AlternateContent, groups/connectors, trigger conditions, non-appear presets)",
+    () => {
       const base = Pptx.empty.pipe(Pptx.append([Pptx.slide("Title Only", { title: "Foreign" })]))
       const slidePath = Pptx.nodes(base)[0]!.path
       const slideXml = Opc.getXml(base.package, slidePath)!
@@ -1585,178 +1585,178 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         package: Opc.setXml(base.package, slidePath, interactiveOnly)
       }
       assert.deepStrictEqual(Pptx.animations(interactiveDeck, Pptx.nodes(interactiveDeck)[0]!), [])
-    }))
+    }
+  )
 
-  it.effect("validates animation options, duplicate targets, ranges, ST_TLTime overflow, and runtime enums", () =>
-    Effect.gen(function*() {
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                title: "Conflict",
-                body: ["A"],
-                reveal: "by-paragraph",
-                animations: [{ target: "body" }]
-              })
-            ])
-          ),
-        /both reveal and animations/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["A", "B"],
-                animations: [
-                  { target: "body" },
-                  { target: "Content", byParagraph: true }
-                ]
-              })
-            ])
-          ),
-        /already animated/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Two Content", {
-                placeholders: { "Left Content": Pptx.placeholderImage(tinyPng) },
-                animations: [{ target: "Left Content", byParagraph: true }]
-              })
-            ])
-          ),
-        /byParagraph animation requires a text/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["A", "B"],
-                animations: [{ target: "body", fromParagraph: 1 }]
-              })
-            ])
-          ),
-        /fromParagraph requires byParagraph/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["Only one"],
-                animations: [{ target: "body", byParagraph: true, fromParagraph: 1 }]
-              })
-            ])
-          ),
-        /out of range.*1 paragraph/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["", "   "],
-                animations: [{ target: "body", byParagraph: true }]
-              })
-            ])
-          ),
-        /no visible text/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                title: "Unfilled",
-                animations: [{ target: "body" }]
-              })
-            ])
-          ),
-        /not filled/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title Only", {
-                title: "Bad shape",
-                animations: [{ target: { shape: 0 } }]
-              })
-            ])
-          ),
-        /shape index 0 does not exist/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["A"],
-                animations: [{ target: "body", durationMs: 0 }]
-              })
-            ])
-          ),
-        /durationMs/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["A"],
-                animations: [{ target: "body", delayMs: -1 }]
-              })
-            ])
-          ),
-        /delayMs/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["A"],
-                animations: [{ target: "body", effect: "zoom" as Pptx.AnimationEffect }]
-              })
-            ])
-          ),
-        /Unsupported animation effect/i
-      )
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: ["A"],
-                reveal: "bogus" as Pptx.SlideReveal
-              })
-            ])
-          ),
-        /Unsupported slide reveal preset/i
-      )
-      // ST_TLTime uint32 overflow (> 4_294_967_295 ms)
-      assert.throws(
-        () =>
-          Pptx.empty.pipe(
-            Pptx.append([
-              Pptx.slide("Title and Content", {
-                body: Arr.makeBy(3600, (i) => `Item ${i}`),
-                animations: [{
-                  target: "body",
-                  byParagraph: true,
-                  effect: "fade",
-                  trigger: "afterPrevious",
-                  durationMs: 600_000,
-                  delayMs: 600_000
-                }]
-              })
-            ])
-          ),
-        /ST_TLTime/i
-      )
-    }))
+  it("validates animation options, duplicate targets, ranges, ST_TLTime overflow, and runtime enums", () => {
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              title: "Conflict",
+              body: ["A"],
+              reveal: "by-paragraph",
+              animations: [{ target: "body" }]
+            })
+          ])
+        ),
+      /both reveal and animations/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A", "B"],
+              animations: [
+                { target: "body" },
+                { target: "Content", byParagraph: true }
+              ]
+            })
+          ])
+        ),
+      /already animated/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Two Content", {
+              placeholders: { "Left Content": Pptx.placeholderImage(tinyPng) },
+              animations: [{ target: "Left Content", byParagraph: true }]
+            })
+          ])
+        ),
+      /byParagraph animation requires a text/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A", "B"],
+              animations: [{ target: "body", fromParagraph: 1 }]
+            })
+          ])
+        ),
+      /fromParagraph requires byParagraph/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["Only one"],
+              animations: [{ target: "body", byParagraph: true, fromParagraph: 1 }]
+            })
+          ])
+        ),
+      /out of range.*1 paragraph/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["", "   "],
+              animations: [{ target: "body", byParagraph: true }]
+            })
+          ])
+        ),
+      /no visible text/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              title: "Unfilled",
+              animations: [{ target: "body" }]
+            })
+          ])
+        ),
+      /not filled/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title Only", {
+              title: "Bad shape",
+              animations: [{ target: { shape: 0 } }]
+            })
+          ])
+        ),
+      /shape index 0 does not exist/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: "body", durationMs: 0 }]
+            })
+          ])
+        ),
+      /durationMs/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: "body", delayMs: -1 }]
+            })
+          ])
+        ),
+      /delayMs/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              animations: [{ target: "body", effect: "zoom" as Pptx.AnimationEffect }]
+            })
+          ])
+        ),
+      /Unsupported animation effect/i
+    )
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: ["A"],
+              reveal: "bogus" as Pptx.SlideReveal
+            })
+          ])
+        ),
+      /Unsupported slide reveal preset/i
+    )
+    // ST_TLTime uint32 overflow (> 4_294_967_295 ms)
+    assert.throws(
+      () =>
+        Pptx.empty.pipe(
+          Pptx.append([
+            Pptx.slide("Title and Content", {
+              body: Arr.makeBy(3600, (i) => `Item ${i}`),
+              animations: [{
+                target: "body",
+                byParagraph: true,
+                effect: "fade",
+                trigger: "afterPrevious",
+                durationMs: 600_000,
+                delayMs: 600_000
+              }]
+            })
+          ])
+        ),
+      /ST_TLTime/i
+    )
+  })
 })
