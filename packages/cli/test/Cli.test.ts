@@ -1030,8 +1030,8 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
                 "Right Content": ["Summary"]
               },
               animations: [
-                { target: "Left Content", byParagraph: true, effect: "fade", durationMs: 350 },
-                { target: "Right Content", effect: "appear", trigger: "click" }
+                { target: "Left Content", byParagraph: true, effect: "flyIn", durationMs: 350 },
+                { target: "Right Content", effect: "fade", trigger: "afterPrevious" }
               ]
             }
           ]
@@ -1051,11 +1051,11 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         [0, 1, 2]
       )
       assert.deepStrictEqual(
-        Pptx.animations(decoded, nodes[1]!).map((a) => [a.shapeName, a.effect]),
+        Pptx.animations(decoded, nodes[1]!).map((a) => [a.shapeName, a.effect, a.trigger]),
         [
-          ["Left Content", "fade"],
-          ["Left Content", "fade"],
-          ["Right Content", "appear"]
+          ["Left Content", "flyIn", "click"],
+          ["Left Content", "flyIn", "click"],
+          ["Right Content", "fade", "afterPrevious"]
         ]
       )
 

@@ -64,14 +64,13 @@ const PlaceholderValueSpec = Schema.Union([
 
 const SlideRevealSpec = Schema.Literals([
   "by-paragraph",
-  "by-paragraph-after-first",
   "fade-by-paragraph",
-  "fade-by-paragraph-after-first"
+  "fly-in-by-paragraph"
 ])
 
 const SlideAnimationSpec = Schema.Struct({
   target: Schema.String,
-  effect: Schema.optional(Schema.Literals(["appear", "fade", "wipe"])),
+  effect: Schema.optional(Schema.Literals(["appear", "fade", "flyIn", "wipe"])),
   trigger: Schema.optional(Schema.Literals(["click", "withPrevious", "afterPrevious"])),
   durationMs: Schema.optional(Schema.Finite),
   delayMs: Schema.optional(Schema.Finite),

@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import type * as Xml from "effect/encoding/Xml"
 import * as Convert from "../src/Convert.ts"
 import { child, descend, descendants, el, ownText } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
@@ -1249,13 +1250,13 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
             transition: { kind: "fade" },
             reveal: "by-paragraph"
           }),
-          // 2. reveal: "fade-by-paragraph-after-first" (bullet 0 stays visible on enter)
+          // 2. reveal: "fly-in-by-paragraph" (presetID=2, ppt_x/ppt_y anims)
           Pptx.slide("Title and Content", {
-            title: "Keep First",
-            body: ["Always visible", "Click 1", "Click 2"],
-            reveal: "fade-by-paragraph-after-first"
+            title: "Fly In Bullets",
+            body: ["Fly 1", "Fly 2"],
+            reveal: "fly-in-by-paragraph"
           }),
-          // 3. Two Content with explicit animations: byParagraph + whole-shape image + withPrevious/afterPrevious
+          // 3. Two Content with explicit animations: byParagraph + whole-shape image afterPrevious + withPrevious
           Pptx.slide("Two Content", {
             title: "Split Reveal",
             placeholders: {
@@ -1271,7 +1272,7 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
               { target: { shape: 0 }, effect: "appear", trigger: "withPrevious" }
             ]
           }),
-          // 4. Auto-start on slide entry ("withPrevious" on first step) + "body" shorthand
+          // 4. Auto-start on slide entry ("afterPrevious" on first step) + "body" shorthand + fromParagraph
           Pptx.slide("Title and Content", {
             title: "Auto Start",
             body: ["Immediate bullet", "Follow-up bullet"],
@@ -1279,11 +1280,11 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
               { target: "body", byParagraph: true, effect: "fade", trigger: "afterPrevious", fromParagraph: 1 }
             ]
           }),
-          // 5. No-op reveal (single bullet with -after-first) omits <p:timing>
+          // 5. No-op animations (empty array) omits <p:timing>
           Pptx.slide("Title and Content", {
             title: "Single",
             body: ["Only bullet"],
-            reveal: "by-paragraph-after-first"
+            animations: []
           })
         ])
       )
@@ -1315,28 +1316,30 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         { shapeId: 3, shapeName: "Content", paragraphRange: { start: 2, end: 2 }, effect: "appear", trigger: "click" }
       ])
 
-      // Slide 2: fade-by-paragraph-after-first -> only paragraphs 1 and 2 animated with fade
+      // Slide 2: fly-in-by-paragraph -> presetID=2 with ppt_x and ppt_y animations
       const s2Anims = Pptx.animations(reopened, slideNodes[1]!)
       assert.deepStrictEqual(s2Anims, [
         {
           shapeId: 3,
           shapeName: "Content",
-          paragraphRange: { start: 1, end: 1 },
-          effect: "fade",
+          paragraphRange: { start: 0, end: 0 },
+          effect: "flyIn",
           trigger: "click",
           durationMs: 500
         },
         {
           shapeId: 3,
           shapeName: "Content",
-          paragraphRange: { start: 2, end: 2 },
-          effect: "fade",
+          paragraphRange: { start: 1, end: 1 },
+          effect: "flyIn",
           trigger: "click",
           durationMs: 500
         }
       ])
+      const s2Xml = Opc.getXml(reopened.package, slideNodes[1]!.path)!
+      assert.strictEqual(descendants(child(s2Xml, "p:timing")!, "p:anim").length, 4)
 
-      // Slide 3: Two Content + image + freeform shape, verifying afterPrevious onEnd link and withPrevious grouping
+      // Slide 3: Two Content + image + freeform shape, verifying cumulative delay on afterPrevious chain and bldP list
       const s3Anims = Pptx.animations(reopened, slideNodes[2]!)
       assert.deepStrictEqual(s3Anims, [
         {
@@ -1371,26 +1374,40 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
         }
       ])
       const s3Xml = Opc.getXml(reopened.package, slideNodes[2]!.path)!
-      const onEndConds = Arr.filter(
-        descendants(child(s3Xml, "p:timing")!, "p:cond"),
-        (c) => c.attributes.evt === "onEnd"
+      const s3MainSeq = Arr.filter(
+        descendants(child(s3Xml, "p:timing")!, "p:cTn"),
+        (n) => n.attributes.nodeType === "mainSeq"
+      )[0]!
+      const s3Click2Chains = child(
+        descend(child(s3MainSeq, "p:childTnLst")!.children[1] as Xml.Element, "p:cTn")!,
+        "p:childTnLst"
+      )!.children
+      assert.strictEqual(s3Click2Chains.length, 2)
+      assert.strictEqual(
+        descend(s3Click2Chains[1] as Xml.Element, "p:cTn", "p:stCondLst", "p:cond")?.attributes.delay,
+        "300"
       )
-      assert.strictEqual(onEndConds.length, 1)
-      assert.isDefined(child(onEndConds[0]!, "p:tn")?.attributes.val)
-      // Only Left Content (spid 3) has a paragraph build in bldLst
       assert.deepStrictEqual(
-        Arr.map(descendants(child(s3Xml, "p:timing")!, "p:bldP"), (b) => b.attributes.spid),
-        ["3"]
+        Arr.map(descendants(child(s3Xml, "p:timing")!, "p:bldP"), (b) => [b.attributes.spid, b.attributes.build]),
+        [
+          ["3", "p"],
+          ["4", undefined],
+          ["5", undefined]
+        ]
       )
 
-      // Slide 4: auto-start first click group uses delay="0" (not "indefinite") and "body" shorthand resolved to Content
+      // Slide 4: auto-start first click group uses PowerPoint delay="indefinite" + evt="onBegin" tn="2"
       const s4Xml = Opc.getXml(reopened.package, slideNodes[3]!.path)!
       const s4MainSeq = Arr.filter(
         descendants(child(s4Xml, "p:timing")!, "p:cTn"),
         (n) => n.attributes.nodeType === "mainSeq"
       )[0]!
       const firstClickGroup = descend(s4MainSeq, "p:childTnLst", "p:par", "p:cTn")!
-      assert.strictEqual(descend(firstClickGroup, "p:stCondLst", "p:cond")?.attributes.delay, "0")
+      const firstConds = descendants(child(firstClickGroup, "p:stCondLst")!, "p:cond")
+      assert.strictEqual(firstConds.length, 2)
+      assert.strictEqual(firstConds[0]!.attributes.delay, "indefinite")
+      assert.strictEqual(firstConds[1]!.attributes.evt, "onBegin")
+      assert.strictEqual(child(firstConds[1]!, "p:tn")?.attributes.val, "2")
       assert.deepStrictEqual(Pptx.animations(reopened, slideNodes[3]!), [
         {
           shapeId: 3,

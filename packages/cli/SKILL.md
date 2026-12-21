@@ -67,7 +67,7 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
 }
 ```
 
-Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`; optional `reveal`: `"by-paragraph" | "by-paragraph-after-first" | "fade-by-paragraph" | "fade-by-paragraph-after-first"` or `animations`: `[{ target, effect?, trigger?, durationMs?, delayMs?, byParagraph?, fromParagraph? }]`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
+Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`; optional `reveal`: `"by-paragraph" | "fade-by-paragraph" | "fly-in-by-paragraph"` or `animations`: `[{ target, effect?: "appear" | "fade" | "flyIn" | "wipe", trigger?: "click" | "withPrevious" | "afterPrevious", durationMs?, delayMs?, byParagraph?, fromParagraph? }]`), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
 
 ### Word (`.docx` / `.dotx` / `.docm`)
 

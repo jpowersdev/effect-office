@@ -112,7 +112,7 @@ export interface SlideTransition {
  * @category models
  * @since 0.5.0
  */
-export type AnimationEffect = "appear" | "fade" | "wipe"
+export type AnimationEffect = "appear" | "fade" | "flyIn" | "wipe"
 
 /**
  * When an animation step starts relative to the previous step.
@@ -147,9 +147,8 @@ export type AnimationTarget = string | { readonly shape: number }
  * **Details**
  *
  * Targets every filled non-title text placeholder (and any `TextBox` in
- * `Slide.shapes`) in reading order. The `*-after-first` variants leave the
- * first paragraph visible on slide entry and reveal subsequent paragraphs on
- * click.
+ * `Slide.shapes`) in reading order, revealing each paragraph on click with
+ * `"appear"`, `"fade"`, or `"flyIn"`.
  *
  * @stability experimental
  * @category models
@@ -157,9 +156,8 @@ export type AnimationTarget = string | { readonly shape: number }
  */
 export type SlideReveal =
   | "by-paragraph"
-  | "by-paragraph-after-first"
   | "fade-by-paragraph"
-  | "fade-by-paragraph-after-first"
+  | "fly-in-by-paragraph"
 
 /**
  * An entrance animation on a slide (OOXML `<p:timing>`).
@@ -168,8 +166,8 @@ export type SlideReveal =
  *
  * Set `byParagraph: true` on a text placeholder or text box to reveal each
  * paragraph (bullet) on its own step. Set `fromParagraph` (0-based, default
- * `0`) to `1` to keep the first bullet visible on slide entry and reveal the
- * rest on click.
+ * `0`) to start animating at a later paragraph (supported by PowerPoint and
+ * Keynote; Google Slides requires paragraph builds to start at paragraph `0`).
  *
  * @stability experimental
  * @category models
@@ -1036,6 +1034,7 @@ const parseTimingEffect = (ctn: Xml.Element): AnimationEffect | "other" => {
   if (presetClass !== undefined && presetClass !== "entr") return "other"
   const presetId = ctn.attributes.presetID
   if (presetId === "1") return "appear"
+  if (presetId === "2") return "flyIn"
   if (presetId === "10") return "fade"
   if (presetId === "22") return "wipe"
   const animEffect = descendants(ctn, "p:animEffect")[0]
@@ -1113,9 +1112,10 @@ export const animations: {
       ? { start: pStart, end: pEnd }
       : undefined
     const animEffect = descendants(ctn, "p:animEffect")[0]
-    const animDur = animEffect === undefined
+    const animNode = animEffect ?? descendants(ctn, "p:anim")[0]
+    const animDur = animNode === undefined
       ? undefined
-      : parsePlaceholderIdx(descend(animEffect, "p:cBhvr", "p:cTn")?.attributes.dur)
+      : parsePlaceholderIdx(descend(animNode, "p:cBhvr", "p:cTn")?.attributes.dur)
     const startDelay = parsePlaceholderIdx(descend(ctn, "p:stCondLst", "p:cond")?.attributes.delay)
     const shapeName = shapeNames.get(shapeId)
     out.push({
@@ -1847,12 +1847,15 @@ const buildSlideTiming = (
   const expanded: Array<ExpandedAnimationStep> = []
 
   if (slide.reveal !== undefined) {
-    const effect: AnimationEffect = Str.startsWith("fade-")(slide.reveal) ? "fade" : "appear"
-    const fromParagraph = Str.endsWith("-after-first")(slide.reveal) ? 1 : 0
+    const effect: AnimationEffect = slide.reveal === "fade-by-paragraph"
+      ? "fade"
+      : slide.reveal === "fly-in-by-paragraph"
+      ? "flyIn"
+      : "appear"
     for (const ep of emittedPlaceholders) {
       if (Arr.contains(titleSlotTypes, ep.slot.type)) continue
-      if (ep.paragraphCount === undefined || ep.paragraphCount <= fromParagraph) continue
-      for (let p = fromParagraph; p < ep.paragraphCount; p++) {
+      if (ep.paragraphCount === undefined || ep.paragraphCount <= 0) continue
+      for (let p = 0; p < ep.paragraphCount; p++) {
         expanded.push({
           spid: ep.spid,
           paragraphIndex: p,
@@ -1866,9 +1869,9 @@ const buildSlideTiming = (
     }
     for (let i = 0; i < shapes.length; i++) {
       const item = shapes[i]!
-      if (item._tag !== "TextBox" || item.paragraphs.length <= fromParagraph) continue
+      if (item._tag !== "TextBox" || item.paragraphs.length <= 0) continue
       const spid = placeholderCount + i + 2
-      for (let p = fromParagraph; p < item.paragraphs.length; p++) {
+      for (let p = 0; p < item.paragraphs.length; p++) {
         expanded.push({
           spid,
           paragraphIndex: p,
@@ -1937,7 +1940,7 @@ const buildSlideTiming = (
         if (anim.fromParagraph !== undefined) {
           throw unsupported("Animation fromParagraph requires byParagraph: true")
         }
-        expanded.push({ spid, effect, trigger, durationMs, delayMs })
+        expanded.push({ spid, grpId: 0, effect, trigger, durationMs, delayMs })
       }
     }
   }
@@ -1968,12 +1971,11 @@ const buildSlideTiming = (
 
   const clickNodes = Arr.map(clickGroups, (group) => {
     const clickCtnId = nextCtnId++
-    let prevChainCtnId: number | undefined
+    let cumulativeMs = 0
     const chainNodes = Arr.map(group.chains, (chain) => {
       const chainCtnId = nextCtnId++
-      const startCond = prevChainCtnId === undefined
-        ? el("p:cond", { delay: "0" })
-        : el("p:cond", { evt: "onEnd", delay: "0" }, [el("p:tn", { val: String(prevChainCtnId) })])
+      const chainDelayMs = cumulativeMs
+      let chainMaxDur = 0
       const effectNodes = Arr.map(chain, (step) => {
         const effectCtnId = nextCtnId++
         const nodeType = step.trigger === "click"
@@ -1981,8 +1983,14 @@ const buildSlideTiming = (
           : step.trigger === "withPrevious"
           ? "withEffect"
           : "afterEffect"
-        const presetID = step.effect === "appear" ? "1" : step.effect === "fade" ? "10" : "22"
-        const presetSubtype = step.effect === "wipe" ? "8" : "0"
+        const presetID = step.effect === "appear"
+          ? "1"
+          : step.effect === "flyIn"
+          ? "2"
+          : step.effect === "fade"
+          ? "10"
+          : "22"
+        const presetSubtype = step.effect === "flyIn" ? "4" : step.effect === "wipe" ? "1" : "0"
         const spTgtChildren = step.paragraphIndex === undefined
           ? []
           : [el("p:txEl", {}, [el("p:pRg", { st: String(step.paragraphIndex), end: String(step.paragraphIndex) })])]
@@ -1998,19 +2006,47 @@ const buildSlideTiming = (
           ]),
           el("p:to", {}, [el("p:strVal", { val: "visible" })])
         ])
+        const durStr = String(Math.round(step.durationMs))
         const extraBehaviors: ReadonlyArray<Xml.Element> = step.effect === "appear"
           ? []
+          : step.effect === "flyIn"
+          ? [
+            el("p:anim", { calcmode: "lin", valueType: "num" }, [
+              el("p:cBhvr", { additive: "base" }, [
+                el("p:cTn", { id: String(nextCtnId++), dur: durStr, fill: "hold" }),
+                makeTarget(),
+                el("p:attrNameLst", {}, [el("p:attrName", {}, ["ppt_x"])])
+              ]),
+              el("p:tavLst", {}, [
+                el("p:tav", { tm: "0" }, [el("p:val", {}, [el("p:strVal", { val: "#ppt_x" })])]),
+                el("p:tav", { tm: "100000" }, [el("p:val", {}, [el("p:strVal", { val: "#ppt_x" })])])
+              ])
+            ]),
+            el("p:anim", { calcmode: "lin", valueType: "num" }, [
+              el("p:cBhvr", { additive: "base" }, [
+                el("p:cTn", { id: String(nextCtnId++), dur: durStr, fill: "hold" }),
+                makeTarget(),
+                el("p:attrNameLst", {}, [el("p:attrName", {}, ["ppt_y"])])
+              ]),
+              el("p:tavLst", {}, [
+                el("p:tav", { tm: "0" }, [el("p:val", {}, [el("p:strVal", { val: "1+#ppt_h/2" })])]),
+                el("p:tav", { tm: "100000" }, [el("p:val", {}, [el("p:strVal", { val: "#ppt_y" })])])
+              ])
+            ])
+          ]
           : [
             el("p:animEffect", {
               transition: "in",
-              filter: step.effect === "fade" ? "fade" : "wipe(right)"
+              filter: step.effect === "fade" ? "fade" : "wipe(up)"
             }, [
               el("p:cBhvr", {}, [
-                el("p:cTn", { id: String(nextCtnId++), dur: String(Math.round(step.durationMs)) }),
+                el("p:cTn", { id: String(nextCtnId++), dur: durStr }),
                 makeTarget()
               ])
             ])
           ]
+        const stepDur = Math.round(step.delayMs) + (step.effect === "appear" ? 1 : Math.round(step.durationMs))
+        if (stepDur > chainMaxDur) chainMaxDur = stepDur
         return el("p:par", {}, [
           el("p:cTn", {
             id: String(effectCtnId),
@@ -2026,37 +2062,50 @@ const buildSlideTiming = (
           ])
         ])
       })
-      prevChainCtnId = chainCtnId
+      cumulativeMs += chainMaxDur
       return el("p:par", {}, [
         el("p:cTn", { id: String(chainCtnId), fill: "hold" }, [
-          el("p:stCondLst", {}, [startCond]),
+          el("p:stCondLst", {}, [el("p:cond", { delay: String(chainDelayMs) })]),
           el("p:childTnLst", {}, effectNodes)
         ])
       ])
     })
+    const clickConds: ReadonlyArray<Xml.Element> = group.waitClick
+      ? [el("p:cond", { delay: "indefinite" })]
+      : [
+        el("p:cond", { delay: "indefinite" }),
+        el("p:cond", { evt: "onBegin", delay: "0" }, [el("p:tn", { val: String(mainSeqId) })])
+      ]
     return el("p:par", {}, [
       el("p:cTn", { id: String(clickCtnId), fill: "hold" }, [
-        el("p:stCondLst", {}, [el("p:cond", { delay: group.waitClick ? "indefinite" : "0" })]),
+        el("p:stCondLst", {}, clickConds),
         el("p:childTnLst", {}, chainNodes)
       ])
     ])
   })
 
-  const buildSpids: Array<number> = []
-  const seenSpids = new Set<number>()
+  const buildOrder: Array<number> = []
+  const buildByParagraph = new Map<number, boolean>()
   for (const step of expanded) {
-    if (step.paragraphIndex !== undefined && !seenSpids.has(step.spid)) {
-      seenSpids.add(step.spid)
-      buildSpids.push(step.spid)
+    if (!buildByParagraph.has(step.spid)) {
+      buildOrder.push(step.spid)
+      buildByParagraph.set(step.spid, step.paragraphIndex !== undefined)
+    } else if (step.paragraphIndex !== undefined) {
+      buildByParagraph.set(step.spid, true)
     }
   }
-  const bldLst = buildSpids.length === 0
+  const bldLst = buildOrder.length === 0
     ? []
     : [
       el(
         "p:bldLst",
         {},
-        Arr.map(buildSpids, (spid) => el("p:bldP", { spid: String(spid), grpId: "0", build: "p", bldLvl: "1" }))
+        Arr.map(buildOrder, (spid) =>
+          el("p:bldP", {
+            spid: String(spid),
+            grpId: "0",
+            ...(buildByParagraph.get(spid) === true ? { build: "p" } : {})
+          }))
       )
     ]
 
