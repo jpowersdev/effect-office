@@ -21,6 +21,7 @@ import * as Str from "effect/String"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import * as Fit from "./internal/pptxFit.ts"
 import * as Paragraphs from "./internal/pptxParagraph.ts"
 import * as Sizes from "./internal/pptxSize.ts"
 import * as TextStyles from "./internal/pptxStyle.ts"
@@ -378,6 +379,13 @@ export type ListItem =
  * `spaceAfter` apply to every paragraph that does not set its own. `wrap: false`
  * keeps each line of text on one line.
  *
+ * `autofit: "shrink"` scales the text down until it fits the box, and
+ * `autofit: "resize"` grows or shrinks the box's height (and, with `wrap: false`,
+ * its width) to fit the text. Both are worked out when the slide is written, from
+ * font metrics for the standard PDF fonts, Calibri and Cambria (other typefaces
+ * are measured as Arial), because PowerPoint only refits text when it is edited.
+ * The result is close to PowerPoint's but can differ by a step.
+ *
  * @stability experimental
  * @category models
  * @since 0.1.0
@@ -399,6 +407,7 @@ export interface TextBox {
   readonly valign?: "top" | "middle" | "bottom" | undefined
   readonly padding?: number | Padding | undefined
   readonly wrap?: boolean | undefined
+  readonly autofit?: "shrink" | "resize" | undefined
   readonly lineSpacing?: number | undefined
   readonly spaceAfter?: number | undefined
   readonly paragraphs: ReadonlyArray<RichText.Content | Paragraph>
@@ -2636,18 +2645,25 @@ const buildPlaceholderShapes = (
       const context = layoutShape === undefined
         ? undefined
         : TextStyles.placeholderContext(presentation.package, presentation.main, masterPath, layoutShape)
-      const paragraphs = Arr.map(fill.paragraphs, (item) => Paragraphs.paragraphElement(item, context))
+      const written = Arr.map(fill.paragraphs, (item) => Paragraphs.writeParagraph(item, context))
+      const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
+      const fitted = placeholderFit(
+        context,
+        slot.box,
+        Arr.map(written, (paragraph) => Fit.fitParagraph(paragraph, context))
+      )
       shapeMakers.push((id) =>
         shape(
           id,
           fill.fallbackName,
           el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
           [reference],
-          [],
+          fitted.properties,
           paragraphs,
           {},
           [],
-          slotName
+          slotName,
+          fitted.bodyChildren
         )
       )
     }
@@ -3203,7 +3219,22 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
               : [el("a:prstDash", { val: dashes[box.border.dash] })])
           ])
         ]
-      const xfrmBase = Theme.transform(box)
+      const textContext = TextStyles.textBoxContext(
+        presentation.package,
+        presentation.main,
+        masterOf(presentation, layout)
+      )
+      const defaults = { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
+      const written = Arr.map(box.paragraphs, (item) => Paragraphs.writeParagraph(item, textContext, defaults))
+      const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
+      const fitted = autofitText(
+        box.autofit,
+        Arr.map(written, (paragraph) => Fit.fitParagraph(paragraph, textContext)),
+        box,
+        paddingOf(box.padding, defaultTextPadding),
+        box.wrap !== false
+      )
+      const xfrmBase = Theme.transform(fitted.box)
       const xfrm = box.rotation === undefined || box.rotation === 0
         ? xfrmBase
         : el("a:xfrm", { ...xfrmBase.attributes, rot: String(Math.round(box.rotation * 60_000)) }, xfrmBase.children)
@@ -3220,13 +3251,6 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           ? {}
           : { anchor: box.valign === "top" ? "t" : box.valign === "middle" ? "ctr" : "b" })
       }
-      const textContext = TextStyles.textBoxContext(
-        presentation.package,
-        presentation.main,
-        masterOf(presentation, layout)
-      )
-      const defaults = { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
-      const paragraphs = Arr.map(box.paragraphs, (item) => Paragraphs.paragraphElement(item, textContext, defaults))
       const cNvPrChildren = linkRelId === undefined ? [] : [el("a:hlinkClick", { "r:id": linkRelId })]
       shapeMakers.push((id) =>
         shape(
@@ -3237,7 +3261,9 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           [xfrm, geometry, boxFill, ...line],
           paragraphs,
           bodyAttributes,
-          cNvPrChildren
+          cNvPrChildren,
+          undefined,
+          fitted.bodyChildren
         )
       )
     }
@@ -3268,6 +3294,90 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   return slide.notes === undefined ? withSlide : attachNotesPart(withSlide, path, slide.notes)
 }
 
+const defaultTextPadding: Sides = { top: 0.05, right: 0.1, bottom: 0.05, left: 0.1 }
+
+const emuPerInch = 914_400
+
+interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** The room inside a box's insets, in points. */
+const textArea = (box: Box, insets: Sides, wrap: boolean): Fit.FitBox => ({
+  width: Math.max(0, box.width - insets.left - insets.right) * 72,
+  height: Math.max(0, box.height - insets.top - insets.bottom) * 72,
+  wrap
+})
+
+/** `a:normAutofit` with the scale and line spacing reduction PowerPoint would apply. */
+const normAutofit = (
+  fit: { readonly fontScale: number; readonly lineSpacingReduction: number } | undefined
+): Xml.Element =>
+  el("a:normAutofit", {
+    ...(fit === undefined || fit.fontScale === 1 ? {} : { fontScale: String(Math.round(fit.fontScale * 100_000)) }),
+    ...(fit === undefined || fit.lineSpacingReduction === 0
+      ? {}
+      : { lnSpcReduction: String(Math.round(fit.lineSpacingReduction * 100_000)) })
+  })
+
+/**
+ * Fits text to its box as PowerPoint would on its next edit: `shrink` scales the
+ * text down, `resize` sets the box to the text's size. Sizes are in inches.
+ */
+const autofitText = (
+  mode: "shrink" | "resize" | undefined,
+  paragraphs: ReadonlyArray<Fit.FitParagraph>,
+  box: Box,
+  insets: Sides,
+  wrap: boolean
+): { readonly box: Box; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
+  if (mode === undefined) return { box, bodyChildren: [] }
+  const area = textArea(box, insets, wrap)
+  if (mode === "shrink") return { box, bodyChildren: [normAutofit(Fit.shrinkToFit(paragraphs, area))] }
+  const measured = Fit.measure(paragraphs, area, 1, 0)
+  return {
+    box: {
+      ...box,
+      height: measured.height / 72 + insets.top + insets.bottom,
+      width: wrap ? box.width : measured.width / 72 + insets.left + insets.right
+    },
+    bodyChildren: [el("a:spAutoFit")]
+  }
+}
+
+/**
+ * Fits a placeholder's text the way its layout asks: a layout that shrinks text
+ * gets the scale written on the slide, and one that resizes its shape gets the
+ * slide's own transform. Placeholders without known bounds are left alone.
+ */
+const placeholderFit = (
+  context: TextStyles.TextContext | undefined,
+  box: PlaceholderBox | undefined,
+  paragraphs: ReadonlyArray<Fit.FitParagraph>
+): { readonly properties: ReadonlyArray<Xml.Element>; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
+  const mode = context?.body.autofit
+  if (context === undefined || box === undefined || (mode !== "shrink" && mode !== "resize")) {
+    return { properties: [], bodyChildren: [] }
+  }
+  const body = context.body
+  const insets: Sides = {
+    left: (body.insetLeft ?? 91_440) / emuPerInch,
+    right: (body.insetRight ?? 91_440) / emuPerInch,
+    top: (body.insetTop ?? 45_720) / emuPerInch,
+    bottom: (body.insetBottom ?? 45_720) / emuPerInch
+  }
+  const wrap = body.wrap !== false
+  if (mode === "resize") {
+    return { properties: [Theme.transform(autofitText(mode, paragraphs, box, insets, wrap).box)], bodyChildren: [] }
+  }
+  // Text that fits keeps the layout's own autofit
+  const fit = Fit.shrinkToFit(paragraphs, textArea(box, insets, wrap))
+  return { properties: [], bodyChildren: fit === undefined ? [] : [normAutofit(fit)] }
+}
+
 const insetAttributes = (padding: number | Padding | undefined): { readonly [name: string]: string } => {
   if (padding === undefined) return {}
   const sides = typeof padding === "number"
@@ -3294,7 +3404,8 @@ const shape = (
   paragraphs: ReadonlyArray<Xml.Element>,
   bodyAttributes: { readonly [name: string]: string } = {},
   cNvPrChildren: ReadonlyArray<Xml.Element> = [],
-  exactName?: string
+  exactName?: string,
+  bodyChildren: ReadonlyArray<Xml.Element> = []
 ): Xml.Element =>
   el("p:sp", {}, [
     el("p:nvSpPr", {}, [
@@ -3304,7 +3415,7 @@ const shape = (
     ]),
     el("p:spPr", {}, properties),
     el("p:txBody", {}, [
-      el("a:bodyPr", bodyAttributes),
+      el("a:bodyPr", bodyAttributes, bodyChildren),
       el("a:lstStyle"),
       ...(paragraphs.length === 0 ? [el("a:p")] : paragraphs)
     ])

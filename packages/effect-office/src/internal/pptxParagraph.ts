@@ -10,7 +10,7 @@ import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as RichText from "../RichText.ts"
-import type { LevelStyle, TextContext } from "./pptxStyle.ts"
+import type { LevelStyle, Spacing, TextContext } from "./pptxStyle.ts"
 import { el } from "./xml.ts"
 
 const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
@@ -147,12 +147,29 @@ const spacingElement = (name: string, points: number) =>
   el(name, {}, [el("a:spcPts", { val: String(Math.round(points * 100)) })])
 
 /** The `a:pPr` of a paragraph, or nothing when it inherits everything. */
+/** Where a paragraph's text goes and what shows before it, as PowerPoint lays it out. */
+export interface ParagraphLayout {
+  readonly level: number
+  /** Where the text starts, in EMUs from the inset. */
+  readonly marginLeft: number
+  /** Where the first line starts, in EMUs from `marginLeft`. */
+  readonly indent: number
+  /** The text of the bullet or a wide number, when one shows. */
+  readonly bullet: string | undefined
+  readonly bulletScale: number
+  readonly lineSpacing: Spacing | undefined
+  readonly spaceBefore: Spacing | undefined
+  readonly spaceAfter: Spacing | undefined
+}
+
+const numberSamples: { readonly [digit: string]: string } = { "1": "88", a: "mm", A: "MM", i: "viii", I: "VIII" }
+
 const paragraphProperties = (
   paragraph: ParagraphInput,
   level: number,
   inherited: LevelStyle,
   defaults: ParagraphDefaults
-): ReadonlyArray<Xml.Element> => {
+): { readonly properties: ReadonlyArray<Xml.Element>; readonly layout: ParagraphLayout } => {
   const attributes: Record<string, string> = {}
   const bulletChildren: Array<Xml.Element> = []
   if (level > 0) attributes.lvl = String(level)
@@ -166,9 +183,11 @@ const paragraphProperties = (
   const wantsBullet = bullet === true || typeof bullet === "object"
   // Where the text starts and the first line's offset from it, when this paragraph sets them
   let indent: readonly [number, number] | undefined
+  let shownBullet = hasBullet(inherited) ? (inherited.bulletChar ?? "\u2022") : undefined
   const base = inherited.marginLeft ?? levelStep * level
   if (bullet === false) {
     bulletChildren.push(el("a:buNone"))
+    shownBullet = undefined
     if ((inherited.indent ?? 0) < 0) indent = [Math.max(0, base + (inherited.indent ?? 0)), 0]
   } else if (wantsBullet) {
     const keepsInherited = hasBullet(inherited) && (inherited.bullet === "number") === numbered &&
@@ -177,6 +196,9 @@ const paragraphProperties = (
     if (options.size !== undefined) {
       bulletChildren.push(el("a:buSzPct", { val: String(Math.round(options.size * 100_000)) }))
     }
+    shownBullet = numbered
+      ? Arr.join(Arr.map(Array.from(options.numbered!), (char) => numberSamples[char] ?? char), "")
+      : options.char ?? (keepsInherited ? (inherited.bulletChar ?? "\u2022") : defaultChar(level))
     if (numbered) {
       bulletChildren.push(el("a:buAutoNum", {
         type: numberingSchemes[options.numbered!],
@@ -219,7 +241,22 @@ const paragraphProperties = (
     ...(spaceAfter === undefined ? [] : [spacingElement("a:spcAft", spaceAfter)]),
     ...bulletChildren
   ]
-  return Rec.isEmptyRecord(attributes) && children.length === 0 ? [] : [el("a:pPr", attributes, children)]
+  const layout: ParagraphLayout = {
+    level,
+    marginLeft: indent?.[0] ?? inherited.marginLeft ?? 0,
+    indent: indent?.[1] ?? inherited.indent ?? 0,
+    bullet: shownBullet,
+    bulletScale: options.size ?? inherited.bulletScale ?? 1,
+    lineSpacing: lineSpacing === undefined ? inherited.lineSpacing : { _tag: "Percent", value: lineSpacing },
+    spaceBefore: paragraph.spaceBefore === undefined
+      ? inherited.spaceBefore
+      : { _tag: "Points", value: paragraph.spaceBefore },
+    spaceAfter: spaceAfter === undefined ? inherited.spaceAfter : { _tag: "Points", value: spaceAfter }
+  }
+  return {
+    properties: Rec.isEmptyRecord(attributes) && children.length === 0 ? [] : [el("a:pPr", attributes, children)],
+    layout
+  }
 }
 
 const checkRun = (run: RunInput) => {
@@ -265,17 +302,32 @@ export const runElements = (content: RichText.Content): ReadonlyArray<Xml.Elemen
     )
   })
 
+/** A paragraph as written, with how it lays out, given what its text body inherits. */
+export const writeParagraph = (
+  item: ParagraphItem,
+  context: TextContext | undefined,
+  defaults: ParagraphDefaults = {}
+): {
+  readonly element: Xml.Element
+  readonly layout: ParagraphLayout
+  readonly runs: ReadonlyArray<RunInput>
+  readonly inherited: LevelStyle
+} => {
+  const paragraph = toParagraph(item)
+  const level = validate(paragraph)
+  const inherited = context?.levels[level] ?? {}
+  const { layout, properties } = paragraphProperties(paragraph, level, inherited, defaults)
+  return {
+    element: el("a:p", {}, [...properties, ...runElements(paragraph.content)]),
+    layout,
+    runs: RichText.toTexts(paragraph.content),
+    inherited
+  }
+}
+
 /** A paragraph, given what its text body inherits. */
 export const paragraphElement = (
   item: ParagraphItem,
   context: TextContext | undefined,
   defaults: ParagraphDefaults = {}
-): Xml.Element => {
-  const paragraph = toParagraph(item)
-  const level = validate(paragraph)
-  const inherited = context?.levels[level] ?? {}
-  return el("a:p", {}, [
-    ...paragraphProperties(paragraph, level, inherited, defaults),
-    ...runElements(paragraph.content)
-  ])
-}
+): Xml.Element => writeParagraph(item, context, defaults).element
