@@ -5,7 +5,6 @@ import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
-import * as Rec from "effect/Record"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import type { OfficeError } from "../OfficeError.ts"
@@ -14,9 +13,10 @@ import {
   glyphNames,
   macRomanEncoding,
   standardEncoding,
-  standardFontChars,
-  standardFontWidths
+  type StandardFontData,
+  standardFontData
 } from "./pdfFontData.ts"
+import { builtinEncoding, type StandardFontName } from "./pdfFonts.ts"
 import {
   decodeStreamData,
   isArray,
@@ -265,24 +265,24 @@ const codespaceCodes = (codespace: ReadonlyArray<CodeRange>) => (bytes: Uint8Arr
   return out
 }
 
-let standardWidthTables: ReadonlyMap<string, ReadonlyMap<string, number>> | undefined
+const standardWidthTables = new Map<StandardFontName, ReadonlyMap<string, number>>()
 
-const standardWidths = (family: keyof typeof standardFontWidths): ReadonlyMap<string, number> => {
-  if (standardWidthTables === undefined) {
-    const chars = Array.from(standardFontChars)
-    standardWidthTables = new Map(
-      Arr.map(
-        Rec.toEntries(standardFontWidths),
-        ([name, widths]) => [name, new Map(Arr.map(chars, (c, i) => [c, widths[i]!] as const))] as const
-      )
-    )
-  }
-  return standardWidthTables.get(family)!
+/** Widths of a standard font by character, or for Symbol and ZapfDingbats by code. */
+const standardWidths = (name: StandardFontName): ReadonlyMap<string, number> => {
+  const cached = standardWidthTables.get(name)
+  if (cached !== undefined) return cached
+  const data: StandardFontData = standardFontData[name]
+  const keys = data.codes === undefined ? Array.from(data.chars) : Arr.map(data.codes, (code) => String(code))
+  const table = new Map(Arr.map(keys, (key, i) => [key, data.widths[i]!] as const))
+  standardWidthTables.set(name, table)
+  return table
 }
 
-/** The standard 14 font a base font name stands for, when it is one of the text faces. */
-const standardFamily = (baseFont: string): keyof typeof standardFontWidths | "Courier" | undefined => {
+/** The standard 14 font a base font name stands for. */
+const standardFamily = (baseFont: string): StandardFontName | undefined => {
   const name = Str.replace(/^[A-Z]{6}\+/, "")(baseFont)
+  if (/^symbol$/i.test(name)) return "Symbol"
+  if (/^zapfdingbats$/i.test(name)) return "ZapfDingbats"
   const bold = /bold|black|heavy/i.test(name)
   const italic = /italic|oblique/i.test(name)
   if (/courier|mono/i.test(name)) return "Courier"
@@ -322,7 +322,13 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
         return isName(base) ? base.value : undefined
       })()
       : undefined
-    const base = Array.from(baseEncodingChars(baseName) ?? standardEncoding)
+    const family = standardFamily(baseFont)
+    const builtin = baseName === undefined && (family === "Symbol" || family === "ZapfDingbats")
+      ? builtinEncoding(family)
+      : undefined
+    const base = builtin === undefined
+      ? Array.from(baseEncodingChars(baseName) ?? standardEncoding)
+      : Arr.makeBy(256, (code) => builtin.get(code) ?? "\u0000")
     const differences = new Map<number, string>()
     if (isDict(encoding)) {
       const list = loader.resolve(encoding.entries.get("Differences"))
@@ -342,7 +348,6 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
     const descriptor = loader.resolve(dict.entries.get("FontDescriptor"))
     const missingValue = isDict(descriptor) ? loader.resolve(descriptor.entries.get("MissingWidth")) : undefined
     const missing = typeof missingValue === "number" && missingValue > 0 ? missingValue : undefined
-    const family = standardFamily(baseFont)
 
     const text = (code: number): string => {
       const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
@@ -358,7 +363,9 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
       const fromFile = widths[code - first]
       if (fromFile !== undefined) return fromFile * glyphScale
       if (missing !== undefined) return missing * glyphScale
-      if (family === "Courier") return 0.6
+      if (family === "Symbol" || family === "ZapfDingbats") {
+        return (standardWidths(family).get(String(code)) ?? 500) / 1000
+      }
       if (family !== undefined) return (standardWidths(family).get(text(code)) ?? 500) / 1000
       return 0.5
     }

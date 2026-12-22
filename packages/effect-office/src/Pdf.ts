@@ -24,6 +24,17 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
+import { breakLines } from "./internal/lineBreak.ts"
+import {
+  builtinEncoding,
+  type Face,
+  glyphsOf,
+  measureLine,
+  parsedFace,
+  showOperand,
+  standardFace,
+  type StandardFontName
+} from "./internal/pdfFonts.ts"
 import {
   collectReachable,
   decodePdfString,
@@ -51,14 +62,7 @@ import {
 } from "./internal/pdfObjects.ts"
 import { extractExistingPageText } from "./internal/pdfText.ts"
 import { utf8Encode } from "./internal/text.ts"
-import {
-  buildToUnicodeCmap,
-  encodeFontHex,
-  measureParsedFontText,
-  type ParsedFont,
-  parseFont,
-  subsetTrueType
-} from "./internal/ttf.ts"
+import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -82,7 +86,12 @@ export interface Metadata {
  * @since 0.1.0
  */
 export interface ParagraphOptions {
-  readonly font?: "sans" | "mono" | "serif" | (string & {}) | undefined
+  /**
+   * A standard font family (`"sans"` is Helvetica, `"serif"` Times, `"mono"` Courier,
+   * `"symbol"` Symbol and `"dingbats"` ZapfDingbats), or the name of a font added with
+   * `registerFont`.
+   */
+  readonly font?: StandardFamily | (string & {}) | undefined
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
   readonly size?: number | undefined
@@ -96,6 +105,22 @@ export interface ParagraphOptions {
   /** Optional clickable URL (or `"#page:N"` internal 1-based page target). */
   readonly link?: string | undefined
 }
+
+/**
+ * The standard PDF font families: Helvetica (`"sans"`), Times (`"serif"`), Courier
+ * (`"mono"`), each with bold, italic and bold italic faces, and Symbol and ZapfDingbats.
+ *
+ * **Gotchas**
+ *
+ * The standard fonts are not embedded and show only the characters of their encoding
+ * (WinAnsi for the text families); other characters show as `?`. Register a font with
+ * `registerFont` for anything else. Symbol and ZapfDingbats have no bold or italic faces.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type StandardFamily = "sans" | "serif" | "mono" | "symbol" | "dingbats"
 
 /**
  * A text paragraph block.
@@ -260,7 +285,7 @@ export type DrawOp =
     readonly x: number
     readonly y: number
     readonly size?: number | undefined
-    readonly font?: "sans" | "mono" | "serif" | undefined
+    readonly font?: StandardFamily | undefined
     readonly bold?: boolean | undefined
     readonly italic?: boolean | undefined
     readonly color?: string | undefined
@@ -573,6 +598,171 @@ export const drawing = (
  */
 export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): ReadonlyArray<Page> =>
   flowWithFonts(blocks, options, new Map())
+
+/**
+ * A font selection for measuring text: a standard family or a registered font name,
+ * the face, and the size in points.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextStyle {
+  readonly font?: StandardFamily | (string & {}) | undefined
+  readonly bold?: boolean | undefined
+  readonly italic?: boolean | undefined
+  /** The size in points; 10 when left out. */
+  readonly size?: number | undefined
+}
+
+/**
+ * Options for laying text out in lines: the style, the width to wrap to, and the line
+ * height as a multiple of the size.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextLayoutOptions extends TextStyle {
+  /** Wrap to this width in points; without it, only newlines break lines. */
+  readonly width?: number | undefined
+  /** The line height as a multiple of the size; 1.35 when left out. */
+  readonly lineHeight?: number | undefined
+}
+
+/**
+ * Text broken into lines as a paragraph lays it out, with each line's width, the widest
+ * line, and the total height.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextLayout {
+  readonly lines: ReadonlyArray<{ readonly text: string; readonly width: number }>
+  readonly width: number
+  readonly height: number
+  readonly lineHeight: number
+}
+
+/**
+ * The vertical metrics of a font at a size, in points: ascent above the baseline, descent
+ * below it (negative), the gap the font asks for between lines, and cap and x heights.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface FontMetrics {
+  readonly ascent: number
+  readonly descent: number
+  readonly lineGap: number
+  readonly capHeight: number
+  readonly xHeight: number
+}
+
+/**
+ * Measures text exactly as the PDF writer lays it out: glyph widths and kerning from the
+ * font, and the line breaking paragraphs use.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextMetrics {
+  /** Returns the width of one line of text in points, kerned. */
+  readonly width: (text: string, style?: TextStyle) => number
+  /** Breaks text into lines the way a paragraph does and measures them. */
+  readonly layout: (text: string, options?: TextLayoutOptions) => TextLayout
+  /** Returns a font's vertical metrics at the style's size. */
+  readonly font: (style?: TextStyle) => FontMetrics
+}
+
+const makeTextMetrics = (parsedFonts: ReadonlyMap<string, ParsedFont>): TextMetrics => {
+  const faceFor = (style: TextStyle | undefined): Face => {
+    const custom = style?.font === undefined ? undefined : parsedFonts.get(style.font)
+    return custom === undefined ? faceOf(pickFont(style)) : parsedFace(custom)
+  }
+  const width = (text: string, style?: TextStyle): number => measureLine(faceFor(style), text, style?.size ?? 10)
+  return {
+    width,
+    layout: (text, options) => {
+      const size = options?.size ?? 10
+      const lineHeight = size * (options?.lineHeight ?? 1.35)
+      const face = faceFor(options)
+      const measure = (line: string) => measureLine(face, line, size)
+      const lines = Arr.map(
+        breakLines(text, measure, options?.width ?? Number.POSITIVE_INFINITY),
+        (line) => ({ text: line, width: measure(line) })
+      )
+      return {
+        lines,
+        width: Arr.reduce(lines, 0, (widest, line) => Math.max(widest, line.width)),
+        height: lines.length * lineHeight,
+        lineHeight
+      }
+    },
+    font: (style) => {
+      const face = faceFor(style)
+      const scale = (style?.size ?? 10) / face.unitsPerEm
+      return {
+        ascent: face.ascent * scale,
+        descent: face.descent * scale,
+        lineGap: face.lineGap * scale,
+        capHeight: face.capHeight * scale,
+        xHeight: face.xHeight * scale
+      }
+    }
+  }
+}
+
+/**
+ * Text metrics for the standard fonts, which need no document.
+ *
+ * **When to use**
+ *
+ * Use to size table rows, labels or boxes before drawing them, as pdfkit's
+ * `widthOfString` and `heightOfString` do.
+ *
+ * **Example** (Sizing a wrapped label)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const label = Pdf.standardTextMetrics.layout("Night shift charge nurse", { size: 9, width: 60 })
+ * label.lines.map((line) => line.text) // => ["Night shift", "charge nurse"]
+ * ```
+ *
+ * @see textMetrics for fonts added with `registerFont`
+ * @stability experimental
+ * @category constants
+ * @since 0.6.0
+ */
+export const standardTextMetrics: TextMetrics = makeTextMetrics(new Map())
+
+/**
+ * Returns text metrics that know the document's registered fonts as well as the standard
+ * ones.
+ *
+ * **Gotchas**
+ *
+ * A style naming a font the document has not registered measures as Helvetica, as a
+ * paragraph with that font would show.
+ *
+ * @see standardTextMetrics when only the standard fonts are needed
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const textMetrics = (self: Document): Effect.Effect<TextMetrics, OfficeError> =>
+  Effect.gen(function*() {
+    const parsedFonts = new Map<string, ParsedFont>()
+    for (const [name, fontBytes] of self.fonts) {
+      const parsed = yield* parseFont(fontBytes)
+      parsedFonts.set(name, parsed)
+    }
+    return makeTextMetrics(parsedFonts)
+  })
 
 const cellTextOf = (c: string | TableCell | undefined): string =>
   c === undefined ? "" : typeof c === "string" ? c : c.text
@@ -2184,9 +2374,23 @@ export const decode: (
 
 // -- Layout & Encoding ------------------------------------------------------
 
-type FontKey = "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
+type FontKey =
+  | "F1"
+  | "F2"
+  | "F3"
+  | "F4"
+  | "F5"
+  | "F6"
+  | "F7"
+  | "F8"
+  | "F9"
+  | "F10"
+  | "F11"
+  | "F12"
+  | "F13"
+  | "F14"
 
-const standardFonts: ReadonlyArray<readonly [FontKey, string]> = [
+const standardFonts: ReadonlyArray<readonly [FontKey, StandardFontName]> = [
   ["F1", "Helvetica"],
   ["F2", "Helvetica-Bold"],
   ["F3", "Helvetica-Oblique"],
@@ -2198,8 +2402,14 @@ const standardFonts: ReadonlyArray<readonly [FontKey, string]> = [
   ["F9", "Courier-BoldOblique"],
   ["F10", "Times-Bold"],
   ["F11", "Times-Italic"],
-  ["F12", "Times-BoldItalic"]
+  ["F12", "Times-BoldItalic"],
+  ["F13", "Symbol"],
+  ["F14", "ZapfDingbats"]
 ]
+
+const standardFontName = (key: FontKey): StandardFontName => Arr.filter(standardFonts, ([k]) => k === key)[0]![1]
+
+const faceOf = (key: FontKey): Face => standardFace(standardFontName(key))
 
 // Regular, bold, italic and bold italic for each family
 const fontFaces: Readonly<Record<"sans" | "mono" | "serif", readonly [FontKey, FontKey, FontKey, FontKey]>> = {
@@ -2208,12 +2418,15 @@ const fontFaces: Readonly<Record<"sans" | "mono" | "serif", readonly [FontKey, F
   serif: ["F6", "F10", "F11", "F12"]
 }
 
-const isMonoFont = (font: FontKey): boolean => Arr.contains(fontFaces.mono, font)
-
-const isBoldFont = (font: FontKey): boolean =>
-  Arr.some([fontFaces.sans, fontFaces.mono, fontFaces.serif], (faces) => faces[1] === font || faces[3] === font)
-
-const pickFont = (options?: ParagraphOptions): FontKey => {
+const pickFont = (
+  options?: {
+    readonly font?: string | undefined
+    readonly bold?: boolean | undefined
+    readonly italic?: boolean | undefined
+  }
+): FontKey => {
+  if (options?.font === "symbol") return "F13"
+  if (options?.font === "dingbats") return "F14"
   const [regular, bold, italic, boldItalic] = options?.font === "mono"
     ? fontFaces.mono
     : options?.font === "serif"
@@ -2223,83 +2436,13 @@ const pickFont = (options?: ParagraphOptions): FontKey => {
   return options?.italic === true ? italic : regular
 }
 
-// WinAnsi character encoding map for common typography outside ASCII
-const winAnsiMap: Readonly<Record<number, number>> = {
-  0x2013: 0x96, // en-dash
-  0x2014: 0x97, // em-dash
-  0x2018: 0x91, // left single quote
-  0x2019: 0x92, // right single quote
-  0x201c: 0x93, // left double quote
-  0x201d: 0x94, // right double quote
-  0x2022: 0x95, // bullet
-  0x2026: 0x85, // ellipsis
-  0x20ac: 0x80 // euro
-}
+const measureText = (text: string, font: FontKey, size: number): number => measureLine(faceOf(font), text, size)
 
-const toWinAnsi = (text: string): string => {
-  let out = ""
-  for (const ch of text) {
-    const code = Option.getOrElse(Str.charCodeAt(0)(ch), () => 0x3f)
-    const mapped = winAnsiMap[code] ?? (Num.between(code, { minimum: 32, maximum: 255 }) ? code : 0x3f)
-    if (mapped === 0x5c || mapped === 0x28 || mapped === 0x29) {
-      out += `\\${String.fromCharCode(mapped)}`
-    } else if (mapped > 126) {
-      out += `\\${Str.padStart(3, "0")(mapped.toString(8))}`
-    } else {
-      out += String.fromCharCode(mapped)
-    }
-  }
-  return out
-}
+const wrapText = (text: string, font: FontKey, size: number, maxWidth: number): ReadonlyArray<string> =>
+  breakLines(text, (line) => measureText(line, font, size), maxWidth)
 
-const approxCharWidth = (font: FontKey, ch: string): number => {
-  if (isMonoFont(font)) return 0.6
-  const scale = isBoldFont(font) ? 1.05 : 1.0
-  if (ch === " " || ch === "i" || ch === "l" || ch === "I" || ch === "." || ch === "," || ch === ":" || ch === ";") {
-    return 0.28 * scale
-  }
-  if (ch === "t" || ch === "f" || ch === "r" || ch === "j" || ch === "!" || ch === "(" || ch === ")" || ch === "-") {
-    return 0.34 * scale
-  }
-  if (ch === "m" || ch === "w" || ch === "M" || ch === "W" || ch === "—" || ch === "…") {
-    return 0.84 * scale
-  }
-  if (/[A-Z]/.test(ch)) return 0.68 * scale
-  return 0.54 * scale
-}
-
-const measureText = (text: string, font: FontKey, size: number): number => {
-  let units = 0
-  for (const ch of text) units += approxCharWidth(font, ch)
-  return units * size
-}
-
-const wrapText = (text: string, font: FontKey, size: number, maxWidth: number): ReadonlyArray<string> => {
-  const out: Array<string> = []
-  for (const paragraphLine of Str.split("\n")(text)) {
-    if (paragraphLine.length === 0) {
-      out.push("")
-      continue
-    }
-    if (isMonoFont(font)) {
-      out.push(paragraphLine)
-      continue
-    }
-    const words = Str.split(" ")(paragraphLine)
-    let current = ""
-    for (const word of words) {
-      const candidate = current.length === 0 ? word : `${current} ${word}`
-      if (measureText(candidate, font, size) <= maxWidth || current.length === 0) {
-        current = candidate
-      } else {
-        out.push(current)
-        current = word
-      }
-    }
-    if (current.length > 0) out.push(current)
-  }
-  return out
-}
+/** A `TJ` operation that shows a line in a standard font, kerned. */
+const showText = (text: string, font: FontKey): string => `${showOperand(faceOf(font), text)} TJ`
 
 const hexToRgb = (hex: string): string => {
   const decoded = Hex.decode(hex)
@@ -2479,7 +2622,7 @@ const renderDrawOp = (
       parts.push(
         `BT /${fontResName} ${num(size)} Tf ${hexToRgb(color)} rg ${cos.toFixed(4)} ${sin.toFixed(4)} ${
           (-sin).toFixed(4)
-        } ${cos.toFixed(4)} ${num(x)} ${num(y)} Tm (${toWinAnsi(drawOp.text)}) Tj ET`
+        } ${cos.toFixed(4)} ${num(x)} ${num(y)} Tm ${showText(drawOp.text, font)} ET`
       )
       break
     }
@@ -2545,14 +2688,25 @@ const alloc = (state: EncoderState, value: PdfValue): number => {
 const ensureFont = (state: EncoderState, key: FontKey): number => {
   const existing = state.fontIds.get(key)
   if (existing !== undefined) return existing
-  const baseFont = Arr.filter(standardFonts, ([k]) => k === key)[0]![1]
+  const baseFont = standardFontName(key)
+  // Symbol and ZapfDingbats keep their own encoding
+  const ownEncoding = baseFont === "Symbol" || baseFont === "ZapfDingbats"
+  // Readers don't know their glyphs' Unicode values, so map every code
+  const toUnicode = ownEncoding
+    ? [
+      [
+        "ToUnicode",
+        pdfRef(alloc(state, pdfStream([], buildToUnicodeCmap(builtinEncoding(baseFont), 1))))
+      ] as const
+    ]
+    : []
   const id = alloc(
     state,
     pdfDict([
       ["Type", pdfName("Font")],
       ["Subtype", pdfName("Type1")],
       ["BaseFont", pdfName(baseFont)],
-      ["Encoding", pdfName("WinAnsiEncoding")]
+      ...(ownEncoding ? toUnicode : [["Encoding", pdfName("WinAnsiEncoding")] as const])
     ])
   )
   state.fontIds.set(key, id)
@@ -2618,28 +2772,8 @@ const ensureImage = (state: EncoderState, bytes: Uint8Array): Effect.Effect<numb
     return id
   })
 
-const wrapCustomText = (text: string, font: ParsedFont, size: number, maxWidth: number): ReadonlyArray<string> => {
-  const out: Array<string> = []
-  for (const paragraphLine of Str.split("\n")(text)) {
-    if (paragraphLine.length === 0) {
-      out.push("")
-      continue
-    }
-    const words = Str.split(" ")(paragraphLine)
-    let current = ""
-    for (const word of words) {
-      const candidate = current.length === 0 ? word : `${current} ${word}`
-      if (measureParsedFontText(font, candidate, size) <= maxWidth || current.length === 0) {
-        current = candidate
-      } else {
-        out.push(current)
-        current = word
-      }
-    }
-    if (current.length > 0) out.push(current)
-  }
-  return out
-}
+const wrapCustomText = (text: string, font: ParsedFont, size: number, maxWidth: number): ReadonlyArray<string> =>
+  breakLines(text, (line) => measureLine(parsedFace(font), line, size), maxWidth)
 
 const finalizeCustomFont = (
   state: EncoderState,
@@ -2803,9 +2937,9 @@ const renderNewPage = (
     const drawTextLine = (text: string, x: number, baselineY: number, font: FontKey, size: number, color: string) => {
       usedFonts.add(font)
       ops.push(
-        `BT /${font} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm (${
-          toWinAnsi(text)
-        }) Tj ET`
+        `BT /${font} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
+          showText(text, font)
+        } ET`
       )
     }
 
@@ -2818,9 +2952,14 @@ const renderNewPage = (
       color: string
     ) => {
       usedCustomFonts.add(custom.key)
-      const hex = encodeFontHex(custom.parsed, text, custom.usedGlyphs)
+      const face = parsedFace(custom.parsed)
+      for (const glyph of glyphsOf(face, text)) {
+        if (!custom.usedGlyphs.has(glyph.id)) custom.usedGlyphs.set(glyph.id, glyph.char)
+      }
       ops.push(
-        `BT /${custom.key} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm <${hex}> Tj ET`
+        `BT /${custom.key} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
+          showOperand(face, text)
+        } TJ ET`
       )
     }
 
@@ -2863,7 +3002,7 @@ const renderNewPage = (
           let cursorY = y - padY - size * 0.85
           for (const lineText of lines) {
             const width = custom !== undefined
-              ? measureParsedFontText(custom.parsed, lineText, size)
+              ? measureLine(parsedFace(custom.parsed), lineText, size)
               : measureText(lineText, font, size)
             const x = block.align === "center"
               ? pageSpec.margin + (contentWidth - width) / 2
