@@ -243,3 +243,52 @@ describe("Pptx images", () => {
     )
   })
 })
+
+const boxOfShape = (shape: Xml.Element) => {
+  const off = descendants(shape, "a:off")[0]!.attributes
+  const ext = descendants(shape, "a:ext")[0]!.attributes
+  return Arr.map([off.x, off.y, ext.cx, ext.cy], (v) => Number(v) / 914_400)
+}
+
+describe("Pptx slide size", () => {
+  const deck = Pptx.empty.pipe(Pptx.append([
+    Pptx.slide("Blank", {
+      shapes: [
+        Pptx.textBox({ x: 4, y: 1, width: 4, height: 2 }, ["a"]),
+        Pptx.image(portrait, { x: 4, y: 3, width: 1.68, height: 1.89 }),
+        Pptx.table({ x: 0, y: 5, width: 4, height: 1 }, [["a", "b"]])
+      ]
+    })
+  ]))
+  const sldSz = (d: Pptx.Presentation) => descendants(Opc.getXml(d.package, d.main)!, "p:sldSz")[0]!.attributes
+
+  it("writes a preset's size and name", () => {
+    const resized = Pptx.setSlideSize(deck, "16:10")
+    assert.deepStrictEqual(sldSz(resized), { cx: "9144000", cy: "5715000", type: "screen16x10" })
+    assert.deepStrictEqual(Pptx.slideSize(resized), { width: 10, height: 6.25 })
+  })
+
+  it("stretches shapes and layouts with the slide, keeping pictures in shape", () => {
+    const resized = Pptx.setSlideSize(deck, { width: 10, height: 7.5 })
+    const shapes = descendants(lastSlide(resized), "p:spTree")[0]!
+    const [box, picture] = [descendants(shapes, "p:sp")[0]!, descendants(shapes, "p:pic")[0]!]
+    assert.deepStrictEqual(boxOfShape(box), [3, 1, 3, 2])
+    // 0.75 of its size, centered where the stretched box would be
+    assert.deepStrictEqual(boxOfShape(picture), [3, 3.23625, 1.26, 1.4175])
+    assert.deepStrictEqual(
+      Arr.map(descendants(shapes, "a:gridCol"), (col) => Number(col.attributes.w) / 914_400),
+      [1.5, 1.5]
+    )
+    const layout = Opc.getXml(resized.package, "ppt/slideLayouts/slideLayout2.xml")!
+    assert.deepStrictEqual(boxOfShape(descendants(layout, "p:sp")[0]!), [0.5625, 0.4, 8.8725, 1.2])
+  })
+
+  it("changes only the size when asked not to scale", () => {
+    const resized = Pptx.setSlideSize(deck, "4:3", { scale: false })
+    assert.deepStrictEqual(boxOfShape(descendants(lastSlide(resized), "p:sp")[0]!), [4, 1, 4, 2])
+  })
+
+  it("rejects a size PowerPoint cannot show", () => {
+    assert.throws(() => Pptx.setSlideSize(deck, { width: 0.5, height: 7.5 }), /from 1 to 56 inches/)
+  })
+})

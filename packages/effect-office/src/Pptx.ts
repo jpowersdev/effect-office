@@ -22,6 +22,7 @@ import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata }
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
 import * as Paragraphs from "./internal/pptxParagraph.ts"
+import * as Sizes from "./internal/pptxSize.ts"
 import * as TextStyles from "./internal/pptxStyle.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
@@ -1226,6 +1227,153 @@ export const layoutInfo = (presentation: Presentation): ReadonlyArray<LayoutInfo
       }
     })
   )
+
+/**
+ * The size of a presentation's slides: a preset, or a width and height in inches.
+ *
+ * **Details**
+ *
+ * | Preset         | Size (inches)  | PowerPoint calls it    |
+ * | -------------- | -------------- | ---------------------- |
+ * | `"widescreen"` | 13.333 × 7.5   | Widescreen             |
+ * | `"16:9"`       | 10 × 5.625     | On-screen Show (16:9)  |
+ * | `"16:10"`      | 10 × 6.25      | On-screen Show (16:10) |
+ * | `"4:3"`        | 10 × 7.5       | On-screen Show (4:3)   |
+ * | `"a4"`         | 10.833 × 7.5   | A4 Paper               |
+ * | `"letter"`     | 10 × 7.5       | Letter Paper           |
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type SlideSize =
+  | "widescreen"
+  | "16:9"
+  | "16:10"
+  | "4:3"
+  | "a4"
+  | "letter"
+  | { readonly width: number; readonly height: number }
+
+// Width and height in EMUs, and the size's name in `p:sldSz`
+const presetSizes: { readonly [preset: string]: readonly [number, number, string | undefined] } = {
+  widescreen: [12_192_000, 6_858_000, undefined],
+  "16:9": [9_144_000, 5_143_500, "screen16x9"],
+  "16:10": [9_144_000, 5_715_000, "screen16x10"],
+  "4:3": [9_144_000, 6_858_000, "screen4x3"],
+  a4: [9_906_000, 6_858_000, "A4"],
+  letter: [9_144_000, 6_858_000, "letter"]
+}
+
+// PowerPoint's limits on a slide's width and height: 1 to 56 inches
+const minSlideEmu = 914_400
+const maxSlideEmu = 51_206_400
+
+/**
+ * Returns the width and height of the presentation's slides, in inches.
+ *
+ * @see setSlideSize to change it
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const slideSize = (presentation: Presentation): { readonly width: number; readonly height: number } => {
+  const size = child(root(presentation), "p:sldSz")?.attributes
+  const cx = Number(size?.cx)
+  const cy = Number(size?.cy)
+  return {
+    width: (Number.isFinite(cx) && cx > 0 ? cx : 12_192_000) / emusPerInch,
+    height: (Number.isFinite(cy) && cy > 0 ? cy : 6_858_000) / emusPerInch
+  }
+}
+
+/**
+ * Changes the size of the presentation's slides, scaling what is already on them.
+ *
+ * **Details**
+ *
+ * The shapes of every slide, layout and master move and stretch with the slide, so
+ * layouts fill the new size and slides keep their arrangement. Pictures keep their
+ * shape: they grow or shrink by the smaller of the two changes, centered where they
+ * would have gone. Tables resize their columns and rows. Text keeps its size, and
+ * notes pages are not changed. Pass `scale: false` to change only the size.
+ *
+ * **Gotchas**
+ *
+ * Throws when a width or height is not from 1 to 56 inches, PowerPoint's limits.
+ * Shapes inside a group stretch with the group, pictures included.
+ *
+ * **Example** (A 4:3 deck)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const deck = Pptx.empty.pipe(Pptx.setSlideSize("4:3"))
+ * Pptx.slideSize(deck) // => { width: 10, height: 7.5 }
+ * ```
+ *
+ * @see slideSize to read it
+ * @stability experimental
+ * @category editing
+ * @since 0.6.0
+ */
+export const setSlideSize: {
+  (size: SlideSize, options?: { readonly scale?: boolean | undefined }): (self: Presentation) => Presentation
+  (self: Presentation, size: SlideSize, options?: { readonly scale?: boolean | undefined }): Presentation
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Presentation"),
+  (self: Presentation, size: SlideSize, options?: { readonly scale?: boolean | undefined }): Presentation => {
+    const [cx, cy, type] = typeof size === "string"
+      ? presetSizes[size] ?? (() => {
+        throw unsupported(`Unknown slide size "${size}"`)
+      })()
+      : [Math.round(size.width * emusPerInch), Math.round(size.height * emusPerInch), undefined]
+    for (const value of [cx, cy]) {
+      if (!(Number.isFinite(value) && value >= minSlideEmu && value <= maxSlideEmu)) {
+        throw unsupported(`A slide's width and height are from 1 to 56 inches, got ${value / emusPerInch}`)
+      }
+    }
+    const before = slideSize(self)
+    const sx = cx / (before.width * emusPerInch)
+    const sy = cy / (before.height * emusPerInch)
+    const attributes: Record<string, string> = {
+      cx: String(cx),
+      cy: String(cy),
+      ...(type === undefined ? {} : { type })
+    }
+    const presentation = updateChild(
+      root(self),
+      "p:sldSz",
+      [
+        "p:notesSz",
+        "p:smartTags",
+        "p:embeddedFontLst",
+        "p:custShowLst",
+        "p:photoAlbum",
+        "p:custDataLst",
+        "p:kinsoku",
+        "p:defaultTextStyle",
+        "p:modifyVerifier",
+        "p:extLst"
+      ],
+      () => el("p:sldSz", attributes)
+    )
+    let pkg = Opc.setXml(self.package, self.main, presentation)
+    if (options?.scale !== false && (sx !== 1 || sy !== 1)) {
+      const masters = Opc.related(self.package, self.main, "slideMaster")
+      const parts = [
+        ...masters,
+        ...Arr.flatMap(masters, (path) => Opc.related(self.package, path, "slideLayout")),
+        ...Opc.related(self.package, self.main, "slide")
+      ]
+      for (const path of new Set(parts)) {
+        const xml = Opc.getXml(pkg, path)
+        if (xml !== undefined) pkg = Opc.setXml(pkg, path, Sizes.scaleSlidePart(xml, sx, sy))
+      }
+    }
+    return make(pkg, self.main)
+  }
+)
 
 /**
  * Reads the presentation's core metadata (`docProps/core.xml`).
