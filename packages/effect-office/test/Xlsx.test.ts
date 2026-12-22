@@ -1993,4 +1993,17 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const nsResetRows = yield* Xlsx.streamRows(nsResetBytes, "P").pipe(Stream.runCollect)
       assert.deepStrictEqual(nsResetRows, [[1]])
     }))
+
+  it.effect("reads a formula with an empty cached value as no value", () =>
+    Effect.gen(function*() {
+      // Producers that do not calculate formulas, such as openpyxl, write <v/>
+      const pkg = yield* Xlsx.empty.pipe(Xlsx.addSheet("S", [[1]]), Xlsx.encode, Effect.flatMap(Opc.decode))
+      const sheet = el("worksheet", { xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main" }, [
+        el("sheetData", {}, [el("row", { r: "1" }, [el("c", { r: "A1" }, [el("f", {}, ["1+1"]), el("v")])])])
+      ])
+      const bytes = yield* Opc.encode(Opc.setXml(pkg, "xl/worksheets/sheet1.xml", sheet))
+      const workbook = yield* Xlsx.decode(bytes)
+      const [cell] = workbook.pipe(Xlsx.cells("S"))
+      assert.deepStrictEqual([cell?.value, cell?.formula], [null, "1+1"])
+    }))
 })

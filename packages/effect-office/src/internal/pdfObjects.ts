@@ -261,10 +261,14 @@ export const readPdfLiteralBytes = (bytes: Uint8Array, openParenPos: number): re
           }
         }
         out.push(Number.parseInt(oct, 8) & 0xff)
-      } else if (next === 0x0d && bytes[pos] === 0x0a) pos++
-      else if (next === 0x0a) {
-        // line continuation
+      } else if (next === 0x0d || next === 0x0a) {
+        // A backslash before an end of line continues the string onto the next line.
+        if (next === 0x0d && bytes[pos] === 0x0a) pos++
       } else out.push(next)
+    } else if (b === 0x0d) {
+      // An unescaped end of line (CR, LF or CR LF) reads as a single LF.
+      if (bytes[pos] === 0x0a) pos++
+      out.push(0x0a)
     } else if (b === 0x28) {
       depth++
       out.push(b)
@@ -510,6 +514,108 @@ const unfilterPngRows = (raw: Uint8Array, rowBytes: number, bpp: number): Uint8A
   return out
 }
 
+const ascii85Decode = (bytes: Uint8Array): Uint8Array => {
+  const out: Array<number> = []
+  const group: Array<number> = []
+  let i = bytes[0] === 0x3c && bytes[1] === 0x7e ? 2 : 0
+  const flush = (count: number) => {
+    let value = 0
+    for (let k = 0; k < 5; k++) value = value * 85 + (group[k] ?? 84)
+    for (let k = 0; k < count - 1; k++) out.push((value >>> (24 - 8 * k)) & 0xff)
+  }
+  for (; i < bytes.length; i++) {
+    const b = bytes[i]!
+    if (b === 0x7e) break
+    if (isPdfWhitespace(b)) continue
+    if (b === 0x7a && group.length === 0) {
+      out.push(0, 0, 0, 0)
+      continue
+    }
+    if (!Num.between(b, { minimum: 0x21, maximum: 0x75 })) continue
+    group.push(b - 0x21)
+    if (group.length === 5) {
+      flush(5)
+      group.length = 0
+    }
+  }
+  if (group.length > 1) flush(group.length)
+  return new Uint8Array(out)
+}
+
+const asciiHexDecode = (bytes: Uint8Array): Uint8Array => {
+  const out: Array<number> = []
+  let high: number | undefined
+  for (const b of bytes) {
+    if (b === 0x3e) break
+    const digit = Number.parseInt(String.fromCharCode(b), 16)
+    if (Number.isNaN(digit)) continue
+    if (high === undefined) {
+      high = digit
+    } else {
+      out.push(high * 16 + digit)
+      high = undefined
+    }
+  }
+  if (high !== undefined) out.push(high * 16)
+  return new Uint8Array(out)
+}
+
+const lzwDecode = (bytes: Uint8Array, earlyChange: number): Uint8Array => {
+  const out: Array<number> = []
+  let table: Array<ReadonlyArray<number>> = []
+  const reset = () => {
+    table = []
+    for (let i = 0; i < 256; i++) table.push([i])
+    table.push([], [])
+  }
+  reset()
+  let codeLength = 9
+  let bitBuffer = 0
+  let bitCount = 0
+  let previous: ReadonlyArray<number> | undefined
+  for (const b of bytes) {
+    bitBuffer = ((bitBuffer << 8) | b) >>> 0
+    bitCount += 8
+    while (bitCount >= codeLength) {
+      const code = (bitBuffer >>> (bitCount - codeLength)) & ((1 << codeLength) - 1)
+      bitCount -= codeLength
+      if (code === 257) return new Uint8Array(out)
+      if (code === 256) {
+        reset()
+        codeLength = 9
+        previous = undefined
+        continue
+      }
+      const entry = code < table.length
+        ? table[code]!
+        : previous === undefined
+        ? []
+        : [...previous, previous[0]!]
+      for (const value of entry) out.push(value)
+      if (previous !== undefined && entry.length > 0) table.push([...previous, entry[0]!])
+      previous = entry
+      if (table.length + earlyChange >= 1 << codeLength && codeLength < 12) codeLength++
+    }
+  }
+  return new Uint8Array(out)
+}
+
+const runLengthDecode = (bytes: Uint8Array): Uint8Array => {
+  const out: Array<number> = []
+  let i = 0
+  while (i < bytes.length) {
+    const length = bytes[i++]!
+    if (length === 128) break
+    if (length < 128) {
+      for (let k = 0; k <= length && i < bytes.length; k++) out.push(bytes[i++]!)
+    } else if (i < bytes.length) {
+      const value = bytes[i++]!
+      for (let k = 0; k < 257 - length; k++) out.push(value)
+    }
+  }
+  return new Uint8Array(out)
+}
+
 export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
   Effect.gen(function*() {
     const filter = stream.dict.entries.get("Filter")
@@ -527,11 +633,27 @@ export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, O
 
     let data = stream.data
     for (const [index, name] of filters.entries()) {
-      if (name !== "FlateDecode") {
+      const parms = parmsList[index]
+      if (name === "ASCII85Decode" || name === "A85") {
+        data = ascii85Decode(data)
+        continue
+      }
+      if (name === "ASCIIHexDecode" || name === "AHx") {
+        data = asciiHexDecode(data)
+        continue
+      }
+      if (name === "RunLengthDecode" || name === "RL") {
+        data = runLengthDecode(data)
+        continue
+      }
+      if (name === "LZWDecode" || name === "LZW") {
+        const early = parms?.entries.get("EarlyChange")
+        data = lzwDecode(data, typeof early === "number" ? early : 1)
+      } else if (name === "FlateDecode" || name === "Fl") {
+        data = yield* inflateZlib(data)
+      } else {
         return yield* unsupported(`Unsupported PDF stream filter /${name}`)
       }
-      data = yield* inflateZlib(data)
-      const parms = parmsList[index]
       const predictorVal = parms?.entries.get("Predictor")
       const predictor = typeof predictorVal === "number" ? predictorVal : 1
       if (predictor >= 10) {

@@ -584,6 +584,8 @@ const readValue = (reader: Reader, cell: Xml.Element): Value | null => {
   const value = child(cell, "v")
   if (value === undefined) return null
   const raw = ownText(value)
+  // Producers that do not calculate formulas, such as openpyxl, write an empty <v/>
+  if (raw.length === 0 && cell.attributes.t !== "str") return null
   switch (cell.attributes.t) {
     case "s":
       return reader.strings[Number(raw)] ?? ""

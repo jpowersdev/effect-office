@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect"
 import * as Xml from "effect/encoding/Xml"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Rec from "effect/Record"
+import * as Result from "effect/Result"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import { InvalidXml, OfficeError } from "../OfficeError.ts"
@@ -108,13 +110,88 @@ export const sanitizeXml10 = (text: string): string => {
   return out
 }
 
+// The prefix each Office Open XML namespace is read with. A producer may bind any prefix
+// it likes (the Open XML SDK writes <x:worksheet>); parsed parts use these instead.
+const canonicalPrefixes: ReadonlyMap<string, string> = new Map([
+  ["http://schemas.openxmlformats.org/package/2006/content-types", ""],
+  ["http://schemas.openxmlformats.org/package/2006/relationships", ""],
+  ["http://schemas.openxmlformats.org/spreadsheetml/2006/main", ""],
+  ["http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"],
+  ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "w"],
+  ["http://schemas.openxmlformats.org/presentationml/2006/main", "p"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/main", "a"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/chart", "c"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/picture", "pic"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "xdr"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "wp"],
+  ["http://schemas.openxmlformats.org/package/2006/metadata/core-properties", "cp"],
+  ["http://schemas.openxmlformats.org/officeDocument/2006/extended-properties", ""],
+  ["http://purl.org/dc/elements/1.1/", "dc"],
+  ["http://purl.org/dc/terms/", "dcterms"],
+  ["http://schemas.openxmlformats.org/markup-compatibility/2006", "mc"]
+])
+
+const declaredPrefix = (attribute: string): string | undefined =>
+  attribute === "xmlns" ? "" : Str.startsWith("xmlns:")(attribute) ? Str.slice(6)(attribute) : undefined
+
+const declarationFor = (prefix: string): string => prefix === "" ? "xmlns" : `xmlns:${prefix}`
+
+/**
+ * Renames elements and attributes in the Office Open XML namespaces to the prefixes in
+ * `canonicalPrefixes`, declaring them where the producer declared its own. Returns the same
+ * element when nothing needed renaming.
+ */
+export const canonicalizePrefixes = (root: Xml.Element): Xml.Element => {
+  const visit = (element: Xml.Element, outer: ReadonlyMap<string, string>): Xml.Element => {
+    const entries = Rec.toEntries(element.attributes)
+    const declared = Arr.filterMap(entries, ([attribute, uri]) => {
+      const prefix = declaredPrefix(attribute)
+      return prefix === undefined ? Result.failVoid : Result.succeed([prefix, uri] as const)
+    })
+    // A canonical prefix the producer already bound to another namespace keeps its meaning
+    const added = Arr.filterMap(declared, ([prefix, uri]) => {
+      const canonical = canonicalPrefixes.get(uri)
+      if (canonical === undefined || canonical === prefix) return Result.failVoid
+      const existing = element.attributes[declarationFor(canonical)]
+      return existing !== undefined && existing !== uri ? Result.failVoid : Result.succeed([canonical, uri] as const)
+    })
+    const scope = declared.length === 0 ? outer : new Map([...outer, ...declared, ...added])
+    const rename = (name: string, isAttribute: boolean): string => {
+      const colon = Str.indexOf(":")(name)
+      if (Option.isNone(colon) && isAttribute) return name
+      const prefix = Option.match(colon, { onNone: () => "", onSome: (index) => Str.slice(0, index)(name) })
+      if (prefix === "xmlns" || prefix === "xml") return name
+      const uri = scope.get(prefix)
+      const canonical = uri === undefined ? undefined : canonicalPrefixes.get(uri)
+      if (canonical === undefined || canonical === prefix || scope.get(canonical) !== uri) return name
+      const local = Option.match(colon, { onNone: () => name, onSome: (index) => Str.slice(index + 1)(name) })
+      return canonical === "" ? local : `${canonical}:${local}`
+    }
+    const name = rename(element.name, false)
+    const attributes = added.length === 0 && Arr.every(entries, ([attribute]) => rename(attribute, true) === attribute)
+      ? element.attributes
+      : Rec.fromEntries([
+        ...Arr.map(entries, ([attribute, value]) => [rename(attribute, true), value] as const),
+        ...Arr.map(added, ([prefix, uri]) => [declarationFor(prefix), uri] as const)
+      ])
+    const children = mapChildren(element, (node) => visit(node, scope))
+    return name === element.name && attributes === element.attributes && children === element
+      ? element
+      : { ...children, name, attributes }
+  }
+  return visit(root, new Map())
+}
+
 export const parse = (path: string, bytes: Uint8Array): Effect.Effect<Xml.Element, OfficeError> =>
   Stream.make(bytes).pipe(
     Stream.pipeThroughChannel(Xml.decode()),
     Stream.pipeThroughChannel(Xml.elements(["*"], { maxElementSize })),
     Stream.runHead,
     // A document without a root element has already failed to decode
-    Effect.mapBoth({ onFailure: invalid(path), onSuccess: Option.getOrThrow })
+    Effect.mapBoth({
+      onFailure: invalid(path),
+      onSuccess: (root) => root.pipe(Option.getOrThrow, canonicalizePrefixes)
+    })
   )
 
 export const print = (path: string, root: Xml.Element): Effect.Effect<string, OfficeError> =>

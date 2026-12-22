@@ -6,6 +6,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Convert from "../src/Convert.ts"
+import * as Document from "../src/Document.ts"
 import { descendants } from "../src/internal/xml.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
@@ -1345,4 +1346,45 @@ it.effect("streams ODS workbooks end-to-end via Ods.encodeStream, Ods.streamRows
     )
     assert.isTrue(Result.isFailure(spaceBombRes))
     if (Result.isFailure(spaceBombRes)) assert.strictEqual(spaceBombRes.failure.reason._tag, "Unsupported")
+  }))
+
+const odfContent = (body: string): Uint8Array =>
+  new TextEncoder().encode(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      + "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""
+      + " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
+      + " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\">"
+      + `<office:body>${body}</office:body></office:document-content>`
+  )
+
+const withContent = <P extends { readonly parts: ReadonlyMap<string, unknown> }>(pkg: P, bytes: Uint8Array): P => ({
+  ...pkg,
+  parts: new Map([...pkg.parts, ["content.xml", { bytes }]])
+})
+
+it.effect("Ods reads the paragraphs of a cell as lines", () =>
+  Effect.gen(function*() {
+    const content = odfContent(
+      "<office:spreadsheet><table:table table:name=\"S\"><table:table-row><table:table-cell office:value-type=\"string\">"
+        + "<text:p>First</text:p><text:p>Second</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"
+    )
+    const decoded = yield* Ods.empty.pipe(Ods.addSheet("S", [[1]]), Ods.encode, Effect.flatMap(Ods.decode))
+    const workbook = yield* Ods.encode({ ...decoded, pkg: withContent(decoded.pkg, content) }).pipe(
+      Effect.flatMap(Ods.decode)
+    )
+    assert.deepStrictEqual(workbook.pipe(Ods.rows("S")), [["First\nSecond"]])
+  }))
+
+it.effect("Odt leaves footnote bodies out of the text they are anchored in", () =>
+  Effect.gen(function*() {
+    const content = odfContent(
+      "<office:text><text:p>Rate<text:note text:note-class=\"footnote\"><text:note-citation>1</text:note-citation>"
+        + "<text:note-body><text:p>Per hour</text:p></text:note-body></text:note> applies</text:p></office:text>"
+    )
+    const decoded = yield* Odt.empty.pipe(Odt.encode, Effect.flatMap(Odt.decode))
+    const doc = yield* Odt.encode({ ...decoded, pkg: withContent(decoded.pkg, content) }).pipe(
+      Effect.flatMap(Odt.decode)
+    )
+    assert.strictEqual(doc.pipe(Convert.odtToDocument, Document.plainText), "Rate applies")
+    assert.deepStrictEqual(Arr.map(doc.pipe(Odt.footnotes), (note) => note.text), ["Per hour"])
   }))
