@@ -73,7 +73,7 @@ const shown = (segment: string, last: boolean): string => {
 const trimEnd = (text: string): string => Str.replace(/ +$/, "")(text)
 
 /** Splits one paragraph line into segments that each end at a break opportunity. */
-const segmentsOf = (line: string): ReadonlyArray<string> => {
+export const segmentsOf = (line: string): ReadonlyArray<string> => {
   const chars = Array.from(line)
   const segments: Array<string> = []
   let current = ""

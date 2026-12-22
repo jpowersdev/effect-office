@@ -21,6 +21,10 @@ import * as Str from "effect/String"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import * as Fit from "./internal/pptxFit.ts"
+import * as Paragraphs from "./internal/pptxParagraph.ts"
+import * as Sizes from "./internal/pptxSize.ts"
+import * as TextStyles from "./internal/pptxStyle.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
 import {
@@ -64,7 +68,8 @@ export interface Presentation extends Pipeable.Pipeable {
  *
  * **Details**
  *
- * `color` is hex RGB, and `width` is in points (default `1`).
+ * `color` is hex RGB, and `width` is in points (default `1`). `dash` draws the line
+ * dashed or dotted (default `"solid"`).
  *
  * @stability experimental
  * @category models
@@ -73,7 +78,17 @@ export interface Presentation extends Pipeable.Pipeable {
 export interface ShapeBorder {
   readonly color: string
   readonly width?: number | undefined
+  readonly dash?: LineDash | undefined
 }
+
+/**
+ * How a line is dashed.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type LineDash = "solid" | "dot" | "dash" | "dashDot" | "longDash" | "longDashDot" | "longDashDotDot"
 
 /**
  * Preset DrawingML shape geometry for slide shapes.
@@ -229,13 +244,148 @@ export interface SlideAnimationInfo {
 export type Metadata = CoreMetadata
 
 /**
+ * Formatting of a piece of slide text: everything `RichText.TextStyle` has, plus
+ * character spacing and superscript or subscript.
+ *
+ * **Details**
+ *
+ * `characterSpacing` is the space added between characters, in points; a negative
+ * value tightens the text. `highlight` is a hex RGB color behind the text.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextStyle extends RichText.TextStyle {
+  readonly characterSpacing?: number | undefined
+  readonly vertAlign?: "superscript" | "subscript" | undefined
+}
+
+/**
+ * Slide text with one formatting throughout.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Text extends TextStyle {
+  readonly _tag: "Text"
+  readonly text: string
+}
+
+/**
+ * How a numbered list shows its numbers, written as the first item's number.
+ *
+ * **Details**
+ *
+ * Arabic numerals (`"1."`), lowercase and uppercase letters (`"a."`, `"A."`), and
+ * lowercase and uppercase roman numerals (`"i."`, `"I."`), each followed by a period
+ * (`"1."`), a closing parenthesis (`"1)"`), or inside parentheses (`"(1)"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type NumberingStyle = Paragraphs.NumberingStyle
+
+/**
+ * The bullet or number of a paragraph.
+ *
+ * **Details**
+ *
+ * Give `char` for a bullet character, shown in `font` (default `"Arial"`), or
+ * `numbered` for a number, counting from `start` (default `1`) and shown in `font`
+ * (default the theme's heading font, as PowerPoint numbers lists). `color` is hex RGB,
+ * and `size` is a multiple of the text's size, from `0.25` to `4`. Without `char` or
+ * `numbered`, the paragraph keeps the bullet its layout gives its level, or else
+ * shows `"•"`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Bullet {
+  readonly char?: string | undefined
+  readonly font?: string | undefined
+  readonly numbered?: NumberingStyle | undefined
+  readonly start?: number | undefined
+  readonly color?: string | undefined
+  readonly size?: number | undefined
+}
+
+/**
+ * A paragraph of slide text, with its list level, bullet, indents and spacing.
+ *
+ * **Details**
+ *
+ * `level` is the list level, from `0` to `8`; each level takes the formatting its
+ * layout gives that level, or else indents a further half inch. `bullet: true` shows
+ * the layout's bullet for the level, or `"•"` where it has none, and `bullet: false`
+ * hides the bullet the layout gives it and starts the text where the bullet was. A paragraph without `bullet` keeps what its
+ * layout gives it. A bullet or number hangs to the left of the text, unless `indent`
+ * says otherwise.
+ *
+ * `indent.left` is where the text starts, and `indent.hanging` or
+ * `indent.firstLine` moves the first line left or right of it. Indents and spaces are
+ * in points, and `lineSpacing` is a multiple of single spacing.
+ *
+ * Numbered paragraphs that follow one another at the same level count on from one
+ * another, as PowerPoint counts them.
+ *
+ * @see bullets for a bulleted list
+ * @see numbered for a numbered list
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Paragraph {
+  readonly _tag: "Paragraph"
+  readonly content: RichText.Content
+  readonly level?: number | undefined
+  readonly bullet?: boolean | Bullet | undefined
+  readonly align?: "left" | "center" | "right" | "justify" | undefined
+  readonly indent?: {
+    readonly left?: number | undefined
+    readonly hanging?: number | undefined
+    readonly firstLine?: number | undefined
+  } | undefined
+  readonly spaceBefore?: number | undefined
+  readonly spaceAfter?: number | undefined
+  readonly lineSpacing?: number | undefined
+}
+
+/**
+ * An item in a bulleted or numbered list, optionally containing nested sub-items.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type ListItem =
+  | RichText.Content
+  | {
+    readonly content: RichText.Content
+    readonly items?: ReadonlyArray<ListItem> | undefined
+  }
+
+/**
  * Text or vector shape at a fixed place on a slide, measured in inches from the top left.
  *
  * **Details**
  *
- * `fill` is a hex RGB background color, `padding` is in inches, `lineSpacing` is
- * a multiple of single spacing, `spaceAfter` is in points, `rotation` is in
- * degrees, `opacity` is `0..1`, and `link` attaches a click hyperlink URL.
+ * `fill` is a hex RGB background color, `padding` is the space between the shape's edge
+ * and its text, in inches, on every side or on each, `lineSpacing` is a multiple of
+ * single spacing, `spaceAfter` is in points, `rotation` is in degrees, `opacity` is
+ * `0..1`, and `link` attaches a click hyperlink URL. `align`, `lineSpacing` and
+ * `spaceAfter` apply to every paragraph that does not set its own. `wrap: false`
+ * keeps each line of text on one line.
+ *
+ * `autofit: "shrink"` scales the text down until it fits the box, and
+ * `autofit: "resize"` grows or shrinks the box's height (and, with `wrap: false`,
+ * its width) to fit the text. Both are worked out when the slide is written, from
+ * font metrics for the standard PDF fonts, Calibri and Cambria (other typefaces
+ * are measured as Arial), because PowerPoint only refits text when it is edited.
+ * The result is close to PowerPoint's but can differ by a step.
  *
  * @stability experimental
  * @category models
@@ -254,12 +404,28 @@ export interface TextBox {
   readonly border?: ShapeBorder | undefined
   readonly rounded?: boolean | undefined
   readonly link?: string | undefined
-  readonly align?: "left" | "center" | "right" | undefined
+  readonly align?: "left" | "center" | "right" | "justify" | undefined
   readonly valign?: "top" | "middle" | "bottom" | undefined
-  readonly padding?: number | undefined
+  readonly padding?: number | Padding | undefined
+  readonly wrap?: boolean | undefined
+  readonly autofit?: "shrink" | "resize" | undefined
   readonly lineSpacing?: number | undefined
   readonly spaceAfter?: number | undefined
-  readonly paragraphs: ReadonlyArray<RichText.Content>
+  readonly paragraphs: ReadonlyArray<RichText.Content | Paragraph>
+}
+
+/**
+ * Space on each side of a box's content, in inches.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Padding {
+  readonly top?: number | undefined
+  readonly right?: number | undefined
+  readonly bottom?: number | undefined
+  readonly left?: number | undefined
 }
 
 /**
@@ -267,7 +433,11 @@ export interface TextBox {
  *
  * **Details**
  *
- * When `height` is omitted, it follows the image's aspect ratio.
+ * When `height` is omitted, it follows the image's aspect ratio. When it is given,
+ * `fit` says how the image fills the box: `"stretch"` (the default) fills it exactly,
+ * `"contain"` shows all of the image as large as fits, centered, and `"cover"` fills
+ * the box and crops what is left over, evenly on both sides. `crop` cuts each side of
+ * the image first, as a fraction of its width or height.
  *
  * @stability experimental
  * @category models
@@ -281,10 +451,50 @@ export interface Image {
   readonly width: number
   readonly height?: number | undefined
   readonly alt?: string | undefined
+  readonly fit?: ImageFit | undefined
+  readonly crop?: Crop | undefined
+}
+
+/**
+ * How an image fills its box: all of it, centered (`"contain"`), filling the box and
+ * cropping what is left over (`"cover"`), or filling the box exactly
+ * (`"stretch"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type ImageFit = "contain" | "cover" | "stretch"
+
+/**
+ * How much to cut from each side of an image, as a fraction of its width or height.
+ *
+ * **Details**
+ *
+ * Each side is from `0` up to `1`, and the two sides of a direction together leave some
+ * of the image.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Crop {
+  readonly top?: number | undefined
+  readonly right?: number | undefined
+  readonly bottom?: number | undefined
+  readonly left?: number | undefined
 }
 
 /**
  * A styled or spanning table cell (`colSpan` / `rowSpan`) for `Pptx.table`.
+ *
+ * **Details**
+ *
+ * `border` draws the lines around the cell, side by side, over the table's `border`;
+ * `"none"` leaves a side without a line. A line two cells share takes the setting of
+ * the cell that comes later in the table, and a line set on part of a merged
+ * cell's edge is drawn along all of it. `padding` is in inches, and `valign`
+ * defaults to `"middle"`.
  *
  * @stability experimental
  * @category models
@@ -299,10 +509,27 @@ export interface TableCell {
   readonly color?: string | undefined
   readonly bold?: boolean | undefined
   readonly align?: "left" | "center" | "right" | undefined
+  readonly valign?: "top" | "middle" | "bottom" | undefined
+  readonly padding?: number | Padding | undefined
+  readonly border?: {
+    readonly top?: ShapeBorder | "none" | undefined
+    readonly right?: ShapeBorder | "none" | undefined
+    readonly bottom?: ShapeBorder | "none" | undefined
+    readonly left?: ShapeBorder | "none" | undefined
+  } | undefined
 }
 
 /**
  * A table placed on a slide, measured in inches from the top left.
+ *
+ * **Details**
+ *
+ * `border` draws every line of the table, and `"none"` draws none; without it, the
+ * lines are `borderColor` (default `"CBD5E1"`), half a point wide. `columnWidths` and
+ * `rowHeights` are in inches; columns and rows without one share what is left of
+ * `width` and `height`. A row grows taller in PowerPoint when its text needs it.
+ * `padding` is the space inside every cell, in inches (default `0.1` left and right,
+ * `0.05` top and bottom).
  *
  * @stability experimental
  * @category models
@@ -320,7 +547,10 @@ export interface Table {
   readonly headerColor?: string | undefined
   readonly stripeFill?: string | undefined
   readonly borderColor?: string | undefined
+  readonly border?: ShapeBorder | "none" | undefined
   readonly columnWidths?: ReadonlyArray<number> | undefined
+  readonly rowHeights?: ReadonlyArray<number> | undefined
+  readonly padding?: number | Padding | undefined
 }
 
 /**
@@ -368,7 +598,8 @@ export interface PlaceholderInfo {
  * `fit` defaults to `"contain"` (preserves aspect ratio centered inside the
  * placeholder box when the layout or master defines its bounds). `"cover"`
  * center-crops via DrawingML `a:srcRect` to fill the placeholder box without
- * distortion, and `"stretch"` fills the placeholder bounds directly.
+ * distortion, and `"stretch"` fills the placeholder bounds directly. `crop` cuts each
+ * side of the image first, as `Image` does.
  *
  * @stability experimental
  * @category models
@@ -378,12 +609,18 @@ export interface PlaceholderImage {
   readonly _tag: "PlaceholderImage"
   readonly bytes: Uint8Array
   readonly alt?: string | undefined
-  readonly fit?: "contain" | "cover" | "stretch" | undefined
+  readonly fit?: ImageFit | undefined
+  readonly crop?: Crop | undefined
 }
 
 /**
  * A table placed into a slide layout placeholder, automatically sized to the
  * placeholder's bounding box.
+ *
+ * **Details**
+ *
+ * The options are those of `Table`. Rows without a height are at most 0.45 inches
+ * tall, and `columnWidths` are scaled to fill the placeholder's width.
  *
  * @stability experimental
  * @category models
@@ -397,7 +634,10 @@ export interface PlaceholderTable {
   readonly headerColor?: string | undefined
   readonly stripeFill?: string | undefined
   readonly borderColor?: string | undefined
+  readonly border?: ShapeBorder | "none" | undefined
   readonly columnWidths?: ReadonlyArray<number> | undefined
+  readonly rowHeights?: ReadonlyArray<number> | undefined
+  readonly padding?: number | Padding | undefined
 }
 
 /**
@@ -405,10 +645,10 @@ export interface PlaceholderTable {
  *
  * **Details**
  *
- * Pass a `string` or `RichText.Text` for a single paragraph, an array of
- * `RichText.Content` for multiple paragraphs (each element is one paragraph,
- * matching `Slide.body`), or `placeholderImage` / `placeholderTable` for media
- * and tabular placeholders.
+ * Pass a `string`, `RichText.Text` or `Paragraph` for a single paragraph, an array of
+ * `RichText.Content` or `Paragraph` for multiple paragraphs (each element is one
+ * paragraph, matching `Slide.body`), or `placeholderImage` / `placeholderTable` for
+ * media and tabular placeholders.
  *
  * @stability experimental
  * @category models
@@ -417,7 +657,8 @@ export interface PlaceholderTable {
 export type PlaceholderContent =
   | string
   | RichText.Text
-  | ReadonlyArray<RichText.Content>
+  | Paragraph
+  | ReadonlyArray<RichText.Content | Paragraph>
   | PlaceholderImage
   | PlaceholderTable
 
@@ -441,7 +682,7 @@ export interface Slide {
   readonly layout: string
   readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
-  readonly body?: ReadonlyArray<RichText.Content> | undefined
+  readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
   readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
@@ -476,7 +717,117 @@ export interface Node {
  * @category constructors
  * @since 0.1.0
  */
-export const text = RichText.text
+export const text = (text: string, style?: TextStyle): Text => ({ _tag: "Text", text, ...style })
+
+/**
+ * Creates a paragraph with a list level, bullet, indents or spacing.
+ *
+ * **Example** (A paragraph without its layout's bullet)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const note = Pptx.paragraph("Figures are unaudited.", { bullet: false, spaceBefore: 12 })
+ * ```
+ *
+ * @see bullets for a bulleted list
+ * @see numbered for a numbered list
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const paragraph = (content: RichText.Content, options?: Omit<Paragraph, "_tag" | "content">): Paragraph => ({
+  _tag: "Paragraph",
+  content,
+  ...options
+})
+
+const isListItemObject = (
+  item: ListItem
+): item is { readonly content: RichText.Content; readonly items?: ReadonlyArray<ListItem> | undefined } =>
+  typeof item === "object" && !Arr.isArray(item) && !("_tag" in item)
+
+const listParagraphs = (
+  items: ReadonlyArray<ListItem>,
+  level: number,
+  bulletAt: (level: number) => Bullet
+): ReadonlyArray<Paragraph> =>
+  Arr.flatMap(items, (item) =>
+    isListItemObject(item)
+      ? [
+        paragraph(item.content, { level, bullet: bulletAt(level) }),
+        ...listParagraphs(item.items ?? [], level + 1, bulletAt)
+      ]
+      : [paragraph(item, { level, bullet: bulletAt(level) })])
+
+/**
+ * Creates the paragraphs of a bulleted list, with sub-items one level further in.
+ *
+ * **Details**
+ *
+ * Each item shows the bullet its layout gives its level, or else `"•"` and `"–"` by
+ * turns. Pass `bullet` for another character, font, color or size at every level.
+ *
+ * **Example** (A bulleted list in a text box)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const box = Pptx.textBox({ x: 1, y: 1, width: 6, height: 3 }, [
+ *   Pptx.paragraph("This week", { bullet: false }),
+ *   ...Pptx.bullets(["Overtime down 12%", { content: "Two new hires", items: ["RN", "LPN"] }])
+ * ])
+ * ```
+ *
+ * @see numbered for a numbered list
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const bullets = (items: ReadonlyArray<ListItem>, options?: {
+  readonly level?: number | undefined
+  readonly bullet?: Omit<Bullet, "numbered" | "start"> | undefined
+}): ReadonlyArray<Paragraph> => listParagraphs(items, options?.level ?? 0, () => options?.bullet ?? {})
+
+const nestedNumbering: ReadonlyArray<NumberingStyle> = ["1.", "a.", "i."]
+
+/**
+ * Creates the paragraphs of a numbered list, with sub-items one level further in.
+ *
+ * **Details**
+ *
+ * The list's own items show `style` (default `"1."`) counting from `start` (default
+ * `1`). Sub-items count from 1 again under each item, in `"a."`, `"i."` and `"1."`
+ * by turns.
+ *
+ * **Example** (A numbered list with sub-items)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const steps = Pptx.numbered([
+ *   "Export the timecards",
+ *   { content: "Check the exceptions", items: ["Missed punches", "Overtime"] },
+ *   "Approve"
+ * ])
+ * ```
+ *
+ * @see bullets for a bulleted list
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const numbered = (items: ReadonlyArray<ListItem>, options?: {
+  readonly level?: number | undefined
+  readonly style?: NumberingStyle | undefined
+  readonly start?: number | undefined
+}): ReadonlyArray<Paragraph> => {
+  const top = options?.level ?? 0
+  return listParagraphs(items, top, (level) =>
+    level === top
+      ? { numbered: options?.style ?? "1.", ...(options?.start === undefined ? {} : { start: options.start }) }
+      : { numbered: nestedNumbering[(level - top) % nestedNumbering.length]! })
+}
 
 /**
  * Creates a slide from the layout with a name, such as `"Title and Content"`.
@@ -488,7 +839,7 @@ export const text = RichText.text
 export const slide = (layout: string, options: {
   readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
-  readonly body?: ReadonlyArray<RichText.Content> | undefined
+  readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
   readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
@@ -508,7 +859,8 @@ export const placeholderImage = (
   bytes: Uint8Array,
   options?: {
     readonly alt?: string | undefined
-    readonly fit?: "contain" | "cover" | "stretch" | undefined
+    readonly fit?: ImageFit | undefined
+    readonly crop?: Crop | undefined
   }
 ): PlaceholderImage => ({ _tag: "PlaceholderImage", bytes, ...options })
 
@@ -545,7 +897,7 @@ export const cell = (
  */
 export const textBox = (
   box: Omit<TextBox, "_tag" | "paragraphs">,
-  paragraphs: ReadonlyArray<RichText.Content>
+  paragraphs: ReadonlyArray<RichText.Content | Paragraph>
 ): TextBox => ({ _tag: "TextBox", ...box, paragraphs })
 
 /**
@@ -563,6 +915,8 @@ export const image = (
     readonly width: number
     readonly height?: number | undefined
     readonly alt?: string | undefined
+    readonly fit?: ImageFit | undefined
+    readonly crop?: Crop | undefined
   }
 ): Image => ({ _tag: "Image", bytes, ...box })
 
@@ -810,8 +1164,24 @@ const inheritMasterBox = (
   return Arr.filter(compatibleMasters, (m) => m.type === "body" || m.type === "obj")[0]?.box
 }
 
+const masterOf = (presentation: Presentation, layout: Layout): string =>
+  Opc.related(presentation.package, layout.path, "slideMaster")[0] ?? layout.masterPath
+
+/** The placeholder shapes of a layout, in the order of its slots. */
+const placeholderShapesOf = (xml: Xml.Element): ReadonlyArray<Xml.Element> =>
+  Arr.filter(elements(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree")), (node) => {
+    const nv = node.name === "p:sp"
+      ? "p:nvSpPr"
+      : node.name === "p:pic"
+      ? "p:nvPicPr"
+      : node.name === "p:graphicFrame"
+      ? "p:nvGraphicFramePr"
+      : undefined
+    return nv !== undefined && descend(node, nv, "p:nvPr", "p:ph") !== undefined
+  })
+
 const slotsOfLayout = (presentation: Presentation, layout: Layout): ReadonlyArray<InternalSlot> => {
-  const masterPath = Opc.related(presentation.package, layout.path, "slideMaster")[0] ?? layout.masterPath
+  const masterPath = masterOf(presentation, layout)
   const masterXml = Opc.getXml(presentation.package, masterPath)
   const masterSlots = masterXml === undefined ? [] : rawSlotsOf(masterXml)
   return Arr.map(rawSlotsOf(layout.xml), (slot): InternalSlot => {
@@ -870,6 +1240,153 @@ export const layoutInfo = (presentation: Presentation): ReadonlyArray<LayoutInfo
   )
 
 /**
+ * The size of a presentation's slides: a preset, or a width and height in inches.
+ *
+ * **Details**
+ *
+ * | Preset         | Size (inches)  | PowerPoint calls it    |
+ * | -------------- | -------------- | ---------------------- |
+ * | `"widescreen"` | 13.333 × 7.5   | Widescreen             |
+ * | `"16:9"`       | 10 × 5.625     | On-screen Show (16:9)  |
+ * | `"16:10"`      | 10 × 6.25      | On-screen Show (16:10) |
+ * | `"4:3"`        | 10 × 7.5       | On-screen Show (4:3)   |
+ * | `"a4"`         | 10.833 × 7.5   | A4 Paper               |
+ * | `"letter"`     | 10 × 7.5       | Letter Paper           |
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type SlideSize =
+  | "widescreen"
+  | "16:9"
+  | "16:10"
+  | "4:3"
+  | "a4"
+  | "letter"
+  | { readonly width: number; readonly height: number }
+
+// Width and height in EMUs, and the size's name in `p:sldSz`
+const presetSizes: { readonly [preset: string]: readonly [number, number, string | undefined] } = {
+  widescreen: [12_192_000, 6_858_000, undefined],
+  "16:9": [9_144_000, 5_143_500, "screen16x9"],
+  "16:10": [9_144_000, 5_715_000, "screen16x10"],
+  "4:3": [9_144_000, 6_858_000, "screen4x3"],
+  a4: [9_906_000, 6_858_000, "A4"],
+  letter: [9_144_000, 6_858_000, "letter"]
+}
+
+// PowerPoint's limits on a slide's width and height: 1 to 56 inches
+const minSlideEmu = 914_400
+const maxSlideEmu = 51_206_400
+
+/**
+ * Returns the width and height of the presentation's slides, in inches.
+ *
+ * @see setSlideSize to change it
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const slideSize = (presentation: Presentation): { readonly width: number; readonly height: number } => {
+  const size = child(root(presentation), "p:sldSz")?.attributes
+  const cx = Number(size?.cx)
+  const cy = Number(size?.cy)
+  return {
+    width: (Number.isFinite(cx) && cx > 0 ? cx : 12_192_000) / emusPerInch,
+    height: (Number.isFinite(cy) && cy > 0 ? cy : 6_858_000) / emusPerInch
+  }
+}
+
+/**
+ * Changes the size of the presentation's slides, scaling what is already on them.
+ *
+ * **Details**
+ *
+ * The shapes of every slide, layout and master move and stretch with the slide, so
+ * layouts fill the new size and slides keep their arrangement. Pictures keep their
+ * shape: they grow or shrink by the smaller of the two changes, centered where they
+ * would have gone. Tables resize their columns and rows. Text keeps its size, and
+ * notes pages are not changed. Pass `scale: false` to change only the size.
+ *
+ * **Gotchas**
+ *
+ * Throws when a width or height is not from 1 to 56 inches, PowerPoint's limits.
+ * Shapes inside a group stretch with the group, pictures included.
+ *
+ * **Example** (A 4:3 deck)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const deck = Pptx.empty.pipe(Pptx.setSlideSize("4:3"))
+ * Pptx.slideSize(deck) // => { width: 10, height: 7.5 }
+ * ```
+ *
+ * @see slideSize to read it
+ * @stability experimental
+ * @category editing
+ * @since 0.6.0
+ */
+export const setSlideSize: {
+  (size: SlideSize, options?: { readonly scale?: boolean | undefined }): (self: Presentation) => Presentation
+  (self: Presentation, size: SlideSize, options?: { readonly scale?: boolean | undefined }): Presentation
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Presentation"),
+  (self: Presentation, size: SlideSize, options?: { readonly scale?: boolean | undefined }): Presentation => {
+    const [cx, cy, type] = typeof size === "string"
+      ? presetSizes[size] ?? (() => {
+        throw unsupported(`Unknown slide size "${size}"`)
+      })()
+      : [Math.round(size.width * emusPerInch), Math.round(size.height * emusPerInch), undefined]
+    for (const value of [cx, cy]) {
+      if (!(Number.isFinite(value) && value >= minSlideEmu && value <= maxSlideEmu)) {
+        throw unsupported(`A slide's width and height are from 1 to 56 inches, got ${value / emusPerInch}`)
+      }
+    }
+    const before = slideSize(self)
+    const sx = cx / (before.width * emusPerInch)
+    const sy = cy / (before.height * emusPerInch)
+    const attributes: Record<string, string> = {
+      cx: String(cx),
+      cy: String(cy),
+      ...(type === undefined ? {} : { type })
+    }
+    const presentation = updateChild(
+      root(self),
+      "p:sldSz",
+      [
+        "p:notesSz",
+        "p:smartTags",
+        "p:embeddedFontLst",
+        "p:custShowLst",
+        "p:photoAlbum",
+        "p:custDataLst",
+        "p:kinsoku",
+        "p:defaultTextStyle",
+        "p:modifyVerifier",
+        "p:extLst"
+      ],
+      () => el("p:sldSz", attributes)
+    )
+    let pkg = Opc.setXml(self.package, self.main, presentation)
+    if (options?.scale !== false && (sx !== 1 || sy !== 1)) {
+      const masters = Opc.related(self.package, self.main, "slideMaster")
+      const parts = [
+        ...masters,
+        ...Arr.flatMap(masters, (path) => Opc.related(self.package, path, "slideLayout")),
+        ...Opc.related(self.package, self.main, "slide")
+      ]
+      for (const path of new Set(parts)) {
+        const xml = Opc.getXml(pkg, path)
+        if (xml !== undefined) pkg = Opc.setXml(pkg, path, Sizes.scaleSlidePart(xml, sx, sy))
+      }
+    }
+    return make(pkg, self.main)
+  }
+)
+
+/**
  * Reads the presentation's core metadata (`docProps/core.xml`).
  *
  * @stability experimental
@@ -904,7 +1421,7 @@ const notesBodyShape = (id: string, text: string): Xml.Element =>
     el("p:txBody", {}, [
       el("a:bodyPr"),
       el("a:lstStyle"),
-      ...Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+      ...Arr.map(Str.split("\n")(text), (line) => Paragraphs.paragraphElement(line, undefined))
     ])
   ])
 
@@ -943,7 +1460,7 @@ const notesSlideXml = (text: string): Xml.Element =>
 const isNotesBody = (shape: Xml.Element): boolean => placeholderOf(shape)?.attributes.type === "body"
 
 const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element => {
-  const newParagraphs = Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+  const newParagraphs = Arr.map(Str.split("\n")(text), (line) => Paragraphs.paragraphElement(line, undefined))
   let updated = false
   const mapped = mapChildren(existingXml, (node) => {
     if (node.name !== "p:cSld") return node
@@ -1492,6 +2009,85 @@ interface CoveredCell {
   readonly rowSpan?: number | undefined
 }
 
+type TableLine = ShapeBorder | "none"
+
+const dashes: { readonly [dash in LineDash]: string } = {
+  solid: "solid",
+  dot: "sysDot",
+  dash: "dash",
+  dashDot: "dashDot",
+  longDash: "lgDash",
+  longDashDot: "lgDashDot",
+  longDashDotDot: "lgDashDotDot"
+}
+
+const checkLine = (line: TableLine): void => {
+  if (line === "none") return
+  if (!/^[0-9A-Fa-f]{6}$/.test(line.color)) throw unsupported(`A line color is hex RGB, got "${line.color}"`)
+  if (line.width !== undefined && !Num.between(line.width, { minimum: 0, maximum: 1584 })) {
+    throw unsupported(`A line is from 0 to 1584 points wide, got ${line.width}`)
+  }
+  if (line.dash !== undefined && !(line.dash in dashes)) throw unsupported(`Unknown line dash "${String(line.dash)}"`)
+}
+
+/** An outline, or a table cell's side, as DrawingML `a:ln` (or `a:lnL` and the like). */
+const lineElement = (name: string, line: TableLine): Xml.Element =>
+  line === "none"
+    ? el(name, { w: "0" }, [el("a:noFill")])
+    : el(name, { w: String(Math.round((line.width ?? 1) * 12_700)) }, [
+      el("a:solidFill", {}, [el("a:srgbClr", { val: line.color })]),
+      ...(line.dash === undefined || line.dash === "solid" ? [] : [el("a:prstDash", { val: dashes[line.dash] })])
+    ])
+
+interface Sides {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
+const defaultCellPadding: Sides = { top: 0.05, right: 0.1, bottom: 0.05, left: 0.1 }
+
+const paddingOf = (padding: number | Padding | undefined, base: Sides): Sides => {
+  const sides = typeof padding === "number"
+    ? { top: padding, right: padding, bottom: padding, left: padding }
+    : {
+      top: padding?.top ?? base.top,
+      right: padding?.right ?? base.right,
+      bottom: padding?.bottom ?? base.bottom,
+      left: padding?.left ?? base.left
+    }
+  for (const value of [sides.top, sides.right, sides.bottom, sides.left]) {
+    if (!(value !== undefined && value >= 0 && isSafeInches(value))) {
+      throw unsupported(`Padding must be a finite number of inches, at least 0, got ${value}`)
+    }
+  }
+  return sides
+}
+
+/** Each row's height in inches: its own, or a share of what is left of the table's height. */
+const tableRowHeights = (tbl: Table, fitToBox: boolean): ReadonlyArray<number> => {
+  const count = tbl.rows.length
+  const given = Arr.take(tbl.rowHeights ?? [], count)
+  for (const h of given) {
+    if (!isSafePositiveInches(h)) {
+      throw unsupported(`Table row height must be a positive finite number within safe EMU bounds, got ${h}`)
+    }
+  }
+  const rest = count - given.length
+  if (rest === 0) return given
+  const left = tbl.height - Num.sumAll(given)
+  if (!(left > 0)) {
+    throw unsupported(
+      `Specified rowHeights sum (${
+        Num.sumAll(given)
+      }") must be less than the table's height (${tbl.height}") when other rows remain`
+    )
+  }
+  const share = fitToBox ? Math.min(0.45, left / rest) : left / rest
+  return Arr.makeBy(count, (r) => given[r] ?? share)
+}
+
 const buildTableShape = (
   tbl: Table,
   placeholder: ReadonlyArray<Xml.Element>,
@@ -1586,43 +2182,54 @@ const buildTableShape = (
   } else {
     colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
   }
-  const rowHeight = fitToBox ? Math.min(0.45, tbl.height / tbl.rows.length) : tbl.height / tbl.rows.length
-  const frameHeight = fitToBox ? rowHeight * tbl.rows.length : tbl.height
+  const rowHeights = tableRowHeights(tbl, fitToBox)
+  const frameHeight = Num.sumAll(rowHeights)
   for (const w of colWidths) {
     if (!isSafePositiveInches(w)) {
       throw unsupported(`Fitted table column width must round to at least 1 EMU, got ${w}`)
     }
   }
-  if (!isSafePositiveInches(rowHeight) || !isSafePositiveInches(frameHeight)) {
+  if (!isSafePositiveInches(frameHeight)) {
     throw unsupported("Fitted table row height must round to at least 1 EMU")
   }
-  const borderColor = tbl.borderColor ?? "CBD5E1"
-  const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
-    el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
-  const covered = new Map<string, CoveredCell>()
-  const rowElements = Arr.map(tbl.rows, (row, rowIndex) => {
+  const tableLine: TableLine = tbl.border ?? { color: tbl.borderColor ?? "CBD5E1", width: 0.5 }
+  checkLine(tableLine)
+  const tablePadding = paddingOf(tbl.padding, defaultCellPadding)
+  // horizontal[r][c] is the line above row r in column c; vertical[r][c] the line left of column c in row r
+  const horizontal = Arr.makeBy(tbl.rows.length + 1, () => Arr.makeBy(cols, (): TableLine => tableLine))
+  const vertical = Arr.makeBy(tbl.rows.length, () => Arr.makeBy(cols + 1, (): TableLine => tableLine))
+  // Which cell last set each line, so a later cell's line wins a merged cell's whole edge
+  const horizontalOrder = Arr.makeBy(tbl.rows.length + 1, () => Arr.makeBy(cols, () => -1))
+  const verticalOrder = Arr.makeBy(tbl.rows.length, () => Arr.makeBy(cols + 1, () => -1))
+  let cellOrder = 0
+  interface Placed {
+    readonly row: number
+    readonly column: number
+    readonly rowSpan: number
+    readonly colSpan: number
+  }
+  type Slot =
+    | { readonly _tag: "Covered"; readonly anchor: Placed; readonly covered: CoveredCell }
+    | {
+      readonly _tag: "Cell"
+      readonly anchor: Placed
+      readonly cell: TableCell | undefined
+      readonly content: RichText.Content
+      readonly fill: string | undefined
+      readonly isHeader: boolean
+    }
+  const covered = new Map<string, { readonly anchor: Placed; readonly covered: CoveredCell }>()
+  const slots = Arr.map(tbl.rows, (row, rowIndex): ReadonlyArray<Slot> => {
     const isHeader = tbl.header === true && rowIndex === 0
     const isStripe = !isHeader && tbl.stripeFill !== undefined &&
       (tbl.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
     const defaultFill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
-    const cells: Array<Xml.Element> = []
+    const out: Array<Slot> = []
     let srcIndex = 0
     for (let c = 0; c < cols; c++) {
-      const key = `${rowIndex},${c}`
-      const cov = covered.get(key)
+      const cov = covered.get(`${rowIndex},${c}`)
       if (cov !== undefined) {
-        const mergeAttrs: { readonly [name: string]: string } = {
-          ...(cov.gridSpan === undefined ? {} : { gridSpan: String(cov.gridSpan) }),
-          ...(cov.rowSpan === undefined ? {} : { rowSpan: String(cov.rowSpan) }),
-          ...(cov.hMerge ? { hMerge: "1" } : {}),
-          ...(cov.vMerge ? { vMerge: "1" } : {})
-        }
-        cells.push(
-          el("a:tc", mergeAttrs, [
-            el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
-            el("a:tcPr", {}, [cellBorder("lnL"), cellBorder("lnR"), cellBorder("lnT"), cellBorder("lnB")])
-          ])
-        )
+        out.push({ _tag: "Covered", ...cov })
         continue
       }
       const rawEntry = row[srcIndex++] ?? ""
@@ -1635,48 +2242,156 @@ const buildTableShape = (
         minimum: 1,
         maximum: tbl.rows.length - rowIndex
       })
+      const anchor: Placed = { row: rowIndex, column: c, rowSpan, colSpan }
       for (let dr = 0; dr < rowSpan; dr++) {
         for (let dc = 0; dc < colSpan; dc++) {
           if (dr === 0 && dc === 0) continue
-          const k = `${rowIndex + dr},${c + dc}`
-          covered.set(k, {
-            hMerge: dc > 0,
-            vMerge: dr > 0,
-            ...(dr > 0 && dc === 0 && colSpan > 1 ? { gridSpan: colSpan } : {}),
-            ...(dr === 0 && dc > 0 && rowSpan > 1 ? { rowSpan } : {})
+          covered.set(`${rowIndex + dr},${c + dc}`, {
+            anchor,
+            covered: {
+              hMerge: dc > 0,
+              vMerge: dr > 0,
+              ...(dr > 0 && dc === 0 && colSpan > 1 ? { gridSpan: colSpan } : {}),
+              ...(dr === 0 && dc > 0 && rowSpan > 1 ? { rowSpan } : {})
+            }
           })
         }
       }
-      const fill = cellObj?.fill ?? defaultFill
-      const runs = Arr.map(RichText.toTexts(rawContent), (run) => ({
-        ...run,
-        bold: run.bold ?? cellObj?.bold ?? (isHeader ? true : undefined),
-        color: run.color ?? cellObj?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
-      }))
-      const tcPrChildren = [
-        cellBorder("lnL"),
-        cellBorder("lnR"),
-        cellBorder("lnT"),
-        cellBorder("lnB"),
-        ...(fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: fill })])])
-      ]
-      const spanAttrs: { readonly [name: string]: string } = {
-        ...(colSpan > 1 ? { gridSpan: String(colSpan) } : {}),
-        ...(rowSpan > 1 ? { rowSpan: String(rowSpan) } : {})
+      const sides = cellObj?.border
+      if (sides !== undefined) {
+        for (const side of [sides.top, sides.right, sides.bottom, sides.left]) {
+          if (side !== undefined) checkLine(side)
+        }
+        const setLine = (
+          lines: Array<Array<TableLine>>,
+          orders: Array<Array<number>>,
+          r: number,
+          col: number,
+          line: TableLine | undefined
+        ) => {
+          if (line === undefined) return
+          lines[r]![col] = line
+          orders[r]![col] = cellOrder
+        }
+        for (let dc = 0; dc < colSpan; dc++) {
+          setLine(horizontal, horizontalOrder, rowIndex, c + dc, sides.top)
+          setLine(horizontal, horizontalOrder, rowIndex + rowSpan, c + dc, sides.bottom)
+        }
+        for (let dr = 0; dr < rowSpan; dr++) {
+          setLine(vertical, verticalOrder, rowIndex + dr, c, sides.left)
+          setLine(vertical, verticalOrder, rowIndex + dr, c + colSpan, sides.right)
+        }
       }
-      cells.push(
-        el("a:tc", spanAttrs, [
+      cellOrder++
+      out.push({
+        _tag: "Cell",
+        anchor,
+        cell: cellObj,
+        content: rawContent,
+        fill: cellObj?.fill ?? defaultFill,
+        isHeader
+      })
+    }
+    return out
+  })
+  // A merged cell's edge is one line, so the part set last is drawn along all of it
+  const unify = (
+    lines: Array<Array<TableLine>>,
+    orders: Array<Array<number>>,
+    edge: Arr.NonEmptyReadonlyArray<readonly [number, number]>
+  ) => {
+    const [wr, wc] = Arr.reduce(
+      Arr.tailNonEmpty(edge),
+      Arr.headNonEmpty(edge),
+      (best, at) => orders[at[0]]![at[1]]! > orders[best[0]]![best[1]]! ? at : best
+    )
+    const line = lines[wr]![wc]!
+    Arr.forEach(edge, ([r, c]) => {
+      lines[r]![c] = line
+    })
+  }
+  for (const row of slots) {
+    for (const slot of row) {
+      if (slot._tag !== "Cell") continue
+      const { row: top, column: left, rowSpan, colSpan } = slot.anchor
+      if (colSpan > 1) {
+        const across = Arr.makeBy(colSpan, (dc) => left + dc)
+        unify(horizontal, horizontalOrder, Arr.map(across, (c) => [top, c] as const))
+        unify(horizontal, horizontalOrder, Arr.map(across, (c) => [top + rowSpan, c] as const))
+      }
+      if (rowSpan > 1) {
+        const down = Arr.makeBy(rowSpan, (dr) => top + dr)
+        unify(vertical, verticalOrder, Arr.map(down, (r) => [r, left] as const))
+        unify(vertical, verticalOrder, Arr.map(down, (r) => [r, left + colSpan] as const))
+      }
+    }
+  }
+  // The lines of the grid cell at (row, column), drawn only on the edges of its merged cell
+  const linesAt = (anchor: Placed, row: number, column: number): ReadonlyArray<Xml.Element> => {
+    const top = anchor.row
+    const left = anchor.column
+    const bottom = top + anchor.rowSpan
+    const right = left + anchor.colSpan
+    const isAnchor = row === top && column === left
+    return [
+      lineElement("a:lnL", column === left ? vertical[row]![left]! : "none"),
+      lineElement("a:lnR", isAnchor ? vertical[row]![right]! : column === right - 1 ? vertical[row]![right]! : "none"),
+      lineElement("a:lnT", row === top ? horizontal[top]![column]! : "none"),
+      lineElement(
+        "a:lnB",
+        isAnchor ? horizontal[bottom]![column]! : row === bottom - 1 ? horizontal[bottom]![column]! : "none"
+      )
+    ]
+  }
+  const rowElements = Arr.map(slots, (cells, rowIndex) =>
+    el(
+      "a:tr",
+      { h: Theme.emu(rowHeights[rowIndex]!) },
+      Arr.map(cells, (slot, column) => {
+        if (slot._tag === "Covered") {
+          const cov = slot.covered
+          const mergeAttrs: { readonly [name: string]: string } = {
+            ...(cov.gridSpan === undefined ? {} : { gridSpan: String(cov.gridSpan) }),
+            ...(cov.rowSpan === undefined ? {} : { rowSpan: String(cov.rowSpan) }),
+            ...(cov.hMerge ? { hMerge: "1" } : {}),
+            ...(cov.vMerge ? { vMerge: "1" } : {})
+          }
+          return el("a:tc", mergeAttrs, [
+            el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
+            el("a:tcPr", {}, linesAt(slot.anchor, rowIndex, column))
+          ])
+        }
+        const { anchor, cell, isHeader } = slot
+        const runs = Arr.map(RichText.toTexts(slot.content), (run) => ({
+          ...run,
+          bold: run.bold ?? cell?.bold ?? (isHeader ? true : undefined),
+          color: run.color ?? cell?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
+        }))
+        const padding = paddingOf(cell?.padding, tablePadding)
+        const valign = cell?.valign ?? "middle"
+        const spanAttrs: { readonly [name: string]: string } = {
+          ...(anchor.colSpan > 1 ? { gridSpan: String(anchor.colSpan) } : {}),
+          ...(anchor.rowSpan > 1 ? { rowSpan: String(anchor.rowSpan) } : {})
+        }
+        return el("a:tc", spanAttrs, [
           el("a:txBody", {}, [
             el("a:bodyPr"),
             el("a:lstStyle"),
-            paragraphElement(runs, cellObj?.align === undefined ? {} : { align: cellObj.align })
+            Paragraphs.paragraphElement(runs, undefined, { align: cell?.align })
           ]),
-          el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
+          el("a:tcPr", {
+            marL: Theme.emu(padding.left),
+            marR: Theme.emu(padding.right),
+            marT: Theme.emu(padding.top),
+            marB: Theme.emu(padding.bottom),
+            anchor: valign === "top" ? "t" : valign === "bottom" ? "b" : "ctr"
+          }, [
+            ...linesAt(anchor, rowIndex, column),
+            ...(slot.fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: slot.fill })])])
+          ])
         ])
-      )
-    }
-    return el("a:tr", { h: Theme.emu(rowHeight) }, cells)
-  })
+      })
+    ))
   return (id) =>
     el("p:graphicFrame", {}, [
       el("p:nvGraphicFramePr", {}, [
@@ -1701,7 +2416,11 @@ const buildTableShape = (
 }
 
 type ResolvedFill =
-  | { readonly _tag: "TextFill"; readonly fallbackName: string; readonly paragraphs: ReadonlyArray<RichText.Content> }
+  | {
+    readonly _tag: "TextFill"
+    readonly fallbackName: string
+    readonly paragraphs: ReadonlyArray<Paragraphs.ParagraphItem>
+  }
   | { readonly _tag: "ImageFill"; readonly value: PlaceholderImage }
   | { readonly _tag: "TableFill"; readonly value: PlaceholderTable }
 
@@ -1779,7 +2498,7 @@ const resolveLayoutFills = (
   const fillStandard = (
     kind: string,
     accepts: ReadonlyArray<string>,
-    paragraphs: ReadonlyArray<RichText.Content> | undefined
+    paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
   ): number | undefined => {
     if (paragraphs === undefined) return undefined
     const found = Arr.findFirstIndex(slots, (s) => Arr.contains(accepts, s.type))
@@ -1815,7 +2534,7 @@ const resolveLayoutFills = (
         if (Arr.contains(nonTextSlotTypes, slot.type)) {
           throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold text`)
         }
-        const paragraphs: ReadonlyArray<RichText.Content> = typeof value === "string" || "_tag" in value
+        const paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> = typeof value === "string" || "_tag" in value
           ? [value]
           : value
         fills.set(slotIndex, { _tag: "TextFill", fallbackName: slot.type, paragraphs })
@@ -1830,13 +2549,91 @@ interface EmittedPlaceholder {
   readonly slotIndex: number
   readonly slot: InternalSlot
   readonly spid: number
-  readonly paragraphs: ReadonlyArray<RichText.Content> | undefined
+  readonly paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
+}
+
+interface ImageSize {
+  readonly width: number
+  readonly height: number
+}
+
+const cropSides = (crop: Crop | undefined): Sides => {
+  const sides = { top: crop?.top ?? 0, right: crop?.right ?? 0, bottom: crop?.bottom ?? 0, left: crop?.left ?? 0 }
+  for (const value of [sides.top, sides.right, sides.bottom, sides.left]) {
+    if (!(value >= 0 && value < 1)) throw unsupported(`An image's crop is a fraction from 0 up to 1, got ${value}`)
+  }
+  // In the 100000ths a crop is written in
+  const written = (a: number, b: number) => Math.round(a * 100_000) + Math.round(b * 100_000)
+  if (written(sides.left, sides.right) >= 100_000 || written(sides.top, sides.bottom) >= 100_000) {
+    throw unsupported("An image's crop must leave some of the image in each direction")
+  }
+  return sides
+}
+
+/** The size of what is left of an image after cropping, in its own pixels. */
+const croppedSize = (image: ImageSize, crop: Crop | undefined): ImageSize => {
+  const sides = cropSides(crop)
+  return {
+    width: image.width * (1 - sides.left - sides.right),
+    height: image.height * (1 - sides.top - sides.bottom)
+  }
+}
+
+const srcRectOf = (sides: Sides): ReadonlyArray<Xml.Element> => {
+  const attributes: Record<string, string> = {}
+  // Each pair leaves at least one 100000th of the image, however a cover crop rounds
+  const pair = (start: number, end: number): readonly [number, number] => {
+    const first = Math.round(start * 100_000)
+    return [first, Math.min(Math.round(end * 100_000), 99_999 - first)]
+  }
+  const [l, r] = pair(sides.left, sides.right)
+  const [t, b] = pair(sides.top, sides.bottom)
+  for (const [name, value] of [["l", l], ["t", t], ["r", r], ["b", b]] as const) {
+    if (value > 0) attributes[name] = String(value)
+  }
+  return Record.isEmptyRecord(attributes) ? [] : [el("a:srcRect", attributes)]
+}
+
+/**
+ * Where an image goes in a box and which part of it shows: the cropped image fills the
+ * box (`"stretch"`), shrinks into it (`"contain"`), or fills it and is cropped further,
+ * evenly on both sides (`"cover"`).
+ */
+const fitImage = (
+  image: ImageSize,
+  box: PlaceholderBox | undefined,
+  fit: ImageFit,
+  crop: Crop | undefined
+): { readonly box: PlaceholderBox | undefined; readonly srcRect: ReadonlyArray<Xml.Element> } => {
+  const sides = cropSides(crop)
+  if (fit !== "contain" && fit !== "cover" && fit !== "stretch") throw unsupported(`Unknown image fit "${String(fit)}"`)
+  if (box === undefined || fit === "stretch") return { box, srcRect: srcRectOf(sides) }
+  const cropped = croppedSize(image, crop)
+  const imageAspect = cropped.width / cropped.height
+  const boxAspect = box.width / box.height
+  if (fit === "contain") {
+    const scale = Math.min(box.width / cropped.width, box.height / cropped.height)
+    const width = Math.max(1 / emusPerInch, cropped.width * scale)
+    const height = Math.max(1 / emusPerInch, cropped.height * scale)
+    return {
+      box: { x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2, width, height },
+      srcRect: srcRectOf(sides)
+    }
+  }
+  // Cover: cut the longer direction of what is left, evenly, down to the box's aspect
+  if (imageAspect > boxAspect) {
+    const extra = (1 - sides.left - sides.right) * (1 - boxAspect / imageAspect) / 2
+    return { box, srcRect: srcRectOf({ ...sides, left: sides.left + extra, right: sides.right + extra }) }
+  }
+  const extra = (1 - sides.top - sides.bottom) * (1 - imageAspect / boxAspect) / 2
+  return { box, srcRect: srcRectOf({ ...sides, top: sides.top + extra, bottom: sides.bottom + extra }) }
 }
 
 const buildPlaceholderShapes = (
   pkg: Opc.Package,
   presentation: Presentation,
   path: string,
+  layout: Layout,
   slots: ReadonlyArray<InternalSlot>,
   fills: ReadonlyMap<number, ResolvedFill>
 ): {
@@ -1847,6 +2644,8 @@ const buildPlaceholderShapes = (
   let nextPkg = pkg
   const shapeMakers: Array<(id: number) => Xml.Element> = []
   const emitted: Array<EmittedPlaceholder> = []
+  const layoutShapes = placeholderShapesOf(layout.xml)
+  const masterPath = masterOf(presentation, layout)
 
   // Emit filled placeholders in layout slot order (preserves reading/z-order regardless of object key order)
   for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
@@ -1869,31 +2668,13 @@ const buildPlaceholderShapes = (
       })
       nextPkg = updated
       const descr = value.alt === undefined ? {} : { descr: value.alt }
-      const fit = value.fit ?? "contain"
-      let srcRect: ReadonlyArray<Xml.Element> = []
-      let spPrChildren: ReadonlyArray<Xml.Element> = []
-      if (fit === "contain" && slot.box !== undefined) {
-        const scale = Math.min(slot.box.width / info.width, slot.box.height / info.height)
-        const width = Math.max(1 / emusPerInch, info.width * scale)
-        const height = Math.max(1 / emusPerInch, info.height * scale)
-        const fitted: PlaceholderBox = {
-          x: slot.box.x + (slot.box.width - width) / 2,
-          y: slot.box.y + (slot.box.height - height) / 2,
-          width,
-          height
-        }
-        spPrChildren = [Theme.transform(fitted), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
-      } else if (fit === "cover" && slot.box !== undefined) {
-        const imgAspect = info.width / info.height
-        const boxAspect = slot.box.width / slot.box.height
-        if (imgAspect > boxAspect) {
-          const crop = Math.min(49_999, Math.round(((1 - boxAspect / imgAspect) / 2) * 100_000))
-          if (crop > 0) srcRect = [el("a:srcRect", { l: String(crop), r: String(crop) })]
-        } else if (boxAspect > imgAspect) {
-          const crop = Math.min(49_999, Math.round(((1 - imgAspect / boxAspect) / 2) * 100_000))
-          if (crop > 0) srcRect = [el("a:srcRect", { t: String(crop), b: String(crop) })]
-        }
-      }
+      const placed = slot.box === undefined
+        ? fitImage(info, undefined, value.fit ?? "contain", value.crop)
+        : fitImage(info, slot.box, value.fit ?? "contain", value.crop)
+      const srcRect = placed.srcRect
+      const spPrChildren: ReadonlyArray<Xml.Element> = (value.fit ?? "contain") === "contain" && slot.box !== undefined
+        ? [Theme.transform(placed.box!), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
+        : []
       emitted.push({ slotIndex, slot, spid, paragraphs: undefined })
       shapeMakers.push((id) =>
         el("p:pic", {}, [
@@ -1918,18 +2699,29 @@ const buildPlaceholderShapes = (
       )
     } else {
       emitted.push({ slotIndex, slot, spid, paragraphs: fill.paragraphs })
+      const layoutShape = layoutShapes[slotIndex]
+      const context = layoutShape === undefined
+        ? undefined
+        : TextStyles.placeholderContext(presentation.package, presentation.main, masterPath, layoutShape)
+      const written = Arr.map(fill.paragraphs, (item) => Paragraphs.writeParagraph(item, context))
+      const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
+      const fitted = placeholderFit(
+        context,
+        slot.box,
+        Arr.map(written, (paragraph) => Fit.fitParagraph(paragraph, context))
+      )
       shapeMakers.push((id) =>
         shape(
           id,
           fill.fallbackName,
           el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
           [reference],
-          [],
-          fill.paragraphs,
+          fitted.properties,
+          paragraphs,
           {},
-          {},
           [],
-          slotName
+          slotName,
+          fitted.bodyChildren
         )
       )
     }
@@ -1955,12 +2747,11 @@ const validReveals: ReadonlyArray<SlideReveal> = ["by-paragraph", "fade-by-parag
 const validEffects: ReadonlyArray<AnimationEffect> = ["appear", "fade", "flyIn", "wipe"]
 const validTriggers: ReadonlyArray<AnimationTrigger> = ["click", "withPrevious", "afterPrevious"]
 
-const hasVisibleText = (content: RichText.Content): boolean =>
-  Arr.some(RichText.toTexts(content), (run) => Str.trim(run.text).length > 0)
+const hasVisibleText = (item: Paragraphs.ParagraphItem): boolean => Str.trim(Paragraphs.paragraphText(item)).length > 0
 
 const validateByParagraphTarget = (
   targetLabel: string,
-  paragraphs: ReadonlyArray<RichText.Content> | undefined,
+  paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined,
   fromParagraphOpt: number | undefined
 ): ReadonlyArray<number> => {
   if (paragraphs === undefined) {
@@ -2107,7 +2898,7 @@ const buildSlideTiming = (
       const durationMs = anim.durationMs ?? 500
       const delayMs = anim.delayMs ?? 0
       let spid: number
-      let paragraphs: ReadonlyArray<RichText.Content> | undefined
+      let paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
       let hasVisibleBg = false
       let targetLabel: string
       if (typeof anim.target === "string") {
@@ -2382,7 +3173,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   if (matchingLayouts.length === 1) {
     const slots = slotsOfLayout(presentation, layout)
     const resolvedFills = resolveLayoutFills(slide.layout, slots, slide)
-    const built = buildPlaceholderShapes(pkg, presentation, path, slots, resolvedFills.fills)
+    const built = buildPlaceholderShapes(pkg, presentation, path, layout, slots, resolvedFills.fills)
     timingXml = buildSlideTiming(slide.layout, slots, built.emitted, resolvedFills, slide)
     nextPkg = built.nextPkg
     shapeMakers = built.shapeMakers
@@ -2398,7 +3189,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const candidateSlots = slotsOfLayout(presentation, candidate)
       try {
         const candidateFills = resolveLayoutFills(slide.layout, candidateSlots, slide)
-        const built = buildPlaceholderShapes(pkg, presentation, path, candidateSlots, candidateFills.fills)
+        const built = buildPlaceholderShapes(pkg, presentation, path, candidate, candidateSlots, candidateFills.fills)
         const candidateTiming = buildSlideTiming(slide.layout, candidateSlots, built.emitted, candidateFills, slide)
         resolved = {
           layout: candidate,
@@ -2421,10 +3212,17 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   for (const item of slide.shapes ?? []) {
     if (item._tag === "Image") {
       const info = inspectImage(item.bytes)
-      const height = item.height ?? item.width * (info.height / info.width)
+      const cropped = croppedSize(info, item.crop)
+      const height = item.height ?? item.width * (cropped.height / cropped.width)
       if (!Number.isFinite(item.width) || item.width <= 0 || !Number.isFinite(height) || height <= 0) {
         throw unsupported("Image width and height must be positive")
       }
+      const placed = fitImage(
+        info,
+        { x: item.x, y: item.y, width: item.width, height },
+        item.fit ?? "stretch",
+        item.crop
+      )
       const [updated, relId] = Opc.addBinary(nextPkg, path, {
         prefix: "ppt/media/image",
         extension: info.extension,
@@ -2433,7 +3231,6 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         bytes: item.bytes
       })
       nextPkg = updated
-      const box = { x: item.x, y: item.y, width: item.width, height }
       const descr = item.alt === undefined ? {} : { descr: item.alt }
       shapeMakers.push((id) =>
         el("p:pic", {}, [
@@ -2444,10 +3241,11 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           ]),
           el("p:blipFill", {}, [
             el("a:blip", { "r:embed": relId }),
+            ...placed.srcRect,
             el("a:stretch", {}, [el("a:fillRect")])
           ]),
           el("p:spPr", {}, [
-            Theme.transform(box),
+            Theme.transform(placed.box!),
             el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
           ])
         ])
@@ -2468,14 +3266,35 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const boxFill = box.fill === undefined
         ? el("a:noFill")
         : el("a:solidFill", {}, [el("a:srgbClr", { val: box.fill }, alphaChildren)])
+      if (box.border !== undefined) checkLine(box.border)
       const line = box.border === undefined
         ? []
         : [
           el("a:ln", { w: String(Math.round((box.border.width ?? 1) * 12_700)) }, [
-            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color }, alphaChildren)])
+            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color }, alphaChildren)]),
+            ...(box.border.dash === undefined || box.border.dash === "solid"
+              ? []
+              : [el("a:prstDash", { val: dashes[box.border.dash] })])
           ])
         ]
-      const xfrmBase = Theme.transform(box)
+      const textContext = TextStyles.textBoxContext(
+        presentation.package,
+        presentation.main,
+        masterOf(presentation, layout)
+      )
+      const defaults = { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
+      const written = Arr.map(box.paragraphs, (item) => Paragraphs.writeParagraph(item, textContext, defaults))
+      const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
+      // A box with no text still holds the empty paragraph it is written with
+      const measured = written.length === 0 ? [Paragraphs.writeParagraph("", textContext, defaults)] : written
+      const fitted = autofitText(
+        box.autofit,
+        Arr.map(measured, (paragraph) => Fit.fitParagraph(paragraph, textContext)),
+        box,
+        paddingOf(box.padding, defaultTextPadding),
+        box.wrap !== false
+      )
+      const xfrmBase = Theme.transform(fitted.box)
       const xfrm = box.rotation === undefined || box.rotation === 0
         ? xfrmBase
         : el("a:xfrm", { ...xfrmBase.attributes, rot: String(Math.round(box.rotation * 60_000)) }, xfrmBase.children)
@@ -2485,9 +3304,9 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         nextPkg = updated
         linkRelId = relId
       }
-      const inset = box.padding === undefined ? undefined : Theme.emu(box.padding)
       const bodyAttributes: { readonly [name: string]: string } = {
-        ...(inset === undefined ? {} : { lIns: inset, tIns: inset, rIns: inset, bIns: inset }),
+        ...insetAttributes(box.padding),
+        ...(box.wrap === false ? { wrap: "none" } : {}),
         ...(box.valign === undefined
           ? {}
           : { anchor: box.valign === "top" ? "t" : box.valign === "middle" ? "ctr" : "b" })
@@ -2500,10 +3319,11 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           el("p:cNvSpPr", { txBox: "1" }),
           [],
           [xfrm, geometry, boxFill, ...line],
-          box.paragraphs,
+          paragraphs,
           bodyAttributes,
-          { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter },
-          cNvPrChildren
+          cNvPrChildren,
+          undefined,
+          fitted.bodyChildren
         )
       )
     }
@@ -2534,10 +3354,106 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   return slide.notes === undefined ? withSlide : attachNotesPart(withSlide, path, slide.notes)
 }
 
-interface ParagraphOptions {
-  readonly align?: "left" | "center" | "right" | undefined
-  readonly lineSpacing?: number | undefined
-  readonly spaceAfter?: number | undefined
+const defaultTextPadding: Sides = { top: 0.05, right: 0.1, bottom: 0.05, left: 0.1 }
+
+const emuPerInch = 914_400
+
+interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** The room inside a box's insets, in points. */
+const textArea = (box: Box, insets: Sides, wrap: boolean): Fit.FitBox => ({
+  width: Math.max(0, box.width - insets.left - insets.right) * 72,
+  height: Math.max(0, box.height - insets.top - insets.bottom) * 72,
+  wrap
+})
+
+/** `a:normAutofit` with the scale and line spacing reduction PowerPoint would apply. */
+const normAutofit = (
+  fit: { readonly fontScale: number; readonly lineSpacingReduction: number } | undefined
+): Xml.Element =>
+  el("a:normAutofit", {
+    ...(fit === undefined || fit.fontScale === 1 ? {} : { fontScale: String(Math.round(fit.fontScale * 100_000)) }),
+    ...(fit === undefined || fit.lineSpacingReduction === 0
+      ? {}
+      : { lnSpcReduction: String(Math.round(fit.lineSpacingReduction * 100_000)) })
+  })
+
+/**
+ * Fits text to its box as PowerPoint would on its next edit: `shrink` scales the
+ * text down, `resize` sets the box to the text's size. Sizes are in inches.
+ */
+const autofitText = (
+  mode: "shrink" | "resize" | undefined,
+  paragraphs: ReadonlyArray<Fit.FitParagraph>,
+  box: Box,
+  insets: Sides,
+  wrap: boolean
+): { readonly box: Box; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
+  if (mode === undefined) return { box, bodyChildren: [] }
+  if (mode !== "shrink" && mode !== "resize") throw unsupported(`Unknown text autofit "${String(mode)}"`)
+  const area = textArea(box, insets, wrap)
+  if (mode === "shrink") return { box, bodyChildren: [normAutofit(Fit.shrinkToFit(paragraphs, area))] }
+  const measured = Fit.measure(paragraphs, area, 1, 0)
+  return {
+    box: {
+      ...box,
+      height: measured.height / 72 + insets.top + insets.bottom,
+      width: wrap ? box.width : measured.width / 72 + insets.left + insets.right
+    },
+    bodyChildren: [el("a:spAutoFit")]
+  }
+}
+
+/**
+ * Fits a placeholder's text the way its layout asks: a layout that shrinks text
+ * gets the scale written on the slide, and one that resizes its shape gets the
+ * slide's own transform. Placeholders without known bounds are left alone.
+ */
+const placeholderFit = (
+  context: TextStyles.TextContext | undefined,
+  box: PlaceholderBox | undefined,
+  paragraphs: ReadonlyArray<Fit.FitParagraph>
+): { readonly properties: ReadonlyArray<Xml.Element>; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
+  const mode = context?.body.autofit
+  if (context === undefined || box === undefined || (mode !== "shrink" && mode !== "resize")) {
+    return { properties: [], bodyChildren: [] }
+  }
+  const body = context.body
+  const insets: Sides = {
+    left: (body.insetLeft ?? 91_440) / emuPerInch,
+    right: (body.insetRight ?? 91_440) / emuPerInch,
+    top: (body.insetTop ?? 45_720) / emuPerInch,
+    bottom: (body.insetBottom ?? 45_720) / emuPerInch
+  }
+  const wrap = body.wrap !== false
+  if (mode === "resize") {
+    return { properties: [Theme.transform(autofitText(mode, paragraphs, box, insets, wrap).box)], bodyChildren: [] }
+  }
+  // Text that fits keeps the layout's own autofit
+  const fit = Fit.shrinkToFit(paragraphs, textArea(box, insets, wrap))
+  return { properties: [], bodyChildren: fit === undefined ? [] : [normAutofit(fit)] }
+}
+
+const insetAttributes = (padding: number | Padding | undefined): { readonly [name: string]: string } => {
+  if (padding === undefined) return {}
+  const sides = typeof padding === "number"
+    ? { top: padding, right: padding, bottom: padding, left: padding }
+    : padding
+  const out: Record<string, string> = {}
+  for (const [side, name] of [["left", "lIns"], ["top", "tIns"], ["right", "rIns"], ["bottom", "bIns"]] as const) {
+    const value = sides[side]
+    if (value === undefined) continue
+    if (!(value >= 0 && isSafeInches(value))) {
+      throw unsupported(`Padding must be a finite number of inches, at least 0, got ${value}`)
+    }
+    out[name] = Theme.emu(value)
+  }
+  return out
 }
 
 const shape = (
@@ -2546,11 +3462,11 @@ const shape = (
   locks: Xml.Element,
   placeholder: ReadonlyArray<Xml.Element>,
   properties: ReadonlyArray<Xml.Element>,
-  paragraphs: ReadonlyArray<RichText.Content>,
+  paragraphs: ReadonlyArray<Xml.Element>,
   bodyAttributes: { readonly [name: string]: string } = {},
-  paragraphOptions: ParagraphOptions = {},
   cNvPrChildren: ReadonlyArray<Xml.Element> = [],
-  exactName?: string
+  exactName?: string,
+  bodyChildren: ReadonlyArray<Xml.Element> = []
 ): Xml.Element =>
   el("p:sp", {}, [
     el("p:nvSpPr", {}, [
@@ -2560,51 +3476,11 @@ const shape = (
     ]),
     el("p:spPr", {}, properties),
     el("p:txBody", {}, [
-      el("a:bodyPr", bodyAttributes),
+      el("a:bodyPr", bodyAttributes, bodyChildren),
       el("a:lstStyle"),
-      ...Arr.map(paragraphs.length === 0 ? [""] : paragraphs, (content) => paragraphElement(content, paragraphOptions))
+      ...(paragraphs.length === 0 ? [el("a:p")] : paragraphs)
     ])
   ])
-
-const paragraphElement = (content: RichText.Content, options: ParagraphOptions = {}): Xml.Element => {
-  const align: { readonly [name: string]: string } = options.align === undefined
-    ? {}
-    : { algn: options.align === "left" ? "l" : options.align === "center" ? "ctr" : "r" }
-  const children = [
-    ...(options.lineSpacing === undefined
-      ? []
-      : [el("a:lnSpc", {}, [el("a:spcPct", { val: String(Math.round(options.lineSpacing * 100_000)) })])]),
-    ...(options.spaceAfter === undefined
-      ? []
-      : [el("a:spcAft", {}, [el("a:spcPts", { val: String(Math.round(options.spaceAfter * 100)) })])])
-  ]
-  const pPr = Record.keys(align).length === 0 && children.length === 0 ? [] : [el("a:pPr", align, children)]
-  return el(
-    "a:p",
-    {},
-    [
-      ...pPr,
-      ...Arr.flatMap(RichText.toTexts(content), (run) => {
-        const properties = el("a:rPr", {
-          lang: "en-US",
-          ...(run.size === undefined ? {} : { sz: String(Math.round(run.size * 100)) }),
-          ...(run.bold === true ? { b: "1" } : {}),
-          ...(run.italic === true ? { i: "1" } : {}),
-          ...(run.underline === true ? { u: "sng" } : {}),
-          ...(run.strike === true ? { strike: "sngStrike" } : {})
-        }, [
-          ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
-          ...(run.font === undefined ? [] : [el("a:latin", { typeface: run.font })])
-        ])
-        return pipe(
-          Str.split("\n")(run.text),
-          Arr.map((line) => el("a:r", {}, [properties, el("a:t", {}, [line])])),
-          Arr.intersperse(el("a:br"))
-        )
-      })
-    ]
-  )
-}
 
 // -- bytes ------------------------------------------------------------------
 
