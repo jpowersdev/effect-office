@@ -182,7 +182,7 @@ it.layer(NodeServices.layer)("Foreign fixtures", (it) => {
 
       const encryptedBytes = yield* fixture("foreign/pdflib-encrypted.pdf")
       const err = yield* Effect.flip(Pdf.decode(encryptedBytes))
-      assert.strictEqual(err.reason._tag, "Unsupported")
+      assert.strictEqual(err.reason._tag, "Encrypted")
     }))
 
   it.effect("embeds foreign JPEG and PNG images across Docx, Pptx, Pdf, and Convert", () =>

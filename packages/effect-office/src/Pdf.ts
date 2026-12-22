@@ -12,6 +12,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Hex from "effect/encoding/Hex"
 import { dual } from "effect/Function"
@@ -35,6 +36,8 @@ import {
   standardFace,
   type StandardFontName
 } from "./internal/pdfFonts.ts"
+import { pageAnnotations, placeImages, signatureFields } from "./internal/pdfInspect.ts"
+import { infoEntries, readMetadata } from "./internal/pdfMetadata.ts"
 import {
   collectReachable,
   decodePdfString,
@@ -60,14 +63,20 @@ import {
   remapRefs,
   writePdf
 } from "./internal/pdfObjects.ts"
-import { extractExistingPageText, extractPageGlyphs } from "./internal/pdfText.ts"
+import { extractExistingPageText, extractPageGlyphs, interpretPage } from "./internal/pdfText.ts"
 import { positionText, visibleBox } from "./internal/pdfTextLayout.ts"
 import { utf8Encode } from "./internal/text.ts"
 import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
- * Document metadata stored in the PDF `/Info` dictionary.
+ * Document metadata: the fields of the PDF `/Info` dictionary.
+ *
+ * **Details**
+ *
+ * `decode` reads `/Info`, and takes anything it lacks from the document's XMP metadata
+ * (`dc:title`, `dc:creator`, `dc:description`, `pdf:Keywords`, `xmp:CreatorTool`,
+ * `pdf:Producer`, `xmp:CreateDate` and `xmp:ModifyDate`). `encode` writes `/Info` only.
  *
  * @stability experimental
  * @category models
@@ -77,6 +86,16 @@ export interface Metadata {
   readonly title?: string | undefined
   readonly author?: string | undefined
   readonly subject?: string | undefined
+  /** Keywords, as one string. */
+  readonly keywords?: string | undefined
+  /** The application the document was made in. */
+  readonly creator?: string | undefined
+  /** The library or application that wrote the PDF. */
+  readonly producer?: string | undefined
+  /** When the document was created. */
+  readonly creationDate?: DateTime.Utc | undefined
+  /** When the document was last changed. */
+  readonly modificationDate?: DateTime.Utc | undefined
 }
 
 /**
@@ -1206,6 +1225,52 @@ export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string
   })
 
 /**
+ * The pages a reader asked for, as decoded pages. Pages built in the document have no
+ * positions until they are laid out, so a document with any is encoded and decoded first.
+ */
+const laidOutPages = Effect.fnUntraced(function*(self: Document, pages: ReadonlyArray<number> | undefined) {
+  const numbers = pages ?? Arr.makeBy(self.items.length, Num.increment)
+  const missing = Arr.filter(numbers, (n) => !Number.isInteger(n) || n < 1 || n > self.items.length)
+  if (missing.length > 0) {
+    return yield* OfficeError.make({
+      reason: NotFound.make({
+        message: `The document has ${self.items.length} pages; there is no page ${
+          Arr.join(Arr.map(missing, String), ", ")
+        }`
+      })
+    })
+  }
+  const laidOut = Arr.some(numbers, (n) => self.items[n - 1]!._tag === "Page")
+    ? yield* encode(self).pipe(Effect.flatMap(decode))
+    : self
+  const pageNumbers = pageNumbersOf(laidOut)
+  const rootIds = new Map(
+    laidOut.pipe(catalogsOf, Arr.map((catalog) => [catalog.objects, catalog.rootId] as const))
+  )
+  return Arr.flatMap(numbers, (number) => {
+    const item = laidOut.items[number - 1]
+    return item === undefined || item._tag !== "Existing" ? [] : [{
+      item,
+      number,
+      rootId: rootIds.get(item.objects),
+      pageNumber: (pageId: number) => pageNumbers.get(item.objects)?.get(pageId)
+    }]
+  })
+})
+
+/** Each source file's page objects and the page numbers they have in the document. */
+const pageNumbersOf = (self: Document): ReadonlyMap<ReadonlyMap<number, PdfValue>, ReadonlyMap<number, number>> => {
+  const pageNumbers = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
+  Arr.forEach(self.items, (item, i) => {
+    if (item._tag !== "Existing") return
+    const forObjects = pageNumbers.get(item.objects) ?? new Map<number, number>()
+    if (!forObjects.has(item.pageId)) forObjects.set(item.pageId, i + 1)
+    pageNumbers.set(item.objects, forObjects)
+  })
+  return pageNumbers
+}
+
+/**
  * One drawn character on a page and the box it fills, in points, in the page as a viewer
  * shows it (origin at the top left).
  *
@@ -1340,32 +1405,233 @@ export const textContent: {
     self: Document,
     options?: { readonly pages?: ReadonlyArray<number> | undefined }
   ) {
-    const numbers = options?.pages ?? Arr.makeBy(self.items.length, Num.increment)
-    const missing = Arr.filter(numbers, (n) => !Number.isInteger(n) || n < 1 || n > self.items.length)
-    if (missing.length > 0) {
-      return yield* OfficeError.make({
-        reason: NotFound.make({
-          message: `The document has ${self.items.length} pages; there is no page ${
-            Arr.join(Arr.map(missing, String), ", ")
-          }`
-        })
-      })
-    }
-    // Pages built here have no positions until they are laid out, so encode them first
-    const laidOut = Arr.some(numbers, (n) => self.items[n - 1]!._tag === "Page")
-      ? yield* encode(self).pipe(Effect.flatMap(decode))
-      : self
+    const pages = yield* laidOutPages(self, options?.pages)
     const out: Array<PageText> = []
-    for (const n of numbers) {
-      const item = laidOut.items[n - 1]
-      if (item === undefined || item._tag !== "Existing") continue
+    for (const { item, number } of pages) {
       const glyphs = yield* extractPageGlyphs(item.objects, item.pageId, item.inheritedResources)
       const box = visibleBox(item.objects, item.pageId, item.cropBox)
-      out.push({ page: n, ...positionText(glyphs, box, item.rotation) })
+      out.push({ page: number, ...positionText(glyphs, box, item.rotation) })
     }
     return out
   })
 )
+
+/**
+ * An image a page paints, where it sits, and how the file stores it.
+ *
+ * **Details**
+ *
+ * `x`, `y`, `width` and `height` bound the image in points in the page as a viewer shows
+ * it, as `textContent` measures text. `pixelWidth` and `pixelHeight` are its size in
+ * pixels. `data` holds the bytes as the file stores them, still encoded with `filters`: for
+ * a `"jpeg"` image, that is a JPEG file. `mask` marks a stencil mask, which paints the
+ * current colour through its pixels and has no colour space. An image painted twice is
+ * listed twice.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface PageImage {
+  /** The page number, from 1. */
+  readonly page: number
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  /** The image's name in the page's resources; inline images have none. */
+  readonly name: string | undefined
+  /** Whether the image is written inline in the content stream (`BI` … `EI`). */
+  readonly inline: boolean
+  readonly pixelWidth: number
+  readonly pixelHeight: number
+  readonly bitsPerComponent: number | undefined
+  /** The colour space family, such as `"DeviceRGB"`, `"ICCBased"` or `"Indexed"`. */
+  readonly colorSpace: string | undefined
+  readonly mask: boolean
+  readonly format: "jpeg" | "jpeg2000" | "jbig2" | "ccitt" | "raw"
+  readonly filters: ReadonlyArray<string>
+  readonly data: Uint8Array
+}
+
+/**
+ * Lists the images each page paints, with their position and storage, without decoding
+ * them.
+ *
+ * **When to use**
+ *
+ * Use to tell a scanned page from a born-digital one (a page-sized image and little or no
+ * text), to pull out photos or logos, or to check what a document embeds.
+ *
+ * **Details**
+ *
+ * Images inside form XObjects and inline images are included; images in annotations are
+ * not. Pages built in this document and not yet encoded are laid out first.
+ *
+ * @see textContent to find how much text a page has
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const images: {
+  (options?: { readonly pages?: ReadonlyArray<number> | undefined }): (
+    self: Document
+  ) => Effect.Effect<ReadonlyArray<PageImage>, OfficeError>
+  (
+    self: Document,
+    options?: { readonly pages?: ReadonlyArray<number> | undefined }
+  ): Effect.Effect<ReadonlyArray<PageImage>, OfficeError>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  Effect.fnUntraced(function*(self: Document, options?: { readonly pages?: ReadonlyArray<number> | undefined }) {
+    const pages = yield* laidOutPages(self, options?.pages)
+    const out: Array<PageImage> = []
+    for (const { item, number } of pages) {
+      const painted = yield* interpretPage(item.objects, item.pageId, item.inheritedResources)
+      const box = visibleBox(item.objects, item.pageId, item.cropBox)
+      for (const image of placeImages(painted.images, box, item.rotation)) out.push({ page: number, ...image })
+    }
+    return out
+  })
+)
+
+/**
+ * An annotation on a page: a link, a form field's widget, a comment, a highlight and so on.
+ *
+ * **Details**
+ *
+ * `type` is the annotation's subtype as the file names it (`"Link"`, `"Widget"`, `"Text"`,
+ * `"Highlight"`, `"FreeText"`, `"Stamp"` and others). The box is in points in the page as a
+ * viewer shows it. A link has `uri` when it opens a web address and `destination` when it
+ * goes to a page of this document. A widget has `field`, the full name of the form field
+ * it shows. `author` and `modified` are the comment author and date viewers show.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Annotation {
+  /** The page number, from 1. */
+  readonly page: number
+  readonly type: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly contents?: string | undefined
+  readonly author?: string | undefined
+  readonly modified?: DateTime.Utc | undefined
+  readonly uri?: string | undefined
+  /** The page number a link goes to, when it is a page of this document. */
+  readonly destination?: number | undefined
+  readonly field?: string | undefined
+  /** Whether the file marks the annotation hidden. */
+  readonly hidden: boolean
+}
+
+/**
+ * Lists the annotations on each page.
+ *
+ * **Details**
+ *
+ * Pages built in this document and not yet encoded are laid out first, so their links
+ * appear as `encode` writes them.
+ *
+ * @see formFields for form field values
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const annotations: {
+  (options?: { readonly pages?: ReadonlyArray<number> | undefined }): (
+    self: Document
+  ) => Effect.Effect<ReadonlyArray<Annotation>, OfficeError>
+  (
+    self: Document,
+    options?: { readonly pages?: ReadonlyArray<number> | undefined }
+  ): Effect.Effect<ReadonlyArray<Annotation>, OfficeError>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  Effect.fnUntraced(function*(self: Document, options?: { readonly pages?: ReadonlyArray<number> | undefined }) {
+    const pages = yield* laidOutPages(self, options?.pages)
+    return Arr.flatMap(pages, ({ item, number, pageNumber, rootId }) => {
+      const box = visibleBox(item.objects, item.pageId, item.cropBox)
+      return Arr.map(
+        pageAnnotations(item.objects, item.pageId, rootId, box, item.rotation, pageNumber),
+        (annotation): Annotation => ({ page: number, ...annotation })
+      )
+    })
+  })
+)
+
+/**
+ * A signature field and, when it is signed, what the signature says about itself.
+ *
+ * **Details**
+ *
+ * `signer`, `date`, `reason`, `location` and `contactInfo` are what the signing
+ * application wrote into the signature. They are not verified: the signature's
+ * cryptography and certificates are not checked. `subFilter` names the signature format,
+ * such as `"adbe.pkcs7.detached"` or `"ETSI.CAdES.detached"`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Signature {
+  readonly field: string
+  readonly signed: boolean
+  readonly signer?: string | undefined
+  readonly date?: DateTime.Utc | undefined
+  readonly reason?: string | undefined
+  readonly location?: string | undefined
+  readonly contactInfo?: string | undefined
+  readonly subFilter?: string | undefined
+  /** The page number the field's widget is on, when it is a page of this document. */
+  readonly page?: number | undefined
+}
+
+/**
+ * Lists the document's signature fields, signed or not.
+ *
+ * **Gotchas**
+ *
+ * Signatures are not verified. A signature that is listed as signed may not be valid, and
+ * any change `encode` writes invalidates the signatures of a decoded document.
+ *
+ * @see formFields for every form field
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const signatures = (self: Document): ReadonlyArray<Signature> => {
+  const pageNumbers = pageNumbersOf(self)
+  // Each widget annotation's page, for fields whose widgets don't say
+  const widgetPages = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
+  Arr.forEach(self.items, (item, i) => {
+    if (item._tag !== "Existing") return
+    const widgets = widgetPages.get(item.objects) ?? new Map<number, number>()
+    const page = item.objects.get(item.pageId)
+    const annots = isDict(page) ? resolveObj(item.objects, page.entries.get("Annots")) : undefined
+    if (isArray(annots)) {
+      for (const annot of annots.items) if (isRef(annot) && !widgets.has(annot.id)) widgets.set(annot.id, i + 1)
+    }
+    widgetPages.set(item.objects, widgets)
+  })
+  return Arr.flatMap(
+    catalogsOf(self),
+    ({ objects, rootId }) =>
+      Arr.map(signatureFields(objects, rootId), ({ pageId, widgetIds, ...signature }): Signature => {
+        const widgets = widgetPages.get(objects)
+        const byPage = pageId === undefined ? undefined : pageNumbers.get(objects)?.get(pageId)
+        const byWidget = Arr.findFirst(widgetIds, (id) => widgets?.has(id) === true).pipe(
+          Option.flatMapNullishOr((id) => widgets?.get(id)),
+          Option.getOrUndefined
+        )
+        return { ...signature, page: byPage ?? byWidget }
+      })
+  )
+}
 
 /**
  * Extracts all plain text from a PDF document, joining pages with a blank line.
@@ -2065,6 +2331,12 @@ export const fillForm: {
 /**
  * Extracts embedded images (`/XObject` `/Subtype /Image`) from decoded PDF pages.
  *
+ * **Gotchas**
+ *
+ * Lists the images in each page's resources, whether the page paints them or not, misses
+ * inline images and images in form XObjects, and counts pages from 0.
+ *
+ * @deprecated Use `images`, which lists what each page paints, where, and how it is stored.
  * @stability experimental
  * @category accessors
  * @since 0.2.0
@@ -2520,16 +2792,7 @@ export const decode: (
       }
     }
 
-    const info = parsed.infoId === undefined ? undefined : parsed.objects.get(parsed.infoId)
-    const readInfo = (key: string): string | undefined => {
-      const val = isDict(info) ? info.entries.get(key) : undefined
-      return isString(val) ? decodePdfString(val) : undefined
-    }
-    const metadata: Metadata = {
-      ...(readInfo("Title") === undefined ? {} : { title: readInfo("Title") }),
-      ...(readInfo("Author") === undefined ? {} : { author: readInfo("Author") }),
-      ...(readInfo("Subject") === undefined ? {} : { subject: readInfo("Subject") })
-    }
+    const metadata: Metadata = yield* readMetadata(parsed.objects, parsed.infoId, parsed.rootId)
     const outlines = readOutlines(parsed.objects, parsed.rootId, pageIdToIndex)
     return make(collected, metadata, new Map(), outlines, parsed.objects, parsed.rootId)
   }
@@ -4164,12 +4427,9 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
         ["Count", pageIds.length]
       ])
     )
-    const infoEntries: Array<readonly [string, PdfValue]> = []
-    if (self.metadata.title !== undefined) infoEntries.push(["Title", pdfTextString(self.metadata.title)])
-    if (self.metadata.author !== undefined) infoEntries.push(["Author", pdfTextString(self.metadata.author)])
-    if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfTextString(self.metadata.subject)])
-    if (infoEntries.length === 0) return writePdf(state.objects, 1)
-    const infoId = alloc(state, pdfDict(infoEntries))
+    const info = infoEntries(self.metadata)
+    if (info.length === 0) return writePdf(state.objects, 1)
+    const infoId = alloc(state, pdfDict(info))
     return writePdf(state.objects, 1, infoId)
   },
   Effect.catchDefect((cause) => Schema.is(OfficeError)(cause) ? Effect.fail(cause) : Effect.die(cause))

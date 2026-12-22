@@ -68,6 +68,21 @@ export class NotFound extends Schema.TaggedError<NotFound, { readonly brand: uni
 }) {}
 
 /**
+ * The file is encrypted, and it could not be opened: no password was given, the password
+ * was wrong, or it is locked with something other than a password (such as a
+ * certificate).
+ *
+ * @stability experimental
+ * @category errors
+ * @since 0.6.0
+ */
+export class Encrypted extends Schema.TaggedError<Encrypted, { readonly brand: unique symbol }>()("Encrypted", {
+  message: Schema.String,
+  /** Whether a password was given (and was wrong, or could not open this kind of encryption). */
+  passwordGiven: Schema.Boolean
+}) {}
+
+/**
  * Error raised when an Office file cannot be read, edited or written.
  *
  * **Details**
@@ -80,7 +95,7 @@ export class NotFound extends Schema.TaggedError<NotFound, { readonly brand: uni
  * @since 0.1.0
  */
 export class OfficeError extends Schema.TaggedError<OfficeError, { readonly brand: unique symbol }>()("OfficeError", {
-  reason: Schema.Union([InvalidArchive, InvalidXml, MissingPart, Unsupported, NotFound])
+  reason: Schema.Union([InvalidArchive, InvalidXml, MissingPart, Unsupported, NotFound, Encrypted])
 }) {
   override get message(): string {
     return this.reason.message

@@ -492,7 +492,7 @@ type StreamToken =
   | { readonly _tag: "Name"; readonly value: string }
   | { readonly _tag: "Number"; readonly value: number }
   | { readonly _tag: "Array"; readonly items: ReadonlyArray<StreamToken> }
-  | { readonly _tag: "Op"; readonly name: string }
+  | { readonly _tag: "Op"; readonly name: string; readonly data?: Uint8Array }
 
 const isTokenEnd = (b: number): boolean => isPdfWhitespace(b) || isPdfDelimiter(b)
 
@@ -538,20 +538,24 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     return Result.isSuccess(decoded) ? decoded.success : new Uint8Array()
   }
 
-  // Inline image data (between ID and EI) is binary; skip to the EI that ends it.
-  const skipInlineImage = () => {
+  // Inline image data (between ID and EI) is binary; read up to the EI that ends it.
+  const readInlineImage = (): Uint8Array => {
     pos++
+    const start = pos
     while (pos + 1 < data.length) {
       if (
         data[pos] === 0x45 && data[pos + 1] === 0x49 && isPdfWhitespace(data[pos - 1]!) &&
         (pos + 2 >= data.length || isTokenEnd(data[pos + 2]!))
       ) {
+        const image = data.subarray(start, pos - 1)
         pos += 2
-        return
+        return image
       }
       pos++
     }
+    const image = data.subarray(start)
     pos = data.length
+    return image
   }
 
   const readToken = (): StreamToken | undefined => {
@@ -610,7 +614,7 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     }
     const parsed = Num.parse(word)
     if (Option.isSome(parsed)) return { _tag: "Number", value: parsed.value }
-    if (word === "ID") skipInlineImage()
+    if (word === "ID") return { _tag: "Op", name: word, data: readInlineImage() }
     return { _tag: "Op", name: word }
   }
 
@@ -659,15 +663,102 @@ interface GraphicsState {
 
 const maxFormDepth = 12
 
+/**
+ * An image a page paints: the matrix that maps the unit square onto it in page space, its
+ * size in pixels and how it is stored. `data` is the image's bytes as the file stores
+ * them, still encoded with `filters`.
+ */
+export interface PaintedImage {
+  readonly name: string | undefined
+  readonly inline: boolean
+  readonly ctm: Matrix
+  readonly pixelWidth: number
+  readonly pixelHeight: number
+  readonly bitsPerComponent: number | undefined
+  readonly colorSpace: string | undefined
+  readonly mask: boolean
+  readonly filters: ReadonlyArray<string>
+  readonly data: Uint8Array
+}
+
+const filterNames: Readonly<Record<string, string>> = {
+  AHx: "ASCIIHexDecode",
+  A85: "ASCII85Decode",
+  LZW: "LZWDecode",
+  Fl: "FlateDecode",
+  RL: "RunLengthDecode",
+  CCF: "CCITTFaxDecode",
+  DCT: "DCTDecode"
+}
+
+const colorSpaceNames: Readonly<Record<string, string>> = {
+  G: "DeviceGray",
+  RGB: "DeviceRGB",
+  CMYK: "DeviceCMYK",
+  I: "Indexed"
+}
+
+/** An inline image dictionary's entries, from the operands between BI and ID. */
+const inlineEntries = (operands: ReadonlyArray<StreamToken>): ReadonlyMap<string, StreamToken> => {
+  const entries = new Map<string, StreamToken>()
+  for (let i = 0; i + 1 < operands.length; i += 2) {
+    const key = operands[i]!
+    if (key._tag === "Name") entries.set(key.value, operands[i + 1]!)
+  }
+  return entries
+}
+
+const tokenNames = (token: StreamToken | undefined): ReadonlyArray<string> =>
+  token?._tag === "Name"
+    ? [token.value]
+    : token?._tag === "Array"
+    ? Arr.flatMap(token.items, (item) => item._tag === "Name" ? [item.value] : [])
+    : []
+
+const inlineImage = (operands: ReadonlyArray<StreamToken>, data: Uint8Array, ctm: Matrix): PaintedImage => {
+  const entries = inlineEntries(operands)
+  const get = (short: string, long: string) => entries.get(short) ?? entries.get(long)
+  const number = (short: string, long: string) => {
+    const token = get(short, long)
+    return token?._tag === "Number" ? token.value : undefined
+  }
+  const mask = get("IM", "ImageMask")
+  const space = tokenNames(get("CS", "ColorSpace"))[0]
+  return {
+    name: undefined,
+    inline: true,
+    ctm,
+    pixelWidth: number("W", "Width") ?? 0,
+    pixelHeight: number("H", "Height") ?? 0,
+    bitsPerComponent: number("BPC", "BitsPerComponent"),
+    colorSpace: space === undefined ? undefined : colorSpaceNames[space] ?? space,
+    mask: mask?._tag === "Op" && mask.name === "true",
+    filters: Arr.map(tokenNames(get("F", "Filter")), (name) => filterNames[name] ?? name),
+    data
+  }
+}
+
 /** Interprets a page's content streams and lists every glyph it draws. */
 export const extractPageGlyphs = (
   objects: ReadonlyMap<number, PdfValue>,
   pageId: number,
   inheritedResources?: PdfValue
 ): Effect.Effect<ReadonlyArray<Glyph>, OfficeError> =>
+  Effect.map(interpretPage(objects, pageId, inheritedResources), (page) => page.glyphs)
+
+/** Interprets a page's content streams and lists every glyph and image it draws. */
+export const interpretPage = (
+  objects: ReadonlyMap<number, PdfValue>,
+  pageId: number,
+  inheritedResources?: PdfValue
+): Effect.Effect<
+  { readonly glyphs: ReadonlyArray<Glyph>; readonly images: ReadonlyArray<PaintedImage> },
+  OfficeError
+> =>
   Effect.gen(function*() {
+    const images: Array<PaintedImage> = []
     const pageDict = objects.get(pageId)
-    if (!isDict(pageDict)) return []
+    if (!isDict(pageDict)) return { glyphs: [], images }
 
     const resolve = (value: PdfValue | undefined): PdfValue | undefined => {
       let current = value
@@ -707,6 +798,7 @@ export const extractPageGlyphs = (
         let tm: Matrix = identity
         let lm: Matrix = identity
         let operands: Array<StreamToken> = []
+        let inInlineImage = false
 
         const num = (i: number): number => {
           const tok = operands[i]
@@ -748,11 +840,19 @@ export const extractPageGlyphs = (
         }
 
         for (const tok of tokenizeStream(data)) {
-          if (tok._tag !== "Op") {
+          // true, false and null read as operators; inside an inline image dictionary they are values
+          if (tok._tag !== "Op" || (inInlineImage && tok.name !== "ID")) {
             operands.push(tok)
             continue
           }
           switch (tok.name) {
+            case "BI":
+              inInlineImage = true
+              break
+            case "ID":
+              inInlineImage = false
+              images.push(inlineImage(operands, tok.data ?? new Uint8Array(), state.ctm))
+              break
             case "q":
               stack.push(state)
               break
@@ -841,12 +941,44 @@ export const extractPageGlyphs = (
             }
             case "Do": {
               const nameTok = operands[0]
-              if (nameTok?._tag !== "Name" || !isDict(xObjects) || forms.size >= maxFormDepth) break
+              if (nameTok?._tag !== "Name" || !isDict(xObjects)) break
               const ref = xObjects.entries.get(nameTok.value)
               const form = resolve(ref)
-              if (!isStream(form) || forms.has(form)) break
+              if (!isStream(form)) break
               const subtype = resolve(form.dict.entries.get("Subtype"))
-              if (!isName(subtype) || subtype.value !== "Form") break
+              if (isName(subtype) && subtype.value === "Image") {
+                const entry = (key: string) => resolve(form.dict.entries.get(key))
+                const number = (key: string) => {
+                  const value = entry(key)
+                  return typeof value === "number" ? value : undefined
+                }
+                const space = entry("ColorSpace")
+                // A colour space array names its family first: [/ICCBased …], [/Indexed …]
+                const family = isArray(space) ? resolve(space.items[0]) : space
+                const spaceName = isName(family) ? family.value : undefined
+                const filter = entry("Filter")
+                images.push({
+                  name: nameTok.value,
+                  inline: false,
+                  ctm: state.ctm,
+                  pixelWidth: number("Width") ?? 0,
+                  pixelHeight: number("Height") ?? 0,
+                  bitsPerComponent: number("BitsPerComponent"),
+                  colorSpace: spaceName,
+                  mask: entry("ImageMask") === true,
+                  filters: isName(filter)
+                    ? [filter.value]
+                    : isArray(filter)
+                    ? Arr.flatMap(filter.items, (item) => {
+                      const name = resolve(item)
+                      return isName(name) ? [name.value] : []
+                    })
+                    : [],
+                  data: form.data
+                })
+                break
+              }
+              if (!isName(subtype) || subtype.value !== "Form" || forms.size >= maxFormDepth || forms.has(form)) break
               const matrix = toMatrix(numbersOf(resolve(form.dict.entries.get("Matrix")))) ?? identity
               const formResources = form.dict.entries.get("Resources") ?? resources
               const formBytes = yield* decodeStreamData(form)
@@ -879,7 +1011,7 @@ export const extractPageGlyphs = (
       { ctm: identity, text: initialText },
       new Set()
     )
-    return glyphs
+    return { glyphs, images }
   })
 
 // -- Plain text ------------------------------------------------------------------

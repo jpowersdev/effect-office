@@ -589,9 +589,9 @@ it.effect("decrypts standard RC4-128 password-protected PDFs and rejects wrong/m
     for (let i = 0; i < patched.length; i++) encBytes[i] = Option.getOrElse(Str.charCodeAt(i)(patched), () => 0)
 
     const noPass = yield* Effect.flip(Pdf.decode(encBytes))
-    assert.strictEqual(noPass.reason._tag, "Unsupported")
+    assert.strictEqual(noPass.reason._tag, "Encrypted")
     const badPass = yield* Effect.flip(Pdf.decode(encBytes, { password: "wrong" }))
-    assert.strictEqual(badPass.reason._tag, "Unsupported")
+    assert.strictEqual(badPass.reason._tag, "Encrypted")
 
     const decrypted = yield* Pdf.decode(encBytes, { password: "secret" })
     assert.strictEqual(decrypted.metadata.title, "Vault")
@@ -1768,8 +1768,8 @@ it.effect("decrypts AES-256 V5 (R=5 and R=6) PDFs with user/owner passwords, Per
       bodyText: "AES-256 R5 Secret",
       title: "Vault R5"
     })
-    assert.strictEqual((yield* Effect.flip(Pdf.decode(r5Bytes))).reason._tag, "Unsupported")
-    assert.strictEqual((yield* Effect.flip(Pdf.decode(r5Bytes, { password: "wrong" }))).reason._tag, "Unsupported")
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(r5Bytes))).reason._tag, "Encrypted")
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(r5Bytes, { password: "wrong" }))).reason._tag, "Encrypted")
     const r5User = yield* Pdf.decode(r5Bytes, { password: "user-r5" })
     assert.strictEqual(r5User.metadata.title, "Vault R5")
     const r5UserText = yield* Pdf.text(r5User)
@@ -1786,7 +1786,7 @@ it.effect("decrypts AES-256 V5 (R=5 and R=6) PDFs with user/owner passwords, Per
       bodyText: "AES-256 R6 Secret",
       title: "Vault R6"
     })
-    assert.strictEqual((yield* Effect.flip(Pdf.decode(r6Bytes, { password: "bad" }))).reason._tag, "Unsupported")
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(r6Bytes, { password: "bad" }))).reason._tag, "Encrypted")
     const r6User = yield* Pdf.decode(r6Bytes, { password: "user-r6-café" })
     assert.strictEqual(r6User.metadata.title, "Vault R6")
     const r6UserText = yield* Pdf.text(r6User)
@@ -1804,7 +1804,7 @@ it.effect("decrypts AES-256 V5 (R=5 and R=6) PDFs with user/owner passwords, Per
       title: "Tampered",
       tamperPerms: true
     })
-    assert.strictEqual((yield* Effect.flip(Pdf.decode(tamperedBytes, { password: "pw" }))).reason._tag, "Unsupported")
+    assert.strictEqual((yield* Effect.flip(Pdf.decode(tamperedBytes, { password: "pw" }))).reason._tag, "Encrypted")
 
     // /StrF /Identity + /EncryptMetadata false
     const strIdBytes = yield* buildV5Pdf({

@@ -11,7 +11,7 @@ import * as Str from "effect/String"
 import { isArray, isDict, isRef, type PdfValue } from "./pdfObjects.ts"
 import { expandLigatures, type Glyph } from "./pdfText.ts"
 
-type Rect = readonly [x0: number, y0: number, x1: number, y1: number]
+export type Rect = readonly [x0: number, y0: number, x1: number, y1: number]
 
 export interface Bounds {
   readonly x: number
@@ -97,7 +97,7 @@ export const visibleBox = (
 }
 
 /** Maps user space to the page as shown: rotated clockwise by `rotation`, origin top left. */
-const viewTransform = (box: Rect, rotation: number) => {
+export const viewTransform = (box: Rect, rotation: number) => {
   const width = box[2] - box[0]
   const height = box[3] - box[1]
   const quarter = ((Math.round(rotation / 90) % 4) + 4) % 4
@@ -134,7 +134,7 @@ interface Placed {
   readonly bounds: Bounds
 }
 
-const boundsOf = (points: ReadonlyArray<readonly [number, number]>): Bounds => {
+export const boundsOf = (points: ReadonlyArray<readonly [number, number]>): Bounds => {
   let [x0, y0, x1, y1] = [
     Number.POSITIVE_INFINITY,
     Number.POSITIVE_INFINITY,
@@ -153,7 +153,16 @@ const boundsOf = (points: ReadonlyArray<readonly [number, number]>): Bounds => {
 const unionOf = (items: ReadonlyArray<Bounds>): Bounds =>
   boundsOf(Arr.flatMap(items, (b) => [[b.x, b.y], [b.x + b.width, b.y + b.height]] as const))
 
-const round = (n: number) => Num.round(n, 3)
+export const round = (n: number) => Num.round(n, 3)
+
+/** The box, in the page as shown, around points given in user space; each value rounded. */
+export const viewBounds = (
+  view: ReturnType<typeof viewTransform>,
+  points: ReadonlyArray<readonly [number, number]>
+): Bounds => {
+  const b = boundsOf(Arr.map(points, ([x, y]) => view.point(x, y)))
+  return { x: round(b.x), y: round(b.y), width: round(b.width), height: round(b.height) }
+}
 
 const place = (glyph: Glyph, view: ReturnType<typeof viewTransform>): Placed | undefined => {
   const origin = view.point(glyph.x, glyph.y)
