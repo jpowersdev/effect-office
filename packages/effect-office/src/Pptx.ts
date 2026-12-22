@@ -38,6 +38,8 @@ import {
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 import * as Opc from "./Opc.ts"
 import * as RichText from "./RichText.ts"
+import * as Paragraphs from "./internal/pptxParagraph.ts"
+import * as TextStyles from "./internal/pptxStyle.ts"
 
 // -- models -----------------------------------------------------------------
 
@@ -229,13 +231,140 @@ export interface SlideAnimationInfo {
 export type Metadata = CoreMetadata
 
 /**
+ * Formatting of a piece of slide text: everything `RichText.TextStyle` has, plus
+ * character spacing and superscript or subscript.
+ *
+ * **Details**
+ *
+ * `characterSpacing` is the space added between characters, in points; a negative
+ * value tightens the text. `highlight` is a hex RGB color behind the text.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextStyle extends RichText.TextStyle {
+  readonly characterSpacing?: number | undefined
+  readonly vertAlign?: "superscript" | "subscript" | undefined
+}
+
+/**
+ * Slide text with one formatting throughout.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Text extends TextStyle {
+  readonly _tag: "Text"
+  readonly text: string
+}
+
+/**
+ * How a numbered list shows its numbers, written as the first item's number.
+ *
+ * **Details**
+ *
+ * Arabic numerals (`"1."`), lowercase and uppercase letters (`"a."`, `"A."`), and
+ * lowercase and uppercase roman numerals (`"i."`, `"I."`), each followed by a period
+ * (`"1."`), a closing parenthesis (`"1)"`), or inside parentheses (`"(1)"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type NumberingStyle = Paragraphs.NumberingStyle
+
+/**
+ * The bullet or number of a paragraph.
+ *
+ * **Details**
+ *
+ * Give `char` for a bullet character, shown in `font` (default `"Arial"`), or
+ * `numbered` for a number, counting from `start` (default `1`). `color` is hex RGB,
+ * and `size` is a multiple of the text's size, from `0.25` to `4`. Without `char` or
+ * `numbered`, the paragraph keeps the bullet its layout gives its level, or else
+ * shows `"•"`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Bullet {
+  readonly char?: string | undefined
+  readonly font?: string | undefined
+  readonly numbered?: NumberingStyle | undefined
+  readonly start?: number | undefined
+  readonly color?: string | undefined
+  readonly size?: number | undefined
+}
+
+/**
+ * A paragraph of slide text, with its list level, bullet, indents and spacing.
+ *
+ * **Details**
+ *
+ * `level` is the list level, from `0` to `8`; each level takes the formatting its
+ * layout gives that level, or else indents a further half inch. `bullet: true` shows
+ * the layout's bullet for the level, or `"•"` where it has none, and `bullet: false`
+ * hides the bullet the layout gives it and starts the text where the bullet was. A paragraph without `bullet` keeps what its
+ * layout gives it. A bullet or number hangs to the left of the text, unless `indent`
+ * says otherwise.
+ *
+ * `indent.left` is where the text starts, and `indent.hanging` or
+ * `indent.firstLine` moves the first line left or right of it. Indents and spaces are
+ * in points, and `lineSpacing` is a multiple of single spacing.
+ *
+ * Numbered paragraphs that follow one another at the same level count on from one
+ * another, as PowerPoint counts them.
+ *
+ * @see bullets for a bulleted list
+ * @see numbered for a numbered list
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Paragraph {
+  readonly _tag: "Paragraph"
+  readonly content: RichText.Content
+  readonly level?: number | undefined
+  readonly bullet?: boolean | Bullet | undefined
+  readonly align?: "left" | "center" | "right" | "justify" | undefined
+  readonly indent?: {
+    readonly left?: number | undefined
+    readonly hanging?: number | undefined
+    readonly firstLine?: number | undefined
+  } | undefined
+  readonly spaceBefore?: number | undefined
+  readonly spaceAfter?: number | undefined
+  readonly lineSpacing?: number | undefined
+}
+
+/**
+ * An item in a bulleted or numbered list, optionally containing nested sub-items.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type ListItem =
+  | RichText.Content
+  | {
+    readonly content: RichText.Content
+    readonly items?: ReadonlyArray<ListItem> | undefined
+  }
+
+/**
  * Text or vector shape at a fixed place on a slide, measured in inches from the top left.
  *
  * **Details**
  *
- * `fill` is a hex RGB background color, `padding` is in inches, `lineSpacing` is
- * a multiple of single spacing, `spaceAfter` is in points, `rotation` is in
- * degrees, `opacity` is `0..1`, and `link` attaches a click hyperlink URL.
+ * `fill` is a hex RGB background color, `padding` is the space between the shape's edge
+ * and its text, in inches, on every side or on each, `lineSpacing` is a multiple of
+ * single spacing, `spaceAfter` is in points, `rotation` is in degrees, `opacity` is
+ * `0..1`, and `link` attaches a click hyperlink URL. `align`, `lineSpacing` and
+ * `spaceAfter` apply to every paragraph that does not set its own. `wrap: false`
+ * keeps each line of text on one line.
  *
  * @stability experimental
  * @category models
@@ -254,12 +383,27 @@ export interface TextBox {
   readonly border?: ShapeBorder | undefined
   readonly rounded?: boolean | undefined
   readonly link?: string | undefined
-  readonly align?: "left" | "center" | "right" | undefined
+  readonly align?: "left" | "center" | "right" | "justify" | undefined
   readonly valign?: "top" | "middle" | "bottom" | undefined
-  readonly padding?: number | undefined
+  readonly padding?: number | Padding | undefined
+  readonly wrap?: boolean | undefined
   readonly lineSpacing?: number | undefined
   readonly spaceAfter?: number | undefined
-  readonly paragraphs: ReadonlyArray<RichText.Content>
+  readonly paragraphs: ReadonlyArray<RichText.Content | Paragraph>
+}
+
+/**
+ * Space on each side of a box's content, in inches.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Padding {
+  readonly top?: number | undefined
+  readonly right?: number | undefined
+  readonly bottom?: number | undefined
+  readonly left?: number | undefined
 }
 
 /**
@@ -405,10 +549,10 @@ export interface PlaceholderTable {
  *
  * **Details**
  *
- * Pass a `string` or `RichText.Text` for a single paragraph, an array of
- * `RichText.Content` for multiple paragraphs (each element is one paragraph,
- * matching `Slide.body`), or `placeholderImage` / `placeholderTable` for media
- * and tabular placeholders.
+ * Pass a `string`, `RichText.Text` or `Paragraph` for a single paragraph, an array of
+ * `RichText.Content` or `Paragraph` for multiple paragraphs (each element is one
+ * paragraph, matching `Slide.body`), or `placeholderImage` / `placeholderTable` for
+ * media and tabular placeholders.
  *
  * @stability experimental
  * @category models
@@ -417,7 +561,8 @@ export interface PlaceholderTable {
 export type PlaceholderContent =
   | string
   | RichText.Text
-  | ReadonlyArray<RichText.Content>
+  | Paragraph
+  | ReadonlyArray<RichText.Content | Paragraph>
   | PlaceholderImage
   | PlaceholderTable
 
@@ -441,7 +586,7 @@ export interface Slide {
   readonly layout: string
   readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
-  readonly body?: ReadonlyArray<RichText.Content> | undefined
+  readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
   readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
@@ -476,7 +621,117 @@ export interface Node {
  * @category constructors
  * @since 0.1.0
  */
-export const text = RichText.text
+export const text = (text: string, style?: TextStyle): Text => ({ _tag: "Text", text, ...style })
+
+/**
+ * Creates a paragraph with a list level, bullet, indents or spacing.
+ *
+ * **Example** (A paragraph without its layout's bullet)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const note = Pptx.paragraph("Figures are unaudited.", { bullet: false, spaceBefore: 12 })
+ * ```
+ *
+ * @see bullets for a bulleted list
+ * @see numbered for a numbered list
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const paragraph = (content: RichText.Content, options?: Omit<Paragraph, "_tag" | "content">): Paragraph => ({
+  _tag: "Paragraph",
+  content,
+  ...options
+})
+
+const isListItemObject = (
+  item: ListItem
+): item is { readonly content: RichText.Content; readonly items?: ReadonlyArray<ListItem> | undefined } =>
+  typeof item === "object" && !Arr.isArray(item) && !("_tag" in item)
+
+const listParagraphs = (
+  items: ReadonlyArray<ListItem>,
+  level: number,
+  bulletAt: (level: number) => Bullet
+): ReadonlyArray<Paragraph> =>
+  Arr.flatMap(items, (item) =>
+    isListItemObject(item)
+      ? [
+        paragraph(item.content, { level, bullet: bulletAt(level) }),
+        ...listParagraphs(item.items ?? [], level + 1, bulletAt)
+      ]
+      : [paragraph(item, { level, bullet: bulletAt(level) })])
+
+/**
+ * Creates the paragraphs of a bulleted list, with sub-items one level further in.
+ *
+ * **Details**
+ *
+ * Each item shows the bullet its layout gives its level, or else `"•"` and `"–"` by
+ * turns. Pass `bullet` for another character, font, color or size at every level.
+ *
+ * **Example** (A bulleted list in a text box)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const box = Pptx.textBox({ x: 1, y: 1, width: 6, height: 3 }, [
+ *   Pptx.paragraph("This week", { bullet: false }),
+ *   ...Pptx.bullets(["Overtime down 12%", { content: "Two new hires", items: ["RN", "LPN"] }])
+ * ])
+ * ```
+ *
+ * @see numbered for a numbered list
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const bullets = (items: ReadonlyArray<ListItem>, options?: {
+  readonly level?: number | undefined
+  readonly bullet?: Omit<Bullet, "numbered" | "start"> | undefined
+}): ReadonlyArray<Paragraph> => listParagraphs(items, options?.level ?? 0, () => options?.bullet ?? {})
+
+const nestedNumbering: ReadonlyArray<NumberingStyle> = ["1.", "a.", "i."]
+
+/**
+ * Creates the paragraphs of a numbered list, with sub-items one level further in.
+ *
+ * **Details**
+ *
+ * The list's own items show `style` (default `"1."`) counting from `start` (default
+ * `1`). Sub-items count from 1 again under each item, in `"a."`, `"i."` and `"1."`
+ * by turns.
+ *
+ * **Example** (A numbered list with sub-items)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const steps = Pptx.numbered([
+ *   "Export the timecards",
+ *   { content: "Check the exceptions", items: ["Missed punches", "Overtime"] },
+ *   "Approve"
+ * ])
+ * ```
+ *
+ * @see bullets for a bulleted list
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const numbered = (items: ReadonlyArray<ListItem>, options?: {
+  readonly level?: number | undefined
+  readonly style?: NumberingStyle | undefined
+  readonly start?: number | undefined
+}): ReadonlyArray<Paragraph> => {
+  const top = options?.level ?? 0
+  return listParagraphs(items, top, (level) =>
+    level === top
+      ? { numbered: options?.style ?? "1.", ...(options?.start === undefined ? {} : { start: options.start }) }
+      : { numbered: nestedNumbering[(level - top) % nestedNumbering.length]! })
+}
 
 /**
  * Creates a slide from the layout with a name, such as `"Title and Content"`.
@@ -488,7 +743,7 @@ export const text = RichText.text
 export const slide = (layout: string, options: {
   readonly background?: string | undefined
   readonly title?: RichText.Content | undefined
-  readonly body?: ReadonlyArray<RichText.Content> | undefined
+  readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
   readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
   readonly shapes?: ReadonlyArray<Shape> | undefined
   readonly notes?: string | undefined
@@ -545,7 +800,7 @@ export const cell = (
  */
 export const textBox = (
   box: Omit<TextBox, "_tag" | "paragraphs">,
-  paragraphs: ReadonlyArray<RichText.Content>
+  paragraphs: ReadonlyArray<RichText.Content | Paragraph>
 ): TextBox => ({ _tag: "TextBox", ...box, paragraphs })
 
 /**
@@ -810,8 +1065,24 @@ const inheritMasterBox = (
   return Arr.filter(compatibleMasters, (m) => m.type === "body" || m.type === "obj")[0]?.box
 }
 
+const masterOf = (presentation: Presentation, layout: Layout): string =>
+  Opc.related(presentation.package, layout.path, "slideMaster")[0] ?? layout.masterPath
+
+/** The placeholder shapes of a layout, in the order of its slots. */
+const placeholderShapesOf = (xml: Xml.Element): ReadonlyArray<Xml.Element> =>
+  Arr.filter(elements(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree")), (node) => {
+    const nv = node.name === "p:sp"
+      ? "p:nvSpPr"
+      : node.name === "p:pic"
+      ? "p:nvPicPr"
+      : node.name === "p:graphicFrame"
+      ? "p:nvGraphicFramePr"
+      : undefined
+    return nv !== undefined && descend(node, nv, "p:nvPr", "p:ph") !== undefined
+  })
+
 const slotsOfLayout = (presentation: Presentation, layout: Layout): ReadonlyArray<InternalSlot> => {
-  const masterPath = Opc.related(presentation.package, layout.path, "slideMaster")[0] ?? layout.masterPath
+  const masterPath = masterOf(presentation, layout)
   const masterXml = Opc.getXml(presentation.package, masterPath)
   const masterSlots = masterXml === undefined ? [] : rawSlotsOf(masterXml)
   return Arr.map(rawSlotsOf(layout.xml), (slot): InternalSlot => {
@@ -904,7 +1175,7 @@ const notesBodyShape = (id: string, text: string): Xml.Element =>
     el("p:txBody", {}, [
       el("a:bodyPr"),
       el("a:lstStyle"),
-      ...Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+      ...Arr.map(Str.split("\n")(text), (line) => Paragraphs.paragraphElement(line, undefined))
     ])
   ])
 
@@ -943,7 +1214,7 @@ const notesSlideXml = (text: string): Xml.Element =>
 const isNotesBody = (shape: Xml.Element): boolean => placeholderOf(shape)?.attributes.type === "body"
 
 const updateNotesBodyXml = (existingXml: Xml.Element, text: string): Xml.Element => {
-  const newParagraphs = Arr.map(Str.split("\n")(text), (line) => paragraphElement(line))
+  const newParagraphs = Arr.map(Str.split("\n")(text), (line) => Paragraphs.paragraphElement(line, undefined))
   let updated = false
   const mapped = mapChildren(existingXml, (node) => {
     if (node.name !== "p:cSld") return node
@@ -1669,7 +1940,7 @@ const buildTableShape = (
           el("a:txBody", {}, [
             el("a:bodyPr"),
             el("a:lstStyle"),
-            paragraphElement(runs, cellObj?.align === undefined ? {} : { align: cellObj.align })
+            Paragraphs.paragraphElement(runs, undefined, { align: cellObj?.align })
           ]),
           el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
         ])
@@ -1701,7 +1972,11 @@ const buildTableShape = (
 }
 
 type ResolvedFill =
-  | { readonly _tag: "TextFill"; readonly fallbackName: string; readonly paragraphs: ReadonlyArray<RichText.Content> }
+  | {
+    readonly _tag: "TextFill"
+    readonly fallbackName: string
+    readonly paragraphs: ReadonlyArray<Paragraphs.ParagraphItem>
+  }
   | { readonly _tag: "ImageFill"; readonly value: PlaceholderImage }
   | { readonly _tag: "TableFill"; readonly value: PlaceholderTable }
 
@@ -1779,7 +2054,7 @@ const resolveLayoutFills = (
   const fillStandard = (
     kind: string,
     accepts: ReadonlyArray<string>,
-    paragraphs: ReadonlyArray<RichText.Content> | undefined
+    paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
   ): number | undefined => {
     if (paragraphs === undefined) return undefined
     const found = Arr.findFirstIndex(slots, (s) => Arr.contains(accepts, s.type))
@@ -1815,7 +2090,7 @@ const resolveLayoutFills = (
         if (Arr.contains(nonTextSlotTypes, slot.type)) {
           throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold text`)
         }
-        const paragraphs: ReadonlyArray<RichText.Content> = typeof value === "string" || "_tag" in value
+        const paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> = typeof value === "string" || "_tag" in value
           ? [value]
           : value
         fills.set(slotIndex, { _tag: "TextFill", fallbackName: slot.type, paragraphs })
@@ -1830,13 +2105,14 @@ interface EmittedPlaceholder {
   readonly slotIndex: number
   readonly slot: InternalSlot
   readonly spid: number
-  readonly paragraphs: ReadonlyArray<RichText.Content> | undefined
+  readonly paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
 }
 
 const buildPlaceholderShapes = (
   pkg: Opc.Package,
   presentation: Presentation,
   path: string,
+  layout: Layout,
   slots: ReadonlyArray<InternalSlot>,
   fills: ReadonlyMap<number, ResolvedFill>
 ): {
@@ -1847,6 +2123,8 @@ const buildPlaceholderShapes = (
   let nextPkg = pkg
   const shapeMakers: Array<(id: number) => Xml.Element> = []
   const emitted: Array<EmittedPlaceholder> = []
+  const layoutShapes = placeholderShapesOf(layout.xml)
+  const masterPath = masterOf(presentation, layout)
 
   // Emit filled placeholders in layout slot order (preserves reading/z-order regardless of object key order)
   for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
@@ -1918,6 +2196,11 @@ const buildPlaceholderShapes = (
       )
     } else {
       emitted.push({ slotIndex, slot, spid, paragraphs: fill.paragraphs })
+      const layoutShape = layoutShapes[slotIndex]
+      const context = layoutShape === undefined
+        ? undefined
+        : TextStyles.placeholderContext(presentation.package, presentation.main, masterPath, layoutShape)
+      const paragraphs = Arr.map(fill.paragraphs, (item) => Paragraphs.paragraphElement(item, context))
       shapeMakers.push((id) =>
         shape(
           id,
@@ -1925,8 +2208,7 @@ const buildPlaceholderShapes = (
           el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
           [reference],
           [],
-          fill.paragraphs,
-          {},
+          paragraphs,
           {},
           [],
           slotName
@@ -1955,12 +2237,12 @@ const validReveals: ReadonlyArray<SlideReveal> = ["by-paragraph", "fade-by-parag
 const validEffects: ReadonlyArray<AnimationEffect> = ["appear", "fade", "flyIn", "wipe"]
 const validTriggers: ReadonlyArray<AnimationTrigger> = ["click", "withPrevious", "afterPrevious"]
 
-const hasVisibleText = (content: RichText.Content): boolean =>
-  Arr.some(RichText.toTexts(content), (run) => Str.trim(run.text).length > 0)
+const hasVisibleText = (item: Paragraphs.ParagraphItem): boolean =>
+  Str.trim(Paragraphs.paragraphText(item)).length > 0
 
 const validateByParagraphTarget = (
   targetLabel: string,
-  paragraphs: ReadonlyArray<RichText.Content> | undefined,
+  paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined,
   fromParagraphOpt: number | undefined
 ): ReadonlyArray<number> => {
   if (paragraphs === undefined) {
@@ -2107,7 +2389,7 @@ const buildSlideTiming = (
       const durationMs = anim.durationMs ?? 500
       const delayMs = anim.delayMs ?? 0
       let spid: number
-      let paragraphs: ReadonlyArray<RichText.Content> | undefined
+      let paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
       let hasVisibleBg = false
       let targetLabel: string
       if (typeof anim.target === "string") {
@@ -2382,7 +2664,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   if (matchingLayouts.length === 1) {
     const slots = slotsOfLayout(presentation, layout)
     const resolvedFills = resolveLayoutFills(slide.layout, slots, slide)
-    const built = buildPlaceholderShapes(pkg, presentation, path, slots, resolvedFills.fills)
+    const built = buildPlaceholderShapes(pkg, presentation, path, layout, slots, resolvedFills.fills)
     timingXml = buildSlideTiming(slide.layout, slots, built.emitted, resolvedFills, slide)
     nextPkg = built.nextPkg
     shapeMakers = built.shapeMakers
@@ -2398,7 +2680,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const candidateSlots = slotsOfLayout(presentation, candidate)
       try {
         const candidateFills = resolveLayoutFills(slide.layout, candidateSlots, slide)
-        const built = buildPlaceholderShapes(pkg, presentation, path, candidateSlots, candidateFills.fills)
+        const built = buildPlaceholderShapes(pkg, presentation, path, candidate, candidateSlots, candidateFills.fills)
         const candidateTiming = buildSlideTiming(slide.layout, candidateSlots, built.emitted, candidateFills, slide)
         resolved = {
           layout: candidate,
@@ -2485,13 +2767,16 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         nextPkg = updated
         linkRelId = relId
       }
-      const inset = box.padding === undefined ? undefined : Theme.emu(box.padding)
       const bodyAttributes: { readonly [name: string]: string } = {
-        ...(inset === undefined ? {} : { lIns: inset, tIns: inset, rIns: inset, bIns: inset }),
+        ...insetAttributes(box.padding),
+        ...(box.wrap === false ? { wrap: "none" } : {}),
         ...(box.valign === undefined
           ? {}
           : { anchor: box.valign === "top" ? "t" : box.valign === "middle" ? "ctr" : "b" })
       }
+      const textContext = TextStyles.textBoxContext(presentation.package, presentation.main, masterOf(presentation, layout))
+      const defaults = { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
+      const paragraphs = Arr.map(box.paragraphs, (item) => Paragraphs.paragraphElement(item, textContext, defaults))
       const cNvPrChildren = linkRelId === undefined ? [] : [el("a:hlinkClick", { "r:id": linkRelId })]
       shapeMakers.push((id) =>
         shape(
@@ -2500,9 +2785,8 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           el("p:cNvSpPr", { txBox: "1" }),
           [],
           [xfrm, geometry, boxFill, ...line],
-          box.paragraphs,
+          paragraphs,
           bodyAttributes,
-          { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter },
           cNvPrChildren
         )
       )
@@ -2534,10 +2818,21 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   return slide.notes === undefined ? withSlide : attachNotesPart(withSlide, path, slide.notes)
 }
 
-interface ParagraphOptions {
-  readonly align?: "left" | "center" | "right" | undefined
-  readonly lineSpacing?: number | undefined
-  readonly spaceAfter?: number | undefined
+const insetAttributes = (padding: number | Padding | undefined): { readonly [name: string]: string } => {
+  if (padding === undefined) return {}
+  const sides = typeof padding === "number"
+    ? { top: padding, right: padding, bottom: padding, left: padding }
+    : padding
+  const out: Record<string, string> = {}
+  for (const [side, name] of [["left", "lIns"], ["top", "tIns"], ["right", "rIns"], ["bottom", "bIns"]] as const) {
+    const value = sides[side]
+    if (value === undefined) continue
+    if (!(value >= 0 && isSafeInches(value))) {
+      throw unsupported(`Padding must be a finite number of inches, at least 0, got ${value}`)
+    }
+    out[name] = Theme.emu(value)
+  }
+  return out
 }
 
 const shape = (
@@ -2546,9 +2841,8 @@ const shape = (
   locks: Xml.Element,
   placeholder: ReadonlyArray<Xml.Element>,
   properties: ReadonlyArray<Xml.Element>,
-  paragraphs: ReadonlyArray<RichText.Content>,
+  paragraphs: ReadonlyArray<Xml.Element>,
   bodyAttributes: { readonly [name: string]: string } = {},
-  paragraphOptions: ParagraphOptions = {},
   cNvPrChildren: ReadonlyArray<Xml.Element> = [],
   exactName?: string
 ): Xml.Element =>
@@ -2562,49 +2856,9 @@ const shape = (
     el("p:txBody", {}, [
       el("a:bodyPr", bodyAttributes),
       el("a:lstStyle"),
-      ...Arr.map(paragraphs.length === 0 ? [""] : paragraphs, (content) => paragraphElement(content, paragraphOptions))
+      ...(paragraphs.length === 0 ? [el("a:p")] : paragraphs)
     ])
   ])
-
-const paragraphElement = (content: RichText.Content, options: ParagraphOptions = {}): Xml.Element => {
-  const align: { readonly [name: string]: string } = options.align === undefined
-    ? {}
-    : { algn: options.align === "left" ? "l" : options.align === "center" ? "ctr" : "r" }
-  const children = [
-    ...(options.lineSpacing === undefined
-      ? []
-      : [el("a:lnSpc", {}, [el("a:spcPct", { val: String(Math.round(options.lineSpacing * 100_000)) })])]),
-    ...(options.spaceAfter === undefined
-      ? []
-      : [el("a:spcAft", {}, [el("a:spcPts", { val: String(Math.round(options.spaceAfter * 100)) })])])
-  ]
-  const pPr = Record.keys(align).length === 0 && children.length === 0 ? [] : [el("a:pPr", align, children)]
-  return el(
-    "a:p",
-    {},
-    [
-      ...pPr,
-      ...Arr.flatMap(RichText.toTexts(content), (run) => {
-        const properties = el("a:rPr", {
-          lang: "en-US",
-          ...(run.size === undefined ? {} : { sz: String(Math.round(run.size * 100)) }),
-          ...(run.bold === true ? { b: "1" } : {}),
-          ...(run.italic === true ? { i: "1" } : {}),
-          ...(run.underline === true ? { u: "sng" } : {}),
-          ...(run.strike === true ? { strike: "sngStrike" } : {})
-        }, [
-          ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
-          ...(run.font === undefined ? [] : [el("a:latin", { typeface: run.font })])
-        ])
-        return pipe(
-          Str.split("\n")(run.text),
-          Arr.map((line) => el("a:r", {}, [properties, el("a:t", {}, [line])])),
-          Arr.intersperse(el("a:br"))
-        )
-      })
-    ]
-  )
-}
 
 // -- bytes ------------------------------------------------------------------
 

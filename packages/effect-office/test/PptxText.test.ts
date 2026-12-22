@@ -1,0 +1,136 @@
+import { assert, describe, it } from "@effect/vitest"
+import * as Arr from "effect/Array"
+import type * as Xml from "effect/encoding/Xml"
+import { child, descend, descendants, elements as elementsOf } from "../src/internal/xml.ts"
+import * as Opc from "../src/Opc.ts"
+import * as Pptx from "../src/Pptx.ts"
+
+const lastSlide = (deck: Pptx.Presentation): Xml.Element => {
+  const path = Arr.lastNonEmpty(Pptx.nodes(deck) as Arr.NonEmptyReadonlyArray<Pptx.Node>).path
+  return Opc.getXml(deck.package, path)!
+}
+
+/** Each paragraph's `a:pPr` attributes and the name and attributes of its bullet elements. */
+const paragraphs = (shape: Xml.Element) =>
+  Arr.map(descendants(shape, "a:p"), (p) => {
+    const pPr = child(p, "a:pPr")
+    return {
+      ...pPr?.attributes,
+      ...Object.fromEntries(
+        Arr.flatMap(pPr?.children ?? [], (c) =>
+          typeof c !== "string" && c.name.startsWith("a:bu") ? [[c.name, c.attributes]] : [])
+      )
+    }
+  })
+
+const textBoxShape = (paragraphs: ReadonlyArray<Pptx.ListItem | Pptx.Paragraph>, options = {}) => {
+  const deck = Pptx.empty.pipe(
+    Pptx.append([
+      Pptx.slide("Blank", {
+        shapes: [Pptx.textBox({ x: 1, y: 1, width: 4, height: 3, ...options }, paragraphs as never)]
+      })
+    ])
+  )
+  return descendants(lastSlide(deck), "p:sp")[0]!
+}
+
+const bodyShape = (body: ReadonlyArray<RichTextOrParagraph>) => {
+  const deck = Pptx.empty.pipe(Pptx.append([Pptx.slide("Title and Content", { body })]))
+  return descendants(lastSlide(deck), "p:sp")[0]!
+}
+
+type RichTextOrParagraph = string | Pptx.Paragraph
+
+describe("Pptx paragraphs", () => {
+  it("hangs a bullet in a text box, a half inch further in at each level", () => {
+    const shape = textBoxShape(Pptx.bullets(["a", { content: "b", items: ["c"] }]))
+    assert.deepStrictEqual(paragraphs(shape), [
+      { marL: "228600", indent: "-228600", "a:buFont": { typeface: "Arial" }, "a:buChar": { char: "\u2022" } },
+      { marL: "228600", indent: "-228600", "a:buFont": { typeface: "Arial" }, "a:buChar": { char: "\u2022" } },
+      {
+        lvl: "1",
+        marL: "685800",
+        indent: "-228600",
+        "a:buFont": { typeface: "Arial" },
+        "a:buChar": { char: "\u2013" }
+      }
+    ])
+  })
+
+  it("keeps the bullet and indent a layout gives a placeholder level", () => {
+    const shape = bodyShape([Pptx.paragraph("a", { bullet: true }), Pptx.paragraph("b", { level: 1 })])
+    assert.deepStrictEqual(paragraphs(shape), [{}, { lvl: "1" }])
+  })
+
+  it("starts the text where the bullet was when a placeholder's bullet is hidden", () => {
+    const shape = bodyShape([Pptx.paragraph("a", { bullet: false })])
+    assert.deepStrictEqual(paragraphs(shape), [{ marL: "0", indent: "0", "a:buNone": {} }])
+  })
+
+  it("numbers a list on every paragraph, as PowerPoint does, with sub-items in letters", () => {
+    const shape = textBoxShape(Pptx.numbered(["a", { content: "b", items: ["c"] }, "d"], { start: 3 }))
+    assert.deepStrictEqual(Arr.map(paragraphs(shape), (p) => [p.lvl, p["a:buAutoNum"]]), [
+      [undefined, { type: "arabicPeriod", startAt: "3" }],
+      [undefined, { type: "arabicPeriod", startAt: "3" }],
+      ["1", { type: "alphaLcPeriod" }],
+      [undefined, { type: "arabicPeriod", startAt: "3" }]
+    ])
+  })
+
+  it("numbers a bulleted placeholder level with a wider hang where the bullet was", () => {
+    const shape = bodyShape(Pptx.numbered(["a"], { style: "(i)" }))
+    assert.deepStrictEqual(paragraphs(shape), [
+      { marL: "342900", indent: "-342900", "a:buAutoNum": { type: "romanLcParenBoth" } }
+    ])
+  })
+
+  it("writes a custom bullet's character, font, color and size", () => {
+    const shape = textBoxShape([
+      Pptx.paragraph("a", { bullet: { char: "\u2713", font: "Segoe UI Symbol", color: "16A34A", size: 1.2 } })
+    ])
+    const pPr = descend(shape, "p:txBody", "a:p", "a:pPr")!
+    assert.deepStrictEqual(
+      Arr.flatMap(pPr.children, (c) => typeof c === "string" ? [] : [c.name]),
+      ["a:buClr", "a:buSzPct", "a:buFont", "a:buChar"]
+    )
+    assert.deepStrictEqual(paragraphs(shape)[0]?.["a:buSzPct"], { val: "120000" })
+  })
+
+  it("sets explicit indents and spacing in points", () => {
+    const shape = textBoxShape([
+      Pptx.paragraph("a", { indent: { left: 36, firstLine: 18 }, spaceBefore: 6, spaceAfter: 3, lineSpacing: 1.5 })
+    ])
+    const pPr = descend(shape, "p:txBody", "a:p", "a:pPr")!
+    assert.deepStrictEqual(pPr.attributes, { marL: "457200", indent: "228600" })
+    assert.deepStrictEqual(
+      Arr.flatMap(pPr.children, (c) => typeof c === "string" ? [] : [[c.name, elementsOf(c)[0]?.attributes.val]]),
+      [["a:lnSpc", "150000"], ["a:spcBef", "600"], ["a:spcAft", "300"]]
+    )
+  })
+
+  it("rejects a level beyond 8 and a bullet of more than one character", () => {
+    assert.throws(() => textBoxShape([Pptx.paragraph("a", { level: 9 })]), /level must be an integer from 0 to 8/)
+    assert.throws(() => textBoxShape([Pptx.paragraph("a", { bullet: { char: "->" } })]), /one character/)
+  })
+
+  it("writes character spacing, superscript, subscript and highlight", () => {
+    const shape = textBoxShape([
+      Pptx.paragraph([
+        Pptx.text("a", { characterSpacing: 1.5, vertAlign: "superscript" }),
+        Pptx.text("b", { vertAlign: "subscript", highlight: "FDE047" })
+      ])
+    ])
+    const [a, b] = descendants(shape, "a:rPr")
+    assert.deepStrictEqual([a?.attributes.spc, a?.attributes.baseline, b?.attributes.baseline], ["150", "30000", "-25000"])
+    assert.strictEqual(descend(b, "a:highlight", "a:srgbClr")?.attributes.val, "FDE047")
+  })
+
+  it("pads each side of a text box and turns off wrapping", () => {
+    const shape = textBoxShape(["a"], { padding: { left: 0.5, top: 0.25 }, wrap: false })
+    assert.deepStrictEqual(descend(shape, "p:txBody", "a:bodyPr")?.attributes, {
+      lIns: "457200",
+      tIns: "228600",
+      wrap: "none"
+    })
+  })
+})
