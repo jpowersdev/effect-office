@@ -40,7 +40,9 @@ import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata }
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import { formatNumber, formatText } from "./internal/numberFormat.ts"
 import { utf8Encode } from "./internal/text.ts"
+import { styleReader } from "./internal/xlsxStyles.ts"
 import {
   child,
   childrenNamed,
@@ -174,6 +176,11 @@ export type Metadata = CoreMetadata
 export interface ColumnOptions {
   readonly width?: number | undefined
   readonly hidden?: boolean | undefined
+  /**
+   * The format of the column's cells that have none of their own, including cells set
+   * later. Cells that already have a format keep it.
+   */
+  readonly style?: CellStyle | undefined
 }
 
 /**
@@ -186,6 +193,11 @@ export interface ColumnOptions {
 export interface RowOptions {
   readonly height?: number | undefined
   readonly hidden?: boolean | undefined
+  /**
+   * The format of the row's cells that have none of their own, including cells set later.
+   * Cells that already have a format keep it. A row format wins over a column format.
+   */
+  readonly style?: CellStyle | undefined
 }
 
 /**
@@ -685,6 +697,255 @@ export const cell: {
   })
 })
 
+// -- Formats as shown --------------------------------------------------------
+
+interface ColumnRange {
+  readonly min: number
+  readonly max: number
+  readonly element: Xml.Element
+}
+
+const columnRangesOf = (sheet: Xml.Element): ReadonlyArray<ColumnRange> =>
+  Arr.map(childrenNamed(child(sheet, "cols") ?? el("cols"), "col"), (col) => ({
+    min: Number(col.attributes.min),
+    max: Number(col.attributes.max),
+    element: col
+  }))
+
+/** Each column range's default format, from `<cols>`. */
+const columnStylesOf = (sheet: Xml.Element): ReadonlyArray<readonly [min: number, max: number, style: number]> =>
+  Arr.flatMap(columnRangesOf(sheet), ({ element, max, min }) => {
+    const style = Number(element.attributes.style ?? 0)
+    return style === 0 || !Number.isFinite(style) ? [] : [[min, max, style] as const]
+  })
+
+const isTrue = (value: string | undefined) => value === "1" || value === "true"
+
+/** The format a cell that does not exist takes: its row's, else its column's. */
+const defaultStyle = (
+  row: Xml.Element | undefined,
+  columnStyles: ReadonlyArray<readonly [number, number, number]>,
+  column: number
+): number => {
+  if (row !== undefined && isTrue(row.attributes.customFormat) && row.attributes.s !== undefined) {
+    return Number(row.attributes.s)
+  }
+  return Arr.findFirst(columnStyles, ([min, max]) => Num.between(column, { minimum: min, maximum: max })).pipe(
+    Option.map(([, , style]) => style),
+    Option.getOrElse(() => 0)
+  )
+}
+
+/** The cell format index a cell shows: its own, else its row's or column's. */
+const styleIndexAt = (sheet: Xml.Element, column: number, row: number): number => {
+  const rowElement = Arr.findFirst(rowsOf(sheet), (r) => r.index === row).pipe(
+    Option.map((r) => r.element),
+    Option.getOrUndefined
+  )
+  const cellElement = rowElement === undefined
+    ? undefined
+    : Option.getOrUndefined(Arr.findFirst(cellsOf(rowElement), (c) => c.index === column))
+  return cellElement === undefined
+    ? defaultStyle(rowElement, columnStylesOf(sheet), column)
+    : Number(cellElement.element.attributes.s ?? 0)
+}
+
+/** The top-left cell of the merged range a cell is in, or the cell itself. */
+const mergeAnchor = (sheet: Xml.Element, column: number, row: number): readonly [number, number] => {
+  for (const merge of childrenNamed(child(sheet, "mergeCells") ?? el("mergeCells"), "mergeCell")) {
+    const [from, to] = Str.split(":")(merge.attributes.ref ?? "")
+    const a = from === undefined ? undefined : tryParseAddress(from)
+    const b = to === undefined ? a : tryParseAddress(to)
+    if (a === undefined || b === undefined) continue
+    const [left, right] = [Math.min(a.column, b.column), Math.max(a.column, b.column)]
+    const [top, bottom] = [Math.min(a.row, b.row), Math.max(a.row, b.row)]
+    if (
+      Num.between(column, { minimum: left, maximum: right }) && Num.between(row, { minimum: top, maximum: bottom })
+    ) return [left, top]
+  }
+  return [column, row]
+}
+
+const stylesOf = (self: Workbook) => styleReader(relatedXml(self, "styles"), relatedXml(self, "theme"))
+
+/**
+ * Returns the format a cell shows, as a viewer shows it.
+ *
+ * **Details**
+ *
+ * A cell without a format of its own shows its row's format, else its column's. A cell
+ * inside a merged range shows the format of the range's top-left cell, so every cell of a
+ * merged, filled block reads with its fill. Theme and indexed colours are given as hex
+ * RGB, with the theme's tint applied. Properties the workbook's default font already has,
+ * such as its name and size, are left out.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet, or the address is not that of a cell. Conditional
+ * formats are not applied. Border styles other than thin read as thin borders of their
+ * colour, and pattern fills read as their pattern colour.
+ *
+ * @see text for the cell's value as it is shown
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const style: {
+  (sheet: string, address: string): (self: Workbook) => CellStyle
+  (self: Workbook, sheet: string, address: string): CellStyle
+} = dual(3, (self: Workbook, sheet: string, address: string): CellStyle => {
+  const { column, row } = parseAddress(address)
+  const { xml } = getSheet(self, sheet)
+  const [anchorColumn, anchorRow] = mergeAnchor(xml, column, row)
+  return stylesOf(self).style(styleIndexAt(xml, anchorColumn, anchorRow))
+})
+
+/**
+ * Formats a value with an Excel number format, as Excel shows it in the en-US locale.
+ *
+ * **Details**
+ *
+ * Supports General, digit placeholders (`0`, `#`, `?`), thousands separators and scaling
+ * commas, percentages, scientific notation, fractions, quoted and escaped text, the `_`
+ * and `*` spacing codes, colours (which show nothing), conditions such as `[<1000]`, up to
+ * four sections (positive, negative, zero and text), dates and times (including
+ * `AM/PM`, fractional seconds and elapsed `[h]`, `[m]` and `[s]`), and `@` for text.
+ * Booleans show as `TRUE` and `FALSE`, errors as their code, and `null` as an empty
+ * string. Dates are shown from their serial number, counted from 1904 when `date1904` is
+ * set.
+ *
+ * **Example** (Formatting numbers)
+ *
+ * ```ts import.meta.vitest
+ * import { Xlsx } from "@jpowersdev/effect-office"
+ *
+ * Xlsx.formatValue(1234.5, "#,##0.00") // => "1,234.50"
+ * Xlsx.formatValue(0.875, "0.0%") // => "87.5%"
+ * Xlsx.formatValue(-42, "0;(0)") // => "(42)"
+ * ```
+ *
+ * @see text to format a cell with its own format
+ * @stability experimental
+ * @category formatting
+ * @since 0.6.0
+ */
+export const formatValue = (
+  value: Value | null,
+  format: string,
+  options?: { readonly date1904?: boolean | undefined }
+): string => {
+  const date1904 = options?.date1904 === true
+  if (value === null) return ""
+  if (typeof value === "string") return formatText(value, format)
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE"
+  if (typeof value === "number") return formatNumber(value, format, date1904)
+  if (DateTime.isDateTime(value)) {
+    const millis = DateTime.toEpochMillis(value)
+    const code = format === "General" ? (millis % 86_400_000 === 0 ? "m/d/yyyy" : "m/d/yyyy h:mm") : format
+    return formatNumber(toSerial(millis, date1904), code, date1904)
+  }
+  return value.code
+}
+
+/**
+ * Returns a cell's value as Excel shows it: formatted with the cell's number format.
+ *
+ * **Details**
+ *
+ * A cell without a format of its own uses its row's format, else its column's. An empty
+ * cell shows as an empty string. A formula shows its last calculated value.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet, or the address is not that of a cell. Text that
+ * overflows a column is not cut, and a number too wide for its column is not shown as
+ * `###`.
+ *
+ * @see formatValue to format a value with any format
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const text: {
+  (sheet: string, address: string): (self: Workbook) => string
+  (self: Workbook, sheet: string, address: string): string
+} = dual(3, (self: Workbook, sheet: string, address: string): string => {
+  const found = cell(self, sheet, address)
+  if (Option.isNone(found)) return ""
+  const { column, row } = parseAddress(address)
+  const { xml } = getSheet(self, sheet)
+  const code = stylesOf(self).formatCode(styleIndexAt(xml, column, row))
+  return formatValue(found.value.value, code, { date1904: isDate1904(self) })
+})
+
+/**
+ * Reads the width, hidden flag and default format of the columns a sheet sets, by column
+ * letter.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet. Widths are in Excel character units, as
+ * `setColumns` takes them.
+ *
+ * @see setColumns to change them
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const columnOptions: {
+  (sheet: string): (self: Workbook) => { readonly [column: string]: ColumnOptions }
+  (self: Workbook, sheet: string): { readonly [column: string]: ColumnOptions }
+} = dual(2, (self: Workbook, sheet: string): { readonly [column: string]: ColumnOptions } => {
+  const { xml } = getSheet(self, sheet)
+  const styles = stylesOf(self)
+  const out: Record<string, ColumnOptions> = {}
+  for (const { element, max, min } of columnRangesOf(xml)) {
+    if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 16_384) continue
+    const width = Number(element.attributes.width)
+    const styleId = Number(element.attributes.style ?? 0)
+    const options: ColumnOptions = {
+      ...(Number.isFinite(width) && element.attributes.width !== undefined ? { width } : {}),
+      ...(isTrue(element.attributes.hidden) ? { hidden: true } : {}),
+      ...(styleId > 0 ? { style: styles.style(styleId) } : {})
+    }
+    for (let column = min; column <= max; column++) out[columnName(column)] = options
+  }
+  return out
+})
+
+/**
+ * Reads the height, hidden flag and default format of the rows a sheet sets, by row
+ * number.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet. Only rows that set one of these are listed.
+ *
+ * @see setRows to change them
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const rowOptions: {
+  (sheet: string): (self: Workbook) => { readonly [row: number]: RowOptions }
+  (self: Workbook, sheet: string): { readonly [row: number]: RowOptions }
+} = dual(2, (self: Workbook, sheet: string): { readonly [row: number]: RowOptions } => {
+  const { xml } = getSheet(self, sheet)
+  const styles = stylesOf(self)
+  const out: Record<number, RowOptions> = {}
+  for (const { element, index } of rowsOf(xml)) {
+    const height = Number(element.attributes.ht)
+    const styleId = isTrue(element.attributes.customFormat) ? Number(element.attributes.s ?? 0) : 0
+    const options: RowOptions = {
+      ...(isTrue(element.attributes.customHeight) && Number.isFinite(height) ? { height } : {}),
+      ...(isTrue(element.attributes.hidden) ? { hidden: true } : {}),
+      ...(styleId > 0 ? { style: styles.style(styleId) } : {})
+    }
+    if (options.height !== undefined || options.hidden === true || options.style !== undefined) out[index] = options
+  }
+  return out
+})
+
 const readRows = (self: Workbook, xml: Xml.Element): ReadonlyArray<ReadonlyArray<Value | null>> => {
   const reader = makeReader(self)
   const rawRows = rowsOf(xml)
@@ -1004,6 +1265,7 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
   const date1904 = isDate1904(self)
   const dateStyles = makeReader(self).dateStyles
   const rows = new Map(Arr.map(rowsOf(xml), (row) => [row.index, row.element]))
+  const columnStyles = columnStylesOf(xml)
   const touched = new Map<number, Map<number, Xml.Element>>()
   let workbook = self
   let replacedFormula = false
@@ -1028,7 +1290,10 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
 
     const options = isStyled(input) ? input : undefined
     const content = isStyled(input) ? input.content : input
-    let id = existing === undefined ? style ?? 0 : Number(existing.attributes.s ?? 0)
+    // A new cell takes its row's format, else its column's, as Excel gives a cell typed there
+    let id = existing === undefined
+      ? style ?? defaultStyle(rows.get(row), columnStyles, column)
+      : Number(existing.attributes.s ?? 0)
     const date = DateTime.isDateTime(content) && options?.format === undefined && !dateStyles.has(id)
       ? DateTime.toEpochMillis(content) % 86_400_000 === 0 ? "date" : "dateTime"
       : undefined
@@ -1185,7 +1450,15 @@ export const setColumns: {
       return [column, opts] as const
     })
     if (entries.length === 0) return self
-    const { path, xml } = getSheet(self, sheet)
+    let workbook = self
+    const styleIds = new Map<number, number>()
+    for (const [column, opts] of entries) {
+      if (opts.style === undefined) continue
+      const [next, id] = ensureStyle(workbook, 0, opts.style)
+      workbook = next
+      styleIds.set(column, id)
+    }
+    const { path, xml } = getSheet(workbook, sheet)
     const overrides = new Map<number, ColumnOptions>()
     for (const [column, opts] of entries) {
       const prev = overrides.get(column)
@@ -1221,12 +1494,13 @@ export const setColumns: {
           : prev.width === undefined
           ? { width: "10" }
           : {}),
-        ...(opts.hidden === true ? { hidden: "1" } : {})
+        ...(opts.hidden === true ? { hidden: "1" } : {}),
+        ...(styleIds.has(column) ? { style: String(styleIds.get(column)) } : {})
       })
     })
     const cols = Arr.sortWith([...existing, ...added], (c) => Number(c.attributes.min), Num.Order)
     const next = updateChild(xml, "cols", ["sheetData"], () => el("cols", {}, cols))
-    return make(Opc.setXml(self.package, path, next), self.main)
+    return make(Opc.setXml(workbook.package, path, next), workbook.main)
   }
 )
 
@@ -1928,15 +2202,25 @@ export const setRows: {
     return [rowNum, opts] as const
   })
   if (entries.length === 0) return self
-  const { path, xml } = getSheet(self, sheet)
+  let workbook = self
+  const styleIds = new Map<number, number>()
+  for (const [rowNum, opts] of entries) {
+    if (opts.style === undefined) continue
+    const [next, id] = ensureStyle(workbook, 0, opts.style)
+    workbook = next
+    styleIds.set(rowNum, id)
+  }
+  const { path, xml } = getSheet(workbook, sheet)
   const rowMap = new Map(Arr.map(rowsOf(xml), (r) => [r.index, r.element]))
   for (const [rowNum, opts] of entries) {
     const current = rowMap.get(rowNum) ?? el("row", { r: String(rowNum) })
+    const styleId = styleIds.get(rowNum)
     const attrs: Record<string, string> = {
       ...current.attributes,
       r: String(rowNum),
       ...(opts.height === undefined ? {} : { ht: String(opts.height), customHeight: "1" }),
-      ...(opts.hidden === undefined ? {} : { hidden: opts.hidden ? "1" : "0" })
+      ...(opts.hidden === undefined ? {} : { hidden: opts.hidden ? "1" : "0" }),
+      ...(styleId === undefined ? {} : { s: String(styleId), customFormat: "1" })
     }
     rowMap.set(rowNum, withChildren(el("row", attrs), current.children))
   }
@@ -1947,7 +2231,7 @@ export const setRows: {
     [],
     (data) => withChildren(data ?? el("sheetData"), Arr.map(sorted, (r) => r.element))
   )
-  return make(Opc.setXml(self.package, path, next), self.main)
+  return make(Opc.setXml(workbook.package, path, next), workbook.main)
 })
 
 /**
@@ -4464,6 +4748,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError>
     const pkg = yield* Opc.parseParts(workbook.package, [
       ...sheets,
       ...Opc.related(workbook.package, workbook.main, "styles"),
+      ...Opc.related(workbook.package, workbook.main, "theme"),
       ...Opc.related(workbook.package, workbook.main, "sharedStrings"),
       ...sheetExtras,
       ...(corePath === undefined ? [] : [corePath])

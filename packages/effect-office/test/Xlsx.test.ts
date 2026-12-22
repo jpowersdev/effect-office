@@ -2006,4 +2006,67 @@ it.layer(NodeServices.layer)("Xlsx", (it) => {
       const [cell] = workbook.pipe(Xlsx.cells("S"))
       assert.deepStrictEqual([cell?.value, cell?.formula], [null, "1+1"])
     }))
+
+  it("gives new cells in a styled column or row that format", () => {
+    const workbook = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [["a"]]),
+      Xlsx.setColumns("S", { B: { width: 12, style: { fill: "FFEE00" } } }),
+      Xlsx.setRows("S", { 3: { style: { bold: true } } }),
+      Xlsx.setCells("S", { B2: 1, A3: 2, B3: 3 })
+    )
+    assert.deepStrictEqual(
+      Arr.map(["B2", "A3", "B3", "A2"], (address) => Xlsx.style(workbook, "S", address)),
+      [{ fill: "FFEE00" }, { bold: true }, { bold: true }, {}]
+    )
+  })
+
+  it("reads column and row options back", () => {
+    const workbook = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [["a"]]),
+      Xlsx.setColumns("S", { A: { width: 20 }, C: { width: 14, hidden: true, style: { format: "0.00" } } }),
+      Xlsx.setRows("S", { 1: { height: 28 }, 4: { hidden: true, style: { italic: true } } })
+    )
+    assert.deepStrictEqual(workbook.pipe(Xlsx.columnOptions("S")), {
+      A: { width: 20 },
+      C: { width: 14, hidden: true, style: { format: "0.00" } }
+    })
+    assert.deepStrictEqual(workbook.pipe(Xlsx.rowOptions("S")), {
+      1: { height: 28 },
+      4: { hidden: true, style: { italic: true } }
+    })
+  })
+
+  it("reads every cell of a merged range with the format of its top-left cell", () => {
+    const workbook = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [[Xlsx.styled("Total", { fill: "D9E1F2", bold: true })]]),
+      Xlsx.mergeCells("S", "A1:C2")
+    )
+    assert.deepStrictEqual(Xlsx.style(workbook, "S", "C2"), { fill: "D9E1F2", bold: true })
+  })
+
+  it("shows a cell's value with its number format", () => {
+    const workbook = Xlsx.empty.pipe(
+      Xlsx.addSheet("S", [[
+        Xlsx.styled(1234.5, { format: "#,##0.00" }),
+        Xlsx.styled(DateTime.makeUnsafe("2026-12-17T09:30:00Z"), { format: "mmm d, yyyy h:mm AM/PM" }),
+        0.25,
+        true
+      ]]),
+      Xlsx.setColumns("S", { C: { style: { format: "0%" } } })
+    )
+    assert.deepStrictEqual(
+      Arr.map(["A1", "B1", "C1", "D1", "E1"], (address) => Xlsx.text(workbook, "S", address)),
+      ["1,234.50", "Dec 17, 2026 9:30 AM", "0.25", "TRUE", ""]
+    )
+  })
+
+  it("shows dates with no format as Excel's default date", () => {
+    assert.deepStrictEqual(
+      [
+        Xlsx.formatValue(DateTime.makeUnsafe("2026-12-17T00:00:00Z"), "General"),
+        Xlsx.formatValue(DateTime.makeUnsafe("2026-12-17T09:30:00Z"), "General")
+      ],
+      ["12/17/2026", "12/17/2026 9:30"]
+    )
+  })
 })
