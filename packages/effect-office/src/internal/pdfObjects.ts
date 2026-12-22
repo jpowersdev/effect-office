@@ -8,7 +8,7 @@ import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
-import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { Encrypted, OfficeError, Unsupported } from "../OfficeError.ts"
 import {
   computeEncryptionKey,
   decryptBytes,
@@ -429,6 +429,8 @@ export interface ParsedPdf {
 }
 
 const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
+const encrypted = (message: string, passwordGiven: boolean) =>
+  OfficeError.make({ reason: Encrypted.make({ message, passwordGiven }) })
 
 const findLastAscii = (bytes: Uint8Array, needle: string): number => {
   const target = latin1Encode(needle)
@@ -860,7 +862,12 @@ export const parsePdf = (
       if (!isDict(encDict)) return yield* unsupported("Invalid PDF /Encrypt dictionary")
       const filter = encDict.entries.get("Filter")
       if (!isName(filter) || filter.value !== "Standard") {
-        return yield* unsupported("Only PDF Standard security handler is supported")
+        return yield* encrypted(
+          `The PDF is locked with the ${
+            isName(filter) ? filter.value : "unknown"
+          } security handler; only passwords (the Standard handler) are supported`,
+          options?.password !== undefined
+        )
       }
       const vVal = encDict.entries.get("V")
       const rVal = encDict.entries.get("R")
@@ -957,16 +964,18 @@ export const parsePdf = (
       if (vVal === 5) {
         const resolved = yield* resolveV5FileKey(info, password)
         if (resolved === undefined) {
-          return yield* unsupported(
-            options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
+          return yield* encrypted(
+            options?.password === undefined ? "The PDF is encrypted and needs a password" : "The PDF password is wrong",
+            options?.password !== undefined
           )
         }
         fileKey = resolved
       } else {
         fileKey = computeEncryptionKey(info, password)
         if (!verifyUserPassword(info, fileKey)) {
-          return yield* unsupported(
-            options?.password === undefined ? "Encrypted PDFs require a password" : "Invalid PDF password"
+          return yield* encrypted(
+            options?.password === undefined ? "The PDF is encrypted and needs a password" : "The PDF password is wrong",
+            options?.password !== undefined
           )
         }
       }
