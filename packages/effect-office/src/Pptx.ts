@@ -21,6 +21,8 @@ import * as Str from "effect/String"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import * as Paragraphs from "./internal/pptxParagraph.ts"
+import * as TextStyles from "./internal/pptxStyle.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
 import {
@@ -38,8 +40,6 @@ import {
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 import * as Opc from "./Opc.ts"
 import * as RichText from "./RichText.ts"
-import * as Paragraphs from "./internal/pptxParagraph.ts"
-import * as TextStyles from "./internal/pptxStyle.ts"
 
 // -- models -----------------------------------------------------------------
 
@@ -422,7 +422,11 @@ export interface Padding {
  *
  * **Details**
  *
- * When `height` is omitted, it follows the image's aspect ratio.
+ * When `height` is omitted, it follows the image's aspect ratio. When it is given,
+ * `fit` says how the image fills the box: `"stretch"` (the default) fills it exactly,
+ * `"contain"` shows all of the image as large as fits, centered, and `"cover"` fills
+ * the box and crops what is left over, evenly on both sides. `crop` cuts each side of
+ * the image first, as a fraction of its width or height.
  *
  * @stability experimental
  * @category models
@@ -436,6 +440,38 @@ export interface Image {
   readonly width: number
   readonly height?: number | undefined
   readonly alt?: string | undefined
+  readonly fit?: ImageFit | undefined
+  readonly crop?: Crop | undefined
+}
+
+/**
+ * How an image fills its box: all of it, centered (`"contain"`), filling the box and
+ * cropping what is left over (`"cover"`), or filling the box exactly
+ * (`"stretch"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type ImageFit = "contain" | "cover" | "stretch"
+
+/**
+ * How much to cut from each side of an image, as a fraction of its width or height.
+ *
+ * **Details**
+ *
+ * Each side is from `0` up to `1`, and the two sides of a direction together leave some
+ * of the image.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Crop {
+  readonly top?: number | undefined
+  readonly right?: number | undefined
+  readonly bottom?: number | undefined
+  readonly left?: number | undefined
 }
 
 /**
@@ -550,7 +586,8 @@ export interface PlaceholderInfo {
  * `fit` defaults to `"contain"` (preserves aspect ratio centered inside the
  * placeholder box when the layout or master defines its bounds). `"cover"`
  * center-crops via DrawingML `a:srcRect` to fill the placeholder box without
- * distortion, and `"stretch"` fills the placeholder bounds directly.
+ * distortion, and `"stretch"` fills the placeholder bounds directly. `crop` cuts each
+ * side of the image first, as `Image` does.
  *
  * @stability experimental
  * @category models
@@ -560,7 +597,8 @@ export interface PlaceholderImage {
   readonly _tag: "PlaceholderImage"
   readonly bytes: Uint8Array
   readonly alt?: string | undefined
-  readonly fit?: "contain" | "cover" | "stretch" | undefined
+  readonly fit?: ImageFit | undefined
+  readonly crop?: Crop | undefined
 }
 
 /**
@@ -809,7 +847,8 @@ export const placeholderImage = (
   bytes: Uint8Array,
   options?: {
     readonly alt?: string | undefined
-    readonly fit?: "contain" | "cover" | "stretch" | undefined
+    readonly fit?: ImageFit | undefined
+    readonly crop?: Crop | undefined
   }
 ): PlaceholderImage => ({ _tag: "PlaceholderImage", bytes, ...options })
 
@@ -864,6 +903,8 @@ export const image = (
     readonly width: number
     readonly height?: number | undefined
     readonly alt?: string | undefined
+    readonly fit?: ImageFit | undefined
+    readonly crop?: Crop | undefined
   }
 ): Image => ({ _tag: "Image", bytes, ...box })
 
@@ -1879,7 +1920,9 @@ const tableRowHeights = (tbl: Table, fitToBox: boolean): ReadonlyArray<number> =
   const left = tbl.height - Num.sumAll(given)
   if (!(left > 0)) {
     throw unsupported(
-      `Specified rowHeights sum (${Num.sumAll(given)}") must be less than the table's height (${tbl.height}") when other rows remain`
+      `Specified rowHeights sum (${
+        Num.sumAll(given)
+      }") must be less than the table's height (${tbl.height}") when other rows remain`
     )
   }
   const share = fitToBox ? Math.min(0.45, left / rest) : left / rest
@@ -2087,7 +2130,10 @@ const buildTableShape = (
       lineElement("a:lnL", column === left ? vertical[row]![left]! : "none"),
       lineElement("a:lnR", isAnchor ? vertical[row]![right]! : column === right - 1 ? vertical[row]![right]! : "none"),
       lineElement("a:lnT", row === top ? horizontal[top]![column]! : "none"),
-      lineElement("a:lnB", isAnchor ? horizontal[bottom]![column]! : row === bottom - 1 ? horizontal[bottom]![column]! : "none")
+      lineElement(
+        "a:lnB",
+        isAnchor ? horizontal[bottom]![column]! : row === bottom - 1 ? horizontal[bottom]![column]! : "none"
+      )
     ]
   }
   const rowElements = Arr.map(slots, (cells, rowIndex) =>
@@ -2299,6 +2345,75 @@ interface EmittedPlaceholder {
   readonly paragraphs: ReadonlyArray<Paragraphs.ParagraphItem> | undefined
 }
 
+interface ImageSize {
+  readonly width: number
+  readonly height: number
+}
+
+const cropSides = (crop: Crop | undefined): Sides => {
+  const sides = { top: crop?.top ?? 0, right: crop?.right ?? 0, bottom: crop?.bottom ?? 0, left: crop?.left ?? 0 }
+  for (const value of [sides.top, sides.right, sides.bottom, sides.left]) {
+    if (!(value >= 0 && value < 1)) throw unsupported(`An image's crop is a fraction from 0 up to 1, got ${value}`)
+  }
+  if (sides.left + sides.right >= 1 || sides.top + sides.bottom >= 1) {
+    throw unsupported("An image's crop must leave some of the image in each direction")
+  }
+  return sides
+}
+
+/** The size of what is left of an image after cropping, in its own pixels. */
+const croppedSize = (image: ImageSize, crop: Crop | undefined): ImageSize => {
+  const sides = cropSides(crop)
+  return {
+    width: image.width * (1 - sides.left - sides.right),
+    height: image.height * (1 - sides.top - sides.bottom)
+  }
+}
+
+const srcRectOf = (sides: Sides): ReadonlyArray<Xml.Element> => {
+  const attributes: Record<string, string> = {}
+  for (const [side, name] of [["left", "l"], ["top", "t"], ["right", "r"], ["bottom", "b"]] as const) {
+    const value = Math.round(sides[side] * 100_000)
+    if (value > 0) attributes[name] = String(value)
+  }
+  return Record.isEmptyRecord(attributes) ? [] : [el("a:srcRect", attributes)]
+}
+
+/**
+ * Where an image goes in a box and which part of it shows: the cropped image fills the
+ * box (`"stretch"`), shrinks into it (`"contain"`), or fills it and is cropped further,
+ * evenly on both sides (`"cover"`).
+ */
+const fitImage = (
+  image: ImageSize,
+  box: PlaceholderBox | undefined,
+  fit: ImageFit,
+  crop: Crop | undefined
+): { readonly box: PlaceholderBox | undefined; readonly srcRect: ReadonlyArray<Xml.Element> } => {
+  const sides = cropSides(crop)
+  if (fit !== "contain" && fit !== "cover" && fit !== "stretch") throw unsupported(`Unknown image fit "${String(fit)}"`)
+  if (box === undefined || fit === "stretch") return { box, srcRect: srcRectOf(sides) }
+  const cropped = croppedSize(image, crop)
+  const imageAspect = cropped.width / cropped.height
+  const boxAspect = box.width / box.height
+  if (fit === "contain") {
+    const scale = Math.min(box.width / cropped.width, box.height / cropped.height)
+    const width = Math.max(1 / emusPerInch, cropped.width * scale)
+    const height = Math.max(1 / emusPerInch, cropped.height * scale)
+    return {
+      box: { x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2, width, height },
+      srcRect: srcRectOf(sides)
+    }
+  }
+  // Cover: cut the longer direction of what is left, evenly, down to the box's aspect
+  if (imageAspect > boxAspect) {
+    const extra = (1 - sides.left - sides.right) * (1 - boxAspect / imageAspect) / 2
+    return { box, srcRect: srcRectOf({ ...sides, left: sides.left + extra, right: sides.right + extra }) }
+  }
+  const extra = (1 - sides.top - sides.bottom) * (1 - imageAspect / boxAspect) / 2
+  return { box, srcRect: srcRectOf({ ...sides, top: sides.top + extra, bottom: sides.bottom + extra }) }
+}
+
 const buildPlaceholderShapes = (
   pkg: Opc.Package,
   presentation: Presentation,
@@ -2338,31 +2453,13 @@ const buildPlaceholderShapes = (
       })
       nextPkg = updated
       const descr = value.alt === undefined ? {} : { descr: value.alt }
-      const fit = value.fit ?? "contain"
-      let srcRect: ReadonlyArray<Xml.Element> = []
-      let spPrChildren: ReadonlyArray<Xml.Element> = []
-      if (fit === "contain" && slot.box !== undefined) {
-        const scale = Math.min(slot.box.width / info.width, slot.box.height / info.height)
-        const width = Math.max(1 / emusPerInch, info.width * scale)
-        const height = Math.max(1 / emusPerInch, info.height * scale)
-        const fitted: PlaceholderBox = {
-          x: slot.box.x + (slot.box.width - width) / 2,
-          y: slot.box.y + (slot.box.height - height) / 2,
-          width,
-          height
-        }
-        spPrChildren = [Theme.transform(fitted), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
-      } else if (fit === "cover" && slot.box !== undefined) {
-        const imgAspect = info.width / info.height
-        const boxAspect = slot.box.width / slot.box.height
-        if (imgAspect > boxAspect) {
-          const crop = Math.min(49_999, Math.round(((1 - boxAspect / imgAspect) / 2) * 100_000))
-          if (crop > 0) srcRect = [el("a:srcRect", { l: String(crop), r: String(crop) })]
-        } else if (boxAspect > imgAspect) {
-          const crop = Math.min(49_999, Math.round(((1 - imgAspect / boxAspect) / 2) * 100_000))
-          if (crop > 0) srcRect = [el("a:srcRect", { t: String(crop), b: String(crop) })]
-        }
-      }
+      const placed = slot.box === undefined
+        ? fitImage(info, undefined, "stretch", value.crop)
+        : fitImage(info, slot.box, value.fit ?? "contain", value.crop)
+      const srcRect = placed.srcRect
+      const spPrChildren: ReadonlyArray<Xml.Element> = (value.fit ?? "contain") === "contain" && slot.box !== undefined
+        ? [Theme.transform(placed.box!), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
+        : []
       emitted.push({ slotIndex, slot, spid, paragraphs: undefined })
       shapeMakers.push((id) =>
         el("p:pic", {}, [
@@ -2428,8 +2525,7 @@ const validReveals: ReadonlyArray<SlideReveal> = ["by-paragraph", "fade-by-parag
 const validEffects: ReadonlyArray<AnimationEffect> = ["appear", "fade", "flyIn", "wipe"]
 const validTriggers: ReadonlyArray<AnimationTrigger> = ["click", "withPrevious", "afterPrevious"]
 
-const hasVisibleText = (item: Paragraphs.ParagraphItem): boolean =>
-  Str.trim(Paragraphs.paragraphText(item)).length > 0
+const hasVisibleText = (item: Paragraphs.ParagraphItem): boolean => Str.trim(Paragraphs.paragraphText(item)).length > 0
 
 const validateByParagraphTarget = (
   targetLabel: string,
@@ -2894,10 +2990,17 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   for (const item of slide.shapes ?? []) {
     if (item._tag === "Image") {
       const info = inspectImage(item.bytes)
-      const height = item.height ?? item.width * (info.height / info.width)
+      const cropped = croppedSize(info, item.crop)
+      const height = item.height ?? item.width * (cropped.height / cropped.width)
       if (!Number.isFinite(item.width) || item.width <= 0 || !Number.isFinite(height) || height <= 0) {
         throw unsupported("Image width and height must be positive")
       }
+      const placed = fitImage(
+        info,
+        { x: item.x, y: item.y, width: item.width, height },
+        item.fit ?? "stretch",
+        item.crop
+      )
       const [updated, relId] = Opc.addBinary(nextPkg, path, {
         prefix: "ppt/media/image",
         extension: info.extension,
@@ -2906,7 +3009,6 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
         bytes: item.bytes
       })
       nextPkg = updated
-      const box = { x: item.x, y: item.y, width: item.width, height }
       const descr = item.alt === undefined ? {} : { descr: item.alt }
       shapeMakers.push((id) =>
         el("p:pic", {}, [
@@ -2917,10 +3019,11 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           ]),
           el("p:blipFill", {}, [
             el("a:blip", { "r:embed": relId }),
+            ...placed.srcRect,
             el("a:stretch", {}, [el("a:fillRect")])
           ]),
           el("p:spPr", {}, [
-            Theme.transform(box),
+            Theme.transform(placed.box!),
             el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])
           ])
         ])
@@ -2969,7 +3072,11 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
           ? {}
           : { anchor: box.valign === "top" ? "t" : box.valign === "middle" ? "ctr" : "b" })
       }
-      const textContext = TextStyles.textBoxContext(presentation.package, presentation.main, masterOf(presentation, layout))
+      const textContext = TextStyles.textBoxContext(
+        presentation.package,
+        presentation.main,
+        masterOf(presentation, layout)
+      )
       const defaults = { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
       const paragraphs = Arr.map(box.paragraphs, (item) => Paragraphs.paragraphElement(item, textContext, defaults))
       const cNvPrChildren = linkRelId === undefined ? [] : [el("a:hlinkClick", { "r:id": linkRelId })]

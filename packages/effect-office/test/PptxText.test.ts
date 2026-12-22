@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
+import { readFileSync } from "node:fs"
 import { child, descend, descendants, elements as elementsOf } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
@@ -17,8 +18,10 @@ const paragraphs = (shape: Xml.Element) =>
     return {
       ...pPr?.attributes,
       ...Object.fromEntries(
-        Arr.flatMap(pPr?.children ?? [], (c) =>
-          typeof c !== "string" && c.name.startsWith("a:bu") ? [[c.name, c.attributes]] : [])
+        Arr.flatMap(
+          pPr?.children ?? [],
+          (c) => typeof c !== "string" && c.name.startsWith("a:bu") ? [[c.name, c.attributes]] : []
+        )
       )
     }
   })
@@ -121,7 +124,10 @@ describe("Pptx paragraphs", () => {
       ])
     ])
     const [a, b] = descendants(shape, "a:rPr")
-    assert.deepStrictEqual([a?.attributes.spc, a?.attributes.baseline, b?.attributes.baseline], ["150", "30000", "-25000"])
+    assert.deepStrictEqual(
+      [a?.attributes.spc, a?.attributes.baseline, b?.attributes.baseline],
+      ["150", "30000", "-25000"]
+    )
     assert.strictEqual(descend(b, "a:highlight", "a:srgbClr")?.attributes.val, "FDE047")
   })
 
@@ -142,15 +148,18 @@ const tableOf = (table: Pptx.Table) => {
 
 /** Each cell's four sides as `color/width-in-EMU/dash`, or `none`. */
 const sidesOf = (tbl: Xml.Element) =>
-  Arr.map(descendants(tbl, "a:tr"), (tr) =>
-    Arr.map(descendants(tr, "a:tc"), (tc) =>
-      Arr.map(["a:lnL", "a:lnR", "a:lnT", "a:lnB"], (name) => {
-        const line = descend(tc, "a:tcPr", name)!
-        if (child(line, "a:noFill") !== undefined) return "none"
-        const color = descend(line, "a:solidFill", "a:srgbClr")?.attributes.val
-        const dash = child(line, "a:prstDash")?.attributes.val
-        return `${color}/${line.attributes.w}${dash === undefined ? "" : `/${dash}`}`
-      }).join(" ")))
+  Arr.map(
+    descendants(tbl, "a:tr"),
+    (tr) =>
+      Arr.map(descendants(tr, "a:tc"), (tc) =>
+        Arr.map(["a:lnL", "a:lnR", "a:lnT", "a:lnB"], (name) => {
+          const line = descend(tc, "a:tcPr", name)!
+          if (child(line, "a:noFill") !== undefined) return "none"
+          const color = descend(line, "a:solidFill", "a:srgbClr")?.attributes.val
+          const dash = child(line, "a:prstDash")?.attributes.val
+          return `${color}/${line.attributes.w}${dash === undefined ? "" : `/${dash}`}`
+        }).join(" "))
+  )
 
 describe("Pptx tables", () => {
   it("draws a cell's side on the neighbour that shares it, the later cell winning", () => {
@@ -194,5 +203,43 @@ describe("Pptx tables", () => {
     ]]))
     const { anchor, marB, marL, marR, marT } = descend(tbl, "a:tr", "a:tc", "a:tcPr")!.attributes
     assert.deepStrictEqual([marL, marR, marT, marB, anchor], ["457200", "182880", "182880", "182880", "b"])
+  })
+})
+
+// 168 by 189 pixels
+const portrait = new Uint8Array(readFileSync(new URL("fixtures/foreign/ffc.png", import.meta.url)))
+
+const pictureOf = (image: Pptx.Image) => {
+  const deck = Pptx.empty.pipe(Pptx.append([Pptx.slide("Blank", { shapes: [image] })]))
+  const pic = descendants(lastSlide(deck), "p:pic")[0]!
+  const off = descendants(pic, "a:off")[0]!.attributes
+  const ext = descendants(pic, "a:ext")[0]!.attributes
+  return {
+    box: Arr.map([off.x, off.y, ext.cx, ext.cy], (v) => Number(v) / 914_400),
+    srcRect: descendants(pic, "a:srcRect")[0]?.attributes
+  }
+}
+
+describe("Pptx images", () => {
+  it("shrinks a contained image into its box, centered", () => {
+    const { box, srcRect } = pictureOf(Pptx.image(portrait, { x: 1, y: 1, width: 3, height: 1.89, fit: "contain" }))
+    assert.deepStrictEqual([box, srcRect], [[1.66, 1, 1.68, 1.89], undefined])
+  })
+
+  it("crops a covering image evenly to the box's shape", () => {
+    const wide = pictureOf(Pptx.image(portrait, { x: 0, y: 0, width: 1.68, height: 0.945, fit: "cover" }))
+    assert.deepStrictEqual(wide, { box: [0, 0, 1.68, 0.945], srcRect: { t: "25000", b: "25000" } })
+  })
+
+  it("crops first, and sizes a free image by what is left", () => {
+    const { box, srcRect } = pictureOf(Pptx.image(portrait, { x: 0, y: 0, width: 0.84, crop: { left: 0.5 } }))
+    assert.deepStrictEqual([box, srcRect], [[0, 0, 0.84, 1.89], { l: "50000" }])
+  })
+
+  it("rejects a crop that leaves nothing", () => {
+    assert.throws(
+      () => pictureOf(Pptx.image(portrait, { x: 0, y: 0, width: 1, crop: { left: 0.5, right: 0.5 } })),
+      /must leave some of the image/
+    )
   })
 })

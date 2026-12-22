@@ -158,7 +158,10 @@ const chromeTypes: ReadonlyArray<string> = ["dt", "ftr", "sldNum", "hdr"]
 /** The placeholder element (`p:ph`) of a shape, if it has one. */
 const placeholderOf = (shape: Xml.Element): Xml.Element | undefined => {
   const nv = Option.getOrUndefined(
-    Arr.findFirst(elements(shape), (k) => k.name === "p:nvSpPr" || k.name === "p:nvPicPr" || k.name === "p:nvGraphicFramePr")
+    Arr.findFirst(
+      elements(shape),
+      (k) => k.name === "p:nvSpPr" || k.name === "p:nvPicPr" || k.name === "p:nvGraphicFramePr"
+    )
   )
   return descend(nv, "p:nvPr", "p:ph")
 }
@@ -209,11 +212,15 @@ export const placeholderContext = (
     : child(styles, "p:bodyStyle")
   const masterShape = masterPlaceholder(master, type)
   const [majorFont, minorFont] = themeFonts(pkg, masterPath)
-  const levels = Arr.reduce([
-    levelsOf(masterStyle),
-    levelsOf(descend(masterShape, "p:txBody", "a:lstStyle")),
-    levelsOf(descend(layoutShape, "p:txBody", "a:lstStyle"))
-  ], defaultLevels(pkg, main), mergeLevels)
+  const levels = Arr.reduce(
+    [
+      levelsOf(masterStyle),
+      levelsOf(descend(masterShape, "p:txBody", "a:lstStyle")),
+      levelsOf(descend(layoutShape, "p:txBody", "a:lstStyle"))
+    ],
+    defaultLevels(pkg, main),
+    mergeLevels
+  )
   const body = {
     ...bodyStyleOf(descend(masterShape, "p:txBody", "a:bodyPr")),
     ...bodyStyleOf(descend(layoutShape, "p:txBody", "a:bodyPr"))
@@ -229,4 +236,8 @@ export const textBoxContext = (pkg: Opc.Package, main: string, masterPath: strin
 
 /** Resolves a theme font reference (`+mj-lt`, `+mn-lt`) to the typeface it names. */
 export const resolveTypeface = (context: TextContext, typeface: string | undefined): string | undefined =>
-  typeface === "+mj-lt" ? context.majorFont : typeface === "+mn-lt" || typeface === undefined ? context.minorFont : typeface
+  typeface === "+mj-lt"
+    ? context.majorFont
+    : typeface === "+mn-lt" || typeface === undefined
+    ? context.minorFont
+    : typeface

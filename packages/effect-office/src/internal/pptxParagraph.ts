@@ -126,7 +126,9 @@ const validate = (paragraph: ParagraphInput): number => {
     if (bullet.numbered !== undefined && !(bullet.numbered in numberingSchemes)) {
       throw unsupported(`Unknown numbering style "${String(bullet.numbered)}"`)
     }
-    if (bullet.start !== undefined && !(Number.isInteger(bullet.start) && bullet.start >= 1 && bullet.start <= 32_767)) {
+    if (
+      bullet.start !== undefined && !(Number.isInteger(bullet.start) && bullet.start >= 1 && bullet.start <= 32_767)
+    ) {
       throw unsupported(`Numbering must start at an integer from 1 to 32767, got ${bullet.start}`)
     }
     if (bullet.start !== undefined && bullet.numbered === undefined) {
@@ -240,7 +242,11 @@ export const runProperties = (run: RunInput, name = "a:rPr"): Xml.Element => {
     ...(run.underline === true ? { u: "sng" } : {}),
     ...(run.strike === true ? { strike: "sngStrike" } : {}),
     ...(run.characterSpacing === undefined ? {} : { spc: String(Math.round(run.characterSpacing * 100)) }),
-    ...(run.vertAlign === "superscript" ? { baseline: "30000" } : run.vertAlign === "subscript" ? { baseline: "-25000" } : {})
+    ...(run.vertAlign === "superscript"
+      ? { baseline: "30000" }
+      : run.vertAlign === "subscript"
+      ? { baseline: "-25000" }
+      : {})
   }, [
     ...(run.color === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: run.color })])]),
     ...(run.highlight === undefined ? [] : [el("a:highlight", {}, [el("a:srgbClr", { val: run.highlight })])]),
@@ -268,5 +274,8 @@ export const paragraphElement = (
   const paragraph = toParagraph(item)
   const level = validate(paragraph)
   const inherited = context?.levels[level] ?? {}
-  return el("a:p", {}, [...paragraphProperties(paragraph, level, inherited, defaults), ...runElements(paragraph.content)])
+  return el("a:p", {}, [
+    ...paragraphProperties(paragraph, level, inherited, defaults),
+    ...runElements(paragraph.content)
+  ])
 }
