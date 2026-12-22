@@ -4,11 +4,21 @@ import * as Effect from "effect/Effect"
 import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
+import * as Rec from "effect/Record"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import type { OfficeError } from "../OfficeError.ts"
 import {
-  inflateZlib,
+  glyphNameChars,
+  glyphNames,
+  macRomanEncoding,
+  standardEncoding,
+  standardFontChars,
+  standardFontWidths
+} from "./pdfFontData.ts"
+import {
+  decodeStreamData,
   isArray,
   isDict,
   isName,
@@ -16,15 +26,123 @@ import {
   isPdfWhitespace,
   isRef,
   isStream,
+  type PdfDict,
   type PdfStream,
   type PdfValue,
   readPdfLiteralBytes
 } from "./pdfObjects.ts"
 import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
 
-interface ToUnicodeMap {
-  readonly codeBytes: number
-  readonly map: ReadonlyMap<number, string>
+// -- Matrices ---------------------------------------------------------------
+
+type Matrix = readonly [number, number, number, number, number, number]
+
+const identity: Matrix = [1, 0, 0, 1, 0, 0]
+
+/** `a × b` in PDF's row-vector convention: apply `a`, then `b`. */
+const multiply = (a: Matrix, b: Matrix): Matrix => [
+  a[0] * b[0] + a[1] * b[2],
+  a[0] * b[1] + a[1] * b[3],
+  a[2] * b[0] + a[3] * b[2],
+  a[2] * b[1] + a[3] * b[3],
+  a[4] * b[0] + a[5] * b[2] + b[4],
+  a[4] * b[1] + a[5] * b[3] + b[5]
+]
+
+const toMatrix = (values: ReadonlyArray<number>): Matrix | undefined =>
+  values.length === 6 && Arr.every(values, Number.isFinite)
+    ? [values[0]!, values[1]!, values[2]!, values[3]!, values[4]!, values[5]!]
+    : undefined
+
+const numbersOf = (value: PdfValue | undefined): ReadonlyArray<number> =>
+  isArray(value) ? Arr.filter(value.items, (item): item is number => typeof item === "number") : []
+
+// -- Glyph names and encodings ------------------------------------------------
+
+let glyphTable: ReadonlyMap<string, string> | undefined
+
+const glyphTableOf = (): ReadonlyMap<string, string> => {
+  if (glyphTable === undefined) {
+    const names = Str.split(" ")(glyphNames)
+    const chars = Array.from(glyphNameChars)
+    glyphTable = new Map(Arr.map(names, (name, i) => [name, chars[i]!] as const))
+  }
+  return glyphTable
+}
+
+const hexRun = (hex: string, width: number): string | undefined => {
+  if (hex.length === 0 || hex.length % width !== 0 || !/^[0-9A-Fa-f]+$/.test(hex)) return undefined
+  let out = ""
+  for (let i = 0; i < hex.length; i += width) {
+    const code = Number.parseInt(Str.slice(i, i + width)(hex), 16)
+    if (code > 0x10ffff || Num.between(code, { minimum: 0xd800, maximum: 0xdfff })) return undefined
+    out += String.fromCodePoint(code)
+  }
+  return out
+}
+
+/** Maps a glyph name to text, following the Adobe Glyph List specification. */
+const glyphNameToText = (name: string): string | undefined => {
+  const known = glyphTableOf().get(name)
+  if (known !== undefined) return known
+  const base = Arr.headNonEmpty(Str.split(".")(name))
+  if (base.length === 0) return undefined
+  if (Str.includes("_")(base)) {
+    const parts = Arr.map(Str.split("_")(base), glyphNameToText)
+    const texts = Arr.filter(parts, Predicate.isNotUndefined)
+    return texts.length === parts.length ? Arr.join(texts, "") : undefined
+  }
+  if (base !== name) return glyphNameToText(base)
+  if (/^uni[0-9A-Fa-f]+$/.test(base)) return hexRun(Str.slice(3)(base), 4)
+  if (/^u[0-9A-Fa-f]{4,6}$/.test(base)) return hexRun(Str.slice(1)(base), base.length - 1)
+  return undefined
+}
+
+const winAnsiChars = winAnsiDecode(Uint8Array.from({ length: 256 }, (_, i) => i))
+
+const baseEncodingChars = (name: string | undefined): string | undefined =>
+  name === "WinAnsiEncoding"
+    ? winAnsiChars
+    : name === "MacRomanEncoding"
+    ? macRomanEncoding
+    : name === "StandardEncoding"
+    ? standardEncoding
+    : undefined
+
+// Unicode presentation forms for Latin ligatures, spelled out as their letters.
+const ligatures: Readonly<Record<string, string>> = {
+  "\ufb00": "ff",
+  "\ufb01": "fi",
+  "\ufb02": "fl",
+  "\ufb03": "ffi",
+  "\ufb04": "ffl",
+  "\ufb05": "st",
+  "\ufb06": "st"
+}
+
+const ligatureForm = /[\ufb00-\ufb06]/
+
+const expandLigatures = (text: string): string =>
+  ligatureForm.test(text) ? Arr.join(Arr.map(Array.from(text), (c) => ligatures[c] ?? c), "") : text
+
+// -- CMaps ----------------------------------------------------------------------
+
+interface CodeRange {
+  readonly low: number
+  readonly high: number
+  readonly bytes: number
+}
+
+interface CMapRange {
+  readonly low: number
+  readonly high: number
+  readonly start: string | number | ReadonlyArray<string>
+}
+
+interface CMap {
+  readonly codespace: ReadonlyArray<CodeRange>
+  readonly single: ReadonlyMap<number, string | number>
+  readonly ranges: ReadonlyArray<CMapRange>
 }
 
 const decodeUtf16Hex = (hex: string): string => {
@@ -37,90 +155,296 @@ const decodeUtf16Hex = (hex: string): string => {
   return utf16beDecode(bytes)
 }
 
-const parseToUnicode = (cmapText: string): ToUnicodeMap => {
-  const map = new Map<number, string>()
-  let codeBytes = 1
+const hexValue = (hex: string): number => Number.parseInt(Str.replace(/\s+/g, "")(hex), 16)
 
-  const bfcharBlocks = Str.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)(cmapText)
-  for (const block of bfcharBlocks) {
-    const body = block[1] ?? ""
-    for (const pair of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>/g)(body)) {
-      const srcHex = Str.replace(/\s+/g, "")(pair[1]!)
-      const dstHex = pair[2]!
-      if (srcHex.length >= 4) codeBytes = 2
-      map.set(Number.parseInt(srcHex, 16), decodeUtf16Hex(dstHex))
+const hexBytes = (hex: string): number => Math.max(1, Math.ceil(Str.replace(/\s+/g, "")(hex).length / 2))
+
+const blocks = (text: string, name: string): ReadonlyArray<string> =>
+  Arr.map(Array.from(Str.matchAll(new RegExp(`begin${name}([\\s\\S]*?)end${name}`, "g"))(text)), (m) => m[1] ?? "")
+
+/** Parses a CMap stream: ToUnicode maps (bf entries) and CID encodings (cid entries). */
+const parseCMap = (text: string): CMap => {
+  const codespace: Array<CodeRange> = []
+  const single = new Map<number, string | number>()
+  const ranges: Array<CMapRange> = []
+  for (const body of blocks(text, "codespacerange")) {
+    for (const m of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>/g)(body)) {
+      codespace.push({ low: hexValue(m[1]!), high: hexValue(m[2]!), bytes: hexBytes(m[1]!) })
     }
   }
-
-  const bfrangeBlocks = Str.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)(cmapText)
-  for (const block of bfrangeBlocks) {
-    const body = block[1] ?? ""
-    // <start> <end> <dstStart>
-    for (const entry of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>/g)(body)) {
-      const startHex = Str.replace(/\s+/g, "")(entry[1]!)
-      const endHex = Str.replace(/\s+/g, "")(entry[2]!)
-      const dstHex = Str.replace(/\s+/g, "")(entry[3]!)
-      if (startHex.length >= 4) codeBytes = 2
-      const start = Number.parseInt(startHex, 16)
-      const end = Number.parseInt(endHex, 16)
-      const baseCode = Number.parseInt(dstHex, 16)
-      const count = Math.min(end - start + 1, 4096)
-      for (let i = 0; i < count; i++) {
-        map.set(start + i, String.fromCodePoint(baseCode + i))
-      }
+  for (const body of blocks(text, "bfchar")) {
+    for (const m of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]*)>/g)(body)) {
+      single.set(hexValue(m[1]!), decodeUtf16Hex(m[2]!))
     }
-    // <start> <end> [<dst1> <dst2> ...]
-    for (const entry of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>\s*\[([^\]]+)\]/g)(body)) {
-      const startHex = Str.replace(/\s+/g, "")(entry[1]!)
-      const list = entry[3] ?? ""
-      if (startHex.length >= 4) codeBytes = 2
-      const start = Number.parseInt(startHex, 16)
-      let idx = 0
-      for (const hexMatch of Str.matchAll(/<([0-9a-fA-F\s]+)>/g)(list)) {
-        map.set(start + idx, decodeUtf16Hex(hexMatch[1]!))
-        idx++
+  }
+  for (const body of blocks(text, "bfrange")) {
+    const pattern = /<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>\s*(?:<([0-9a-fA-F\s]*)>|\[([^\]]*)\])/g
+    for (const m of Str.matchAll(pattern)(body)) {
+      const low = hexValue(m[1]!)
+      const high = hexValue(m[2]!)
+      if (m[3] !== undefined) {
+        ranges.push({ low, high, start: decodeUtf16Hex(m[3]) })
+      } else {
+        const list = Arr.map(Array.from(Str.matchAll(/<([0-9a-fA-F\s]*)>/g)(m[4] ?? "")), (h) => decodeUtf16Hex(h[1]!))
+        ranges.push({ low, high, start: list })
       }
     }
   }
-
-  return { codeBytes, map }
+  for (const body of blocks(text, "cidchar")) {
+    for (const m of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*(\d+)/g)(body)) single.set(hexValue(m[1]!), Number(m[2]))
+  }
+  for (const body of blocks(text, "cidrange")) {
+    for (const m of Str.matchAll(/<([0-9a-fA-F\s]+)>\s*<([0-9a-fA-F\s]+)>\s*(\d+)/g)(body)) {
+      ranges.push({ low: hexValue(m[1]!), high: hexValue(m[2]!), start: Number(m[3]) })
+    }
+  }
+  return { codespace, single, ranges }
 }
 
-const decodeRawStream = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
-  Effect.gen(function*() {
-    const filter = stream.dict.entries.get("Filter")
-    const filters = isName(filter)
-      ? [filter.value]
-      : isArray(filter)
-      ? Arr.flatMap(filter.items, (v) => isName(v) ? [v.value] : [])
-      : []
-    let data = stream.data
-    for (const name of filters) {
-      if (name === "FlateDecode") {
-        data = yield* inflateZlib(data)
+const lookupCMap = (cmap: CMap, code: number): string | number | undefined => {
+  const direct = cmap.single.get(code)
+  if (direct !== undefined) return direct
+  for (let i = cmap.ranges.length - 1; i >= 0; i--) {
+    const range = cmap.ranges[i]!
+    if (!Num.between(code, { minimum: range.low, maximum: range.high })) continue
+    const offset = code - range.low
+    if (typeof range.start === "number") return range.start + offset
+    if (typeof range.start === "string") {
+      const start = range.start
+      return Option.match(Str.charCodeAt(start.length - 1)(start), {
+        onNone: () => "",
+        onSome: (last) => Str.slice(0, -1)(start) + String.fromCharCode(last + offset)
+      })
+    }
+    return range.start[offset]
+  }
+  return undefined
+}
+
+// -- Fonts -----------------------------------------------------------------
+
+interface Font {
+  /** Splits a string's bytes into character codes. */
+  readonly codes: (bytes: Uint8Array) => ReadonlyArray<readonly [code: number, length: number]>
+  readonly text: (code: number) => string
+  /** Advance width in text space for a font size of 1. */
+  readonly width: (code: number) => number
+  /** Whether `width` comes from the file or from known metrics rather than a guess. */
+  readonly widthsKnown: boolean
+}
+
+const singleByteCodes = (bytes: Uint8Array): ReadonlyArray<readonly [number, number]> =>
+  Arr.map(Array.from(bytes), (b) => [b, 1] as const)
+
+const twoByteCodes = (bytes: Uint8Array): ReadonlyArray<readonly [number, number]> => {
+  const out: Array<readonly [number, number]> = []
+  for (let i = 0; i + 1 < bytes.length; i += 2) out.push([(bytes[i]! << 8) | bytes[i + 1]!, 2])
+  return out
+}
+
+const codespaceCodes = (codespace: ReadonlyArray<CodeRange>) => (bytes: Uint8Array) => {
+  const out: Array<readonly [number, number]> = []
+  let i = 0
+  while (i < bytes.length) {
+    let matched = false
+    let code = 0
+    for (let n = 1; n <= 4 && i + n <= bytes.length; n++) {
+      code = (code << 8) | bytes[i + n - 1]!
+      if (Arr.some(codespace, (r) => r.bytes === n && Num.between(code, { minimum: r.low, maximum: r.high }))) {
+        out.push([code, n])
+        i += n
+        matched = true
+        break
       }
     }
-    return data
+    if (!matched) {
+      out.push([bytes[i]!, 1])
+      i++
+    }
+  }
+  return out
+}
+
+let standardWidthTables: ReadonlyMap<string, ReadonlyMap<string, number>> | undefined
+
+const standardWidths = (family: keyof typeof standardFontWidths): ReadonlyMap<string, number> => {
+  if (standardWidthTables === undefined) {
+    const chars = Array.from(standardFontChars)
+    standardWidthTables = new Map(
+      Arr.map(
+        Rec.toEntries(standardFontWidths),
+        ([name, widths]) => [name, new Map(Arr.map(chars, (c, i) => [c, widths[i]!] as const))] as const
+      )
+    )
+  }
+  return standardWidthTables.get(family)!
+}
+
+/** The standard 14 font a base font name stands for, when it is one of the text faces. */
+const standardFamily = (baseFont: string): keyof typeof standardFontWidths | "Courier" | undefined => {
+  const name = Str.replace(/^[A-Z]{6}\+/, "")(baseFont)
+  const bold = /bold|black|heavy/i.test(name)
+  const italic = /italic|oblique/i.test(name)
+  if (/courier|mono/i.test(name)) return "Courier"
+  if (/times/i.test(name)) {
+    return bold && italic ? "Times-BoldItalic" : bold ? "Times-Bold" : italic ? "Times-Italic" : "Times-Roman"
+  }
+  if (/helvetica|arial/i.test(name)) return bold ? "Helvetica-Bold" : "Helvetica"
+  return undefined
+}
+
+interface Loader {
+  readonly resolve: (value: PdfValue | undefined) => PdfValue | undefined
+  readonly decode: (stream: PdfStream) => Effect.Effect<Uint8Array, OfficeError>
+}
+
+const loadToUnicode = (loader: Loader, dict: PdfDict): Effect.Effect<CMap | undefined, OfficeError> =>
+  Effect.gen(function*() {
+    const stream = loader.resolve(dict.entries.get("ToUnicode"))
+    if (!isStream(stream)) return undefined
+    const bytes = yield* loader.decode(stream)
+    return parseCMap(bytesToBinaryString(bytes))
   })
 
-const resolve = (objects: ReadonlyMap<number, PdfValue>, value: PdfValue | undefined): PdfValue | undefined =>
-  isRef(value) ? objects.get(value.id) : value
+const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, OfficeError> =>
+  Effect.gen(function*() {
+    const subtype = loader.resolve(dict.entries.get("Subtype"))
+    const baseFontValue = loader.resolve(dict.entries.get("BaseFont"))
+    const baseFont = isName(baseFontValue) ? baseFontValue.value : ""
+    const toUnicode = yield* loadToUnicode(loader, dict)
 
-const decodeStringBytes = (bytes: Uint8Array, cmap: ToUnicodeMap | undefined): string => {
-  if (cmap !== undefined && cmap.map.size > 0) {
-    let out = ""
-    const step = cmap.codeBytes
-    for (let i = 0; i < bytes.length; i += step) {
-      const code = step === 2 && i + 1 < bytes.length
-        ? (bytes[i]! << 8) | bytes[i + 1]!
-        : bytes[i]!
-      out += cmap.map.get(code) ??
-        (Num.between(code, { minimum: 32, maximum: 126 }) ? String.fromCharCode(code) : "")
+    const encoding = loader.resolve(dict.entries.get("Encoding"))
+    const baseName = isName(encoding)
+      ? encoding.value
+      : isDict(encoding)
+      ? (() => {
+        const base = loader.resolve(encoding.entries.get("BaseEncoding"))
+        return isName(base) ? base.value : undefined
+      })()
+      : undefined
+    const base = Array.from(baseEncodingChars(baseName) ?? standardEncoding)
+    const differences = new Map<number, string>()
+    if (isDict(encoding)) {
+      const list = loader.resolve(encoding.entries.get("Differences"))
+      if (isArray(list)) {
+        let code = 0
+        for (const item of list.items) {
+          if (typeof item === "number") code = item
+          else if (isName(item)) differences.set(code++, item.value)
+        }
+      }
     }
-    return out
-  }
-  return winAnsiDecode(bytes)
+
+    const fontMatrix = toMatrix(numbersOf(loader.resolve(dict.entries.get("FontMatrix"))))
+    const glyphScale = isName(subtype) && subtype.value === "Type3" ? (fontMatrix?.[0] ?? 0.001) : 0.001
+    const firstChar = loader.resolve(dict.entries.get("FirstChar"))
+    const widths = numbersOf(loader.resolve(dict.entries.get("Widths")))
+    const descriptor = loader.resolve(dict.entries.get("FontDescriptor"))
+    const missingValue = isDict(descriptor) ? loader.resolve(descriptor.entries.get("MissingWidth")) : undefined
+    const missing = typeof missingValue === "number" && missingValue > 0 ? missingValue : undefined
+    const family = standardFamily(baseFont)
+
+    const text = (code: number): string => {
+      const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
+      if (typeof mapped === "string") return mapped
+      const name = differences.get(code)
+      if (name !== undefined) return glyphNameToText(name) ?? ""
+      const char = base[code]
+      return char === undefined || char === "\u0000" ? "" : char
+    }
+
+    const first = typeof firstChar === "number" ? firstChar : 0
+    const width = (code: number): number => {
+      const fromFile = widths[code - first]
+      if (fromFile !== undefined) return fromFile * glyphScale
+      if (missing !== undefined) return missing * glyphScale
+      if (family === "Courier") return 0.6
+      if (family !== undefined) return (standardWidths(family).get(text(code)) ?? 500) / 1000
+      return 0.5
+    }
+
+    return {
+      codes: singleByteCodes,
+      text,
+      width,
+      widthsKnown: widths.length > 0 || family !== undefined
+    }
+  })
+
+const loadType0Font = (loader: Loader, dict: PdfDict): Effect.Effect<Font, OfficeError> =>
+  Effect.gen(function*() {
+    const toUnicode = yield* loadToUnicode(loader, dict)
+    const encoding = loader.resolve(dict.entries.get("Encoding"))
+    const encodingName = isName(encoding) ? encoding.value : undefined
+    const embedded = isStream(encoding)
+      ? yield* loader.decode(encoding).pipe(Effect.map((bytes) => parseCMap(bytesToBinaryString(bytes))))
+      : undefined
+    // UCS-2 and UTF-16 CMaps use the Unicode value itself as the character code.
+    const unicodeCodes = encodingName !== undefined && /UCS2|UTF16/.test(encodingName)
+
+    const codes = embedded !== undefined && embedded.codespace.length > 0
+      ? codespaceCodes(embedded.codespace)
+      : twoByteCodes
+    const cidOf = (code: number): number => {
+      if (embedded === undefined) return code
+      const cid = lookupCMap(embedded, code)
+      return typeof cid === "number" ? cid : 0
+    }
+
+    const descendants = loader.resolve(dict.entries.get("DescendantFonts"))
+    const cidFont = isArray(descendants) ? loader.resolve(descendants.items[0]) : undefined
+    const dwValue = isDict(cidFont) ? loader.resolve(cidFont.entries.get("DW")) : undefined
+    const defaultWidth = typeof dwValue === "number" ? dwValue : 1000
+    const widths = new Map<number, number>()
+    const w = isDict(cidFont) ? loader.resolve(cidFont.entries.get("W")) : undefined
+    if (isArray(w)) {
+      const items = Arr.map(w.items, (item) => loader.resolve(item))
+      let i = 0
+      while (i < items.length) {
+        const start = items[i]
+        const next = items[i + 1]
+        if (typeof start !== "number") break
+        if (isArray(next)) {
+          for (const [k, value] of numbersOf(next).entries()) widths.set(start + k, value)
+          i += 2
+        } else if (typeof next === "number" && typeof items[i + 2] === "number") {
+          const value = items[i + 2] as number
+          for (let cid = start; cid <= next && cid - start < 65536; cid++) widths.set(cid, value)
+          i += 3
+        } else {
+          break
+        }
+      }
+    }
+
+    return {
+      codes,
+      text: (code) => {
+        const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
+        if (typeof mapped === "string") return mapped
+        if (unicodeCodes) return String.fromCharCode(code)
+        return ""
+      },
+      width: (code) => (widths.get(cidOf(code)) ?? defaultWidth) / 1000,
+      widthsKnown: true
+    }
+  })
+
+const fallbackFont: Font = {
+  codes: singleByteCodes,
+  text: (code) => winAnsiChars[code] ?? "",
+  width: () => 0.5,
+  widthsKnown: false
 }
+
+const loadFont = (loader: Loader, value: PdfValue | undefined): Effect.Effect<Font, OfficeError> => {
+  const dict = loader.resolve(value)
+  if (!isDict(dict)) return Effect.succeed(fallbackFont)
+  const subtype = loader.resolve(dict.entries.get("Subtype"))
+  return isName(subtype) && subtype.value === "Type0" ? loadType0Font(loader, dict) : loadSimpleFont(loader, dict)
+}
+
+// -- Content streams ------------------------------------------------------------
 
 type StreamToken =
   | { readonly _tag: "Bytes"; readonly bytes: Uint8Array }
@@ -173,6 +497,22 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     return Result.isSuccess(decoded) ? decoded.success : new Uint8Array()
   }
 
+  // Inline image data (between ID and EI) is binary; skip to the EI that ends it.
+  const skipInlineImage = () => {
+    pos++
+    while (pos + 1 < data.length) {
+      if (
+        data[pos] === 0x45 && data[pos + 1] === 0x49 && isPdfWhitespace(data[pos - 1]!) &&
+        (pos + 2 >= data.length || isTokenEnd(data[pos + 2]!))
+      ) {
+        pos += 2
+        return
+      }
+      pos++
+    }
+    pos = data.length
+  }
+
   const readToken = (): StreamToken | undefined => {
     skipSpace()
     if (pos >= data.length) return undefined
@@ -190,6 +530,8 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
           } else if (data[pos] === 0x3e && data[pos + 1] === 0x3e) {
             depth--
             pos += 2
+          } else if (data[pos] === 0x28) {
+            readLiteral()
           } else {
             pos++
           }
@@ -227,6 +569,7 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     }
     const parsed = Num.parse(word)
     if (Option.isSome(parsed)) return { _tag: "Number", value: parsed.value }
+    if (word === "ID") skipInlineImage()
     return { _tag: "Op", name: word }
   }
 
@@ -238,137 +581,308 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
   return tokens
 }
 
+/**
+ * One drawn character code, in page space: where it starts, where its own width ends
+ * (which also gives the baseline direction), the character and word spacing added after
+ * it, and the font size it was drawn at.
+ */
+export interface Glyph {
+  readonly text: string
+  readonly x: number
+  readonly y: number
+  readonly endX: number
+  readonly endY: number
+  readonly spacing: number
+  readonly size: number
+  readonly widthsKnown: boolean
+}
+
+interface TextState {
+  readonly charSpacing: number
+  readonly wordSpacing: number
+  readonly scale: number
+  readonly leading: number
+  readonly rise: number
+  readonly font: Font
+  readonly fontSize: number
+}
+
+interface GraphicsState {
+  readonly ctm: Matrix
+  readonly text: TextState
+}
+
+const maxFormDepth = 12
+
+/** Interprets a page's content streams and lists every glyph it draws. */
+export const extractPageGlyphs = (
+  objects: ReadonlyMap<number, PdfValue>,
+  pageId: number,
+  inheritedResources?: PdfValue
+): Effect.Effect<ReadonlyArray<Glyph>, OfficeError> =>
+  Effect.gen(function*() {
+    const pageDict = objects.get(pageId)
+    if (!isDict(pageDict)) return []
+
+    const resolve = (value: PdfValue | undefined): PdfValue | undefined => {
+      let current = value
+      for (let i = 0; i < 32 && isRef(current); i++) current = objects.get(current.id)
+      return isRef(current) ? undefined : current
+    }
+    const loader: Loader = { resolve, decode: decodeStreamData }
+    const fonts = new Map<PdfValue, Font>()
+    const glyphs: Array<Glyph> = []
+
+    const contentBytes = (value: PdfValue | undefined): Effect.Effect<Uint8Array, OfficeError> =>
+      Effect.gen(function*() {
+        const resolved = resolve(value)
+        const parts = isArray(resolved) ? resolved.items : value === undefined ? [] : [value]
+        const chunks: Array<Uint8Array> = []
+        for (const part of parts) {
+          const stream = resolve(part)
+          if (!isStream(stream)) continue
+          const bytes = yield* decodeStreamData(stream)
+          chunks.push(bytes)
+        }
+        return Bytes.concat(Arr.intersperse(chunks, new Uint8Array([0x0a])))
+      })
+
+    const run = (
+      data: Uint8Array,
+      resources: PdfValue | undefined,
+      initial: GraphicsState,
+      forms: ReadonlySet<PdfValue>
+    ): Effect.Effect<void, OfficeError> =>
+      Effect.gen(function*() {
+        const resourceDict = resolve(resources)
+        const fontDict = isDict(resourceDict) ? resolve(resourceDict.entries.get("Font")) : undefined
+        const xObjects = isDict(resourceDict) ? resolve(resourceDict.entries.get("XObject")) : undefined
+        const stack: Array<GraphicsState> = []
+        let state = initial
+        let tm: Matrix = identity
+        let lm: Matrix = identity
+        let operands: Array<StreamToken> = []
+
+        const num = (i: number): number => {
+          const tok = operands[i]
+          return tok?._tag === "Number" ? tok.value : 0
+        }
+        const setText = (patch: Partial<TextState>) => {
+          state = { ...state, text: { ...state.text, ...patch } }
+        }
+        const moveLine = (tx: number, ty: number) => {
+          lm = multiply([1, 0, 0, 1, tx, ty], lm)
+          tm = lm
+        }
+        const show = (bytes: Uint8Array) => {
+          const { charSpacing, font, fontSize, rise, scale, wordSpacing } = state.text
+          for (const [code, length] of font.codes(bytes)) {
+            const m = multiply(tm, state.ctm)
+            const trm = multiply([fontSize * scale, 0, 0, fontSize, 0, rise], m)
+            const glyphWidth = font.width(code) * fontSize * scale
+            const spacing = (charSpacing + (length === 1 && code === 32 ? wordSpacing : 0)) * scale
+            const advance = glyphWidth + spacing
+            const text = font.text(code)
+            if (text.length > 0) {
+              glyphs.push({
+                text,
+                x: trm[4],
+                y: trm[5],
+                endX: trm[4] + glyphWidth * m[0],
+                endY: trm[5] + glyphWidth * m[1],
+                spacing: Math.max(0, spacing) * Math.hypot(m[0], m[1]),
+                size: Math.hypot(trm[2], trm[3]),
+                widthsKnown: font.widthsKnown
+              })
+            }
+            tm = multiply([1, 0, 0, 1, advance, 0], tm)
+          }
+        }
+
+        for (const tok of tokenizeStream(data)) {
+          if (tok._tag !== "Op") {
+            operands.push(tok)
+            continue
+          }
+          switch (tok.name) {
+            case "q":
+              stack.push(state)
+              break
+            case "Q":
+              state = stack.pop() ?? state
+              break
+            case "cm": {
+              const m = toMatrix(Arr.map(Arr.range(0, 5), num))
+              if (m !== undefined) state = { ...state, ctm: multiply(m, state.ctm) }
+              break
+            }
+            case "BT":
+              tm = identity
+              lm = identity
+              break
+            case "Tc":
+              setText({ charSpacing: num(0) })
+              break
+            case "Tw":
+              setText({ wordSpacing: num(0) })
+              break
+            case "Tz":
+              setText({ scale: num(0) / 100 })
+              break
+            case "TL":
+              setText({ leading: num(0) })
+              break
+            case "Ts":
+              setText({ rise: num(0) })
+              break
+            case "Tf": {
+              const nameTok = operands[0]
+              const ref = nameTok?._tag === "Name" && isDict(fontDict) ? fontDict.entries.get(nameTok.value) : undefined
+              const key = ref === undefined ? undefined : (resolve(ref) ?? ref)
+              let font = key === undefined ? fallbackFont : fonts.get(key)
+              if (font === undefined) {
+                font = yield* loadFont(loader, ref)
+                fonts.set(key!, font)
+              }
+              setText({ font, fontSize: num(1) })
+              break
+            }
+            case "Td":
+              moveLine(num(0), num(1))
+              break
+            case "TD":
+              setText({ leading: -num(1) })
+              moveLine(num(0), num(1))
+              break
+            case "Tm": {
+              const m = toMatrix(Arr.map(Arr.range(0, 5), num))
+              if (m !== undefined) {
+                tm = m
+                lm = m
+              }
+              break
+            }
+            case "T*":
+              moveLine(0, -state.text.leading)
+              break
+            case "Tj": {
+              const arg = operands[0]
+              if (arg?._tag === "Bytes") show(arg.bytes)
+              break
+            }
+            case "'":
+            case "\"": {
+              if (tok.name === "\"") setText({ wordSpacing: num(0), charSpacing: num(1) })
+              moveLine(0, -state.text.leading)
+              const arg = operands[operands.length - 1]
+              if (arg?._tag === "Bytes") show(arg.bytes)
+              break
+            }
+            case "TJ": {
+              const arr = operands[0]
+              if (arr?._tag === "Array") {
+                for (const item of arr.items) {
+                  if (item._tag === "Bytes") {
+                    show(item.bytes)
+                  } else if (item._tag === "Number") {
+                    tm = multiply([1, 0, 0, 1, (-item.value / 1000) * state.text.fontSize * state.text.scale, 0], tm)
+                  }
+                }
+              }
+              break
+            }
+            case "Do": {
+              const nameTok = operands[0]
+              if (nameTok?._tag !== "Name" || !isDict(xObjects) || forms.size >= maxFormDepth) break
+              const ref = xObjects.entries.get(nameTok.value)
+              const form = resolve(ref)
+              if (!isStream(form) || forms.has(form)) break
+              const subtype = resolve(form.dict.entries.get("Subtype"))
+              if (!isName(subtype) || subtype.value !== "Form") break
+              const matrix = toMatrix(numbersOf(resolve(form.dict.entries.get("Matrix")))) ?? identity
+              const formResources = form.dict.entries.get("Resources") ?? resources
+              const formBytes = yield* decodeStreamData(form)
+              yield* run(
+                formBytes,
+                formResources,
+                { ...state, ctm: multiply(matrix, state.ctm) },
+                new Set([...forms, form])
+              )
+              break
+            }
+          }
+          operands = []
+        }
+      })
+
+    const initialText: TextState = {
+      charSpacing: 0,
+      wordSpacing: 0,
+      scale: 1,
+      leading: 0,
+      rise: 0,
+      font: fallbackFont,
+      fontSize: 10
+    }
+    const pageBytes = yield* contentBytes(pageDict.entries.get("Contents"))
+    yield* run(
+      pageBytes,
+      pageDict.entries.get("Resources") ?? inheritedResources,
+      { ctm: identity, text: initialText },
+      new Set()
+    )
+    return glyphs
+  })
+
+// -- Plain text ------------------------------------------------------------------
+
+/**
+ * Joins glyphs into lines of text in the order they were drawn. A glyph starts a new
+ * line when it leaves the current baseline, and is preceded by a space when the gap
+ * after the previous glyph, less the character spacing the file asked for, is wider
+ * than a word gap. Letter-spaced text therefore stays one word.
+ */
+export const glyphsToText = (glyphs: ReadonlyArray<Glyph>): string => {
+  const lines: Array<string> = []
+  let line = ""
+  let previous: Glyph | undefined
+  const flush = () => {
+    const trimmed = Str.trim(line)
+    if (trimmed.length > 0) lines.push(trimmed)
+    line = ""
+  }
+  for (const glyph of glyphs) {
+    const text = expandLigatures(glyph.text)
+    if (previous !== undefined) {
+      const dx = previous.endX - previous.x
+      const dy = previous.endY - previous.y
+      const length = Math.hypot(dx, dy)
+      const [ux, uy] = length > 0 ? [dx / length, dy / length] : [1, 0]
+      const gx = glyph.x - previous.endX
+      const gy = glyph.y - previous.endY
+      const along = gx * ux + gy * uy
+      const across = Math.abs(gx * uy - gy * ux)
+      const size = Math.max(previous.size, glyph.size, 1e-6)
+      const gap = previous.widthsKnown && glyph.widthsKnown ? 0.12 : 0.3
+      if (across > size * 0.5 || along < -size * 4) {
+        flush()
+      } else if (
+        along - previous.spacing > size * gap && !Str.endsWith(" ")(line) && !Str.startsWith(" ")(text)
+      ) {
+        line += " "
+      }
+    }
+    line += text
+    previous = glyph
+  }
+  flush()
+  return Arr.join(lines, "\n")
+}
+
+/** Extracts a page's text, one line of text per line of output. */
 export const extractExistingPageText = (
   objects: ReadonlyMap<number, PdfValue>,
   pageId: number,
   inheritedResources?: PdfValue
 ): Effect.Effect<string, OfficeError> =>
-  Effect.gen(function*() {
-    const pageDict = objects.get(pageId)
-    if (!isDict(pageDict)) return ""
-
-    // Load ToUnicode maps for fonts declared on the page's own or inherited /Resources
-    const cmaps = new Map<string, ToUnicodeMap>()
-    const resources = resolve(objects, pageDict.entries.get("Resources") ?? inheritedResources)
-    const fonts = isDict(resources) ? resolve(objects, resources.entries.get("Font")) : undefined
-    if (isDict(fonts)) {
-      for (const [fontName, fontVal] of fonts.entries) {
-        const fontDict = resolve(objects, fontVal)
-        if (!isDict(fontDict)) continue
-        const toUni = resolve(objects, fontDict.entries.get("ToUnicode"))
-        if (isStream(toUni)) {
-          const decoded = yield* decodeRawStream(toUni)
-          cmaps.set(fontName, parseToUnicode(bytesToBinaryString(decoded)))
-        }
-      }
-    }
-
-    // Collect and decompress /Contents streams (resolving indirect arrays too)
-    const contentsRaw = pageDict.entries.get("Contents")
-    const contentsVal = resolve(objects, contentsRaw)
-    const streamRefs: ReadonlyArray<PdfValue> = isArray(contentsVal)
-      ? contentsVal.items
-      : contentsRaw === undefined
-      ? []
-      : [contentsRaw]
-
-    const chunks: Array<Uint8Array> = []
-    for (const ref of streamRefs) {
-      const resolved = resolve(objects, ref)
-      if (isStream(resolved)) {
-        const decoded = yield* decodeRawStream(resolved)
-        chunks.push(decoded)
-      }
-    }
-    if (chunks.length === 0) return ""
-
-    const combined = Bytes.concat(Arr.intersperse(chunks, new Uint8Array([0x0a])))
-
-    const tokens = tokenizeStream(combined)
-    const lines: Array<string> = []
-    let currentLine = ""
-    let currentFont: string | undefined
-    let fontSize = 10
-    let lastY: number | undefined
-    let operands: Array<StreamToken> = []
-
-    const flushLine = () => {
-      const trimmed = Str.trim(currentLine)
-      if (trimmed.length > 0) lines.push(trimmed)
-      currentLine = ""
-    }
-
-    const emitText = (text: string) => {
-      if (text.length === 0) return
-      if (currentLine.length > 0 && !Str.endsWith(" ")(currentLine) && !Str.startsWith(" ")(text)) {
-        currentLine += " "
-      }
-      currentLine += text
-    }
-
-    for (const tok of tokens) {
-      if (tok._tag !== "Op") {
-        operands.push(tok)
-        continue
-      }
-      const op = tok.name
-      if (op === "BT") {
-        // Begin text object
-      } else if (op === "ET") {
-        // End text object
-      } else if (op === "Tf") {
-        const f = operands[0]
-        const s = operands[1]
-        if (f?._tag === "Name") currentFont = f.value
-        if (s?._tag === "Number") fontSize = Math.abs(s.value) || 10
-      } else if (op === "Tm") {
-        const yTok = operands[5]
-        if (yTok?._tag === "Number") {
-          const y = yTok.value
-          if (lastY !== undefined && Math.abs(y - lastY) > fontSize * 0.45) {
-            flushLine()
-          }
-          lastY = y
-        }
-      } else if (op === "Td" || op === "TD") {
-        const ty = operands[1]
-        if (ty?._tag === "Number" && Math.abs(ty.value) > fontSize * 0.45) {
-          flushLine()
-          if (lastY !== undefined) lastY += ty.value
-        }
-      } else if (op === "T*") {
-        flushLine()
-      } else if (op === "Tj") {
-        const arg = operands[0]
-        if (arg?._tag === "Bytes") {
-          const cmap = currentFont === undefined ? undefined : cmaps.get(currentFont)
-          emitText(decodeStringBytes(arg.bytes, cmap))
-        }
-      } else if (op === "'" || op === "\"") {
-        flushLine()
-        const arg = operands[operands.length - 1]
-        if (arg?._tag === "Bytes") {
-          const cmap = currentFont === undefined ? undefined : cmaps.get(currentFont)
-          emitText(decodeStringBytes(arg.bytes, cmap))
-        }
-      } else if (op === "TJ") {
-        const arr = operands[0]
-        if (arr?._tag === "Array") {
-          const cmap = currentFont === undefined ? undefined : cmaps.get(currentFont)
-          let run = ""
-          for (const item of arr.items) {
-            if (item._tag === "Bytes") {
-              run += decodeStringBytes(item.bytes, cmap)
-            } else if (item._tag === "Number" && item.value < -150) {
-              if (run.length > 0 && !Str.endsWith(" ")(run)) run += " "
-            }
-          }
-          emitText(run)
-        }
-      }
-      operands = []
-    }
-
-    flushLine()
-    return Arr.join(lines, "\n")
-  })
+  Effect.map(extractPageGlyphs(objects, pageId, inheritedResources), glyphsToText)

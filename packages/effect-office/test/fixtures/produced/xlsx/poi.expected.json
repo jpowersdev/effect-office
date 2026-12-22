@@ -1,0 +1,212 @@
+{
+  "sheets": [
+    {
+      "name": "Setup",
+      "cells": [
+        [
+          "A1",
+          "Employee ID",
+          null
+        ],
+        [
+          "B1",
+          "Name",
+          null
+        ],
+        [
+          "C1",
+          "Hire Date",
+          null
+        ],
+        [
+          "D1",
+          "Hourly Rate",
+          null
+        ],
+        [
+          "E1",
+          "Active",
+          null
+        ],
+        [
+          "F1",
+          "Notes",
+          null
+        ],
+        [
+          "A2",
+          "00123",
+          null
+        ],
+        [
+          "B2",
+          "José Núñez",
+          null
+        ],
+        [
+          "C2",
+          {
+            "date": "2024-01-15T00:00:00.000Z"
+          },
+          null
+        ],
+        [
+          "D2",
+          42.5,
+          null
+        ],
+        [
+          "E2",
+          true,
+          null
+        ],
+        [
+          "F2",
+          "Line one\nLine two",
+          null
+        ],
+        [
+          "A3",
+          "00124",
+          null
+        ],
+        [
+          "B3",
+          "Zoë Müller",
+          null
+        ],
+        [
+          "C3",
+          {
+            "date": "2023-11-30T08:30:00.000Z"
+          },
+          null
+        ],
+        [
+          "D3",
+          38.25,
+          null
+        ],
+        [
+          "E3",
+          false,
+          null
+        ],
+        [
+          "F3",
+          "Bold and italic",
+          null
+        ],
+        [
+          "A4",
+          "00125",
+          null
+        ],
+        [
+          "B4",
+          "Ana O’Brien",
+          null
+        ],
+        [
+          "C4",
+          {
+            "date": "1999-12-31T00:00:00.000Z"
+          },
+          null
+        ],
+        [
+          "D4",
+          0.125,
+          null
+        ],
+        [
+          "E4",
+          true,
+          null
+        ],
+        [
+          "A6",
+          "Total",
+          null
+        ],
+        [
+          "D6",
+          null,
+          "SUM(D2:D4)"
+        ],
+        [
+          "E6",
+          null,
+          "1/0"
+        ],
+        [
+          "A8",
+          "Merged heading",
+          null
+        ],
+        [
+          "B10",
+          "Docs",
+          null
+        ]
+      ],
+      "merged": [
+        "A8:C8"
+      ],
+      "hyperlinks": [
+        [
+          "B10",
+          "https://example.com/docs"
+        ]
+      ],
+      "comments": [
+        [
+          "B2",
+          "HR",
+          "Check hire date"
+        ]
+      ]
+    },
+    {
+      "name": "Q1 & Q2 'data' €",
+      "cells": [
+        [
+          "A1",
+          1.0,
+          null
+        ],
+        [
+          "B1",
+          2.5,
+          null
+        ],
+        [
+          "Z100",
+          "far",
+          null
+        ]
+      ],
+      "merged": [],
+      "hyperlinks": [],
+      "comments": []
+    },
+    {
+      "name": "Lookup",
+      "cells": [
+        [
+          "A1",
+          "RN",
+          null
+        ],
+        [
+          "A2",
+          "LPN",
+          null
+        ]
+      ],
+      "merged": [],
+      "hyperlinks": [],
+      "comments": []
+    }
+  ]
+}

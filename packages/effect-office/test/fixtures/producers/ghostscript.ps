@@ -1,0 +1,19 @@
+%!PS
+% Produces ghostscript.pdf with Ghostscript's pdfwrite device. See README.md.
+% Text is shown through an ISOLatin1-encoded copy of Helvetica, so pdfwrite writes
+% its own font encoding.
+/latin { findfont dup length dict begin { 1 index /FID ne { def } { pop pop } ifelse } forall
+  /Encoding ISOLatin1Encoding def currentdict end definefont pop } def
+/HL /Helvetica latin
+/HB /Helvetica-Bold latin
+/HB findfont 16 scalefont setfont
+50 730 moveto (Weekly Timecard Report - Unit 4B) show
+/HL findfont 10 scalefont setfont
+50 700 moveto (Caf\351 credits for Jos\351 N\372\361ez and Zo\353 M\374ller.) show
+50 670 moveto (Employee) show 170 670 moveto (Role) show 220 670 moveto (Total) show
+50 654 moveto (S\370ren \330deg\345rd) show 170 654 moveto (RN) show 220 654 moveto (32.0) show
+gsave 300 300 translate 45 rotate 0 0 moveto (Rotated note) show grestore
+showpage
+/HL findfont 10 scalefont setfont
+50 730 moveto (Second page: total hours 108.5.) show
+showpage

@@ -537,9 +537,14 @@ export const collectOdfText = (
   budget: OdfExpansionBudget
 ): string => {
   const parts: Array<string> = []
+  let paragraphs = 0
   for (const node of element.children) {
     if (typeof node === "string") {
       parts.push(node)
+    } else if (node.name === "text:p" || node.name === "text:h") {
+      // Paragraphs inside one element, such as a table cell, are separate lines
+      if (paragraphs++ > 0) parts.push("\n")
+      parts.push(collectOdfText(node, budget))
     } else if (node.name === "text:s") {
       const raw = Number(node.attributes["text:c"] ?? "1")
       const count = Number.isFinite(raw) ? (raw <= 0 ? 0 : Math.trunc(raw)) : 1
@@ -554,8 +559,8 @@ export const collectOdfText = (
       parts.push("\t")
     } else if (node.name === "text:line-break") {
       parts.push("\n")
-    } else if (node.name === "office:annotation") {
-      // Skip annotations/comments when extracting cell or paragraph text
+    } else if (node.name === "office:annotation" || node.name === "text:note") {
+      // Comments and footnotes are not part of the text they are anchored in (see Odt.footnotes)
     } else {
       parts.push(collectOdfText(node, budget))
     }

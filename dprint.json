@@ -10,6 +10,7 @@
     "**/dist",
     "**/build",
     "**/CHANGELOG.md",
+    "packages/*/test/fixtures/producers/document.md",
     "site/src/content",
     "site/node_modules",
     "**/.*",

@@ -18,6 +18,17 @@ export default defineConfig({
     {
       files: ["packages/*/test/**"],
       rules: vitestTestOverride.overrides?.[0]?.rules ?? {}
+    },
+    {
+      // Plain Node scripts that generate source files; they do not run Effect
+      files: ["scripts/**"],
+      rules: {
+        ...vitestTestOverride.overrides?.[0]?.rules,
+        "effecttsgo/prefer-effect-array": "off",
+        "effecttsgo/prefer-effect-string": "off",
+        "effecttsgo/prefer-effect-record": "off",
+        "effecttsgo/prefer-effect-number": "off"
+      }
     }
   ]
 })

@@ -1,0 +1,24 @@
+% Produces latex.pdf with pdfTeX (Type 1 fonts with /Differences encodings). See README.md.
+\pdfinfoomitdate=1
+\pdftrailerid{}
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{textcomp}
+\pagestyle{empty}
+\begin{document}
+\section*{Weekly Timecard Report --- Unit 4B}
+This ``official'' summary covers the efficient staffing workflow for the affiliated office.
+Overtime is flagged at 40 hours; café credits are shown in \texteuro.
+
+\begin{tabular}{llrrrr}
+Employee & Role & Mon & Tue & Wed & Total \\
+José Núñez & RN & 8.0 & 12.0 & 8.0 & 28.0 \\
+Zoë Müller & LPN & 12.0 & 12.0 & 12.0 & 36.0 \\
+Ana O'Brien & CNA & 4.5 & 8.0 & 0.0 & 12.5 \\
+\end{tabular}
+
+\newpage
+Second page: final figures --- signed off by the floor manager. Total hours: 108.5.
+\end{document}

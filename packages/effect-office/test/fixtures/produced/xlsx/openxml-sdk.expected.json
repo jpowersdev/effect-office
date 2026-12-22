@@ -1,0 +1,108 @@
+{
+  "sheets": [
+    {
+      "name": "Setup",
+      "cells": [
+        [
+          "A1",
+          "Employee ID",
+          null
+        ],
+        [
+          "B1",
+          "Name",
+          null
+        ],
+        [
+          "C1",
+          "Hire Date",
+          null
+        ],
+        [
+          "D1",
+          "Hourly Rate",
+          null
+        ],
+        [
+          "E1",
+          "Active",
+          null
+        ],
+        [
+          "A2",
+          "00123",
+          null
+        ],
+        [
+          "B2",
+          "José Núñez",
+          null
+        ],
+        [
+          "C2",
+          {
+            "date": "2024-01-15T00:00:00.000Z"
+          },
+          null
+        ],
+        [
+          "D2",
+          42.5,
+          null
+        ],
+        [
+          "E2",
+          true,
+          null
+        ],
+        [
+          "A3",
+          "00124",
+          null
+        ],
+        [
+          "B3",
+          "Zoë Müller",
+          null
+        ],
+        [
+          "C3",
+          {
+            "date": "2023-11-30T00:00:00.000Z"
+          },
+          null
+        ],
+        [
+          "D3",
+          38.25,
+          null
+        ],
+        [
+          "E3",
+          false,
+          null
+        ],
+        [
+          "A5",
+          "Total",
+          null
+        ],
+        [
+          "D5",
+          80.75,
+          "SUM(D2:D3)"
+        ],
+        [
+          "A7",
+          "Merged heading",
+          null
+        ]
+      ],
+      "merged": [
+        "A7:C7"
+      ],
+      "hyperlinks": [],
+      "comments": []
+    }
+  ]
+}
