@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest"
+import { assert, describe, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
@@ -2080,3 +2080,90 @@ it.effect("decrypts AES-256 V5 (R=5 and R=6) PDFs with user/owner passwords, Per
     const cryptDictParmsText = yield* Pdf.text(cryptDictParmsDoc)
     assert.strictEqual(Str.trim(cryptDictParmsText), "Encrypted Body")
   }))
+
+describe("PDF writer", () => {
+  const latin1 = new TextDecoder("latin1")
+  const baseFonts = (bytes: Uint8Array): ReadonlyArray<string> =>
+    Arr.sort(
+      Arr.map([...latin1.decode(bytes).matchAll(/\/BaseFont\s*\/([\w-]+)/g)], (match) => match[1]!),
+      Str.Order
+    )
+
+  it.effect("does not name the library in the files it writes", () =>
+    Effect.gen(function*() {
+      const bytes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Hello")])]), Pdf.encode)
+      assert.notInclude(latin1.decode(bytes), "effect-office")
+      assert.notInclude(latin1.decode(bytes), "/Producer")
+    }))
+
+  it.effect("sets each family in bold, italic and bold italic", () =>
+    Effect.gen(function*() {
+      const paragraphs = Arr.flatMap(["sans", "serif", "mono"] as const, (font) =>
+        Arr.map(
+          [{}, { bold: true }, { italic: true }, { bold: true, italic: true }],
+          (style) => Pdf.paragraph(font, { font, ...style })
+        ))
+      const bytes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page(paragraphs)]), Pdf.encode)
+      assert.deepStrictEqual(baseFonts(bytes), [
+        "Courier",
+        "Courier-Bold",
+        "Courier-BoldOblique",
+        "Courier-Oblique",
+        "Helvetica",
+        "Helvetica-Bold",
+        "Helvetica-BoldOblique",
+        "Helvetica-Oblique",
+        "Times-Bold",
+        "Times-BoldItalic",
+        "Times-Italic",
+        "Times-Roman"
+      ])
+    }))
+
+  const signatureForm = (value: PdfValue | undefined) => {
+    const field = pdfDict([
+      ["Type", pdfName("Annot")],
+      ["Subtype", pdfName("Widget")],
+      ["FT", pdfName("Sig")],
+      ["T", pdfString("approver")],
+      ["Rect", pdfArray([72, 700, 300, 720])],
+      ["P", pdfRef(3)],
+      ...(value === undefined ? [] : [["V", value] as const])
+    ])
+    return writePdf(
+      new Map<number, PdfValue>([
+        [1, pdfDict([["Type", pdfName("Catalog")], ["Pages", pdfRef(2)], ["AcroForm", pdfRef(5)]])],
+        [2, pdfDict([["Type", pdfName("Pages")], ["Kids", pdfArray([pdfRef(3)])], ["Count", 1]])],
+        [
+          3,
+          pdfDict([
+            ["Type", pdfName("Page")],
+            ["Parent", pdfRef(2)],
+            ["MediaBox", pdfArray([0, 0, 612, 792])],
+            ["Annots", pdfArray([pdfRef(6)])]
+          ])
+        ],
+        [5, pdfDict([["Fields", pdfArray([pdfRef(6)])]])],
+        [6, field],
+        [7, pdfDict([["Type", pdfName("Sig")], ["Filter", pdfName("Adobe.PPKLite")]])]
+      ]),
+      1
+    )
+  }
+
+  it.effect("reads signature fields and whether they are signed", () =>
+    Effect.gen(function*() {
+      const signed = yield* Pdf.decode(signatureForm(pdfRef(7)))
+      const unsigned = yield* Pdf.decode(signatureForm(undefined))
+      assert.deepStrictEqual(Pdf.formFields(signed), [{ name: "approver", type: "signature", value: true }])
+      assert.deepStrictEqual(Pdf.formFields(unsigned), [{ name: "approver", type: "signature", value: false }])
+    }))
+
+  it.effect("leaves signature fields alone when filling a form", () =>
+    Effect.gen(function*() {
+      const doc = yield* Pdf.decode(signatureForm(pdfRef(7)))
+      const bytes = yield* doc.pipe(Pdf.fillForm({ approver: "Forged" }), Pdf.encode)
+      const filled = yield* Pdf.decode(bytes)
+      assert.deepStrictEqual(Pdf.formFields(filled), [{ name: "approver", type: "signature", value: true }])
+    }))
+})

@@ -339,7 +339,8 @@ export interface StampOptions {
  */
 export interface FormField {
   readonly name: string
-  readonly type: "text" | "checkbox" | "radio" | "choice" | "button"
+  readonly type: "text" | "checkbox" | "radio" | "choice" | "button" | "signature"
+  /** For a signature field, whether it holds a signature. */
   readonly value: string | boolean | undefined
   readonly options?: ReadonlyArray<string> | undefined
 }
@@ -1234,6 +1235,8 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
         ? "text"
         : ft === "Ch"
         ? "choice"
+        : ft === "Sig"
+        ? "signature"
         : ft === "Btn"
         ? (ff & 0x10000) !== 0
           ? "button"
@@ -1242,7 +1245,9 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
           : "checkbox"
         : "button"
       let value: string | boolean | undefined
-      if (type === "checkbox") {
+      if (type === "signature") {
+        value = isDict(vVal)
+      } else if (type === "checkbox") {
         if (isName(vVal)) value = vVal.value !== "Off"
         else value = false
       } else if (isString(vVal)) {
@@ -1278,7 +1283,8 @@ export const formFields = (self: Document): ReadonlyArray<FormField> => {
  * updating `/V` (and `/AS` on button widgets). Non-flattened output sets
  * `/NeedAppearances` so viewers regenerate appearances; pass `{ flatten: true }`
  * to draw filled values (Helvetica text / `"X"` for checked boxes) directly onto
- * page streams and remove interactive widget annotations.
+ * page streams and remove interactive widget annotations. Signature fields are
+ * left as they are.
  *
  * @stability experimental
  * @category editing
@@ -1446,7 +1452,8 @@ export const fillForm: {
             : []
         const widgets = separateWidgets.length > 0 ? separateWidgets : [{ id: objId, dict }]
 
-        const hasNewVal = Record.has(values, fullName) && values[fullName] !== undefined
+        // A value is never written into a signature field
+        const hasNewVal = ft !== "Sig" && Record.has(values, fullName) && values[fullName] !== undefined
         if (!hasNewVal && !flatten) return { updatedRef: refVal, flattened: false }
 
         const isRadio = ft === "Btn" && (ff & 0x8000) !== 0
@@ -2177,7 +2184,7 @@ export const decode: (
 
 // -- Layout & Encoding ------------------------------------------------------
 
-type FontKey = "F1" | "F2" | "F3" | "F4" | "F5" | "F6"
+type FontKey = "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
 
 const standardFonts: ReadonlyArray<readonly [FontKey, string]> = [
   ["F1", "Helvetica"],
@@ -2185,15 +2192,35 @@ const standardFonts: ReadonlyArray<readonly [FontKey, string]> = [
   ["F3", "Helvetica-Oblique"],
   ["F4", "Courier"],
   ["F5", "Courier-Bold"],
-  ["F6", "Times-Roman"]
+  ["F6", "Times-Roman"],
+  ["F7", "Helvetica-BoldOblique"],
+  ["F8", "Courier-Oblique"],
+  ["F9", "Courier-BoldOblique"],
+  ["F10", "Times-Bold"],
+  ["F11", "Times-Italic"],
+  ["F12", "Times-BoldItalic"]
 ]
 
+// Regular, bold, italic and bold italic for each family
+const fontFaces: Readonly<Record<"sans" | "mono" | "serif", readonly [FontKey, FontKey, FontKey, FontKey]>> = {
+  sans: ["F1", "F2", "F3", "F7"],
+  mono: ["F4", "F5", "F8", "F9"],
+  serif: ["F6", "F10", "F11", "F12"]
+}
+
+const isMonoFont = (font: FontKey): boolean => Arr.contains(fontFaces.mono, font)
+
+const isBoldFont = (font: FontKey): boolean =>
+  Arr.some([fontFaces.sans, fontFaces.mono, fontFaces.serif], (faces) => faces[1] === font || faces[3] === font)
+
 const pickFont = (options?: ParagraphOptions): FontKey => {
-  if (options?.font === "mono") return options.bold === true ? "F5" : "F4"
-  if (options?.font === "serif") return "F6"
-  if (options?.bold === true) return "F2"
-  if (options?.italic === true) return "F3"
-  return "F1"
+  const [regular, bold, italic, boldItalic] = options?.font === "mono"
+    ? fontFaces.mono
+    : options?.font === "serif"
+    ? fontFaces.serif
+    : fontFaces.sans
+  if (options?.bold === true) return options.italic === true ? boldItalic : bold
+  return options?.italic === true ? italic : regular
 }
 
 // WinAnsi character encoding map for common typography outside ASCII
@@ -2226,8 +2253,8 @@ const toWinAnsi = (text: string): string => {
 }
 
 const approxCharWidth = (font: FontKey, ch: string): number => {
-  if (font === "F4" || font === "F5") return 0.6
-  const scale = font === "F2" ? 1.05 : 1.0
+  if (isMonoFont(font)) return 0.6
+  const scale = isBoldFont(font) ? 1.05 : 1.0
   if (ch === " " || ch === "i" || ch === "l" || ch === "I" || ch === "." || ch === "," || ch === ":" || ch === ";") {
     return 0.28 * scale
   }
@@ -2254,7 +2281,7 @@ const wrapText = (text: string, font: FontKey, size: number, maxWidth: number): 
       out.push("")
       continue
     }
-    if (font === "F4" || font === "F5") {
+    if (isMonoFont(font)) {
       out.push(paragraphLine)
       continue
     }
@@ -3144,7 +3171,7 @@ const importExistingPage = (
         const gsMap = new Map<string, PdfValue>(isDict(existingGs) ? existingGs.entries : [])
 
         let fontPrefix = "EoF_"
-        while (Arr.some(["F1", "F2", "F3", "F4", "F5", "F6", "F7"], (k) => fontMap.has(`${fontPrefix}${k}`))) {
+        while (Arr.some(standardFonts, ([k]) => fontMap.has(`${fontPrefix}${k}`))) {
           fontPrefix = `_${fontPrefix}`
         }
         let gsPrefix = "EoGS"
@@ -3835,10 +3862,11 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
         ["Count", pageIds.length]
       ])
     )
-    const infoEntries: Array<readonly [string, PdfValue]> = [["Producer", pdfString("effect-office")]]
+    const infoEntries: Array<readonly [string, PdfValue]> = []
     if (self.metadata.title !== undefined) infoEntries.push(["Title", pdfTextString(self.metadata.title)])
     if (self.metadata.author !== undefined) infoEntries.push(["Author", pdfTextString(self.metadata.author)])
     if (self.metadata.subject !== undefined) infoEntries.push(["Subject", pdfTextString(self.metadata.subject)])
+    if (infoEntries.length === 0) return writePdf(state.objects, 1)
     const infoId = alloc(state, pdfDict(infoEntries))
     return writePdf(state.objects, 1, infoId)
   },
