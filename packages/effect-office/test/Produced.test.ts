@@ -5,6 +5,7 @@ import { assert, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import * as Convert from "../src/Convert.ts"
 import * as Document from "../src/Document.ts"
@@ -176,6 +177,21 @@ it.layer(NodeServices.layer)("Produced fixtures", (it) => {
         const text = yield* expectedText(`pdf/${name}.expected.txt`)
         const expected = Arr.filter(Str.split("\f")(text), Str.isNonEmpty)
         assert.deepStrictEqual(Arr.map(pages, squash), Arr.map(expected, squash))
+      }))
+  }
+
+  // Producers that draw the timecard table (see fixtures/producers)
+  const tables = Arr.filter(pdfs, (name) => !["ghostscript", "libreoffice", "pdf-lib-xobject"].includes(name))
+  for (const name of tables) {
+    it.effect(`reads the table cells of ${name}.pdf as runs on one line`, () =>
+      Effect.gen(function*() {
+        const doc = yield* produced(`pdf/${name}.pdf`, Pdf.decode)
+        const pages = yield* Pdf.textContent(doc)
+        const row = Arr.findFirst(Arr.flatMap(pages, (page) => page.lines), (line) => Str.startsWith("José")(line.text))
+        assert.deepStrictEqual(
+          Option.map(row, (line) => Arr.map(line.runs, (run) => run.text)),
+          Option.some(["José Núñez", "RN", "8.0", "12.0", "8.0", "28.0"])
+        )
       }))
   }
 })
