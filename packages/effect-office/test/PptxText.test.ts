@@ -134,3 +134,65 @@ describe("Pptx paragraphs", () => {
     })
   })
 })
+
+const tableOf = (table: Pptx.Table) => {
+  const deck = Pptx.empty.pipe(Pptx.append([Pptx.slide("Blank", { shapes: [table] })]))
+  return descendants(lastSlide(deck), "a:tbl")[0]!
+}
+
+/** Each cell's four sides as `color/width-in-EMU/dash`, or `none`. */
+const sidesOf = (tbl: Xml.Element) =>
+  Arr.map(descendants(tbl, "a:tr"), (tr) =>
+    Arr.map(descendants(tr, "a:tc"), (tc) =>
+      Arr.map(["a:lnL", "a:lnR", "a:lnT", "a:lnB"], (name) => {
+        const line = descend(tc, "a:tcPr", name)!
+        if (child(line, "a:noFill") !== undefined) return "none"
+        const color = descend(line, "a:solidFill", "a:srgbClr")?.attributes.val
+        const dash = child(line, "a:prstDash")?.attributes.val
+        return `${color}/${line.attributes.w}${dash === undefined ? "" : `/${dash}`}`
+      }).join(" ")))
+
+describe("Pptx tables", () => {
+  it("draws a cell's side on the neighbour that shares it, the later cell winning", () => {
+    const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, border: { color: "000000", width: 1 } }, [
+      [Pptx.cell("a", { border: { right: { color: "FF0000", width: 2, dash: "dash" } } }), "b"],
+      ["c", Pptx.cell("d", { border: { top: "none", left: { color: "00FF00" } } })]
+    ]))
+    const k = "000000/12700"
+    assert.deepStrictEqual(sidesOf(tbl), [
+      [`${k} FF0000/25400/dash ${k} ${k}`, `FF0000/25400/dash ${k} ${k} none`],
+      [`${k} 00FF00/12700 ${k} ${k}`, `00FF00/12700 ${k} none ${k}`]
+    ])
+  })
+
+  it("draws only the outer edges of a merged cell", () => {
+    const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, border: { color: "000000", width: 1 } }, [
+      [Pptx.cell("a", { colSpan: 2 })],
+      ["b", "c"]
+    ]))
+    const k = "000000/12700"
+    assert.deepStrictEqual(sidesOf(tbl)[0], [`${k} ${k} ${k} ${k}`, `none ${k} ${k} ${k}`])
+  })
+
+  it("draws no lines at all for a borderless table", () => {
+    const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, border: "none" }, [["a"]]))
+    assert.deepStrictEqual(sidesOf(tbl), [["none none none none"]])
+  })
+
+  it("gives rows without a height a share of what is left", () => {
+    const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 3, rowHeights: [1] }, [["a"], ["b"], ["c"]]))
+    assert.deepStrictEqual(Arr.map(descendants(tbl, "a:tr"), (tr) => tr.attributes.h), ["914400", "914400", "914400"])
+    assert.throws(
+      () => tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, rowHeights: [1] }, [["a"], ["b"]])),
+      /must be less than the table's height/
+    )
+  })
+
+  it("pads and aligns a cell over the table's padding", () => {
+    const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, padding: 0.2 }, [[
+      Pptx.cell("a", { padding: { left: 0.5 }, valign: "bottom" })
+    ]]))
+    const { anchor, marB, marL, marR, marT } = descend(tbl, "a:tr", "a:tc", "a:tcPr")!.attributes
+    assert.deepStrictEqual([marL, marR, marT, marB, anchor], ["457200", "182880", "182880", "182880", "b"])
+  })
+})

@@ -66,7 +66,8 @@ export interface Presentation extends Pipeable.Pipeable {
  *
  * **Details**
  *
- * `color` is hex RGB, and `width` is in points (default `1`).
+ * `color` is hex RGB, and `width` is in points (default `1`). `dash` draws the line
+ * dashed or dotted (default `"solid"`).
  *
  * @stability experimental
  * @category models
@@ -75,7 +76,17 @@ export interface Presentation extends Pipeable.Pipeable {
 export interface ShapeBorder {
   readonly color: string
   readonly width?: number | undefined
+  readonly dash?: LineDash | undefined
 }
+
+/**
+ * How a line is dashed.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type LineDash = "solid" | "dot" | "dash" | "dashDot" | "longDash" | "longDashDot" | "longDashDotDot"
 
 /**
  * Preset DrawingML shape geometry for slide shapes.
@@ -430,6 +441,13 @@ export interface Image {
 /**
  * A styled or spanning table cell (`colSpan` / `rowSpan`) for `Pptx.table`.
  *
+ * **Details**
+ *
+ * `border` draws the lines around the cell, side by side, over the table's `border`;
+ * `"none"` leaves a side without a line. A line two cells share takes the setting of
+ * the cell that comes later in the table. `padding` is in inches, and `valign`
+ * defaults to `"middle"`.
+ *
  * @stability experimental
  * @category models
  * @since 0.2.0
@@ -443,10 +461,27 @@ export interface TableCell {
   readonly color?: string | undefined
   readonly bold?: boolean | undefined
   readonly align?: "left" | "center" | "right" | undefined
+  readonly valign?: "top" | "middle" | "bottom" | undefined
+  readonly padding?: number | Padding | undefined
+  readonly border?: {
+    readonly top?: ShapeBorder | "none" | undefined
+    readonly right?: ShapeBorder | "none" | undefined
+    readonly bottom?: ShapeBorder | "none" | undefined
+    readonly left?: ShapeBorder | "none" | undefined
+  } | undefined
 }
 
 /**
  * A table placed on a slide, measured in inches from the top left.
+ *
+ * **Details**
+ *
+ * `border` draws every line of the table, and `"none"` draws none; without it, the
+ * lines are `borderColor` (default `"CBD5E1"`), half a point wide. `columnWidths` and
+ * `rowHeights` are in inches; columns and rows without one share what is left of
+ * `width` and `height`. A row grows taller in PowerPoint when its text needs it.
+ * `padding` is the space inside every cell, in inches (default `0.1` left and right,
+ * `0.05` top and bottom).
  *
  * @stability experimental
  * @category models
@@ -464,7 +499,10 @@ export interface Table {
   readonly headerColor?: string | undefined
   readonly stripeFill?: string | undefined
   readonly borderColor?: string | undefined
+  readonly border?: ShapeBorder | "none" | undefined
   readonly columnWidths?: ReadonlyArray<number> | undefined
+  readonly rowHeights?: ReadonlyArray<number> | undefined
+  readonly padding?: number | Padding | undefined
 }
 
 /**
@@ -529,6 +567,11 @@ export interface PlaceholderImage {
  * A table placed into a slide layout placeholder, automatically sized to the
  * placeholder's bounding box.
  *
+ * **Details**
+ *
+ * The options are those of `Table`. Rows without a height are at most 0.45 inches
+ * tall, and `columnWidths` are scaled to fill the placeholder's width.
+ *
  * @stability experimental
  * @category models
  * @since 0.4.0
@@ -541,7 +584,10 @@ export interface PlaceholderTable {
   readonly headerColor?: string | undefined
   readonly stripeFill?: string | undefined
   readonly borderColor?: string | undefined
+  readonly border?: ShapeBorder | "none" | undefined
   readonly columnWidths?: ReadonlyArray<number> | undefined
+  readonly rowHeights?: ReadonlyArray<number> | undefined
+  readonly padding?: number | Padding | undefined
 }
 
 /**
@@ -1763,6 +1809,83 @@ interface CoveredCell {
   readonly rowSpan?: number | undefined
 }
 
+type TableLine = ShapeBorder | "none"
+
+const dashes: { readonly [dash in LineDash]: string } = {
+  solid: "solid",
+  dot: "sysDot",
+  dash: "dash",
+  dashDot: "dashDot",
+  longDash: "lgDash",
+  longDashDot: "lgDashDot",
+  longDashDotDot: "lgDashDotDot"
+}
+
+const checkLine = (line: TableLine): void => {
+  if (line === "none") return
+  if (!/^[0-9A-Fa-f]{6}$/.test(line.color)) throw unsupported(`A line color is hex RGB, got "${line.color}"`)
+  if (line.width !== undefined && !Num.between(line.width, { minimum: 0, maximum: 1584 })) {
+    throw unsupported(`A line is from 0 to 1584 points wide, got ${line.width}`)
+  }
+  if (line.dash !== undefined && !(line.dash in dashes)) throw unsupported(`Unknown line dash "${String(line.dash)}"`)
+}
+
+/** An outline, or a table cell's side, as DrawingML `a:ln` (or `a:lnL` and the like). */
+const lineElement = (name: string, line: TableLine): Xml.Element =>
+  line === "none"
+    ? el(name, { w: "0" }, [el("a:noFill")])
+    : el(name, { w: String(Math.round((line.width ?? 1) * 12_700)) }, [
+      el("a:solidFill", {}, [el("a:srgbClr", { val: line.color })]),
+      ...(line.dash === undefined || line.dash === "solid" ? [] : [el("a:prstDash", { val: dashes[line.dash] })])
+    ])
+
+interface Sides {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
+const defaultCellPadding: Sides = { top: 0.05, right: 0.1, bottom: 0.05, left: 0.1 }
+
+const paddingOf = (padding: number | Padding | undefined, base: Sides): Sides => {
+  const sides = typeof padding === "number"
+    ? { top: padding, right: padding, bottom: padding, left: padding }
+    : {
+      top: padding?.top ?? base.top,
+      right: padding?.right ?? base.right,
+      bottom: padding?.bottom ?? base.bottom,
+      left: padding?.left ?? base.left
+    }
+  for (const value of [sides.top, sides.right, sides.bottom, sides.left]) {
+    if (!(value !== undefined && value >= 0 && isSafeInches(value))) {
+      throw unsupported(`Padding must be a finite number of inches, at least 0, got ${value}`)
+    }
+  }
+  return sides
+}
+
+/** Each row's height in inches: its own, or a share of what is left of the table's height. */
+const tableRowHeights = (tbl: Table, fitToBox: boolean): ReadonlyArray<number> => {
+  const count = tbl.rows.length
+  const given = Arr.take(tbl.rowHeights ?? [], count)
+  for (const h of given) {
+    if (!isSafePositiveInches(h)) {
+      throw unsupported(`Table row height must be a positive finite number within safe EMU bounds, got ${h}`)
+    }
+  }
+  const rest = count - given.length
+  if (rest === 0) return given
+  const left = tbl.height - Num.sumAll(given)
+  if (!(left > 0)) {
+    throw unsupported(
+      `Specified rowHeights sum (${Num.sumAll(given)}") must be less than the table's height (${tbl.height}") when other rows remain`
+    )
+  }
+  const share = fitToBox ? Math.min(0.45, left / rest) : left / rest
+  return Arr.makeBy(count, (r) => given[r] ?? share)
+}
+
 const buildTableShape = (
   tbl: Table,
   placeholder: ReadonlyArray<Xml.Element>,
@@ -1857,43 +1980,50 @@ const buildTableShape = (
   } else {
     colWidths = Arr.makeBy(cols, (c) => tbl.columnWidths?.[c] ?? tbl.width / cols)
   }
-  const rowHeight = fitToBox ? Math.min(0.45, tbl.height / tbl.rows.length) : tbl.height / tbl.rows.length
-  const frameHeight = fitToBox ? rowHeight * tbl.rows.length : tbl.height
+  const rowHeights = tableRowHeights(tbl, fitToBox)
+  const frameHeight = Num.sumAll(rowHeights)
   for (const w of colWidths) {
     if (!isSafePositiveInches(w)) {
       throw unsupported(`Fitted table column width must round to at least 1 EMU, got ${w}`)
     }
   }
-  if (!isSafePositiveInches(rowHeight) || !isSafePositiveInches(frameHeight)) {
+  if (!isSafePositiveInches(frameHeight)) {
     throw unsupported("Fitted table row height must round to at least 1 EMU")
   }
-  const borderColor = tbl.borderColor ?? "CBD5E1"
-  const cellBorder = (side: "lnL" | "lnR" | "lnT" | "lnB") =>
-    el(`a:${side}`, { w: "6350" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: borderColor })])])
-  const covered = new Map<string, CoveredCell>()
-  const rowElements = Arr.map(tbl.rows, (row, rowIndex) => {
+  const tableLine: TableLine = tbl.border ?? { color: tbl.borderColor ?? "CBD5E1", width: 0.5 }
+  checkLine(tableLine)
+  const tablePadding = paddingOf(tbl.padding, defaultCellPadding)
+  // horizontal[r][c] is the line above row r in column c; vertical[r][c] the line left of column c in row r
+  const horizontal = Arr.makeBy(tbl.rows.length + 1, () => Arr.makeBy(cols, (): TableLine => tableLine))
+  const vertical = Arr.makeBy(tbl.rows.length, () => Arr.makeBy(cols + 1, (): TableLine => tableLine))
+  interface Placed {
+    readonly row: number
+    readonly column: number
+    readonly rowSpan: number
+    readonly colSpan: number
+  }
+  type Slot =
+    | { readonly _tag: "Covered"; readonly anchor: Placed; readonly covered: CoveredCell }
+    | {
+      readonly _tag: "Cell"
+      readonly anchor: Placed
+      readonly cell: TableCell | undefined
+      readonly content: RichText.Content
+      readonly fill: string | undefined
+      readonly isHeader: boolean
+    }
+  const covered = new Map<string, { readonly anchor: Placed; readonly covered: CoveredCell }>()
+  const slots = Arr.map(tbl.rows, (row, rowIndex): ReadonlyArray<Slot> => {
     const isHeader = tbl.header === true && rowIndex === 0
     const isStripe = !isHeader && tbl.stripeFill !== undefined &&
       (tbl.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
     const defaultFill = isHeader ? (tbl.headerFill ?? "0F172A") : isStripe ? tbl.stripeFill : undefined
-    const cells: Array<Xml.Element> = []
+    const out: Array<Slot> = []
     let srcIndex = 0
     for (let c = 0; c < cols; c++) {
-      const key = `${rowIndex},${c}`
-      const cov = covered.get(key)
+      const cov = covered.get(`${rowIndex},${c}`)
       if (cov !== undefined) {
-        const mergeAttrs: { readonly [name: string]: string } = {
-          ...(cov.gridSpan === undefined ? {} : { gridSpan: String(cov.gridSpan) }),
-          ...(cov.rowSpan === undefined ? {} : { rowSpan: String(cov.rowSpan) }),
-          ...(cov.hMerge ? { hMerge: "1" } : {}),
-          ...(cov.vMerge ? { vMerge: "1" } : {})
-        }
-        cells.push(
-          el("a:tc", mergeAttrs, [
-            el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
-            el("a:tcPr", {}, [cellBorder("lnL"), cellBorder("lnR"), cellBorder("lnT"), cellBorder("lnB")])
-          ])
-        )
+        out.push({ _tag: "Covered", ...cov })
         continue
       }
       const rawEntry = row[srcIndex++] ?? ""
@@ -1906,48 +2036,109 @@ const buildTableShape = (
         minimum: 1,
         maximum: tbl.rows.length - rowIndex
       })
+      const anchor: Placed = { row: rowIndex, column: c, rowSpan, colSpan }
       for (let dr = 0; dr < rowSpan; dr++) {
         for (let dc = 0; dc < colSpan; dc++) {
           if (dr === 0 && dc === 0) continue
-          const k = `${rowIndex + dr},${c + dc}`
-          covered.set(k, {
-            hMerge: dc > 0,
-            vMerge: dr > 0,
-            ...(dr > 0 && dc === 0 && colSpan > 1 ? { gridSpan: colSpan } : {}),
-            ...(dr === 0 && dc > 0 && rowSpan > 1 ? { rowSpan } : {})
+          covered.set(`${rowIndex + dr},${c + dc}`, {
+            anchor,
+            covered: {
+              hMerge: dc > 0,
+              vMerge: dr > 0,
+              ...(dr > 0 && dc === 0 && colSpan > 1 ? { gridSpan: colSpan } : {}),
+              ...(dr === 0 && dc > 0 && rowSpan > 1 ? { rowSpan } : {})
+            }
           })
         }
       }
-      const fill = cellObj?.fill ?? defaultFill
-      const runs = Arr.map(RichText.toTexts(rawContent), (run) => ({
-        ...run,
-        bold: run.bold ?? cellObj?.bold ?? (isHeader ? true : undefined),
-        color: run.color ?? cellObj?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
-      }))
-      const tcPrChildren = [
-        cellBorder("lnL"),
-        cellBorder("lnR"),
-        cellBorder("lnT"),
-        cellBorder("lnB"),
-        ...(fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: fill })])])
-      ]
-      const spanAttrs: { readonly [name: string]: string } = {
-        ...(colSpan > 1 ? { gridSpan: String(colSpan) } : {}),
-        ...(rowSpan > 1 ? { rowSpan: String(rowSpan) } : {})
+      const sides = cellObj?.border
+      if (sides !== undefined) {
+        for (const side of [sides.top, sides.right, sides.bottom, sides.left]) {
+          if (side !== undefined) checkLine(side)
+        }
+        for (let dc = 0; dc < colSpan; dc++) {
+          if (sides.top !== undefined) horizontal[rowIndex]![c + dc] = sides.top
+          if (sides.bottom !== undefined) horizontal[rowIndex + rowSpan]![c + dc] = sides.bottom
+        }
+        for (let dr = 0; dr < rowSpan; dr++) {
+          if (sides.left !== undefined) vertical[rowIndex + dr]![c] = sides.left
+          if (sides.right !== undefined) vertical[rowIndex + dr]![c + colSpan] = sides.right
+        }
       }
-      cells.push(
-        el("a:tc", spanAttrs, [
+      out.push({
+        _tag: "Cell",
+        anchor,
+        cell: cellObj,
+        content: rawContent,
+        fill: cellObj?.fill ?? defaultFill,
+        isHeader
+      })
+    }
+    return out
+  })
+  // The lines of the grid cell at (row, column), drawn only on the edges of its merged cell
+  const linesAt = (anchor: Placed, row: number, column: number): ReadonlyArray<Xml.Element> => {
+    const top = anchor.row
+    const left = anchor.column
+    const bottom = top + anchor.rowSpan
+    const right = left + anchor.colSpan
+    const isAnchor = row === top && column === left
+    return [
+      lineElement("a:lnL", column === left ? vertical[row]![left]! : "none"),
+      lineElement("a:lnR", isAnchor ? vertical[row]![right]! : column === right - 1 ? vertical[row]![right]! : "none"),
+      lineElement("a:lnT", row === top ? horizontal[top]![column]! : "none"),
+      lineElement("a:lnB", isAnchor ? horizontal[bottom]![column]! : row === bottom - 1 ? horizontal[bottom]![column]! : "none")
+    ]
+  }
+  const rowElements = Arr.map(slots, (cells, rowIndex) =>
+    el(
+      "a:tr",
+      { h: Theme.emu(rowHeights[rowIndex]!) },
+      Arr.map(cells, (slot, column) => {
+        if (slot._tag === "Covered") {
+          const cov = slot.covered
+          const mergeAttrs: { readonly [name: string]: string } = {
+            ...(cov.gridSpan === undefined ? {} : { gridSpan: String(cov.gridSpan) }),
+            ...(cov.rowSpan === undefined ? {} : { rowSpan: String(cov.rowSpan) }),
+            ...(cov.hMerge ? { hMerge: "1" } : {}),
+            ...(cov.vMerge ? { vMerge: "1" } : {})
+          }
+          return el("a:tc", mergeAttrs, [
+            el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle"), el("a:p")]),
+            el("a:tcPr", {}, linesAt(slot.anchor, rowIndex, column))
+          ])
+        }
+        const { anchor, cell, isHeader } = slot
+        const runs = Arr.map(RichText.toTexts(slot.content), (run) => ({
+          ...run,
+          bold: run.bold ?? cell?.bold ?? (isHeader ? true : undefined),
+          color: run.color ?? cell?.color ?? (isHeader ? (tbl.headerColor ?? "FFFFFF") : undefined)
+        }))
+        const padding = paddingOf(cell?.padding, tablePadding)
+        const valign = cell?.valign ?? "middle"
+        const spanAttrs: { readonly [name: string]: string } = {
+          ...(anchor.colSpan > 1 ? { gridSpan: String(anchor.colSpan) } : {}),
+          ...(anchor.rowSpan > 1 ? { rowSpan: String(anchor.rowSpan) } : {})
+        }
+        return el("a:tc", spanAttrs, [
           el("a:txBody", {}, [
             el("a:bodyPr"),
             el("a:lstStyle"),
-            Paragraphs.paragraphElement(runs, undefined, { align: cellObj?.align })
+            Paragraphs.paragraphElement(runs, undefined, { align: cell?.align })
           ]),
-          el("a:tcPr", { marL: "91440", marR: "91440", marT: "45720", marB: "45720", anchor: "ctr" }, tcPrChildren)
+          el("a:tcPr", {
+            marL: Theme.emu(padding.left),
+            marR: Theme.emu(padding.right),
+            marT: Theme.emu(padding.top),
+            marB: Theme.emu(padding.bottom),
+            anchor: valign === "top" ? "t" : valign === "bottom" ? "b" : "ctr"
+          }, [
+            ...linesAt(anchor, rowIndex, column),
+            ...(slot.fill === undefined ? [] : [el("a:solidFill", {}, [el("a:srgbClr", { val: slot.fill })])])
+          ])
         ])
-      )
-    }
-    return el("a:tr", { h: Theme.emu(rowHeight) }, cells)
-  })
+      })
+    ))
   return (id) =>
     el("p:graphicFrame", {}, [
       el("p:nvGraphicFramePr", {}, [
@@ -2750,11 +2941,15 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const boxFill = box.fill === undefined
         ? el("a:noFill")
         : el("a:solidFill", {}, [el("a:srgbClr", { val: box.fill }, alphaChildren)])
+      if (box.border !== undefined) checkLine(box.border)
       const line = box.border === undefined
         ? []
         : [
           el("a:ln", { w: String(Math.round((box.border.width ?? 1) * 12_700)) }, [
-            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color }, alphaChildren)])
+            el("a:solidFill", {}, [el("a:srgbClr", { val: box.border.color }, alphaChildren)]),
+            ...(box.border.dash === undefined || box.border.dash === "solid"
+              ? []
+              : [el("a:prstDash", { val: dashes[box.border.dash] })])
           ])
         ]
       const xfrmBase = Theme.transform(box)
