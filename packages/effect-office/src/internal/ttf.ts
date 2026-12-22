@@ -5,6 +5,7 @@ import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Encode } from "./text.ts"
+import { type Kerning, readKerning } from "./ttfKerning.ts"
 
 interface TableRecord {
   readonly tag: string
@@ -21,12 +22,15 @@ export interface ParsedFont {
   readonly ascent: number
   readonly descent: number
   readonly capHeight: number
+  readonly xHeight: number
+  readonly lineGap: number
   readonly italicAngle: number
   readonly numGlyphs: number
   readonly indexToLocFormat: number
   readonly advanceWidths: ReadonlyArray<number>
   readonly cmap: ReadonlyMap<number, number>
   readonly tables: ReadonlyMap<string, TableRecord>
+  readonly kerning: Kerning
 }
 
 const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
@@ -197,6 +201,7 @@ export const parseFont = (bytes: Uint8Array): Effect.Effect<ParsedFont, OfficeEr
 
     const ascent = view.getInt16(hhea.offset + 4)
     const descent = view.getInt16(hhea.offset + 6)
+    const lineGap = view.getInt16(hhea.offset + 8)
     const numberOfHMetrics = view.getUint16(hhea.offset + 34)
     const numGlyphs = view.getUint16(maxp.offset + 4)
 
@@ -213,6 +218,9 @@ export const parseFont = (bytes: Uint8Array): Effect.Effect<ParsedFont, OfficeEr
     const capHeight = os2 !== undefined && os2.length >= 90
       ? view.getInt16(os2.offset + 88)
       : Math.round(ascent * 0.72)
+    const xHeight = os2 !== undefined && os2.length >= 88 && view.getUint16(os2.offset) >= 2
+      ? view.getInt16(os2.offset + 86)
+      : Math.round(capHeight * 0.7)
 
     const post = tables.get("post")
     const italicAngle = post !== undefined && post.length >= 8
@@ -231,12 +239,15 @@ export const parseFont = (bytes: Uint8Array): Effect.Effect<ParsedFont, OfficeEr
       ascent,
       descent,
       capHeight,
+      xHeight,
+      lineGap,
       italicAngle,
       numGlyphs,
       indexToLocFormat,
       advanceWidths,
       cmap,
-      tables
+      tables,
+      kerning: readKerning(bytes, tables)
     }
   })
 
@@ -455,7 +466,9 @@ const utf16BeHex = (str: string): string => {
 }
 
 /** Generates a PDF `/ToUnicode` CMap stream mapping each used glyph ID to its Unicode string. */
-export const buildToUnicodeCmap = (usedGlyphs: ReadonlyMap<number, string>): Uint8Array => {
+export const buildToUnicodeCmap = (usedGlyphs: ReadonlyMap<number, string>, codeBytes: 1 | 2 = 2): Uint8Array => {
+  const code = (value: number) =>
+    codeBytes === 1 ? Str.padStart(2, "0")(Str.toUpperCase(value.toString(16))) : hex4(value)
   const entries = Arr.sort(
     Arr.fromIterable(usedGlyphs.keys()),
     Num.Order
@@ -468,7 +481,7 @@ export const buildToUnicodeCmap = (usedGlyphs: ReadonlyMap<number, string>): Uin
     "/CMapName /Adobe-Identity-UCS def",
     "/CMapType 2 def",
     "1 begincodespacerange",
-    "<0000> <FFFF>",
+    codeBytes === 1 ? "<00> <FF>" : "<0000> <FFFF>",
     "endcodespacerange"
   ]
 
@@ -478,7 +491,7 @@ export const buildToUnicodeCmap = (usedGlyphs: ReadonlyMap<number, string>): Uin
     lines.push(`${chunk.length} beginbfchar`)
     for (const gid of chunk) {
       const ch = usedGlyphs.get(gid) ?? ""
-      lines.push(`<${hex4(gid)}> <${utf16BeHex(ch)}>`)
+      lines.push(`<${code(gid)}> <${utf16BeHex(ch)}>`)
     }
     lines.push("endbfchar")
   }
