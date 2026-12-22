@@ -60,10 +60,11 @@ import {
   remapRefs,
   writePdf
 } from "./internal/pdfObjects.ts"
-import { extractExistingPageText } from "./internal/pdfText.ts"
+import { extractExistingPageText, extractPageGlyphs } from "./internal/pdfText.ts"
+import { positionText, visibleBox } from "./internal/pdfTextLayout.ts"
 import { utf8Encode } from "./internal/text.ts"
 import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
-import { OfficeError, Unsupported } from "./OfficeError.ts"
+import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
  * Document metadata stored in the PDF `/Info` dictionary.
@@ -1203,6 +1204,168 @@ export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string
     }
     return out
   })
+
+/**
+ * One drawn character on a page and the box it fills, in points, in the page as a viewer
+ * shows it (origin at the top left).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextGlyph {
+  readonly text: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/**
+ * A run of text drawn in one font and size along one baseline, without a gap wide enough
+ * to separate columns or table cells.
+ *
+ * **Details**
+ *
+ * Coordinates are in points in the page as a viewer shows it: the crop box with the page's
+ * rotation applied, origin at the top left and y growing down. `x`, `y`, `width` and
+ * `height` bound the run from the font's descent to its ascent. `baseline` is where the
+ * first glyph sits. `angle` is the baseline's direction in degrees, counterclockwise, so
+ * ordinary text has angle 0. Gaps between words become single spaces in `text`, and
+ * `glyphs` lists the characters actually drawn.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextRun {
+  readonly text: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly baseline: readonly [x: number, y: number]
+  /** The font size in points, after any scaling the page applies. */
+  readonly size: number
+  /** The font's PostScript name, without a subset prefix, or "" when the file names none. */
+  readonly font: string
+  readonly angle: number
+  readonly glyphs: ReadonlyArray<TextGlyph>
+}
+
+/**
+ * The runs that share a baseline, read along it, with the box around them. `text` joins
+ * the runs with a space.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface TextLine {
+  readonly text: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly angle: number
+  readonly runs: ReadonlyArray<TextRun>
+}
+
+/**
+ * The positioned text of one page: its runs in the order the page draws them, and the
+ * same runs grouped into lines from top to bottom.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface PageText {
+  /** The page number, from 1. */
+  readonly page: number
+  /** The page's size in points as a viewer shows it, after rotation. */
+  readonly width: number
+  readonly height: number
+  readonly runs: ReadonlyArray<TextRun>
+  readonly lines: ReadonlyArray<TextLine>
+}
+
+/**
+ * Reads where each piece of text sits on the page, for pulling tables, form values or
+ * labelled fields out of a PDF by position.
+ *
+ * **When to use**
+ *
+ * Use when the layout carries meaning, as in reports and tables, where plain `text` loses
+ * which value sits in which column. Use `text` when reading order is enough.
+ *
+ * **Details**
+ *
+ * Pages built in this document and not yet encoded are laid out first, so their positions
+ * are the ones `encode` writes. Text in form XObjects is included; text in annotations is
+ * not.
+ *
+ * **Gotchas**
+ *
+ * A run ends at a gap wider than 0.6 of the font size, so a table's cells come out as
+ * separate runs while words in a sentence stay together. Justified text with very wide
+ * spaces can split into several runs on one line; `lines` joins them again.
+ *
+ * **Example** (Reading a page's lines)
+ *
+ * ```ts import.meta.vitest
+ * import { Effect } from "effect"
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const doc = Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Unit 4 West")])]))
+ * const [page] = Effect.runSync(Pdf.textContent(doc))
+ * page?.lines.map((line) => line.text) // => ["Unit 4 West"]
+ * ```
+ *
+ * @see text for plain text in reading order
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const textContent: {
+  (options?: { readonly pages?: ReadonlyArray<number> | undefined }): (
+    self: Document
+  ) => Effect.Effect<ReadonlyArray<PageText>, OfficeError>
+  (
+    self: Document,
+    options?: { readonly pages?: ReadonlyArray<number> | undefined }
+  ): Effect.Effect<ReadonlyArray<PageText>, OfficeError>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  Effect.fnUntraced(function*(
+    self: Document,
+    options?: { readonly pages?: ReadonlyArray<number> | undefined }
+  ) {
+    const numbers = options?.pages ?? Arr.makeBy(self.items.length, Num.increment)
+    const missing = Arr.filter(numbers, (n) => !Number.isInteger(n) || n < 1 || n > self.items.length)
+    if (missing.length > 0) {
+      return yield* OfficeError.make({
+        reason: NotFound.make({
+          message: `The document has ${self.items.length} pages; there is no page ${
+            Arr.join(Arr.map(missing, String), ", ")
+          }`
+        })
+      })
+    }
+    // Pages built here have no positions until they are laid out, so encode them first
+    const laidOut = Arr.some(numbers, (n) => self.items[n - 1]!._tag === "Page")
+      ? yield* encode(self).pipe(Effect.flatMap(decode))
+      : self
+    const out: Array<PageText> = []
+    for (const n of numbers) {
+      const item = laidOut.items[n - 1]
+      if (item === undefined || item._tag !== "Existing") continue
+      const glyphs = yield* extractPageGlyphs(item.objects, item.pageId, item.inheritedResources)
+      const box = visibleBox(item.objects, item.pageId, item.cropBox)
+      out.push({ page: n, ...positionText(glyphs, box, item.rotation) })
+    }
+    return out
+  })
+)
 
 /**
  * Extracts all plain text from a PDF document, joining pages with a blank line.

@@ -122,7 +122,7 @@ const ligatures: Readonly<Record<string, string>> = {
 
 const ligatureForm = /[\ufb00-\ufb06]/
 
-const expandLigatures = (text: string): string =>
+export const expandLigatures = (text: string): string =>
   ligatureForm.test(text) ? Arr.join(Arr.map(Array.from(text), (c) => ligatures[c] ?? c), "") : text
 
 // -- CMaps ----------------------------------------------------------------------
@@ -223,7 +223,7 @@ const lookupCMap = (cmap: CMap, code: number): string | number | undefined => {
 
 // -- Fonts -----------------------------------------------------------------
 
-interface Font {
+export interface Font {
   /** Splits a string's bytes into character codes. */
   readonly codes: (bytes: Uint8Array) => ReadonlyArray<readonly [code: number, length: number]>
   readonly text: (code: number) => string
@@ -231,6 +231,33 @@ interface Font {
   readonly width: (code: number) => number
   /** Whether `width` comes from the file or from known metrics rather than a guess. */
   readonly widthsKnown: boolean
+  /** The base font name, without a subset prefix. */
+  readonly name: string
+  /** Ascent above the baseline and descent below it (negative), for a font size of 1. */
+  readonly ascent: number
+  readonly descent: number
+}
+
+/** A font's name and vertical extent, from its descriptor, else its standard metrics, else a guess. */
+const fontFace = (
+  loader: Loader,
+  baseFont: string,
+  descriptor: PdfValue | undefined,
+  family: StandardFontName | undefined
+): Pick<Font, "name" | "ascent" | "descent"> => {
+  const name = Str.replace(/^[A-Z]{6}\+/, "")(baseFont)
+  const metric = (key: string): number | undefined => {
+    const value = isDict(descriptor) ? loader.resolve(descriptor.entries.get(key)) : undefined
+    return typeof value === "number" && Number.isFinite(value) ? value / 1000 : undefined
+  }
+  const standard = family === undefined ? undefined : standardFontData[family]
+  const ascent = metric("Ascent")
+  const descent = metric("Descent")
+  return {
+    name,
+    ascent: ascent !== undefined && ascent > 0 ? ascent : standard === undefined ? 0.8 : standard.ascender / 1000,
+    descent: descent !== undefined && descent < 0 ? descent : standard === undefined ? -0.2 : standard.descender / 1000
+  }
 }
 
 const singleByteCodes = (bytes: Uint8Array): ReadonlyArray<readonly [number, number]> =>
@@ -374,7 +401,8 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
       codes: singleByteCodes,
       text,
       width,
-      widthsKnown: widths.length > 0 || family !== undefined
+      widthsKnown: widths.length > 0 || family !== undefined,
+      ...fontFace(loader, baseFont, descriptor, family)
     }
   })
 
@@ -424,7 +452,10 @@ const loadType0Font = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offic
       }
     }
 
+    const baseFontValue = loader.resolve(dict.entries.get("BaseFont"))
+    const descriptor = isDict(cidFont) ? loader.resolve(cidFont.entries.get("FontDescriptor")) : undefined
     return {
+      ...fontFace(loader, isName(baseFontValue) ? baseFontValue.value : "", descriptor, undefined),
       codes,
       text: (code) => {
         const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
@@ -441,7 +472,10 @@ const fallbackFont: Font = {
   codes: singleByteCodes,
   text: (code) => winAnsiChars[code] ?? "",
   width: () => 0.5,
-  widthsKnown: false
+  widthsKnown: false,
+  name: "",
+  ascent: 0.8,
+  descent: -0.2
 }
 
 const loadFont = (loader: Loader, value: PdfValue | undefined): Effect.Effect<Font, OfficeError> => {
@@ -599,9 +633,13 @@ export interface Glyph {
   readonly y: number
   readonly endX: number
   readonly endY: number
+  /** One text space unit up from the baseline, in page space: the glyph's vertical direction and size. */
+  readonly upX: number
+  readonly upY: number
   readonly spacing: number
   readonly size: number
   readonly widthsKnown: boolean
+  readonly font: Font
 }
 
 interface TextState {
@@ -697,9 +735,12 @@ export const extractPageGlyphs = (
                 y: trm[5],
                 endX: trm[4] + glyphWidth * m[0],
                 endY: trm[5] + glyphWidth * m[1],
+                upX: trm[2],
+                upY: trm[3],
                 spacing: Math.max(0, spacing) * Math.hypot(m[0], m[1]),
                 size: Math.hypot(trm[2], trm[3]),
-                widthsKnown: font.widthsKnown
+                widthsKnown: font.widthsKnown,
+                font
               })
             }
             tm = multiply([1, 0, 0, 1, advance, 0], tm)
