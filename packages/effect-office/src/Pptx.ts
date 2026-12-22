@@ -294,7 +294,8 @@ export type NumberingStyle = Paragraphs.NumberingStyle
  * **Details**
  *
  * Give `char` for a bullet character, shown in `font` (default `"Arial"`), or
- * `numbered` for a number, counting from `start` (default `1`). `color` is hex RGB,
+ * `numbered` for a number, counting from `start` (default `1`) and shown in `font`
+ * (default the theme's heading font, as PowerPoint numbers lists). `color` is hex RGB,
  * and `size` is a multiple of the text's size, from `0.25` to `4`. Without `char` or
  * `numbered`, the paragraph keeps the bullet its layout gives its level, or else
  * shows `"•"`.
@@ -491,7 +492,8 @@ export interface Crop {
  *
  * `border` draws the lines around the cell, side by side, over the table's `border`;
  * `"none"` leaves a side without a line. A line two cells share takes the setting of
- * the cell that comes later in the table. `padding` is in inches, and `valign`
+ * the cell that comes later in the table, and a line set on part of a merged
+ * cell's edge is drawn along all of it. `padding` is in inches, and `valign`
  * defaults to `"middle"`.
  *
  * @stability experimental
@@ -2196,6 +2198,10 @@ const buildTableShape = (
   // horizontal[r][c] is the line above row r in column c; vertical[r][c] the line left of column c in row r
   const horizontal = Arr.makeBy(tbl.rows.length + 1, () => Arr.makeBy(cols, (): TableLine => tableLine))
   const vertical = Arr.makeBy(tbl.rows.length, () => Arr.makeBy(cols + 1, (): TableLine => tableLine))
+  // Which cell last set each line, so a later cell's line wins a merged cell's whole edge
+  const horizontalOrder = Arr.makeBy(tbl.rows.length + 1, () => Arr.makeBy(cols, () => -1))
+  const verticalOrder = Arr.makeBy(tbl.rows.length, () => Arr.makeBy(cols + 1, () => -1))
+  let cellOrder = 0
   interface Placed {
     readonly row: number
     readonly column: number
@@ -2256,15 +2262,27 @@ const buildTableShape = (
         for (const side of [sides.top, sides.right, sides.bottom, sides.left]) {
           if (side !== undefined) checkLine(side)
         }
+        const setLine = (
+          lines: Array<Array<TableLine>>,
+          orders: Array<Array<number>>,
+          r: number,
+          col: number,
+          line: TableLine | undefined
+        ) => {
+          if (line === undefined) return
+          lines[r]![col] = line
+          orders[r]![col] = cellOrder
+        }
         for (let dc = 0; dc < colSpan; dc++) {
-          if (sides.top !== undefined) horizontal[rowIndex]![c + dc] = sides.top
-          if (sides.bottom !== undefined) horizontal[rowIndex + rowSpan]![c + dc] = sides.bottom
+          setLine(horizontal, horizontalOrder, rowIndex, c + dc, sides.top)
+          setLine(horizontal, horizontalOrder, rowIndex + rowSpan, c + dc, sides.bottom)
         }
         for (let dr = 0; dr < rowSpan; dr++) {
-          if (sides.left !== undefined) vertical[rowIndex + dr]![c] = sides.left
-          if (sides.right !== undefined) vertical[rowIndex + dr]![c + colSpan] = sides.right
+          setLine(vertical, verticalOrder, rowIndex + dr, c, sides.left)
+          setLine(vertical, verticalOrder, rowIndex + dr, c + colSpan, sides.right)
         }
       }
+      cellOrder++
       out.push({
         _tag: "Cell",
         anchor,
@@ -2276,6 +2294,38 @@ const buildTableShape = (
     }
     return out
   })
+  // A merged cell's edge is one line, so the part set last is drawn along all of it
+  const unify = (
+    lines: Array<Array<TableLine>>,
+    orders: Array<Array<number>>,
+    edge: Arr.NonEmptyReadonlyArray<readonly [number, number]>
+  ) => {
+    const [wr, wc] = Arr.reduce(
+      Arr.tailNonEmpty(edge),
+      Arr.headNonEmpty(edge),
+      (best, at) => orders[at[0]]![at[1]]! > orders[best[0]]![best[1]]! ? at : best
+    )
+    const line = lines[wr]![wc]!
+    Arr.forEach(edge, ([r, c]) => {
+      lines[r]![c] = line
+    })
+  }
+  for (const row of slots) {
+    for (const slot of row) {
+      if (slot._tag !== "Cell") continue
+      const { row: top, column: left, rowSpan, colSpan } = slot.anchor
+      if (colSpan > 1) {
+        const across = Arr.makeBy(colSpan, (dc) => left + dc)
+        unify(horizontal, horizontalOrder, Arr.map(across, (c) => [top, c] as const))
+        unify(horizontal, horizontalOrder, Arr.map(across, (c) => [top + rowSpan, c] as const))
+      }
+      if (rowSpan > 1) {
+        const down = Arr.makeBy(rowSpan, (dr) => top + dr)
+        unify(vertical, verticalOrder, Arr.map(down, (r) => [r, left] as const))
+        unify(vertical, verticalOrder, Arr.map(down, (r) => [r, left + colSpan] as const))
+      }
+    }
+  }
   // The lines of the grid cell at (row, column), drawn only on the edges of its merged cell
   const linesAt = (anchor: Placed, row: number, column: number): ReadonlyArray<Xml.Element> => {
     const top = anchor.row
@@ -2512,7 +2562,9 @@ const cropSides = (crop: Crop | undefined): Sides => {
   for (const value of [sides.top, sides.right, sides.bottom, sides.left]) {
     if (!(value >= 0 && value < 1)) throw unsupported(`An image's crop is a fraction from 0 up to 1, got ${value}`)
   }
-  if (sides.left + sides.right >= 1 || sides.top + sides.bottom >= 1) {
+  // In the 100000ths a crop is written in
+  const written = (a: number, b: number) => Math.round(a * 100_000) + Math.round(b * 100_000)
+  if (written(sides.left, sides.right) >= 100_000 || written(sides.top, sides.bottom) >= 100_000) {
     throw unsupported("An image's crop must leave some of the image in each direction")
   }
   return sides
@@ -2529,8 +2581,14 @@ const croppedSize = (image: ImageSize, crop: Crop | undefined): ImageSize => {
 
 const srcRectOf = (sides: Sides): ReadonlyArray<Xml.Element> => {
   const attributes: Record<string, string> = {}
-  for (const [side, name] of [["left", "l"], ["top", "t"], ["right", "r"], ["bottom", "b"]] as const) {
-    const value = Math.round(sides[side] * 100_000)
+  // Each pair leaves at least one 100000th of the image, however a cover crop rounds
+  const pair = (start: number, end: number): readonly [number, number] => {
+    const first = Math.round(start * 100_000)
+    return [first, Math.min(Math.round(end * 100_000), 99_999 - first)]
+  }
+  const [l, r] = pair(sides.left, sides.right)
+  const [t, b] = pair(sides.top, sides.bottom)
+  for (const [name, value] of [["l", l], ["t", t], ["r", r], ["b", b]] as const) {
     if (value > 0) attributes[name] = String(value)
   }
   return Record.isEmptyRecord(attributes) ? [] : [el("a:srcRect", attributes)]
@@ -2611,7 +2669,7 @@ const buildPlaceholderShapes = (
       nextPkg = updated
       const descr = value.alt === undefined ? {} : { descr: value.alt }
       const placed = slot.box === undefined
-        ? fitImage(info, undefined, "stretch", value.crop)
+        ? fitImage(info, undefined, value.fit ?? "contain", value.crop)
         : fitImage(info, slot.box, value.fit ?? "contain", value.crop)
       const srcRect = placed.srcRect
       const spPrChildren: ReadonlyArray<Xml.Element> = (value.fit ?? "contain") === "contain" && slot.box !== undefined
@@ -3227,9 +3285,11 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const defaults = { align: box.align, lineSpacing: box.lineSpacing, spaceAfter: box.spaceAfter }
       const written = Arr.map(box.paragraphs, (item) => Paragraphs.writeParagraph(item, textContext, defaults))
       const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
+      // A box with no text still holds the empty paragraph it is written with
+      const measured = written.length === 0 ? [Paragraphs.writeParagraph("", textContext, defaults)] : written
       const fitted = autofitText(
         box.autofit,
-        Arr.map(written, (paragraph) => Fit.fitParagraph(paragraph, textContext)),
+        Arr.map(measured, (paragraph) => Fit.fitParagraph(paragraph, textContext)),
         box,
         paddingOf(box.padding, defaultTextPadding),
         box.wrap !== false
@@ -3335,6 +3395,7 @@ const autofitText = (
   wrap: boolean
 ): { readonly box: Box; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
   if (mode === undefined) return { box, bodyChildren: [] }
+  if (mode !== "shrink" && mode !== "resize") throw unsupported(`Unknown text autofit "${String(mode)}"`)
   const area = textArea(box, insets, wrap)
   if (mode === "shrink") return { box, bodyChildren: [normAutofit(Fit.shrinkToFit(paragraphs, area))] }
   const measured = Fit.measure(paragraphs, area, 1, 0)

@@ -3,7 +3,10 @@ import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
 import { readFileSync } from "node:fs"
 import * as Fit from "../src/internal/pptxFit.ts"
-import { child, descend, descendants, elements as elementsOf } from "../src/internal/xml.ts"
+import * as Paragraphs from "../src/internal/pptxParagraph.ts"
+import * as Sizes from "../src/internal/pptxSize.ts"
+import type * as TextStyles from "../src/internal/pptxStyle.ts"
+import { child, descend, descendants, el, elements as elementsOf } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
 
@@ -84,8 +87,23 @@ describe("Pptx paragraphs", () => {
   it("numbers a bulleted placeholder level with a wider hang where the bullet was", () => {
     const shape = bodyShape(Pptx.numbered(["a"], { style: "(i)" }))
     assert.deepStrictEqual(paragraphs(shape), [
-      { marL: "342900", indent: "-342900", "a:buAutoNum": { type: "romanLcParenBoth" } }
+      {
+        marL: "342900",
+        indent: "-342900",
+        "a:buFont": { typeface: "+mj-lt" },
+        "a:buAutoNum": { type: "romanLcParenBoth" }
+      }
     ])
+  })
+
+  it("turns an inherited picture bullet into a character when given a font", () => {
+    const levels = Arr.makeBy(9, (): TextStyles.LevelStyle => ({ bullet: "picture" }))
+    const context: TextStyles.TextContext = { levels, body: {}, majorFont: undefined, minorFont: undefined }
+    const written = Paragraphs.writeParagraph(Pptx.paragraph("a", { bullet: { font: "Wingdings" } }), context)
+    assert.deepStrictEqual(
+      Arr.map(elementsOf(child(written.element, "a:pPr")!), (e) => [e.name, e.attributes]),
+      [["a:buFont", { typeface: "Wingdings" }], ["a:buChar", { char: "\u2022" }]]
+    )
   })
 
   it("writes a custom bullet's character, font, color and size", () => {
@@ -184,6 +202,18 @@ describe("Pptx tables", () => {
     assert.deepStrictEqual(sidesOf(tbl)[0], [`${k} ${k} ${k} ${k}`, `none ${k} ${k} ${k}`])
   })
 
+  it("draws a line set on part of a merged cell's edge along all of it", () => {
+    const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, border: { color: "000000", width: 1 } }, [
+      [Pptx.cell("a", { colSpan: 2 })],
+      ["b", Pptx.cell("c", { border: { top: { color: "FF0000" } } })]
+    ]))
+    const [k, red] = ["000000/12700", "FF0000/12700"]
+    assert.deepStrictEqual(sidesOf(tbl), [
+      [`${k} ${k} ${k} ${red}`, `none ${k} ${k} ${red}`],
+      [`${k} ${k} ${red} ${k}`, `${k} ${k} ${red} ${k}`]
+    ])
+  })
+
   it("draws no lines at all for a borderless table", () => {
     const tbl = tableOf(Pptx.table({ x: 0, y: 0, width: 2, height: 1, border: "none" }, [["a"]]))
     assert.deepStrictEqual(sidesOf(tbl), [["none none none none"]])
@@ -242,6 +272,11 @@ describe("Pptx images", () => {
       () => pictureOf(Pptx.image(portrait, { x: 0, y: 0, width: 1, crop: { left: 0.5, right: 0.5 } })),
       /must leave some of the image/
     )
+    // Written in 100000ths, this crop would leave nothing
+    assert.throws(
+      () => pictureOf(Pptx.image(portrait, { x: 0, y: 0, width: 1, crop: { left: 0.999996 } })),
+      /must leave some of the image/
+    )
   })
 })
 
@@ -282,6 +317,25 @@ describe("Pptx slide size", () => {
     )
     const layout = Opc.getXml(resized.package, "ppt/slideLayouts/slideLayout2.xml")!
     assert.deepStrictEqual(boxOfShape(descendants(layout, "p:sp")[0]!), [0.5625, 0.4, 8.8725, 1.2])
+  })
+
+  it("stretches shapes wrapped for older readers, and ink", () => {
+    const xfrm = (name: string) =>
+      el(name, {}, [el("a:off", { x: "100", y: "100" }), el("a:ext", { cx: "100", cy: "100" })])
+    const shape = el("p:sp", {}, [el("p:spPr", {}, [xfrm("a:xfrm")])])
+    const ink = el("p:contentPart", {}, [xfrm("p14:xfrm")])
+    const slide = el("p:sld", {}, [
+      el("p:cSld", {}, [
+        el("p:spTree", {}, [
+          el("mc:AlternateContent", {}, [el("mc:Choice", { Requires: "p14" }, [ink]), el("mc:Fallback", {}, [shape])])
+        ])
+      ])
+    ])
+    const scaled = Sizes.scaleSlidePart(slide, 0.5, 2)
+    assert.deepStrictEqual(
+      Arr.map(descendants(scaled, "a:ext"), (e) => e.attributes),
+      [{ cx: "50", cy: "200" }, { cx: "50", cy: "200" }]
+    )
   })
 
   it("changes only the size when asked not to scale", () => {
@@ -397,6 +451,15 @@ describe("Pptx autofit", () => {
     const shape = textBoxShape(["a"], { autofit: "resize", padding: { top: 0.2, bottom: 0.3 } })
     assert.deepStrictEqual(elementsOf(bodyPr(shape)), [{ name: "a:spAutoFit", attributes: {}, children: [] }])
     assert.deepStrictEqual(extent(shape), { cx: "3657600", cy: inches(21.6 + 36) })
+  })
+
+  it("sizes an empty box to the empty line it holds", () => {
+    const shape = textBoxShape([], { autofit: "resize" })
+    assert.deepStrictEqual(extent(shape), { cx: "3657600", cy: inches(21.6 + 7.2) })
+  })
+
+  it("rejects an autofit it does not know", () => {
+    assert.throws(() => textBoxShape(["a"], { autofit: "none" }), /Unknown text autofit "none"/)
   })
 
   it("sizes a box's width too when its text does not wrap", () => {

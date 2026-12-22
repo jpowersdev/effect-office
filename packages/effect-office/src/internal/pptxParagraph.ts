@@ -196,10 +196,16 @@ const paragraphProperties = (
     if (options.size !== undefined) {
       bulletChildren.push(el("a:buSzPct", { val: String(Math.round(options.size * 100_000)) }))
     }
+    // A font given for an inherited picture bullet turns it into a character bullet
+    const inheritedChar = inherited.bullet === "char" ? inherited.bulletChar : undefined
     shownBullet = numbered
       ? Arr.join(Arr.map(Array.from(options.numbered!), (char) => numberSamples[char] ?? char), "")
-      : options.char ?? (keepsInherited ? (inherited.bulletChar ?? "\u2022") : defaultChar(level))
+      : options.char ?? (keepsInherited ? (inheritedChar ?? "\u2022") : defaultChar(level))
     if (numbered) {
+      // Numbers take the bullet font a level inherits, often a symbol font, unless set here as PowerPoint does
+      if (!keepsInherited || options.font !== undefined) {
+        bulletChildren.push(el("a:buFont", { typeface: options.font ?? "+mj-lt" }))
+      }
       bulletChildren.push(el("a:buAutoNum", {
         type: numberingSchemes[options.numbered!],
         ...(options.start === undefined || options.start === 1 ? {} : { startAt: String(options.start) })
@@ -208,7 +214,10 @@ const paragraphProperties = (
       const char = options.char ?? defaultChar(level)
       bulletChildren.push(el("a:buFont", { typeface: options.font ?? "Arial" }), el("a:buChar", { char }))
     } else if (options.font !== undefined) {
-      bulletChildren.push(el("a:buFont", { typeface: options.font }), el("a:buChar", { char: inherited.bulletChar! }))
+      bulletChildren.push(
+        el("a:buFont", { typeface: options.font }),
+        el("a:buChar", { char: inheritedChar ?? defaultChar(level) })
+      )
     }
     if ((inherited.indent ?? 0) >= 0 || (numbered && inherited.bullet !== "number")) {
       const hang = numbered ? numberHang : bulletHang

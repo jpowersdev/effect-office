@@ -92,6 +92,14 @@ const scaleShape = (shape: Xml.Element, sx: number, sy: number): Xml.Element => 
       )
     case "p:graphicFrame":
       return scaleTable(scaleChildTransform(shape, "p:xfrm", sx, sy, false), sx, sy)
+    case "p:contentPart":
+      return scaleChildTransform(shape, "p14:xfrm", sx, sy, false)
+    // Shapes newer PowerPoint wraps with a fallback for older readers, such as equations and ink
+    case "mc:AlternateContent":
+      return mapChildren(shape, (branch) =>
+        branch.name === "mc:Choice" || branch.name === "mc:Fallback"
+          ? mapChildren(branch, (inner) => scaleShape(inner, sx, sy))
+          : branch)
     default:
       return shape
   }
