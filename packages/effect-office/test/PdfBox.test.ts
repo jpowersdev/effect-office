@@ -110,6 +110,11 @@ describe("Pdf box layout", () => {
     assert.deepStrictEqual(Arr.map(laid.flow, (c) => c.width), [20, 60, 20])
   })
 
+  it("hands out only part of the space when grows add up to less than 1", () => {
+    const laid = lay(box([box([], { grow: 0.25 }), box([], { grow: 0.25 })], { direction: "row" }), 100)
+    assert.deepStrictEqual(Arr.map(laid.flow, (c) => c.width), [25, 25])
+  })
+
   it("shrinks children by their width, no narrower than their longest word, and keeps a set width", () => {
     const laid = lay(
       box([words([30, 30, 30, 30]), words([40, 40, 40]), box([], { width: 50 })], { direction: "row" }),
@@ -220,6 +225,11 @@ describe("Pdf box layout", () => {
     )
   })
 
+  it("keeps an absolute child with no side set inside its parent", () => {
+    const laid = lay(box([box([words([30, 30, 30])], { position: { top: 0 } })], { padding: { left: 20 } }), 100)
+    assert.deepStrictEqual(Arr.map(laid.absolute, (c) => [c.x, c.width]), [[20, 80]])
+  })
+
   it("scales corner radii down together when they don't fit a side", () => {
     assert.deepStrictEqual(fitRadii({ topLeft: 30, topRight: 30, bottomRight: 0, bottomLeft: 0 }, 40, 100), {
       topLeft: 20,
@@ -286,7 +296,29 @@ describe("Pdf box splitting", () => {
     const tall = [solid(10, 30), solid(10, 30)]
     assert.isUndefined(split(engine(), box(tall, { keepTogether: true }), 50, undefined, 40, false))
     assert.isUndefined(split(engine(), box(tall, { height: 60 }), 50, undefined, 40, false))
-    assert.isUndefined(split(engine(), box(tall, { keepTogether: true }), 50, undefined, 40, true)!.tail)
+    assert.isUndefined(split(engine(), box(tall, { height: 60 }), 50, undefined, 40, true)!.tail)
+  })
+
+  it("splits a nested box that keeps together when it can't fit on any page", () => {
+    const node = box([box([solid(10, 30), solid(10, 30)], { keepTogether: true })])
+    const cut = split(engine(), node, 50, undefined, 40, true)!
+    assert.strictEqual(lay(cut.head as BoxNode, 50).height, 30)
+    assert.strictEqual(lay(cut.tail as BoxNode, 50).height, 30)
+  })
+
+  it.each(["center", "end"] as const)("keeps a row's short child whole when aligned: %s", (align) => {
+    const node = box([words([10, 10, 10, 10]), solid(10, 15)], { direction: "row", align })
+    const cut = split(engine(), node, 20, undefined, 20, false)!
+    const tail = cut.tail as BoxNode
+    assert.deepStrictEqual(Arr.map(tail.children, (c) => (c as BoxNode).children.length), [1, 0])
+  })
+
+  it("keeps the bottom border when nothing carries on", () => {
+    const border = { width: 2, color: "000000" }
+    const node = box([solid(10, 50), box([solid(10, 40)], { padding: { bottom: 40 } })], { border })
+    assert.deepStrictEqual(split(engine(), node, 50, undefined, 100, false), { head: node, tail: undefined })
+    const row = box([solid(10, 200)], { border, direction: "row" })
+    assert.deepStrictEqual(split(engine(), row, 50, undefined, 100, true), { head: row, tail: undefined })
   })
 
   it("leaves a box whole when only its bottom padding runs over", () => {
@@ -474,6 +506,30 @@ describe("Pdf boxes", () => {
       const pages = yield* linesOf(doc)
       assert.deepStrictEqual(text, ["cover", "2/2"])
       assert.deepStrictEqual(pages[1], ["2/2"])
+    }))
+
+  it.effect.each(
+    [
+      ["breaks before", Pdf.box([Pdf.paragraph(["On ", Pdf.pageNumber()])], { breakBefore: true })],
+      [
+        "keeps together",
+        Pdf.box([Pdf.paragraph(["On ", Pdf.pageNumber()]), Pdf.box([], { height: 60 })], { keepTogether: true })
+      ],
+      ["is a paragraph", Pdf.paragraph(["On ", Pdf.pageNumber()], { size: 40 })]
+    ] as const
+  )("numbers a block that moves to the next page by that page: %s", ([, block]) =>
+    Effect.gen(function*() {
+      const doc = yield* flowed([p("Before"), Pdf.box([], { height: 640 }), block, p("After")])
+      const pages = yield* linesOf(doc)
+      assert.deepStrictEqual(pages, [["Before"], ["On 2", "After"]])
+    }))
+
+  it.effect("sizes a table in a row so its cells don't wrap", () =>
+    Effect.gen(function*() {
+      const table = Pdf.table([["Alpha beta", "Gamma"], ["delta", "epsilon zeta"]])
+      const doc = yield* flowed([Pdf.box([table, p("Right")], { direction: "row" })])
+      const pages = yield* linesOf(doc)
+      assert.deepStrictEqual(pages, [["Alpha beta Gamma Right", "delta epsilon zeta"]])
     }))
 
   it.effect("rejects fixed on a box inside another box", () =>

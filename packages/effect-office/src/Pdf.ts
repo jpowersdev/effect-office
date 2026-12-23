@@ -585,7 +585,8 @@ export interface BorderSide {
  * each of its children at the same depth; the part before the break loses its bottom
  * border and padding, the part after loses its top ones. A box with `keepTogether` moves
  * to the next page instead, if it fits there; one with a `height`, or a wrapping column,
- * is never split. `breakBefore` starts a new page. A box with `fixed`, at the top of a
+ * is never split, and one whose content fits but whose bottom padding doesn't stays whole,
+ * its padding running into the margin. `breakBefore` starts a new page. A box with `fixed`, at the top of a
  * flow, repeats on every page from the one it appears on: with `position`, at that place
  * on each page; otherwise at the top of each page, above the content (one that comes after
  * content on a page starts on the next page).
@@ -1262,6 +1263,8 @@ const flowPass = (
   const fixedTop: Array<Box> = []
   const fixedOverlay: Array<Box> = []
   let usesFields = false
+  /** The page the block being laid out starts on, once some of it is placed. */
+  let startedOn: number | undefined
   let pageTop: Array<Block> = []
   let pageOverlay: Array<Block> = []
   let pageColumns: Array<ReadonlyArray<Block>> = []
@@ -1324,6 +1327,7 @@ const flowPass = (
   }
 
   const place = (block: Block) => {
+    startedOn ??= pagesOut.length
     current.push(block)
     placed++
   }
@@ -1368,25 +1372,7 @@ const flowPass = (
     }
   }
 
-  for (const raw of blocks) {
-    if (raw._tag === "Box") {
-      checkNotFixed(raw.children)
-      if (raw.fixed === true) {
-        if (raw.position !== undefined) {
-          fixedOverlay.push(raw)
-          pageOverlay.push(fill(raw))
-        } else {
-          fixedTop.push(raw)
-          if (placed === 0 && columnIndex === 0) placeTop(raw)
-        }
-        continue
-      }
-      if (raw.position !== undefined) {
-        pageOverlay.push(fill(raw))
-        continue
-      }
-    }
-    const block = fill(raw)
+  const placeBlock = (block: Block) => {
     switch (block._tag) {
       case "Paragraph": {
         const pad = paragraphPadding(block)
@@ -1571,6 +1557,44 @@ const flowPass = (
         flowBox(block)
         break
       }
+    }
+  }
+
+  for (const raw of blocks) {
+    if (raw._tag === "Box") {
+      checkNotFixed(raw.children)
+      if (raw.fixed === true) {
+        if (raw.position !== undefined) {
+          fixedOverlay.push(raw)
+          pageOverlay.push(fill(raw))
+        } else {
+          fixedTop.push(raw)
+          if (placed === 0 && columnIndex === 0) placeTop(raw)
+        }
+        continue
+      }
+      if (raw.position !== undefined) {
+        pageOverlay.push(fill(raw))
+        continue
+      }
+    }
+    if (!hasFields(raw)) {
+      placeBlock(raw)
+      continue
+    }
+    // The page a block starts on is known only once it is placed. When it moves on to the
+    // next page, take it back and lay it out there, with that page's number.
+    const before = { y, placed, columnIndex, pageColumns: [...pageColumns], budget: tablePaddingBudget.remaining }
+    const open = { current: [...current], pageTop, pageOverlay, columnTop, pages: pagesOut.length }
+    startedOn = undefined
+    placeBlock(fill(raw))
+    if (startedOn !== undefined && startedOn !== open.pages) {
+      pagesOut.length = open.pages
+      ;({ columnIndex, pageColumns, placed, y } = before)
+      ;({ columnTop, current, pageOverlay, pageTop } = open)
+      tablePaddingBudget.remaining = before.budget
+      finishPage()
+      placeBlock(fill(raw))
     }
   }
 
@@ -4715,7 +4739,10 @@ const tableRowHeights = (block: Table, width: number, registered: Registered): R
   return Arr.map(block.rows, (row, i) => tableRowHeight(widths, row, block.header === true && i === 0, registered))
 }
 
-/** The width of a table's columns when nothing wraps (`max`), or when every word is on its own line. */
+/**
+ * The width a table needs so nothing wraps (`max`), or so no word breaks. Columns without a
+ * set width are each drawn an equal part of the table, so the widest one decides.
+ */
 const tableIntrinsic = (block: Table, registered: Registered, max: boolean): number => {
   const cols = tableColumnCount(block)
   const natural = Arr.makeBy(cols, () => 0)
@@ -4734,7 +4761,11 @@ const tableIntrinsic = (block: Table, registered: Registered, max: boolean): num
       col += span
     }
   })
-  return Num.sumAll(Arr.makeBy(cols, (c) => block.widths?.[c] ?? natural[c]!))
+  const set = Arr.makeBy(cols, (c) => block.widths?.[c])
+  const setCount = Arr.filter(set, Predicate.isNotUndefined).length
+  const setWidth = Num.sumAll(Arr.map(set, (width) => width ?? 0))
+  const widest = Arr.reduce(natural, 0, (m, width, c) => set[c] === undefined ? Math.max(m, width) : m)
+  return Math.max(widest * cols, setWidth * cols / Math.max(1, setCount))
 }
 
 const leafHeight = (block: Block, width: number, registered: Registered): number => {
