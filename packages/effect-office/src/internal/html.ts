@@ -491,9 +491,17 @@ const parseAttributes = (raw: string): Readonly<Record<string, string>> => {
   return attrs
 }
 
+/** How deep elements can be nested. The tree is walked with recursive functions. */
+const maxOpenElements = 256
+
+/** Elements whose own text is not shown, so nesting cannot stop at one of them. */
+const tableParts = new Set(["table", "thead", "tbody", "tfoot", "tr"])
+
 const parseHtmlTree = (html: string): HtmlElement => {
   const root: HtmlElement = { _tag: "Element", name: "#root", attrs: {}, children: [] }
   const stack: Array<HtmlElement> = [root]
+  // How many elements of each name are open but too deep to nest. What is in them goes into the last one that is not.
+  const tooDeep = new Map<string, number>()
   let i = 0
 
   while (i < html.length) {
@@ -526,13 +534,20 @@ const parseHtmlTree = (html: string): HtmlElement => {
       const gtOpt = Str.indexOf(">")(Str.slice(lt + 2)(html))
       if (Option.isNone(gtOpt)) break
       const closeName = Str.toLowerCase(Str.trim(Str.slice(lt + 2, lt + 2 + gtOpt.value)(html)))
+      i = lt + 2 + gtOpt.value + 1
+      const skipped = tooDeep.get(closeName)
+      if (skipped !== undefined) {
+        if (skipped === 1) tooDeep.delete(closeName)
+        else tooDeep.set(closeName, skipped - 1)
+        continue
+      }
       for (let k = stack.length - 1; k >= 1; k--) {
         if (stack[k]!.name === closeName) {
           stack.length = k
+          tooDeep.clear()
           break
         }
       }
-      i = lt + 2 + gtOpt.value + 1
       continue
     }
 
@@ -569,7 +584,7 @@ const parseHtmlTree = (html: string): HtmlElement => {
     const attrStr = Str.slice(nameMatch[1]!.length)(cleaned)
     const attrs = parseAttributes(attrStr)
 
-    autoCloseParent(stack, tagName)
+    if (tooDeep.size === 0) autoCloseParent(stack, tagName)
 
     const elem: HtmlElement = { _tag: "Element", name: tagName, attrs, children: [] }
     stack[stack.length - 1]!.children.push(elem)
@@ -588,7 +603,10 @@ const parseHtmlTree = (html: string): HtmlElement => {
     }
 
     if (!selfClosing && !voidTags.has(tagName)) {
-      stack.push(elem)
+      const isTooDeep = tooDeep.size > 0 ||
+        (stack.length > maxOpenElements && !tableParts.has(stack[stack.length - 1]!.name))
+      if (isTooDeep) tooDeep.set(tagName, (tooDeep.get(tagName) ?? 0) + 1)
+      else stack.push(elem)
     }
   }
 

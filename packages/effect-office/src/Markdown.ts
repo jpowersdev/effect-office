@@ -746,7 +746,7 @@ const parseTableSeparator = (line: string): ReadonlyArray<"left" | "center" | "r
   return aligns
 }
 
-const isRuleLine = (line: string): boolean => /^(?:\s*[-*_]\s*){3,}$/.test(line)
+const isRuleLine = (line: string): boolean => /^\s*(?:[-*_]\s*){3,}$/.test(line)
 const isFenceLine = (line: string): RegExpExecArray | null => /^(`{3,}|~{3,})\s*([^\s`]*)\s*$/.exec(Str.trimStart(line))
 const isHeadingLine = (line: string): RegExpExecArray | null => /^(#{1,6})\s+(.*)$/.exec(Str.trimStart(line))
 const isBulletLine = (line: string): RegExpExecArray | null => /^\s*[-*+]\s+(.*)$/.exec(line)
