@@ -80,7 +80,8 @@ it.effect("converts units, percentages and sides, but not text that looks like t
     const empty = yield* Docx.encode(Docx.empty)
     const strict = yield* toStrict(
       empty,
-      (xml) => xml.replace(/<w:body[\s\S]*<\/w:body>/, body).replace("<w:document", `<w:document w:conformance="strict"`)
+      (xml) =>
+        xml.replace(/<w:body[\s\S]*<\/w:body>/, body).replace("<w:document", `<w:document w:conformance="strict"`)
     )
     const doc = yield* Docx.decode(strict)
     const root = Opc.getXml(doc.package, doc.main)!

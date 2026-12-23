@@ -118,7 +118,9 @@ it("reads merged cells from slides and sheets", () => {
     [Pptx.cell("Region", { rowSpan: 2 }), Pptx.cell("Sales", { colSpan: 2 })],
     ["Q1", "Q2"]
   ]
-  const deck = Pptx.empty.pipe(Pptx.append([Pptx.slide("Title Only", { shapes: [Pptx.table({ x: 1, y: 1, width: 8, height: 2 }, rows)] })]))
+  const deck = Pptx.empty.pipe(
+    Pptx.append([Pptx.slide("Title Only", { shapes: [Pptx.table({ x: 1, y: 1, width: 8, height: 2 }, rows)] })])
+  )
   const slide = Convert.pptxToDocument(deck).blocks.find((block) => block._tag === "Table")
   assert.deepStrictEqual(slide?._tag === "Table" ? slide.merged : undefined, merged.slice(0, 2))
 

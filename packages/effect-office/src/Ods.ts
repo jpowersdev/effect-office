@@ -21,8 +21,8 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
-import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { formatAddress } from "./internal/cells.ts"
+import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
   addAutomaticStyle,
   automaticStyleNames,

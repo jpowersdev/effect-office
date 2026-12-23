@@ -112,11 +112,11 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
         return [
           Pdf.table(
             Arr.map(tableRows(block), (row, index) =>
-                Arr.map(row, ({ colSpan, value }) => {
-                  // Header text, links included, shows in the header color on its dark fill
-                  const text = index === 0 ? spansOf(value, { color: "FFFFFF" }) : spansOf(value)
-                  return colSpan === 1 ? text : Pdf.cell(text, { colSpan })
-                })),
+              Arr.map(row, ({ colSpan, value }) => {
+                // Header text, links included, shows in the header color on its dark fill
+                const text = index === 0 ? spansOf(value, { color: "FFFFFF" }) : spansOf(value)
+                return colSpan === 1 ? text : Pdf.cell(text, { colSpan })
+              })),
             { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
           )
         ]

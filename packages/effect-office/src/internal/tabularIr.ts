@@ -99,10 +99,22 @@ export const readXlsxSheet = (
   workbook: Xlsx.Workbook,
   sheet: string,
   budget?: TabularBudget
-): IrDocument => tableFromStringGrid(workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))), sheet, budget, Xlsx.mergedCells(workbook, sheet))
+): IrDocument =>
+  tableFromStringGrid(
+    workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))),
+    sheet,
+    budget,
+    Xlsx.mergedCells(workbook, sheet)
+  )
 
 export const readOdsSheet = (
   workbook: Ods.Workbook,
   sheet: string,
   budget?: TabularBudget
-): IrDocument => tableFromStringGrid(workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))), sheet, budget, Ods.mergedCells(workbook, sheet))
+): IrDocument =>
+  tableFromStringGrid(
+    workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))),
+    sheet,
+    budget,
+    Ods.mergedCells(workbook, sheet)
+  )

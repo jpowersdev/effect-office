@@ -969,11 +969,14 @@ const renderDocxBlocks = (
         const widths = Arr.makeBy(cols, () => Math.floor(468 / cols))
         return [
           Docx.table(
-            Arr.map(spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []), (row) =>
+            Arr.map(
+              spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []),
+              (row) =>
                 Arr.map(row, ({ colSpan, rowSpan, value }) =>
                   colSpan === 1 && rowSpan === 1
                     ? toDocxInlines(value)
-                    : Docx.cell(toDocxInlines(value), { colSpan, rowSpan }))),
+                    : Docx.cell(toDocxInlines(value), { colSpan, rowSpan }))
+            ),
             {
               header: true,
               headerFill: "0F172A",

@@ -229,11 +229,14 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>, notes: { next: number }
       case "Table":
         return [
           Odt.table(
-            Arr.map(spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []), (row) =>
+            Arr.map(
+              spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []),
+              (row) =>
                 Arr.map(row, ({ colSpan, rowSpan, value }) => {
                   const text = plainText(withoutNotes(value))
                   return colSpan === 1 && rowSpan === 1 ? text : Odt.cell(text, { colSpan, rowSpan })
-                })),
+                })
+            ),
             { header: true }
           )
         ]
