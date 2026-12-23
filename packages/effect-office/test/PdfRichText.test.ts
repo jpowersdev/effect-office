@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema"
 import { crc32, deflateSync } from "node:zlib"
 import * as Convert from "../src/Convert.ts"
 import { breakRanges } from "../src/internal/lineBreak.ts"
-import { isDict } from "../src/internal/pdfObjects.ts"
+import { decodeStreamData, isArray, isDict, isStream } from "../src/internal/pdfObjects.ts"
 import { parseSvgPath } from "../src/internal/pdfPath.ts"
 import * as Markdown from "../src/Markdown.ts"
 import { OfficeError } from "../src/OfficeError.ts"
@@ -51,6 +51,32 @@ const drawn = (ops: ReadonlyArray<Pdf.DrawOp>, origin?: "bottom-left" | "top-lef
   Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.drawing(504, 200, ops, { origin })])]))
 
 const close = (actual: number, expected: number, delta = 0.05) => assert.closeTo(actual, expected, delta)
+
+/** The objects of the first page of a document, once encoded and decoded. */
+const objectsOf = (doc: Pdf.Document) =>
+  Pdf.encode(doc).pipe(
+    Effect.flatMap(Pdf.decode),
+    Effect.map((decoded) => {
+      const page = decoded.items[0]!
+      return page._tag === "Existing" ? [...page.objects.values()] : []
+    })
+  )
+
+/** The content streams of a document's first page, decompressed, as text. */
+const contentOf = (doc: Pdf.Document) =>
+  Effect.gen(function*() {
+    const objects = yield* objectsOf(doc)
+    const streams = Arr.filter(objects, (value) => isStream(value) && !value.dict.entries.has("Subtype"))
+    const texts = yield* Effect.forEach(
+      streams,
+      (stream) =>
+        isStream(stream)
+          ? decodeStreamData(stream).pipe(Effect.map((bytes) => new TextDecoder("latin1").decode(bytes)))
+          : Effect.succeed(""),
+      { concurrency: 1 }
+    )
+    return Arr.join(texts, "\n")
+  })
 
 const fails = <A>(effect: Effect.Effect<A, OfficeError>, message: RegExp) =>
   Effect.gen(function*() {
@@ -130,6 +156,41 @@ describe("Pdf rich text", () => {
       close(split[1]!.lines[0]!.x, 54)
     }))
 
+  it.effect("ends a justified page at a newline without stretching the line", () =>
+    Effect.gen(function*() {
+      // Room for one line a page, so the first page ends at the newline
+      const pages = yield* flowed([Pdf.paragraph(`Short line\n${lorem}`, { align: "justify" })], { height: 122 }).pipe(
+        Effect.flatMap(textOf)
+      )
+      const first = pages[0]!.lines
+      assert.deepStrictEqual(Arr.map(first, (line) => line.text), ["Short line"])
+      assert.isBelow(first[0]!.width, 60)
+    }))
+
+  it.effect("stretches no-break spaces along with spaces, so justified lines end at the margin", () =>
+    Effect.gen(function*() {
+      const text = Arr.join(Arr.makeBy(30, () => "ship 10\u00a0kg"), " ")
+      const [page] = yield* flowed([Pdf.paragraph(text, { align: "justify" })], { width: 300 }).pipe(
+        Effect.flatMap(textOf)
+      )
+      for (const line of page!.lines.slice(0, -1)) close(line.x + line.width, 246, 0.5)
+    }))
+
+  it.effect("reads Word's named highlight colors and leaves out ones it doesn't know", () =>
+    Effect.gen(function*() {
+      const content = yield* contentOf(
+        Pdf.empty.pipe(Pdf.append([Pdf.page([
+          Pdf.paragraph([
+            Pdf.span("yellow", { highlight: "yellow" }),
+            Pdf.span("hex", { highlight: "#00F" }),
+            Pdf.span("unknown", { highlight: "chartreuse" })
+          ])
+        ])]))
+      )
+      const fills = Arr.map(Array.from(content.matchAll(/([\d.]+ [\d.]+ [\d.]+) rg [-\d. ]+ re f/g)), (m) => m[1])
+      assert.deepStrictEqual(fills, ["1.000 1.000 0.000", "0.000 0.000 1.000"])
+    }))
+
   it.effect("transforms case across spans as CSS does", () =>
     Effect.gen(function*() {
       const doc = yield* flowed([
@@ -197,6 +258,11 @@ describe("Pdf rich text", () => {
       assert.strictEqual(fonts.get("over"), "Helvetica-Bold")
       const [annotation] = yield* Pdf.annotations(doc)
       assert.strictEqual(annotation?.uri, "https://example.com")
+      // A link in a table header keeps the header's white text, not link blue on the dark fill
+      const table = Convert.markdownToPdf(Markdown.decodeString("| [Docs](https://example.com) |\n| --- |\n| x |"))
+      const content = yield* contentOf(table)
+      assert.include(content, "1.000 1.000 1.000 rg")
+      assert.notInclude(content, "0.114 0.306 0.847 rg")
     }))
 
   it.effect("rejects a size that is not a positive number", () =>
@@ -294,6 +360,35 @@ describe("Pdf drawing", () => {
       close(page!.runs[0]!.baseline[1], 792 - (538 + 30) + 8.5)
     }))
 
+  it.effect("ends with an ellipsis even when no character fits beside it", () =>
+    Effect.gen(function*() {
+      const [page] = yield* textOf(drawn([
+        { op: "textBox", text: "Extraordinarily long words", x: 0, y: 0, width: 60, height: 12, overflow: "ellipsis" },
+        { op: "textBox", text: "Wide", x: 0, y: 100, width: 8, height: 12, overflow: "ellipsis" }
+      ]))
+      // Lines read top to bottom: the box at y 100 is higher on the page
+      const [bare, shortened] = page!.lines
+      assert.isTrue(shortened!.text.endsWith("\u2026"))
+      assert.isAtMost(shortened!.width, 60.01)
+      assert.strictEqual(bare!.text, "\u2026")
+    }))
+
+  it.effect("draws nothing for a shape with no path, and clips everything to one", () =>
+    Effect.gen(function*() {
+      const content = yield* contentOf(drawn([
+        { op: "polygon", points: [], fill: "FF0000" },
+        { op: "path", d: "", stroke: "00FF00" },
+        {
+          op: "group",
+          clip: { op: "polygon", points: [] },
+          ops: [{ op: "rect", x: 0, y: 0, width: 5, height: 5, fill: "0000FF" }]
+        }
+      ]))
+      assert.notInclude(content, "1.000 0.000 0.000 rg")
+      assert.notInclude(content, "0.000 1.000 0.000 RG")
+      assert.include(content, "0 0 0 0 re W n")
+    }))
+
   it.effect("fits an image inside its box, or covers the box with it", () =>
     Effect.gen(function*() {
       const wide = png(4, 2)
@@ -349,6 +444,32 @@ describe("Pdf drawing", () => {
         ),
         /at least one color stop/
       )
+    }))
+
+  it.effect("builds gradient functions with increasing bounds, for one stop or hard stops", () =>
+    Effect.gen(function*() {
+      const functionOf = (stops: ReadonlyArray<{ readonly offset: number; readonly color: string }>) =>
+        objectsOf(drawn([{
+          op: "rect",
+          x: 0,
+          y: 0,
+          width: 10,
+          height: 10,
+          fill: { type: "linear", x1: 0, y1: 0, x2: 10, y2: 0, stops }
+        }])).pipe(Effect.map((objects) => {
+          const shading = Arr.findFirst(objects, (value) => isDict(value) && value.entries.has("ShadingType"))
+          return shading._tag === "Some" && isDict(shading.value) ? shading.value.entries.get("Function") : undefined
+        }))
+      const single = yield* functionOf([{ offset: 1, color: "FF0000" }])
+      assert.isTrue(isDict(single) && single.entries.get("FunctionType") === 2)
+      const hard = yield* functionOf([
+        { offset: 0, color: "FF0000" },
+        { offset: 0.5, color: "FF0000" },
+        { offset: 0.5, color: "0000FF" },
+        { offset: 1, color: "0000FF" }
+      ])
+      const bounds = isDict(hard) ? hard.entries.get("Bounds") : undefined
+      assert.deepStrictEqual(isArray(bounds) ? bounds.items : [], [0.5])
     }))
 
   it.effect("transforms a group's operations and puts links over their transformed box", () =>

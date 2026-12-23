@@ -86,7 +86,8 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
         return [
           Pdf.table(
             [
-              Arr.map(block.headers, (cell) => spansOf(cell)),
+              // Header text, links included, shows in the header color on its dark fill
+              Arr.map(block.headers, (cell) => spansOf(cell, { color: "FFFFFF" })),
               ...Arr.map(block.rows, (row) => Arr.map(row, (cell) => spansOf(cell)))
             ],
             { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }

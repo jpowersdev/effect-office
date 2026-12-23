@@ -1117,7 +1117,9 @@ const flowWithFonts = (
             spaceBefore: lead,
             spaceAfter: isLast ? spaceAfter : 0
           }
-          current.push(isLast || block.align !== "justify" ? piece : continued(piece))
+          // A piece whose last line wrapped carries on; one that ends at a newline ends a paragraph
+          const wraps = !isLast && block.align === "justify" && !lines[index + count - 1]!.last
+          current.push(wraps ? continued(piece) : piece)
           y -= lead + height + pad.y * 2 + (isLast ? spaceAfter : 0)
           index += count
           if (!isLast) flushPage()
@@ -3169,6 +3171,33 @@ const mergeStyle = (base: TextStyle, over: TextStyle): TextStyle => {
 
 const textError = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
 
+// Word's highlight colors, which formatted text written for Word names rather than gives in hex
+const highlightNames: Readonly<Record<string, string>> = {
+  black: "000000",
+  blue: "0000FF",
+  cyan: "00FFFF",
+  green: "00FF00",
+  magenta: "FF00FF",
+  red: "FF0000",
+  yellow: "FFFF00",
+  white: "FFFFFF",
+  darkblue: "000080",
+  darkcyan: "008080",
+  darkgreen: "008000",
+  darkmagenta: "800080",
+  darkred: "800000",
+  darkyellow: "808000",
+  darkgray: "808080",
+  lightgray: "C0C0C0"
+}
+
+/** A highlight as hex RGB: hex as given, or one of Word's named colors; none for `"none"` or a name it doesn't know. */
+const highlightColor = (value: string | undefined): string | undefined => {
+  if (value === undefined) return undefined
+  if (/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value)) return value
+  return highlightNames[Str.toLowerCase(value)]
+}
+
 interface ResolvedText {
   readonly runs: ReadonlyArray<Run<FontRef>>
   /** Each run as a span, with its whole style and its text already transformed. */
@@ -3206,7 +3235,7 @@ const resolveText = (
       color: style.color ?? defaults.color,
       underline: style.underline === true,
       strike: style.strike === true,
-      highlight: style.highlight,
+      highlight: highlightColor(style.highlight),
       characterSpacing: spacing,
       link
     }
@@ -3358,7 +3387,7 @@ const shadingResource = (state: EncoderState, res: Resources, gradient: Gradient
   const stops = [
     ...(first.offset > 0 ? [{ offset: 0, color: first.color }] : []),
     ...sorted,
-    ...(last.offset < 1 || sorted.length === 1 ? [{ offset: 1, color: last.color }] : [])
+    ...(last.offset < 1 ? [{ offset: 1, color: last.color }] : [])
   ]
   const interpolate = (from: ReadonlyArray<number>, to: ReadonlyArray<number>) =>
     pdfDict([
@@ -3368,12 +3397,17 @@ const shadingResource = (state: EncoderState, res: Resources, gradient: Gradient
       ["C1", pdfArray([...to])],
       ["N", 1]
     ])
-  const pieces = Arr.makeBy(stops.length - 1, (i) => interpolate(stops[i]!.color, stops[i + 1]!.color))
-  const fn = pieces.length === 1 ? pieces[0]! : pdfDict([
+  // One piece between each pair of stops (there are stops at 0 and 1, so at least one);
+  // stops at the same offset change color there at once
+  const pieces = Arr.filter(
+    Arr.makeBy(stops.length - 1, (i) => ({ from: stops[i]!, to: stops[i + 1]! })),
+    (piece) => piece.to.offset > piece.from.offset
+  )
+  const fn = pieces.length === 1 ? interpolate(pieces[0]!.from.color, pieces[0]!.to.color) : pdfDict([
     ["FunctionType", 3],
     ["Domain", pdfArray([0, 1])],
-    ["Functions", pdfArray(pieces)],
-    ["Bounds", pdfArray(Arr.map(stops.slice(1, -1), (stop) => stop.offset))],
+    ["Functions", pdfArray(Arr.map(pieces, (piece) => interpolate(piece.from.color, piece.to.color)))],
+    ["Bounds", pdfArray(Arr.map(pieces.slice(1), (piece) => piece.from.offset))],
     ["Encode", pdfArray(Arr.flatMap(pieces, () => [0, 1]))]
   ])
   const coords = gradient.type === "linear"
@@ -3585,6 +3619,8 @@ const strokeOps = (style: {
 }
 
 const paintShape = (state: EncoderState, res: Resources, path: string, style: ShapeStyle): string => {
+  // A shape with no path draws nothing
+  if (path.length === 0) return ""
   const parts: Array<string> = ["q"]
   const gs = opacityResource(
     state,
@@ -3743,7 +3779,11 @@ const drawOp = (
           parts.push(`${matrixOps(m)} cm`)
           ctm = multiply(m, ctm)
         }
-        if (op.clip !== undefined) parts.push(`${shapePath(op.clip)} ${op.clip.fillRule === "evenodd" ? "W*" : "W"} n`)
+        if (op.clip !== undefined) {
+          // Clipping to a shape with no path leaves nothing to see
+          const clip = shapePath(op.clip)
+          parts.push(clip.length === 0 ? "0 0 0 0 re W n" : `${clip} ${op.clip.fillRule === "evenodd" ? "W*" : "W"} n`)
+        }
         const children = yield* drawOps(state, res, op.ops, { ctm, flipped: frame.flipped })
         parts.push(...children, "Q")
         return Arr.join(parts, " ")

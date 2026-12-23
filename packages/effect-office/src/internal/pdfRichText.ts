@@ -141,13 +141,27 @@ const sourceOf = <F>(runs: ReadonlyArray<Run<F>>): Source<F> => {
   return { chars, styles: Arr.map(runs, (run) => run.style), styleOf }
 }
 
-/** The visible pieces of the characters from `start` to `end`, one per run they cross. */
+interface Suffix<F> {
+  readonly text: string
+  readonly style: RunStyle<F>
+}
+
+const appendTo = <F>(pieces: Array<{ text: string; style: RunStyle<F> }>, suffix: Suffix<F>) => {
+  const last = pieces[pieces.length - 1]
+  if (last !== undefined && last.style === suffix.style) last.text += suffix.text
+  else pieces.push({ text: suffix.text, style: suffix.style })
+}
+
+/**
+ * The visible pieces of the characters from `start` to `end`, one per run they cross; a
+ * hyphen in the style of the last character when `hyphen`, then `suffix`.
+ */
 const piecesOf = <F>(
   source: Source<F>,
   start: number,
   end: number,
   hyphen: boolean,
-  suffix?: string
+  suffix?: Suffix<F>
 ): ReadonlyArray<{ readonly text: string; readonly style: RunStyle<F> }> => {
   const pieces: Array<{ text: string; style: RunStyle<F> }> = []
   let current: { text: string; style: RunStyle<F> } | undefined
@@ -163,19 +177,17 @@ const piecesOf = <F>(
     if (!invisible.has(char)) current!.text += char
   }
   if (current !== undefined && current.text.length > 0) pieces.push(current)
-  const tail = (hyphen ? "-" : "") + (suffix ?? "")
-  if (tail.length > 0) {
-    const last = pieces[pieces.length - 1]
-    if (last !== undefined && source.styleOf[end - 1] === currentIndex) last.text += tail
-    else if (end > start) pieces.push({ text: tail, style: source.styles[source.styleOf[end - 1]!]! })
-  }
+  if (hyphen && end > start) appendTo(pieces, { text: "-", style: source.styles[source.styleOf[end - 1]!]! })
+  if (suffix !== undefined) appendTo(pieces, suffix)
   return pieces
 }
 
 const measureRange = <F>(source: Source<F>, start: number, end: number, hyphen: boolean): number =>
   Num.sumAll(Arr.map(piecesOf(source, start, end, hyphen), (piece) => measureRun(piece.style, piece.text)))
 
-const spacesIn = (text: string): number => Arr.filter(Array.from(text), (c) => c === " ").length
+/** The spaces word spacing stretches: the glyphs the face shows as a space, as measuring and showing count them. */
+const spacesIn = <F>(style: RunStyle<F>, text: string): number =>
+  Arr.filter(style.face.glyphs(text), (glyph) => glyph.char === " ").length
 
 const lineOf = <F>(
   source: Source<F>,
@@ -183,11 +195,11 @@ const lineOf = <F>(
   options: LayoutOptions<F>,
   indent: number,
   available: number,
-  suffix?: string
+  suffix?: Suffix<F>
 ): Line<F> => {
   const raw = piecesOf(source, range.start, range.end, range.hyphen, suffix)
   const natural = Num.sumAll(Arr.map(raw, (piece) => measureRun(piece.style, piece.text)))
-  const spaceCount = Num.sumAll(Arr.map(raw, (piece) => spacesIn(piece.text)))
+  const spaceCount = Num.sumAll(Arr.map(raw, (piece) => spacesIn(piece.style, piece.text)))
   const wordSpacing = options.align === "justify" && !range.last && suffix === undefined && spaceCount > 0 &&
       Number.isFinite(available) && available > natural
     ? (available - natural) / spaceCount
@@ -289,7 +301,7 @@ export const fitLines = <F>(
       options,
       count === 1 ? options.indent ?? 0 : 0,
       available,
-      mark
+      { text: mark, style: lastStyle }
     )
     lines = [...Arr.take(lines, count - 1), shortened]
   }
