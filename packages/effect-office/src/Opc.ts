@@ -26,7 +26,8 @@ import { MissingPart, OfficeError } from "./OfficeError.ts"
  * **Details**
  *
  * `source` is the tree that `bytes` decoded to. The part was edited when `xml`
- * is another object.
+ * is another object. `package` is a whole package kept inside this one, such as
+ * the workbook behind a chart, and is zipped when the outer package is written.
  *
  * @stability experimental
  * @category models
@@ -36,6 +37,7 @@ export interface Part {
   readonly bytes?: Uint8Array | undefined
   readonly xml?: Xml.Element | undefined
   readonly source?: Xml.Element | undefined
+  readonly package?: Package | undefined
 }
 
 /**
@@ -247,6 +249,12 @@ export const relateExternal = (
 /**
  * Gives a part the relationships of another, under the same ids, except for some types.
  *
+ * **Details**
+ *
+ * The parts linked to by a type in `copy` are copied rather than shared, with
+ * copies of the parts they link to in turn, such as a chart and the workbook its
+ * data is kept in.
+ *
  * @stability experimental
  * @category editing
  * @since 0.1.0
@@ -255,22 +263,45 @@ export const copyRelationships = (
   pkg: Package,
   from: string,
   to: string,
-  except: ReadonlyArray<string>
+  except: ReadonlyArray<string>,
+  options?: { readonly copy?: ReadonlyArray<string> | undefined }
 ): Package => {
   const rels = getXml(pkg, relsPath(from))
   if (rels === undefined) return pkg
+  let next = pkg
   const kept = pipe(
     childrenNamed(rels, "Relationship"),
     Arr.filter((rel) => !Arr.contains(except, toRelationship(from)(rel).type)),
     // Targets can be relative to the part they came from
-    Arr.map((rel) =>
-      rel.attributes.TargetMode === "External"
-        ? rel
-        : withAttributes(rel, { Target: relativeTarget(to, toRelationship(from)(rel).path) })
-    )
+    Arr.map((rel) => {
+      if (rel.attributes.TargetMode === "External") return rel
+      const { type, path } = toRelationship(from)(rel)
+      if (!Arr.contains(options?.copy ?? [], type) || !next.parts.has(path)) {
+        return withAttributes(rel, { Target: relativeTarget(to, path) })
+      }
+      const [copied, copyPath] = copyPart(next, path)
+      next = copied
+      return withAttributes(rel, { Target: relativeTarget(to, copyPath) })
+    })
   )
-  return setXml(pkg, relsPath(to), withChildren(rels, kept))
+  return setXml(next, relsPath(to), withChildren(rels, kept))
 }
+
+/** Copies a part to a free path beside it, with its content type and copies of every part it links to. */
+const copyPart = (pkg: Package, path: string): readonly [Package, string] => {
+  const match = /^(.*?)\d*\.([^./]+)$/.exec(path)
+  const copyPath = match === null ? freePath(pkg, `${path}_copy`) : freePath(pkg, match[1]!, match[2]!)
+  const types = getXml(pkg, contentTypes)!
+  const override = Arr.filter(childrenNamed(types, "Override"), (node) => node.attributes.PartName === `/${path}`)[0]
+  const typed = override?.attributes.ContentType === undefined
+    ? pkg
+    : setContentType(pkg, copyPath, override.attributes.ContentType)
+  const withPart = setPart(typed, copyPath, pkg.parts.get(path)!)
+  return [copyRelationships(withPart, path, copyPath, [], { copy: allTypes(pkg, path) }), copyPath]
+}
+
+const allTypes = (pkg: Package, owner: string): ReadonlyArray<string> =>
+  Arr.map(relationships(pkg, owner), (rel) => rel.type)
 
 /**
  * Updates the content type override of an existing part.
@@ -395,6 +426,32 @@ export const addBinary = (pkg: Package, owner: string, options: {
 }
 
 /**
+ * Adds a package as a part of another (such as the workbook a chart's data is
+ * kept in), and links `owner` to it, returning the relationship id. It is zipped
+ * when the outer package is written.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.6.0
+ */
+export const addPackage = (pkg: Package, owner: string, options: {
+  readonly prefix: string
+  readonly extension: string
+  readonly type: string
+  readonly contentType: string
+  readonly package: Package
+}): readonly [Package, string] => {
+  const path = freePath(pkg, options.prefix, options.extension)
+  const withPart = setPart(ensureDefaultType(pkg, options.extension, options.contentType), path, {
+    package: options.package
+  })
+  return addRelationship(withPart, owner, {
+    Type: `${officeRels}/${options.type}`,
+    Target: relativeTarget(owner, path)
+  })
+}
+
+/**
  * Returns the first path of the form `<prefix><n>.<extension>` that is not taken.
  *
  * @stability experimental
@@ -512,15 +569,22 @@ export const decode = Effect.fnUntraced(function*(bytes: Uint8Array) {
  * @category encoding
  * @since 0.1.0
  */
-export const encode = Effect.fnUntraced(function*(pkg: Package) {
-  // Some readers recognize the format by its first entry
-  const [types, others] = [pkg.parts.get(contentTypes)!, Arr.filter([...pkg.parts], ([path]) => path !== contentTypes)]
-  const entries: Array<Zip.ContentEntry> = []
-  for (const [path, part] of [[contentTypes, types] as const, ...others]) {
-    const content = part.xml === undefined || part.xml === part.source
-      ? part.bytes ?? new Uint8Array()
-      : yield* print(path, part.xml)
-    entries.push(Zip.file(path, content))
+export const encode: (pkg: Package) => Effect.Effect<Uint8Array, OfficeError> = Effect.fnUntraced(
+  function*(pkg: Package) {
+    // Some readers recognize the format by its first entry
+    const [types, others] = [
+      pkg.parts.get(contentTypes)!,
+      Arr.filter([...pkg.parts], ([path]) => path !== contentTypes)
+    ]
+    const entries: Array<Zip.ContentEntry> = []
+    for (const [path, part] of [[contentTypes, types] as const, ...others]) {
+      const content = part.package !== undefined
+        ? yield* encode(part.package)
+        : part.xml === undefined || part.xml === part.source
+        ? part.bytes ?? new Uint8Array()
+        : yield* print(path, part.xml)
+      entries.push(Zip.file(path, content))
+    }
+    return yield* writeZipFiles(entries)
   }
-  return yield* writeZipFiles(entries)
-})
+)

@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import type * as Chart from "./Chart.ts"
 import {
   columnName,
   formatAddress,
@@ -36,16 +37,19 @@ import {
   toSerial,
   tryParseAddress
 } from "./internal/cells.ts"
+import * as ChartXml from "./internal/chartXml.ts"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
 import { formatNumber, formatText } from "./internal/numberFormat.ts"
 import { utf8Encode } from "./internal/text.ts"
+import { theme as officeTheme } from "./internal/theme.ts"
 import { styleReader } from "./internal/xlsxStyles.ts"
 import {
   child,
   childrenNamed,
+  descend,
   descendants,
   el,
   elements,
@@ -4288,6 +4292,23 @@ export const deleteColumns: {
 const xdrNs = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
 const aNs = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
+/** The drawing of a sheet, which holds its images and charts, added when it has none. */
+const drawingOf = (self: Workbook, sheet: string): { readonly package: Opc.Package; readonly drawingPath: string } => {
+  const { path, xml } = getSheet(self, sheet)
+  const existing = Opc.related(self.package, path, "drawing")[0]
+  if (existing !== undefined) return { package: self.package, drawingPath: existing }
+  const drawingPath = Opc.freePath(self.package, "xl/drawings/drawing")
+  const pkg = Opc.addPart(self.package, path, {
+    path: drawingPath,
+    type: "drawing",
+    contentType: "application/vnd.openxmlformats-officedocument.drawing+xml",
+    xml: el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
+  })
+  const relId = Arr.filter(Opc.relationships(pkg, path), (rel) => rel.path === drawingPath)[0]!.id
+  const nextSheet = insertSheetChild(xml, el("drawing", { "r:id": relId, "xmlns:r": relationships }))
+  return { package: Opc.setXml(pkg, path, nextSheet), drawingPath }
+}
+
 /**
  * Embeds a PNG or JPEG image anchored to a cell on a worksheet (`xl/drawings/drawing*.xml`).
  *
@@ -4309,22 +4330,7 @@ export const addImage: {
   }
   const cx = String(Math.round(width * 12_700))
   const cy = String(Math.round(height * 12_700))
-  const { path, xml } = getSheet(self, sheet)
-  const existingDrawing = Opc.related(self.package, path, "drawing")[0]
-  let pkg = self.package
-  let drawingPath = existingDrawing
-  if (drawingPath === undefined) {
-    drawingPath = Opc.freePath(pkg, "xl/drawings/drawing")
-    pkg = Opc.addPart(pkg, path, {
-      path: drawingPath,
-      type: "drawing",
-      contentType: "application/vnd.openxmlformats-officedocument.drawing+xml",
-      xml: el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
-    })
-    const relId = Arr.filter(Opc.relationships(pkg, path), (rel) => rel.path === drawingPath)[0]!.id
-    const nextSheet = insertSheetChild(xml, el("drawing", { "r:id": relId, "xmlns:r": relationships }))
-    pkg = Opc.setXml(pkg, path, nextSheet)
-  }
+  const { package: pkg, drawingPath } = drawingOf(self, sheet)
   const [pkgWithMedia, imgRelId] = Opc.addBinary(pkg, drawingPath, {
     prefix: "xl/media/image",
     extension: info.extension,
@@ -4364,6 +4370,274 @@ export const addImage: {
     el("xdr:clientData")
   ])
   return make(Opc.setXml(pkgWithMedia, drawingPath, withChildren(curDr, [...curDr.children, anchor])), self.main)
+})
+
+/** Splits `"H1"` or `"'Sheet name'!H1"` into a sheet and an address. */
+const sheetAddress = (reference: string, sheet: string): { readonly sheet: string; readonly address: string } => {
+  const match = /^(?:'((?:[^']|'')+)'|([^!']+))!(.+)$/.exec(reference)
+  if (match === null) return { sheet, address: reference }
+  return { sheet: match[1] === undefined ? match[2]! : Str.replaceAll("''", "'")(match[1]), address: match[3]! }
+}
+
+/**
+ * Adds a chart to a worksheet, with its top left corner at a cell.
+ *
+ * **Details**
+ *
+ * `width` and `height` are in points (default 360 by 216, five inches by three).
+ * Without `data`, the chart keeps its data to itself. With `data`, the address of a
+ * cell such as `"H1"` or `"Data!A1"`, the chart's data is written as a table
+ * starting there, with the series names along the top and the categories down the
+ * left (a scatter series takes two columns, its `x` and its values), and the chart
+ * is drawn from those cells, so editing them in Excel changes the chart. `name` is
+ * the chart's name in Excel's selection pane (default `"Chart <n>"`).
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet, the chart is not one that can be written
+ * (see `Chart.Chart`), or the table at `data` would overwrite a cell that holds a
+ * formula or another value. It can be written over cells that hold the same data.
+ *
+ * **Example** (Charting data kept in cells)
+ *
+ * ```ts import.meta.vitest
+ * import { Xlsx } from "@jpowersdev/effect-office"
+ *
+ * const workbook = Xlsx.empty.pipe(
+ *   Xlsx.addSheet("Sales", []),
+ *   Xlsx.addChart("Sales", {
+ *     type: "line",
+ *     categories: ["Jan", "Feb", "Mar"],
+ *     series: [{ name: "Visits", values: [310, 285, 402] }]
+ *   }, { address: "B2", data: "H1" })
+ * )
+ *
+ * Xlsx.cell(workbook, "Sales", "I2").pipe((cell) => cell._tag === "Some" ? cell.value.value : null) // => 310
+ * ```
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.6.0
+ */
+export const addChart: {
+  (sheet: string, chart: Chart.Chart, options: {
+    readonly address: string
+    readonly width?: number | undefined
+    readonly height?: number | undefined
+    readonly data?: string | undefined
+    readonly name?: string | undefined
+  }): (self: Workbook) => Workbook
+  (self: Workbook, sheet: string, chart: Chart.Chart, options: {
+    readonly address: string
+    readonly width?: number | undefined
+    readonly height?: number | undefined
+    readonly data?: string | undefined
+    readonly name?: string | undefined
+  }): Workbook
+} = dual(4, (self: Workbook, sheet: string, chart: Chart.Chart, options: {
+  readonly address: string
+  readonly width?: number | undefined
+  readonly height?: number | undefined
+  readonly data?: string | undefined
+  readonly name?: string | undefined
+}): Workbook => {
+  ChartXml.validate(chart)
+  const { column, row } = parseAddress(options.address)
+  const width = options.width ?? 360
+  const height = options.height ?? 216
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: "A chart's width and height must be positive" }) })
+  }
+  let workbook = self
+  let source: ChartXml.Source | undefined
+  if (options.data !== undefined) {
+    const target = sheetAddress(options.data, sheet)
+    const start = parseAddress(target.address)
+    const name = self.pipe(sheetNames, Arr.findFirst(isNamed(target.sheet)), Option.getOrElse(() => target.sheet))
+    getSheet(self, name)
+    source = { sheet: name, column: start.column, row: start.row }
+    const writes = Arr.flatMap(
+      ChartXml.tableOf(chart),
+      (cells, r) =>
+        Arr.map(cells, (tableCell, c) => ({ address: formatAddress(start.column + c, start.row + r), tableCell }))
+    )
+    // The table may be written over cells that already hold the same data, and nothing else
+    for (const { address, tableCell } of writes) {
+      const existing = cell(self, name, address)
+      if (
+        Option.isSome(existing) &&
+        (existing.value.formula !== undefined || existing.value.value !== tableCell.value)
+      ) {
+        throw OfficeError.make({
+          reason: Unsupported.make({
+            message: `The chart's data would overwrite ${address} on "${name}", which holds something else`
+          })
+        })
+      }
+    }
+    workbook = setCells(
+      self,
+      name,
+      Record.fromEntries(Arr.map(writes, ({ address, tableCell }): readonly [string, Input] => [
+        address,
+        tableCell.format === undefined || tableCell.value === null
+          ? tableCell.value
+          : styled(tableCell.value, { format: tableCell.format })
+      ]))
+    )
+  }
+  // A series without a color takes one of the theme's, so a workbook without a theme gets one
+  const themed = Opc.related(workbook.package, workbook.main, "theme").length > 0
+    ? workbook
+    : make(
+      Opc.addPart(workbook.package, workbook.main, {
+        path: Opc.freePath(workbook.package, "xl/theme/theme"),
+        type: "theme",
+        contentType: "application/vnd.openxmlformats-officedocument.theme+xml",
+        xml: officeTheme
+      }),
+      workbook.main
+    )
+  const { package: pkg, drawingPath } = drawingOf(themed, sheet)
+  const chartPath = Opc.freePath(pkg, "xl/charts/chart")
+  const withChart = Opc.addPart(pkg, drawingPath, {
+    path: chartPath,
+    type: "chart",
+    contentType: ChartXml.chartContentType,
+    xml: ChartXml.chartSpace(chart, { source })
+  })
+  const relId = Arr.filter(Opc.relationships(withChart, drawingPath), (rel) => rel.path === chartPath)[0]!.id
+  const drawing = Opc.getXml(withChart, drawingPath) ??
+    el("xdr:wsDr", { "xmlns:xdr": xdrNs, "xmlns:a": aNs, "xmlns:r": relationships })
+  const frameId = String(elements(drawing).length + 2)
+  const anchor = el("xdr:oneCellAnchor", {}, [
+    el("xdr:from", {}, [
+      el("xdr:col", {}, [String(column - 1)]),
+      el("xdr:colOff", {}, ["0"]),
+      el("xdr:row", {}, [String(row - 1)]),
+      el("xdr:rowOff", {}, ["0"])
+    ]),
+    el("xdr:ext", { cx: String(Math.round(width * 12_700)), cy: String(Math.round(height * 12_700)) }),
+    el("xdr:graphicFrame", { macro: "" }, [
+      el("xdr:nvGraphicFramePr", {}, [
+        el("xdr:cNvPr", { id: frameId, name: options.name ?? `Chart ${Number(frameId) - 1}` }),
+        el("xdr:cNvGraphicFramePr")
+      ]),
+      el("xdr:xfrm", {}, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx: "0", cy: "0" })]),
+      el("a:graphic", {}, [
+        el("a:graphicData", { uri: ChartXml.chartNs }, [
+          el("c:chart", { "xmlns:c": ChartXml.chartNs, "xmlns:r": relationships, "r:id": relId })
+        ])
+      ])
+    ]),
+    el("xdr:clientData")
+  ])
+  return make(Opc.setXml(withChart, drawingPath, withChildren(drawing, [...drawing.children, anchor])), self.main)
+})
+
+/**
+ * A chart on a worksheet: its name, the cell its top left corner is at, and the
+ * chart.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface SheetChart {
+  readonly name: string
+  readonly address: string
+  readonly chart: Chart.Chart
+}
+
+/** A cell's value as a chart shows it: dates as their serial numbers, and errors as missing. */
+const chartValue = (value: Value | null): string | number | null =>
+  value === null
+    ? null
+    : typeof value === "number" || typeof value === "string"
+    ? value
+    : typeof value === "boolean"
+    ? (value ? "TRUE" : "FALSE")
+    : DateTime.isDateTime(value)
+    ? toSerial(DateTime.toEpochMillis(value), false)
+    : null
+
+/** The values of a one-column or one-row range such as `Sheet1!$B$2:$B$9`. */
+const rangeValues = (self: Workbook, formula: string): ReadonlyArray<string | number | null> | undefined => {
+  const match = /^(?:'((?:[^']|'')+)'|([^!']+))!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?$/.exec(formula)
+  if (match === null) return undefined
+  const name = match[1] === undefined ? match[2]! : Str.replaceAll("''", "'")(match[1])
+  const found = findSheet(self, name)
+  if (Result.isFailure(found)) return undefined
+  const start = tryParseAddress(`${match[3]}${match[4]}`)
+  const end = tryParseAddress(`${match[5] ?? match[3]}${match[6] ?? match[4]}`)
+  if (start === undefined || end === undefined) return undefined
+  if (start.column !== end.column && start.row !== end.row) return undefined
+  const reader = makeReader(self)
+  const values = new Map<string, string | number | null>()
+  for (const r of rowsOf(found.success.xml)) {
+    if (!Num.between(r.index, { minimum: start.row, maximum: end.row })) continue
+    for (const c of cellsOf(r.element)) {
+      if (!Num.between(c.index, { minimum: start.column, maximum: end.column })) continue
+      values.set(formatAddress(c.index, r.index), chartValue(readValue(reader, c.element)))
+    }
+  }
+  const length = Math.max(end.row - start.row, end.column - start.column) + 1
+  if (length > 1_048_576) return undefined
+  return Arr.makeBy(length, (i) => {
+    const address = start.column === end.column
+      ? formatAddress(start.column, start.row + i)
+      : formatAddress(start.column + i, start.row)
+    return values.get(address) ?? null
+  })
+}
+
+/**
+ * Reads the charts on a worksheet, in the order they are drawn.
+ *
+ * **Details**
+ *
+ * The data comes from the copy that the chart keeps of it, or, when it keeps none,
+ * from the cells it refers to.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet. Charts of kinds that `Chart` has no model for
+ * (radar, bubble, stock and surface charts) are left out. So are the parts of a
+ * chart it has no field for, such as trendlines and 3-D effects, and plots it
+ * cannot draw together with the chart's main one, such as a line over horizontal
+ * bars. A title that PowerPoint or Excel fills in by itself reads as the text it
+ * shows.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const charts: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<SheetChart>
+  (self: Workbook, sheet: string): ReadonlyArray<SheetChart>
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<SheetChart> => {
+  const { path } = getSheet(self, sheet)
+  const drawingPath = Opc.related(self.package, path, "drawing")[0]
+  const drawing = drawingPath === undefined ? undefined : Opc.getXml(self.package, drawingPath)
+  if (drawingPath === undefined || drawing === undefined) return []
+  const rels = Opc.relationships(self.package, drawingPath)
+  return Arr.flatMap(elements(drawing), (anchor): ReadonlyArray<SheetChart> => {
+    const frame = child(anchor, "xdr:graphicFrame")
+    const reference = descend(frame, "a:graphic", "a:graphicData", "c:chart")
+    const id = reference === undefined ? undefined : relationshipId(reference)
+    const chartPath = Arr.filter(rels, (rel) => rel.id === id)[0]?.path
+    const xml = chartPath === undefined ? undefined : Opc.getXml(self.package, chartPath)
+    const read = xml === undefined ? undefined : ChartXml.readChart(xml, (formula) => rangeValues(self, formula))
+    if (read === undefined) return []
+    const from = child(anchor, "xdr:from")
+    const column = Number(ownText(child(from, "xdr:col")))
+    const row = Number(ownText(child(from, "xdr:row")))
+    const address = anchor.name === "xdr:absoluteAnchor" || !Number.isInteger(column) || !Number.isInteger(row)
+      ? "A1"
+      : formatAddress(column + 1, row + 1)
+    const name = descend(frame, "xdr:nvGraphicFramePr", "xdr:cNvPr")?.attributes.name ?? ""
+    return [{ name, address, chart: read }]
+  })
 })
 
 const lastRow = (sheet: Xml.Element): Position | undefined => {
@@ -4745,7 +5019,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError>
       ...Opc.related(workbook.package, s, "drawing")
     ])
     const corePath = corePropsPath(workbook.package)
-    const pkg = yield* Opc.parseParts(workbook.package, [
+    const parsed = yield* Opc.parseParts(workbook.package, [
       ...sheets,
       ...Opc.related(workbook.package, workbook.main, "styles"),
       ...Opc.related(workbook.package, workbook.main, "theme"),
@@ -4753,6 +5027,14 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Workbook, OfficeError>
       ...sheetExtras,
       ...(corePath === undefined ? [] : [corePath])
     ])
+    // A chart that cannot be read is left as it is, and not listed by `charts`
+    let pkg = parsed
+    const drawings = Arr.flatMap(sheets, (s) => Opc.related(parsed, s, "drawing"))
+    for (const chartPath of Arr.flatMap(drawings, (d) => Opc.related(parsed, d, "chart"))) {
+      if (!pkg.parts.has(chartPath)) continue
+      const before = pkg
+      pkg = yield* Opc.parseParts(pkg, [chartPath]).pipe(Effect.orElseSucceed(() => before))
+    }
     return make(pkg, workbook.main)
   }
 )
