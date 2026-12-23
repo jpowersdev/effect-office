@@ -63,15 +63,6 @@ const breaksBetween = (before: string, after: string, beforeBefore: string | und
   return isIdeographic(before) || isIdeographic(after)
 }
 
-/** The text of a segment as it shows on a line it ends (`last`) or continues. */
-const shown = (segment: string, last: boolean): string => {
-  const ends = last && Str.endsWith(softHyphen)(segment)
-  const visible = Str.replace(/[\u200b\u00ad]/g, "")(segment)
-  return ends ? `${visible}-` : visible
-}
-
-const trimEnd = (text: string): string => Str.replace(/ +$/, "")(text)
-
 /** Splits one paragraph line into segments that each end at a break opportunity. */
 export const segmentsOf = (line: string): ReadonlyArray<string> => {
   const chars = Array.from(line)
@@ -89,23 +80,110 @@ export const segmentsOf = (line: string): ReadonlyArray<string> => {
   return segments
 }
 
-/** Splits a word wider than the line into pieces that fit, at least one character each. */
-const splitWord = (
-  word: string,
-  measure: (text: string) => number,
-  maxWidth: number
-): readonly [string, string] => {
-  const chars = Array.from(word)
-  let end = 1
-  while (end < chars.length && isMark(chars[end]!)) end++
-  let fits = end
-  for (let i = end + 1; i <= chars.length; i++) {
-    if (i < chars.length && isMark(chars[i]!)) continue
-    if (measure(trimEnd(shown(Arr.join(Arr.take(chars, i), ""), false))) > maxWidth) break
-    fits = i
-  }
-  return [Arr.join(Arr.take(chars, fits), ""), Arr.join(Arr.drop(chars, fits), "")]
+const invisible = new Set([zeroWidthSpace, softHyphen])
+
+/** A line of text, as positions in its characters (code points). */
+export interface LineRange {
+  /** The first character of the line. */
+  readonly start: number
+  /** Just past the last character shown: trailing spaces and break hints are left out. */
+  readonly end: number
+  /** Whether a soft hyphen ends the line, so it shows as "-". */
+  readonly hyphen: boolean
+  /** Whether the line ends a paragraph: at a newline or the end of the text. */
+  readonly last: boolean
 }
+
+/** Whether a line may break before each character (index 0 never does). */
+const breakPoints = (chars: ReadonlyArray<string>, start: number, end: number): ReadonlyArray<number> => {
+  const points: Array<number> = []
+  for (let i = start + 1; i < end; i++) {
+    if (breaksBetween(chars[i - 1]!, chars[i]!, i - 2 >= start ? chars[i - 2] : undefined)) points.push(i)
+  }
+  return points
+}
+
+/**
+ * Breaks characters into lines no wider than `widthOf(line)`, the width of each line in
+ * turn. `measure(start, end, hyphen)` gives the width of the characters from `start` to
+ * `end`, plus a hyphen when `hyphen` is true; it should leave out zero-width spaces and soft
+ * hyphens, which never show. Line breaks follow the rules above.
+ */
+export const breakRanges = (
+  chars: ReadonlyArray<string>,
+  measure: (start: number, end: number, hyphen: boolean) => number,
+  widthOf: (line: number) => number
+): ReadonlyArray<LineRange> => {
+  const out: Array<LineRange> = []
+  // Where a line ending at `end` stops showing, and whether it shows a hyphen
+  const shownEnd = (start: number, end: number, last: boolean): readonly [number, boolean] => {
+    if (last && end > start && chars[end - 1] === softHyphen) return [end, true]
+    let e = end
+    while (e > start && (chars[e - 1] === " " || invisible.has(chars[e - 1]!))) e--
+    return [e, false]
+  }
+  const fits = (start: number, end: number, last: boolean): boolean => {
+    const [e, hyphen] = shownEnd(start, end, last)
+    return measure(start, e, hyphen) <= widthOf(out.length)
+  }
+  const push = (start: number, end: number, last: boolean, paragraphEnd: boolean) => {
+    const [e, hyphen] = shownEnd(start, end, last)
+    out.push({ start, end: e, hyphen, last: paragraphEnd })
+  }
+  let paragraphStart = 0
+  while (paragraphStart <= chars.length) {
+    let paragraphEnd = paragraphStart
+    while (paragraphEnd < chars.length && chars[paragraphEnd] !== "\n") paragraphEnd++
+    if (paragraphEnd === paragraphStart) {
+      out.push({ start: paragraphStart, end: paragraphStart, hyphen: false, last: true })
+    } else {
+      const pending: Array<readonly [number, number]> = []
+      let segmentStart = paragraphStart
+      for (const point of breakPoints(chars, paragraphStart, paragraphEnd)) {
+        pending.push([segmentStart, point])
+        segmentStart = point
+      }
+      pending.push([segmentStart, paragraphEnd])
+      let lineStart = paragraphStart
+      let lineEnd = paragraphStart
+      while (pending.length > 0) {
+        const [segStart, segEnd] = pending.shift()!
+        if (fits(lineStart, segEnd, true)) {
+          lineEnd = segEnd
+          continue
+        }
+        if (lineEnd > lineStart) {
+          push(lineStart, lineEnd, true, false)
+          lineStart = segStart
+          lineEnd = segStart
+          pending.unshift([segStart, segEnd])
+          continue
+        }
+        // The segment alone is too wide: split it inside the word, at least one character
+        let end = segStart + 1
+        while (end < segEnd && isMark(chars[end]!)) end++
+        let fitEnd = end
+        for (let i = end + 1; i <= segEnd; i++) {
+          if (i < segEnd && isMark(chars[i]!)) continue
+          if (!fits(segStart, i, false)) break
+          fitEnd = i
+        }
+        const rest = fitEnd < segEnd
+        push(segStart, fitEnd, false, !rest && pending.length === 0)
+        lineStart = fitEnd
+        lineEnd = fitEnd
+        if (rest) pending.unshift([fitEnd, segEnd])
+      }
+      if (lineEnd > lineStart) push(lineStart, lineEnd, true, true)
+    }
+    paragraphStart = paragraphEnd + 1
+  }
+  return out
+}
+
+/** The characters of a line as it shows: break hints removed, and a hyphen if it has one. */
+export const shownText = (chars: ReadonlyArray<string>, line: LineRange): string =>
+  Arr.join(Arr.filter(chars.slice(line.start, line.end), (c) => !invisible.has(c)), "") + (line.hyphen ? "-" : "")
 
 /**
  * Breaks text into lines no wider than `maxWidth`, as `measure` measures them. The lines
@@ -117,33 +195,11 @@ export const breakLines = (
   measure: (text: string) => number,
   maxWidth: number
 ): ReadonlyArray<string> => {
-  const out: Array<string> = []
-  for (const paragraph of Str.split("\n")(Str.replace(/\r\n?/g, "\n")(text))) {
-    if (paragraph.length === 0) {
-      out.push("")
-      continue
-    }
-    const pending = [...segmentsOf(paragraph)]
-    let line = ""
-    while (pending.length > 0) {
-      const segment = pending.shift()!
-      const candidate = line + segment
-      if (measure(trimEnd(shown(candidate, true))) <= maxWidth) {
-        line = candidate
-        continue
-      }
-      if (line.length > 0) {
-        out.push(trimEnd(shown(line, true)))
-        line = ""
-        pending.unshift(segment)
-        continue
-      }
-      // The segment alone is too wide: split it inside the word
-      const [head, rest] = splitWord(segment, measure, maxWidth)
-      out.push(trimEnd(shown(head, false)))
-      if (rest.length > 0) pending.unshift(rest)
-    }
-    if (line.length > 0) out.push(trimEnd(shown(line, true)))
-  }
-  return out
+  const chars = Array.from(Str.replace(/\r\n?/g, "\n")(text))
+  const lines = breakRanges(
+    chars,
+    (start, end, hyphen) => measure(shownText(chars, { start, end, hyphen, last: false })),
+    () => maxWidth
+  )
+  return Arr.map(lines, (line) => shownText(chars, line))
 }

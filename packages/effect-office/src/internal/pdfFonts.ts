@@ -173,7 +173,14 @@ export interface TextSpacing {
   readonly kerning?: boolean | undefined
   /** Extra space after each character, in points (`Tc`). */
   readonly characterSpacing?: number | undefined
+  /**
+   * Extra space after each space character, in thousandths of the font size. `Tw` only
+   * works for one-byte fonts, so showing text writes it as a `TJ` adjustment instead.
+   */
+  readonly wordSpacing?: number | undefined
 }
+
+const spaces = (glyphs: ReadonlyArray<Glyph>): number => Arr.filter(glyphs, (glyph) => glyph.char === " ").length
 
 /** The advance of each glyph in font units, kerning included. */
 const advances = (face: Face, glyphs: ReadonlyArray<Glyph>, kerning: boolean): ReadonlyArray<number> =>
@@ -186,7 +193,8 @@ const advances = (face: Face, glyphs: ReadonlyArray<Glyph>, kerning: boolean): R
 export const measureLine = (face: Face, text: string, size: number, spacing?: TextSpacing): number => {
   const glyphs = face.glyphs(text)
   const units = Num.sumAll(advances(face, glyphs, spacing?.kerning !== false))
-  return (units / face.unitsPerEm) * size + glyphs.length * (spacing?.characterSpacing ?? 0)
+  return (units / face.unitsPerEm) * size + glyphs.length * (spacing?.characterSpacing ?? 0) +
+    (spacing?.wordSpacing === undefined ? 0 : spaces(glyphs) * spacing.wordSpacing * size / 1000)
 }
 
 /** The glyphs of a line, for subsetting an embedded font. */
@@ -201,11 +209,13 @@ export const showOperand = (face: Face, text: string, spacing?: TextSpacing): st
   Arr.forEach(glyphs, (glyph, i) => {
     run += face.encode(glyph)
     const next = glyphs[i + 1]
-    const adjustment = kerning && next !== undefined ? face.kern(glyph, next) : 0
+    const kern = kerning && next !== undefined ? face.kern(glyph, next) : 0
+    // TJ moves left by the amount, in thousandths of a text space unit
+    const adjustment = (-kern * 1000) / face.unitsPerEm -
+      (glyph.char === " " ? spacing?.wordSpacing ?? 0 : 0)
     if (adjustment !== 0) {
       parts.push(face.hex ? `<${run}>` : `(${run})`)
-      // TJ moves left by the amount, in thousandths of a text space unit
-      parts.push(String(Num.round((-adjustment * 1000) / face.unitsPerEm, 3)))
+      parts.push(String(Num.round(adjustment, 3)))
       run = ""
     }
   })
