@@ -99,6 +99,20 @@ it.effect("converts units, percentages and sides, but not text that looks like t
     assert.include(Docx.plainText(doc), "50% of 12pt")
   }))
 
+it.effect("reads ISO times as the date that the same time has as a number", () =>
+  Effect.gen(function*() {
+    const path = "xl/worksheets/sheet1.xml"
+    const workbook = Xlsx.empty.pipe(Xlsx.addSheet("S", [[1, 2, 3]]))
+    const pkg = yield* workbook.pipe(Xlsx.encode, Effect.flatMap(Opc.decode))
+    const xml = textOf(pkg.parts.get(path)).replace(
+      /<sheetData>[\s\S]*<\/sheetData>/,
+      `<sheetData><row r="1"><c r="A1" t="d"><v>T12:30:00</v></c><c r="B1" t="d"><v>unknown</v></c></row></sheetData>`
+    )
+    const parts = new Map(pkg.parts).set(path, { bytes: new TextEncoder().encode(xml) })
+    const read = yield* Opc.encode({ parts }).pipe(Effect.flatMap(Xlsx.decode))
+    assert.deepStrictEqual(Xlsx.rows(read, "S"), [[DateTime.makeUnsafe("1899-12-31T12:30:00Z"), "unknown"]])
+  }))
+
 it.effect("reads strict presentations", () =>
   Effect.gen(function*() {
     const deck = Pptx.empty.pipe(Pptx.append([Pptx.slide("Title Only", { title: "Strict" })]))
