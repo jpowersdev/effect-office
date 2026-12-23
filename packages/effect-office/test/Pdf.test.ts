@@ -1588,7 +1588,10 @@ it.effect("remaps AcroForm widget /Parent refs, resolves indirect /Contents arra
       assert.strictEqual(getFirstLinkDestId(mergedDoc.items[0]!), mergedP2.pageId)
       assert.strictEqual(getFirstLinkDestId(mergedDoc.items[2]!), mergedP4.pageId)
     }
+  }))
 
+it.effect("limits the size of tables that spans make", () =>
+  Effect.gen(function*() {
     // Excessive table colSpan and implicit rectangular padding fail in the typed OfficeError channel (not defects)
     const hugeSpanTable = Pdf.table([[Pdf.cell("X", { colSpan: 1_000_000_000 })]])
     const encodeSpanRes = yield* Pdf.empty.pipe(Pdf.append([Pdf.page([hugeSpanTable])]), Pdf.encode, Effect.result)
