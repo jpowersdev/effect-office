@@ -53,6 +53,7 @@ import {
   descendants,
   el,
   elements,
+  mapChildren,
   ownText,
   print,
   sanitizeXml10,
@@ -62,6 +63,7 @@ import {
 } from "./internal/xml.ts"
 import { InvalidArchive, InvalidXml, NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 import * as Opc from "./Opc.ts"
+import * as RichText from "./RichText.ts"
 
 // -- models -----------------------------------------------------------------
 
@@ -120,17 +122,60 @@ export interface Formula {
 }
 
 /**
- * Thin border colors on the sides of a cell, in hex RGB.
+ * Line of a cell border, as Excel names them.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.7.0
+ */
+export type BorderStyle =
+  | "hair"
+  | "thin"
+  | "medium"
+  | "thick"
+  | "double"
+  | "dotted"
+  | "dashed"
+  | "dashDot"
+  | "dashDotDot"
+  | "mediumDashed"
+  | "mediumDashDot"
+  | "mediumDashDotDot"
+  | "slantDashDot"
+
+/**
+ * One side of a cell border.
+ *
+ * **Details**
+ *
+ * `color` is hex RGB, black by default, and `style` is `"thin"` by default.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.7.0
+ */
+export interface BorderLine {
+  readonly color?: string | undefined
+  readonly style?: BorderStyle | undefined
+}
+
+/**
+ * Borders on the sides of a cell.
+ *
+ * **Details**
+ *
+ * A string is the hex RGB color of a thin line, and `false` removes the line the cell
+ * already has. A side that is left out keeps its line.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
 export interface CellBorder {
-  readonly top?: string | undefined
-  readonly bottom?: string | undefined
-  readonly left?: string | undefined
-  readonly right?: string | undefined
+  readonly top?: string | BorderLine | false | undefined
+  readonly bottom?: string | BorderLine | false | undefined
+  readonly left?: string | BorderLine | false | undefined
+  readonly right?: string | BorderLine | false | undefined
 }
 
 /**
@@ -139,7 +184,15 @@ export interface CellBorder {
  * **Details**
  *
  * `color` and `fill` are hex RGB strings, such as `"0F172A"`. `size` is in points.
- * `format` is an Excel number format, such as `"0.0%"`.
+ * `format` is an Excel number format, such as `"0.0%"`. A property that is left out keeps
+ * what the cell already has, and `false` turns it off.
+ *
+ * Without `align`, Excel puts text on the left and numbers on the right, and without
+ * `vAlign` it puts both at the bottom. `indent` counts steps of about three spaces from
+ * the aligned side, and aligns a cell without an `align` to the left, as Excel does.
+ * `rotation` turns the text by -90 to 90 degrees, counterclockwise when positive, and
+ * `"stacked"` puts upright letters under each other. `shrinkToFit` makes the text smaller
+ * until it fits its column, and does nothing with `wrapText`.
  *
  * @stability experimental
  * @category models
@@ -154,9 +207,12 @@ export interface CellStyle {
   readonly size?: number | undefined
   readonly color?: string | undefined
   readonly fill?: string | undefined
-  readonly align?: "left" | "center" | "right" | undefined
-  readonly vAlign?: "top" | "center" | "bottom" | undefined
+  readonly align?: "left" | "center" | "right" | "fill" | "justify" | "distributed" | undefined
+  readonly vAlign?: "top" | "center" | "bottom" | "justify" | "distributed" | undefined
   readonly wrapText?: boolean | undefined
+  readonly shrinkToFit?: boolean | undefined
+  readonly indent?: number | undefined
+  readonly rotation?: number | "stacked" | undefined
   readonly border?: CellBorder | undefined
   readonly format?: string | undefined
 }
@@ -332,17 +388,27 @@ export interface ImageOptions {
  */
 export interface Styled extends CellStyle {
   readonly _tag: "Styled"
-  readonly content: Value | Formula | null
+  readonly content: Value | Formula | RichText.Content | null
 }
 
 /**
  * Content to put in a cell, where `null` clears it.
  *
+ * **Details**
+ *
+ * Text can have several formats in one cell: pass `RichText.text`, or an array of strings
+ * and `RichText.text`. Each piece starts from the cell's own font.
+ *
+ * **Gotchas**
+ *
+ * Excel has no highlighting for part of a cell's text, so `highlight` throws. Give the
+ * cell a `fill` instead.
+ *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Input = Value | Formula | Styled | null
+export type Input = Value | Formula | RichText.Content | Styled | null
 
 /**
  * A cell that has a value or a formula.
@@ -386,7 +452,7 @@ export const formula = (formula: string): Formula => ({ _tag: "Formula", formula
  * @category constructors
  * @since 0.1.0
  */
-export const styled = (content: Value | Formula | null, options: CellStyle): Styled => ({
+export const styled = (content: Value | Formula | RichText.Content | null, options: CellStyle): Styled => ({
   _tag: "Styled",
   content,
   ...options
@@ -756,13 +822,7 @@ const styleIndexAt = (sheet: Xml.Element, column: number, row: number): number =
 
 /** The top-left cell of the merged range a cell is in, or the cell itself. */
 const mergeAnchor = (sheet: Xml.Element, column: number, row: number): readonly [number, number] => {
-  for (const merge of childrenNamed(child(sheet, "mergeCells") ?? el("mergeCells"), "mergeCell")) {
-    const [from, to] = Str.split(":")(merge.attributes.ref ?? "")
-    const a = from === undefined ? undefined : tryParseAddress(from)
-    const b = to === undefined ? a : tryParseAddress(to)
-    if (a === undefined || b === undefined) continue
-    const [left, right] = [Math.min(a.column, b.column), Math.max(a.column, b.column)]
-    const [top, bottom] = [Math.min(a.row, b.row), Math.max(a.row, b.row)]
+  for (const { bottom, left, right, top } of mergedRanges(sheet)) {
     if (
       Num.between(column, { minimum: left, maximum: right }) && Num.between(row, { minimum: top, maximum: bottom })
     ) return [left, top]
@@ -786,10 +846,11 @@ const stylesOf = (self: Workbook) => styleReader(relatedXml(self, "styles"), rel
  * **Gotchas**
  *
  * Throws when there is no such sheet, or the address is not that of a cell. Conditional
- * formats are not applied. Border styles other than thin read as thin borders of their
- * colour, and pattern fills read as their pattern colour.
+ * formats are not applied, and pattern fills read as their pattern colour.
  *
  * @see text for the cell's value as it is shown
+ * @see richText for the formats inside a cell's text
+ * @see defaultFont for the font that is left out
  * @stability experimental
  * @category accessors
  * @since 0.6.0
@@ -802,6 +863,72 @@ export const style: {
   const { xml } = getSheet(self, sheet)
   const [anchorColumn, anchorRow] = mergeAnchor(xml, column, row)
   return stylesOf(self).style(styleIndexAt(xml, anchorColumn, anchorRow))
+})
+
+/**
+ * Returns the pieces of a cell's text, each with the formatting that differs from the
+ * cell's own.
+ *
+ * **Details**
+ *
+ * `{ ...Xlsx.style(workbook, sheet, address), ...piece }` is how a piece looks. Text with
+ * one format throughout is a single piece, and a cell without text has none. The pieces
+ * can be written back to a cell with the same format.
+ *
+ * **Gotchas**
+ *
+ * Throws when there is no such sheet, or the address is not that of a cell.
+ *
+ * **Example** (Reading formats inside a cell)
+ *
+ * ```ts import.meta.vitest
+ * import { RichText, Xlsx } from "@jpowersdev/effect-office"
+ *
+ * const workbook = Xlsx.empty.pipe(
+ *   Xlsx.addSheet("Notes", [[["Due ", RichText.text("today", { bold: true })]]])
+ * )
+ *
+ * Xlsx.richText(workbook, "Notes", "A1") // => [RichText.text("Due "), RichText.text("today", { bold: true })]
+ * ```
+ *
+ * @see style for the cell's own format
+ * @stability experimental
+ * @category accessors
+ * @since 0.7.0
+ */
+export const richText: {
+  (sheet: string, address: string): (self: Workbook) => ReadonlyArray<RichText.Text>
+  (self: Workbook, sheet: string, address: string): ReadonlyArray<RichText.Text>
+} = dual(3, (self: Workbook, sheet: string, address: string): ReadonlyArray<RichText.Text> => {
+  const { column, row } = parseAddress(address)
+  const { xml } = getSheet(self, sheet)
+  const element = pipe(
+    rowsOf(xml),
+    Arr.filter((entry) => entry.index === row),
+    Arr.flatMap((entry) => cellsOf(entry.element)),
+    Arr.findLast((entry) => entry.index === column),
+    Option.map((entry) => entry.element),
+    Option.getOrUndefined
+  )
+  if (element === undefined) return []
+  const type = element.attributes.t
+  const item = type === "inlineStr"
+    ? child(element, "is")
+    : type === "s"
+    ? childrenNamed(relatedXml(self, "sharedStrings") ?? el("sst"), "si")[Number(ownText(child(element, "v")))]
+    : undefined
+  if (item === undefined) {
+    const value = readValue(makeReader(self), element)
+    return typeof value === "string" ? [RichText.text(value)] : []
+  }
+  const styles = stylesOf(self)
+  const index = Number(element.attributes.s ?? 0)
+  return Arr.flatMap(elements(item), (node) =>
+    node.name === "t"
+      ? [RichText.text(ownText(node))]
+      : node.name === "r"
+      ? [RichText.text(ownText(child(node, "t")), styles.run(index, child(node, "rPr")))]
+      : [])
 })
 
 /**
@@ -1122,10 +1249,76 @@ const insertInOrder = (
   return withChildren(parent, [...Arr.take(rest, index), node, ...Arr.drop(rest, index)])
 }
 
-const borderSide = (side: "left" | "right" | "top" | "bottom" | "diagonal", color: string | undefined): Xml.Element =>
-  color === undefined
-    ? el(side)
-    : el(side, { style: "thin" }, [el("color", { rgb: `FF${color}` })])
+type Side = "left" | "right" | "top" | "bottom"
+
+const borderSide = (side: Side, line: string | BorderLine | false): Xml.Element => {
+  if (line === false) return el(side)
+  const { color = "000000", style = "thin" } = typeof line === "string" ? { color: line } : line
+  return el(side, { style }, [el("color", { rgb: `FF${color}` })])
+}
+
+/** Changes the font of a cell or of a piece of its text, leaving the rest of it as it is. */
+const fontWith = (initial: Xml.Element, options: RichText.TextStyle): Xml.Element => {
+  let font = initial
+  const without = (...names: ReadonlyArray<string>) => {
+    font = withChildren(font, Arr.filter(elements(font), (node) => !names.includes(node.name)))
+  }
+  const flag = (name: string, value: boolean | undefined) => {
+    if (value === true) font = insertInOrder(font, fontOrder, el(name))
+    if (value === false) without(name)
+  }
+  flag("b", options.bold)
+  flag("i", options.italic)
+  flag("strike", options.strike)
+  flag("u", options.underline)
+  if (options.size !== undefined) font = insertInOrder(font, fontOrder, el("sz", { val: String(options.size) }))
+  if (options.color !== undefined) font = insertInOrder(font, fontOrder, el("color", { rgb: `FF${options.color}` }))
+  if (options.font !== undefined) {
+    // These describe the old font, and `scheme` would keep the theme's font in its place
+    without("family", "charset", "scheme")
+    font = insertInOrder(font, fontOrder, el("name", { val: options.font }))
+  }
+  return font
+}
+
+const changesFont = (options: RichText.TextStyle): boolean =>
+  options.bold !== undefined || options.italic !== undefined || options.underline !== undefined ||
+  options.strike !== undefined || options.font !== undefined || options.size !== undefined ||
+  options.color !== undefined
+
+const textRotation = (rotation: number | "stacked"): string => {
+  if (rotation === "stacked") return "255"
+  if (!Number.isInteger(rotation) || rotation < -90 || rotation > 90) {
+    const message = `Text rotation must be a whole number of degrees from -90 to 90, got ${rotation}`
+    throw OfficeError.make({ reason: Unsupported.make({ message }) })
+  }
+  // Clockwise angles follow the counterclockwise ones
+  return String(rotation < 0 ? 90 - rotation : rotation)
+}
+
+const changesAlignment = (options: CellStyle): boolean =>
+  options.align !== undefined || options.vAlign !== undefined || options.wrapText !== undefined ||
+  options.shrinkToFit !== undefined || options.indent !== undefined || options.rotation !== undefined
+
+const alignmentWith = (current: Xml.Element, options: CellStyle): Xml.Element => {
+  if (options.indent !== undefined && (!Number.isInteger(options.indent) || options.indent < 0)) {
+    const message = `Cell indent must be a whole number of steps, got ${options.indent}`
+    throw OfficeError.make({ reason: Unsupported.make({ message }) })
+  }
+  const horizontal = options.align ?? current.attributes.horizontal
+  return withAttributes(current, {
+    ...(horizontal !== undefined
+      ? { horizontal }
+      : options.indent !== undefined && options.indent > 0
+      ? { horizontal: "left" }
+      : {}),
+    ...(options.vAlign === undefined ? {} : { vertical: options.vAlign }),
+    ...(options.wrapText === undefined ? {} : { wrapText: options.wrapText ? "1" : "0" }),
+    ...(options.shrinkToFit === undefined ? {} : { shrinkToFit: options.shrinkToFit ? "1" : "0" }),
+    ...(options.indent === undefined ? {} : { indent: String(options.indent) }),
+    ...(options.rotation === undefined ? {} : { textRotation: textRotation(options.rotation) })
+  })
+}
 
 /** Derives a cell format from the one a cell already has. */
 const ensureStyle = (workbook: Workbook, base: number, options: Format): readonly [Workbook, number] => {
@@ -1138,25 +1331,9 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
     update: (initial) => {
       let styles = initial
       let xf = elements(child(styles, "cellXfs") ?? el("cellXfs"))[base] ?? el("xf", { ...plainXf, xfId: "0" })
-      if (
-        options.bold === true ||
-        options.italic === true ||
-        options.underline === true ||
-        options.strike === true ||
-        options.font !== undefined ||
-        options.size !== undefined ||
-        options.color !== undefined
-      ) {
-        let font = elements(child(styles, "fonts") ?? el("fonts"))[Number(xf.attributes.fontId ?? 0)] ?? el("font")
-        if (options.bold === true) font = insertInOrder(font, fontOrder, el("b"))
-        if (options.italic === true) font = insertInOrder(font, fontOrder, el("i"))
-        if (options.strike === true) font = insertInOrder(font, fontOrder, el("strike"))
-        if (options.underline === true) font = insertInOrder(font, fontOrder, el("u"))
-        if (options.size !== undefined) font = insertInOrder(font, fontOrder, el("sz", { val: String(options.size) }))
-        if (options.color !== undefined) {
-          font = insertInOrder(font, fontOrder, el("color", { rgb: `FF${options.color}` }))
-        }
-        if (options.font !== undefined) font = insertInOrder(font, fontOrder, el("name", { val: options.font }))
+      if (changesFont(options)) {
+        const current = elements(child(styles, "fonts") ?? el("fonts"))[Number(xf.attributes.fontId ?? 0)]
+        const font = fontWith(current ?? el("font"), options)
         const [next, id] = intern(styles, "fonts", font)
         styles = next
         xf = withAttributes(xf, { fontId: String(id), applyFont: "1" })
@@ -1174,9 +1351,9 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
       }
       if (options.border !== undefined) {
         const existing = elements(child(styles, "borders") ?? el("borders"))[Number(xf.attributes.borderId ?? 0)]
-        const pick = (side: "left" | "right" | "top" | "bottom", color: string | undefined) =>
-          color !== undefined ? borderSide(side, color) : child(existing, side) ?? el(side)
-        const border = el("border", {}, [
+        const pick = (side: Side, line: string | BorderLine | false | undefined) =>
+          line !== undefined ? borderSide(side, line) : child(existing, side) ?? el(side)
+        const border = el("border", existing?.attributes ?? {}, [
           pick("left", options.border.left),
           pick("right", options.border.right),
           pick("top", options.border.top),
@@ -1187,13 +1364,8 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
         styles = next
         xf = withAttributes(xf, { borderId: String(id), applyBorder: "1" })
       }
-      if (options.align !== undefined || options.vAlign !== undefined || options.wrapText !== undefined) {
-        const current = child(xf, "alignment")
-        const alignment = withAttributes(current ?? el("alignment"), {
-          ...(options.align === undefined ? {} : { horizontal: options.align }),
-          vertical: options.vAlign ?? current?.attributes.vertical ?? "center",
-          ...(options.wrapText === undefined ? {} : { wrapText: options.wrapText ? "1" : "0" })
-        })
+      if (changesAlignment(options)) {
+        const alignment = alignmentWith(child(xf, "alignment") ?? el("alignment"), options)
         xf = withAttributes(
           updateChild(xf, "alignment", ["protection", "extLst"], () => alignment),
           { applyAlignment: "1" }
@@ -1215,14 +1387,175 @@ const ensureStyle = (workbook: Workbook, base: number, options: Format): readonl
   return [make(pkg, workbook.main), index]
 }
 
+/** The font a cell format uses. */
+const fontAt = (workbook: Workbook, style: number): Xml.Element => {
+  const styles = relatedXml(workbook, "styles") ?? emptyStyles
+  const xf = elements(child(styles, "cellXfs") ?? el("cellXfs"))[style]
+  return elements(child(styles, "fonts") ?? el("fonts"))[Number(xf?.attributes.fontId ?? 0)] ?? el("font")
+}
+
+/**
+ * Returns the font of cells that do not set one.
+ *
+ * **Details**
+ *
+ * This is the font that `style` leaves out. A property the file does not set is left out.
+ *
+ * @see setDefaultFont to change it
+ * @stability experimental
+ * @category accessors
+ * @since 0.7.0
+ */
+export const defaultFont = (
+  self: Workbook
+): { readonly font?: string | undefined; readonly size?: number | undefined } => {
+  const font = fontAt(self, 0)
+  const name = child(font, "name")?.attributes.val
+  const size = child(font, "sz")?.attributes.val
+  return { ...(name === undefined ? {} : { font: name }), ...(size === undefined ? {} : { size: Number(size) }) }
+}
+
+/**
+ * Changes the font of cells that do not set one, which is Arial at 10 points in a new
+ * workbook.
+ *
+ * **Details**
+ *
+ * The rest of the workbook follows, whether it was written before or after: a bold cell
+ * without a font of its own changes to the new font as well.
+ *
+ * **Gotchas**
+ *
+ * A cell that sets the same font or size as the old default is not told apart from one that
+ * sets none, and changes too. Excel measures column widths in digits of the default font,
+ * so a larger font makes the same width wider. Throws when the size is not positive.
+ *
+ * **Example** (Using the font of Excel's older templates)
+ *
+ * ```ts import.meta.vitest
+ * import { Xlsx } from "@jpowersdev/effect-office"
+ *
+ * const workbook = Xlsx.empty.pipe(
+ *   Xlsx.addSheet("Sales", [["Region", "Q4"]]),
+ *   Xlsx.setDefaultFont({ font: "Calibri", size: 11 })
+ * )
+ *
+ * Xlsx.defaultFont(workbook) // => { font: "Calibri", size: 11 }
+ * ```
+ *
+ * @see defaultFont to read it
+ * @stability experimental
+ * @category editing
+ * @since 0.7.0
+ */
+export const setDefaultFont: {
+  (options: { readonly font?: string | undefined; readonly size?: number | undefined }): (self: Workbook) => Workbook
+  (self: Workbook, options: { readonly font?: string | undefined; readonly size?: number | undefined }): Workbook
+} = dual(2, (
+  self: Workbook,
+  options: { readonly font?: string | undefined; readonly size?: number | undefined }
+): Workbook => {
+  if (options.size !== undefined && (!Number.isFinite(options.size) || options.size <= 0)) {
+    throw OfficeError.make({ reason: Unsupported.make({ message: `Font size must be positive, got ${options.size}` }) })
+  }
+  const old = defaultFont(self)
+  const restyle = (font: Xml.Element): Xml.Element =>
+    fontWith(font, {
+      font: child(font, "name")?.attributes.val === old.font ? options.font : undefined,
+      size: Number(child(font, "sz")?.attributes.val) === old.size ? options.size : undefined
+    })
+  let pkg = Opc.updateRelated(self.package, self.main, {
+    path: "xl/styles.xml",
+    type: "styles",
+    contentType: sheetType("styles"),
+    initial: emptyStyles,
+    update: (styles) =>
+      updateChild(styles, "fonts", ["fills", "borders", "cellStyleXfs", "cellXfs"], (fonts) => {
+        const [first = el("font"), ...rest] = elements(fonts ?? el("fonts"))
+        return list("fonts", fontWith(first, options), ...Arr.map(rest, restyle))
+      })
+  })
+  // Pieces of text hold a font of their own
+  const restyleRuns = (item: Xml.Element) =>
+    mapChildren(
+      item,
+      (run) =>
+        run.name !== "r" ?
+          run :
+          mapChildren(run, (node) => node.name === "rPr" ? runProperties(restyle(runFont(node))) : node)
+    )
+  const strings = Opc.related(pkg, self.main, "sharedStrings")[0]
+  const shared = strings === undefined ? undefined : Opc.getXml(pkg, strings)
+  if (strings !== undefined && shared !== undefined) {
+    pkg = Opc.setXml(pkg, strings, mapChildren(shared, restyleRuns))
+  }
+  for (const name of sheetNames(self)) {
+    const { path, xml } = getSheet(self, name)
+    const next = mapChildren(
+      xml,
+      (data) =>
+        data.name !== "sheetData" ?
+          data :
+          mapChildren(
+            data,
+            (row) =>
+              mapChildren(
+                row,
+                (cell) =>
+                  cell.attributes.t !== "inlineStr" ?
+                    cell :
+                    mapChildren(cell, (item) => item.name === "is" ? restyleRuns(item) : item)
+              )
+          )
+    )
+    if (next !== xml) pkg = Opc.setXml(pkg, path, next)
+  }
+  return make(pkg, self.main)
+})
+
 // -- writing ----------------------------------------------------------------
+
+// Text in a cell names its font `rFont`, where a cell format has `name`
+const renamed = (element: Xml.Element, name: string, from: string, to: string): Xml.Element =>
+  el(
+    name,
+    element.attributes,
+    Arr.map(elements(element), (node) => node.name === from ? el(to, node.attributes, node.children) : node)
+  )
+
+const runFont = (properties: Xml.Element) => renamed(properties, "font", "rFont", "name")
+
+const runProperties = (font: Xml.Element) => renamed(font, "rPr", "name", "rFont")
+
+const textElement = (text: string): Xml.Element =>
+  el("t", /^\s|\s$/.test(text) ? { "xml:space": "preserve" } : {}, [text])
+
+const isRichText = (content: Input): content is RichText.Text | ReadonlyArray<string | RichText.Text> =>
+  Arr.isArray(content) || Predicate.isTagged(content, "Text")
+
+const richTextElement = (address: string, content: RichText.Content, font: Xml.Element): Xml.Element =>
+  el(
+    "is",
+    {},
+    Arr.map(RichText.toTexts(content), (piece, index) => {
+      if (piece.highlight !== undefined) {
+        const message = `${address}: Excel cannot highlight part of a cell's text. Give the cell a fill instead`
+        throw OfficeError.make({ reason: Unsupported.make({ message }) })
+      }
+      // Only the first piece takes the cell's font when it has none
+      return el("r", {}, [
+        ...(index === 0 && !changesFont(piece) ? [] : [runProperties(fontWith(font, piece))]),
+        textElement(piece.text)
+      ])
+    })
+  )
 
 const isStyled = (input: Input): input is Styled => Predicate.isTagged(input, "Styled")
 
 const cellElement = (
   address: string,
   style: number,
-  content: Value | Formula | null,
+  content: Value | Formula | Xml.Element | null,
   date1904: boolean
 ): Xml.Element => {
   const cell = (attributes: { readonly [name: string]: string }, ...children: ReadonlyArray<Xml.Element>) =>
@@ -1235,13 +1568,11 @@ const cellElement = (
   }
   if (content === null) return cell({})
   if (typeof content === "string") {
-    return cell(
-      { t: "inlineStr" },
-      el("is", {}, [el("t", /^\s|\s$/.test(content) ? { "xml:space": "preserve" } : {}, [content])])
-    )
+    return cell({ t: "inlineStr" }, el("is", {}, [textElement(content)]))
   }
   if (typeof content === "number") return number(content)
   if (typeof content === "boolean") return cell({ t: "b" }, el("v", {}, [content ? "1" : "0"]))
+  if ("children" in content) return cell({ t: "inlineStr" }, content)
   if (DateTime.isDateTime(content)) return number(toSerial(DateTime.toEpochMillis(content), date1904))
   return content._tag === "Formula"
     ? cell({}, el("f", {}, [content.formula]))
@@ -1314,6 +1645,9 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
         align: options?.align,
         vAlign: options?.vAlign,
         wrapText: options?.wrapText,
+        shrinkToFit: options?.shrinkToFit,
+        indent: options?.indent,
+        rotation: options?.rotation,
         border: options?.border,
         format: options?.format,
         date
@@ -1321,7 +1655,8 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
       workbook = next
       id = styleId
     }
-    cells.set(column, cellElement(address, id, content, date1904))
+    const item = isRichText(content) ? richTextElement(address, content, fontAt(workbook, id)) : content
+    cells.set(column, cellElement(address, id, item, date1904))
   }
 
   for (const [index, cells] of touched) {
@@ -1330,21 +1665,94 @@ const writeCells = (self: Workbook, sheet: string, writes: ReadonlyArray<Write>)
     const { spans: _, ...attributes } = rows.get(index)?.attributes ?? {}
     rows.set(index, el("row", { ...attributes, r: String(index) }, Arr.map(sorted, (cell) => cell.element)))
   }
-  const sorted = sortByIndex(rows)
-  const data = updateChild(
-    xml,
-    "sheetData",
-    [],
-    (data) => withChildren(data ?? el("sheetData"), Arr.map(sorted, (row) => row.element))
-  )
+  let written = make(Opc.setXml(workbook.package, path, withRows(xml, rows)), self.main)
+  const merges = mergedRanges(xml)
+  if (merges.length > 0) {
+    for (const { column, input, row } of writes) {
+      if (!isStyled(input) || input.border === undefined) continue
+      const range = Arr.findFirst(merges, (merge) => merge.left === column && merge.top === row)
+      if (Option.isSome(range)) written = surroundMerge(written, sheet, range.value, input.border)
+    }
+  }
+  return recalculate(written, replacedFormula)
+}
+
+interface MergedRange {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+}
+
+const mergedRanges = (sheet: Xml.Element): ReadonlyArray<MergedRange> =>
+  Arr.flatMap(childrenNamed(child(sheet, "mergeCells") ?? el("mergeCells"), "mergeCell"), (merge) => {
+    const [from, to] = Str.split(":")(merge.attributes.ref ?? "")
+    const a = from === undefined ? undefined : tryParseAddress(from)
+    const b = to === undefined ? a : tryParseAddress(to)
+    return a === undefined || b === undefined ? [] : [{
+      left: Math.min(a.column, b.column),
+      right: Math.max(a.column, b.column),
+      top: Math.min(a.row, b.row),
+      bottom: Math.max(a.row, b.row)
+    }]
+  })
+
+/**
+ * Puts a merged range's border around the whole range. Excel shows the top-left cell's
+ * text and fill across the range, but draws each side from the cells along that side.
+ */
+const surroundMerge = (self: Workbook, sheet: string, range: MergedRange, border: CellBorder): Workbook => {
+  const { path, xml } = getSheet(self, sheet)
+  const anchor = styleIndexAt(xml, range.left, range.top)
+  const rows = new Map(Arr.map(rowsOf(xml), (row) => [row.index, row.element]))
+  const styleIds = new Map<string, number>()
+  let workbook = self
+  const styleFor = (base: number | undefined, column: number, row: number): number => {
+    const on = {
+      left: column === range.left,
+      right: column === range.right,
+      top: row === range.top,
+      bottom: row === range.bottom
+    }
+    const key = `${base} ${on.left} ${on.right} ${on.top} ${on.bottom}`
+    const known = styleIds.get(key)
+    if (known !== undefined) return known
+    // A cell that exists keeps the rest of its format. A new one is like the top-left cell
+    const inside = base === undefined ? false : undefined
+    const outside = (side: Side) => on[side] ? border[side] : inside
+    const [next, id] = ensureStyle(workbook, base ?? anchor, {
+      border: { left: outside("left"), right: outside("right"), top: outside("top"), bottom: outside("bottom") }
+    })
+    workbook = next
+    styleIds.set(key, id)
+    return id
+  }
+  for (let row = range.top; row <= range.bottom; row++) {
+    const element = rows.get(row) ?? el("row", { r: String(row) })
+    const cells = new Map(Arr.map(cellsOf(element), (cell) => [cell.index, cell.element]))
+    const whole = row === range.top || row === range.bottom
+    for (let column = range.left; column <= range.right; column += whole ? 1 : Math.max(1, range.right - range.left)) {
+      if (row === range.top && column === range.left) continue
+      const existing = cells.get(column)
+      const id = styleFor(existing === undefined ? undefined : Number(existing.attributes.s ?? 0), column, row)
+      cells.set(column, withAttributes(existing ?? el("c", { r: formatAddress(column, row) }), { s: String(id) }))
+    }
+    const { spans: _, ...attributes } = element.attributes
+    rows.set(row, el("row", attributes, Arr.map(sortByIndex(cells), (cell) => cell.element)))
+  }
+  return make(Opc.setXml(workbook.package, path, withRows(xml, rows)), self.main)
+}
+
+/** Replaces the rows of a sheet. */
+const withRows = (sheet: Xml.Element, rows: ReadonlyMap<number, Xml.Element>): Xml.Element => {
+  const sorted = Arr.map(sortByIndex(rows), (row) => row.element)
   // Optional, but some readers take it as the size of the sheet
-  const next = updateChild(
-    data,
+  return updateChild(
+    updateChild(sheet, "sheetData", [], (data) => withChildren(data ?? el("sheetData"), sorted)),
     "dimension",
     ["sheetViews", "sheetFormatPr", "cols", "sheetData"],
-    () => el("dimension", { ref: usedRange(Arr.map(sorted, (row) => row.element)) })
+    () => el("dimension", { ref: usedRange(sorted) })
   )
-  return recalculate(make(Opc.setXml(workbook.package, path, next), self.main), replacedFormula)
 }
 
 const usedRange = (rows: ReadonlyArray<Xml.Element>): string => {
@@ -2257,6 +2665,11 @@ export const mergedCells: {
 /**
  * Merges a cell range (e.g. `"A1:C1"`) on a sheet.
  *
+ * **Details**
+ *
+ * The range shows the content and format of its top-left cell. Its border goes around the
+ * whole range, also when it is set after merging.
+ *
  * @stability experimental
  * @category editing
  * @since 0.2.0
@@ -2303,7 +2716,11 @@ export const mergeCells: {
     xml,
     list("mergeCells", ...Arr.map([...existing, normalized], (ref) => el("mergeCell", { ref })))
   )
-  return make(Opc.setXml(self.package, path, next), self.main)
+  const merged = make(Opc.setXml(self.package, path, next), self.main)
+  const { border } = stylesOf(self).style(styleIndexAt(xml, minCol, minRow))
+  return border === undefined
+    ? merged
+    : surroundMerge(merged, sheet, { left: minCol, right: maxCol, top: minRow, bottom: maxRow }, border)
 })
 
 const validateFreezeSplit = (value: number | undefined, label: string, max: number): number => {
@@ -5076,6 +5493,8 @@ export interface StreamSheet<E = never, R = never> {
  */
 export interface StreamWorkbookOptions {
   readonly metadata?: Metadata | undefined
+  /** The font of cells that do not set one, as {@link setDefaultFont} takes it. */
+  readonly defaultFont?: { readonly font?: string | undefined; readonly size?: number | undefined } | undefined
 }
 
 const escapeStreamXmlText = (text: string): string =>
@@ -5240,6 +5659,7 @@ export const encodeStream = <E = never, R = never>(
       const skeleton = yield* Effect.try({
         try: () => {
           let wb = options?.metadata === undefined ? empty : setMetadata(empty, options.metadata)
+          if (options?.defaultFont !== undefined) wb = setDefaultFont(wb, options.defaultFont)
           const [wbDate, dateStyleId] = ensureStyle(wb, 0, { date: "date" })
           const [wbDateTime, dateTimeStyleId] = ensureStyle(wbDate, 0, { date: "dateTime" })
           wb = wbDateTime

@@ -68,7 +68,7 @@ it.effect("reads fonts, theme fills with tint, borders and alignment", () =>
       align: "center",
       vAlign: "top",
       wrapText: true,
-      border: { top: "4472C4", left: "000000" },
+      border: { top: { color: "4472C4", style: "medium" }, left: "000000" },
       format: "0.0%"
     })
   }))

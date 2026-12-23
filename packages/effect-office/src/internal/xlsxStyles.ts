@@ -6,10 +6,37 @@
 import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
 import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import * as Rec from "effect/Record"
 import * as Str from "effect/String"
+import type { TextStyle } from "../RichText.ts"
 import { builtInFormatCodes } from "./numberFormat.ts"
 import { child, childrenNamed, el, elements } from "./xml.ts"
+
+const alignments = ["left", "center", "right", "fill", "justify", "distributed"] as const
+
+const verticalAlignments = ["top", "center", "bottom", "justify", "distributed"] as const
+
+const borderStyles = [
+  "hair",
+  "medium",
+  "thick",
+  "double",
+  "dotted",
+  "dashed",
+  "dashDot",
+  "dashDotDot",
+  "mediumDashed",
+  "mediumDashDot",
+  "mediumDashDotDot",
+  "slantDashDot"
+] as const
+
+const oneOf = <A extends string>(values: ReadonlyArray<A>, value: string | undefined): A | undefined =>
+  Option.getOrUndefined(Arr.findFirst(values, (candidate) => candidate === value))
+
+/** A string is a thin line of that color. */
+type BorderSide = string | { readonly color: string; readonly style: (typeof borderStyles)[number] }
 
 /** The parts of a cell format this library reads and writes; see `Xlsx.CellStyle`. */
 export interface StyleFields {
@@ -21,14 +48,17 @@ export interface StyleFields {
   readonly size?: number | undefined
   readonly color?: string | undefined
   readonly fill?: string | undefined
-  readonly align?: "left" | "center" | "right" | undefined
-  readonly vAlign?: "top" | "center" | "bottom" | undefined
+  readonly align?: (typeof alignments)[number] | undefined
+  readonly vAlign?: (typeof verticalAlignments)[number] | undefined
   readonly wrapText?: boolean | undefined
+  readonly shrinkToFit?: boolean | undefined
+  readonly indent?: number | undefined
+  readonly rotation?: number | "stacked" | undefined
   readonly border?: {
-    readonly top?: string | undefined
-    readonly bottom?: string | undefined
-    readonly left?: string | undefined
-    readonly right?: string | undefined
+    readonly top?: BorderSide | undefined
+    readonly bottom?: BorderSide | undefined
+    readonly left?: BorderSide | undefined
+    readonly right?: BorderSide | undefined
   } | undefined
   readonly format?: string | undefined
 }
@@ -171,6 +201,8 @@ export interface StyleReader {
   readonly style: (index: number) => StyleFields
   /** The number format code at an index of `cellXfs`, or "General". */
   readonly formatCode: (index: number) => string
+  /** What the `rPr` of a piece of text changes from the font of the cell format at an index. */
+  readonly run: (index: number, properties: Xml.Element | undefined) => TextStyle
 }
 
 /** Reads a workbook's cell formats. Properties the workbook's default font already has are left out. */
@@ -244,12 +276,15 @@ export const styleReader = (styles: Xml.Element | undefined, theme: Xml.Element 
     const side = (name: "top" | "bottom" | "left" | "right") => {
       const node = child(border, name)
       if (node === undefined || (node.attributes.style ?? "none") === "none") return undefined
-      return color(child(node, "color")) ?? "000000"
+      const line = color(child(node, "color")) ?? "000000"
+      const style = oneOf(borderStyles, node.attributes.style)
+      return style === undefined ? line : { color: line, style }
     }
     const sides = { top: side("top"), bottom: side("bottom"), left: side("left"), right: side("right") }
     const horizontal = alignment?.attributes.horizontal
     const vertical = alignment?.attributes.vertical
-    const wrap = alignment?.attributes.wrapText
+    const indent = Number(alignment?.attributes.indent ?? 0)
+    const rotation = Number(alignment?.attributes.textRotation ?? 0)
     const code = formatCode(index)
     const fields: StyleFields = compact({
       bold: flag(font, "b") || undefined,
@@ -260,21 +295,43 @@ export const styleReader = (styles: Xml.Element | undefined, theme: Xml.Element 
       size: Number.isFinite(size) && size !== defaultSize ? size : undefined,
       color: fontColor !== undefined && fontColor !== defaultColor ? fontColor : undefined,
       fill: fillColor,
-      align: horizontal === "left" || horizontal === "center" || horizontal === "right"
-        ? horizontal
-        : horizontal === "centerContinuous"
-        ? "center"
-        : undefined,
-      vAlign: vertical === "top" || vertical === "center" || vertical === "bottom" ? vertical : undefined,
-      wrapText: wrap === "1" || wrap === "true" || undefined,
+      align: horizontal === "centerContinuous" ? "center" : oneOf(alignments, horizontal),
+      vAlign: oneOf(verticalAlignments, vertical),
+      wrapText: isTrue(alignment?.attributes.wrapText) || undefined,
+      shrinkToFit: isTrue(alignment?.attributes.shrinkToFit) || undefined,
+      indent: Number.isInteger(indent) && indent > 0 ? indent : undefined,
+      rotation: rotation === 255
+        ? "stacked"
+        : !Number.isInteger(rotation) || rotation <= 0 || rotation > 180
+        ? undefined
+        : rotation > 90
+        ? 90 - rotation
+        : rotation,
       border: Arr.some(Rec.values(sides), (v) => v !== undefined) ? compact(sides) : undefined,
       format: code === "General" ? undefined : code
     })
     cache.set(index, fields)
     return fields
   }
-  return { style, formatCode }
+  const run = (index: number, properties: Xml.Element | undefined): TextStyle => {
+    if (properties === undefined) return {}
+    const cell = fonts[Number(xfs[index]?.attributes.fontId ?? 0)]
+    const changed = <A>(value: A, from: A): A | undefined => value === from ? undefined : value
+    const size = child(properties, "sz")?.attributes.val
+    return compact({
+      bold: changed(flag(properties, "b"), flag(cell, "b")),
+      italic: changed(flag(properties, "i"), flag(cell, "i")),
+      underline: changed(flag(properties, "u"), flag(cell, "u")),
+      strike: changed(flag(properties, "strike"), flag(cell, "strike")),
+      font: changed(child(properties, "rFont")?.attributes.val, child(cell, "name")?.attributes.val),
+      size: size === undefined ? undefined : changed(Number(size), Number(child(cell, "sz")?.attributes.val)),
+      color: changed(color(child(properties, "color")) ?? "000000", color(child(cell, "color")) ?? "000000")
+    })
+  }
+  return { style, formatCode, run }
 }
+
+const isTrue = (value: string | undefined): boolean => value === "1" || value === "true"
 
 const compact = <A extends object>(fields: A): A =>
   Rec.filter(fields as Record<string, unknown>, (v) => v !== undefined) as A
