@@ -7,7 +7,7 @@ import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
-import type { OfficeError } from "../OfficeError.ts"
+import { OfficeError, Unsupported } from "../OfficeError.ts"
 import {
   glyphNameChars,
   glyphNames,
@@ -29,6 +29,7 @@ import {
   type PdfDict,
   type PdfStream,
   type PdfValue,
+  ReadLimits,
   readPdfLiteralBytes
 } from "./pdfObjects.ts"
 import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
@@ -749,6 +750,11 @@ export const extractPageGlyphs = (
 ): Effect.Effect<ReadonlyArray<Glyph>, OfficeError> =>
   Effect.map(interpretPage(objects, pageId, inheritedResources), (page) => page.glyphs)
 
+const pageTooLarge = (what: string) =>
+  OfficeError.make({
+    reason: Unsupported.make({ message: `A PDF page draws ${what}. Raise Pdf.ReadLimits to read it` })
+  })
+
 /** Interprets a page's content streams and lists every glyph and image it draws. */
 export const interpretPage = (
   objects: ReadonlyMap<number, PdfValue>,
@@ -771,6 +777,9 @@ export const interpretPage = (
     const loader: Loader = { resolve, decode: decodeStreamData }
     const fonts = new Map<PdfValue, Font>()
     const glyphs: Array<Glyph> = []
+    const { maxPageItems, maxStreamBytes } = yield* ReadLimits
+    let formCount = 0
+    let contentSize = 0
 
     const contentBytes = (value: PdfValue | undefined): Effect.Effect<Uint8Array, OfficeError> =>
       Effect.gen(function*() {
@@ -793,6 +802,8 @@ export const interpretPage = (
       forms: ReadonlySet<PdfValue>
     ): Effect.Effect<void, OfficeError> =>
       Effect.gen(function*() {
+        contentSize += data.length
+        if (contentSize > maxStreamBytes) return yield* pageTooLarge(`more than ${maxStreamBytes} bytes of content`)
         const resourceDict = resolve(resources)
         const fontDict = isDict(resourceDict) ? resolve(resourceDict.entries.get("Font")) : undefined
         const xObjects = isDict(resourceDict) ? resolve(resourceDict.entries.get("XObject")) : undefined
@@ -823,6 +834,7 @@ export const interpretPage = (
             const spacing = (charSpacing + (length === 1 && code === 32 ? wordSpacing : 0)) * scale
             const advance = glyphWidth + spacing
             const text = font.text(code)
+            if (glyphs.length + images.length + formCount > maxPageItems) return
             if (text.length > 0) {
               glyphs.push({
                 text,
@@ -984,6 +996,7 @@ export const interpretPage = (
               if (!isName(subtype) || subtype.value !== "Form" || forms.size >= maxFormDepth || forms.has(form)) break
               const matrix = toMatrix(numbersOf(resolve(form.dict.entries.get("Matrix")))) ?? identity
               const formResources = form.dict.entries.get("Resources") ?? resources
+              formCount++
               const formBytes = yield* decodeStreamData(form)
               yield* run(
                 formBytes,
@@ -995,6 +1008,9 @@ export const interpretPage = (
             }
           }
           operands = []
+          if (glyphs.length + images.length + formCount > maxPageItems) {
+            return yield* pageTooLarge(`more than ${maxPageItems} characters, images and forms`)
+          }
         }
       })
 

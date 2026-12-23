@@ -68,6 +68,15 @@ export const visibleBox = (
   pageId: number,
   crop: readonly [number, number, number, number] | undefined
 ): Rect => {
+  const { cropBox, mediaBox } = pageBoxes(objects, pageId)
+  return shownBox(mediaBox, crop === undefined ? cropBox : [crop[0], crop[1], crop[0] + crop[2], crop[1] + crop[3]])
+}
+
+/** A page's media and crop boxes, its own or inherited from the page tree. */
+export const pageBoxes = (
+  objects: ReadonlyMap<number, PdfValue>,
+  pageId: number
+): { readonly mediaBox: Rect; readonly cropBox: Rect | undefined } => {
   const resolve = (value: PdfValue | undefined): PdfValue | undefined => {
     let current = value
     for (let i = 0; i < 32 && isRef(current); i++) current = objects.get(current.id)
@@ -82,10 +91,11 @@ export const visibleBox = (
     cropBox ??= rectOf(node.entries.get("CropBox"), resolve)
     node = resolve(node.entries.get("Parent"))
   }
-  const box: Rect = media ?? [0, 0, 612, 792]
-  const shown: Rect | undefined = crop === undefined
-    ? cropBox
-    : [crop[0], crop[1], crop[0] + crop[2], crop[1] + crop[3]]
+  return { mediaBox: media ?? [0, 0, 612, 792], cropBox }
+}
+
+/** The part of a page's media box that its crop box shows. */
+export const shownBox = (box: Rect, shown: Rect | undefined): Rect => {
   if (shown === undefined) return box
   const clipped: Rect = [
     Math.max(box[0], shown[0]),
@@ -94,6 +104,24 @@ export const visibleBox = (
     Math.min(box[3], shown[3])
   ]
   return clipped[2] > clipped[0] && clipped[3] > clipped[1] ? clipped : box
+}
+
+/**
+ * Maps the page as shown, with its origin at the bottom left and y growing up, back to
+ * user space, as a PDF matrix.
+ */
+export const shownToUser = (
+  box: Rect,
+  rotation: number
+): readonly [number, number, number, number, number, number] => {
+  const quarter = ((Math.round(rotation / 90) % 4) + 4) % 4
+  return quarter === 1
+    ? [0, 1, -1, 0, box[2], box[1]]
+    : quarter === 2
+    ? [-1, 0, 0, -1, box[2], box[3]]
+    : quarter === 3
+    ? [0, -1, 1, 0, box[0], box[3]]
+    : [1, 0, 0, 1, box[0], box[1]]
 }
 
 /** Maps user space to the page as shown: rotated clockwise by `rotation`, origin top left. */

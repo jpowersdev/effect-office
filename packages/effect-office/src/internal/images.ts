@@ -7,6 +7,10 @@ export interface ImageInfo {
   readonly contentType: "image/png" | "image/jpeg"
   readonly width: number
   readonly height: number
+  /** Colour channels of a JPEG: 1 for gray, 3 for colour, 4 for CMYK. */
+  readonly channels?: number | undefined
+  /** Whether a JPEG was written by Adobe software, which stores CMYK inverted. */
+  readonly adobe?: boolean | undefined
 }
 
 const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
@@ -38,6 +42,7 @@ const parseImage = (bytes: Uint8Array): Result.Result<ImageInfo, string> => {
   }
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     let offset = 2
+    let adobe = false
     while (offset + 4 <= bytes.length) {
       if (bytes[offset] !== 0xff) break
       while (offset < bytes.length && bytes[offset] === 0xff) offset++
@@ -48,11 +53,24 @@ const parseImage = (bytes: Uint8Array): Result.Result<ImageInfo, string> => {
       if (offset + 2 > bytes.length) break
       const length = view.getUint16(offset, false)
       if (length < 2 || offset + length > bytes.length) break
+      if (
+        marker === 0xee && length >= 7 && String.fromCharCode(...bytes.subarray(offset + 2, offset + 7)) === "Adobe"
+      ) {
+        adobe = true
+      }
       if (isSofMarker(marker) && length >= 7) {
         const height = view.getUint16(offset + 3, false)
         const width = view.getUint16(offset + 5, false)
         if (width <= 0 || height <= 0) return Result.fail("JPEG image has invalid dimensions")
-        return Result.succeed({ extension: "jpeg", contentType: "image/jpeg", width, height })
+        const channels = bytes[offset + 7]
+        return Result.succeed({
+          extension: "jpeg",
+          contentType: "image/jpeg",
+          width,
+          height,
+          ...(channels === undefined ? {} : { channels }),
+          ...(adobe ? { adobe } : {})
+        })
       }
       offset += length
     }
