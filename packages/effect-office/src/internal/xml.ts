@@ -183,9 +183,15 @@ export const canonicalizePrefixes = (root: Xml.Element): Xml.Element => {
   return visit(root, new Map())
 }
 
+/**
+ * How deep elements can be nested. The trees are walked with recursive functions, which use up the
+ * stack of a new process at about twice this depth.
+ */
+const maxDepth = 256
+
 export const parse = (path: string, bytes: Uint8Array): Effect.Effect<Xml.Element, OfficeError> =>
   Stream.make(bytes).pipe(
-    Stream.pipeThroughChannel(Xml.decode()),
+    Stream.pipeThroughChannel(Xml.decode({ maxDepth })),
     Stream.pipeThroughChannel(Xml.elements(["*"], { maxElementSize })),
     Stream.runHead,
     // A document without a root element has already failed to decode
