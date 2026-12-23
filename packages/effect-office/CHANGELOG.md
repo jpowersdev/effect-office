@@ -1,5 +1,43 @@
 # @jpowersdev/effect-office
 
+## 0.10.0
+
+### Minor Changes
+
+- [#46](https://github.com/jpowersdev/effect-office/pull/46) [`44a415f`](https://github.com/jpowersdev/effect-office/commit/44a415ff2a7b0e8dc440f45b17f879376204fd32) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Files made to be nested very deeply no longer crash or hang the reader:
+  
+  - Office, OpenDocument and EPUB files whose XML is nested more than 256 levels fail with an `OfficeError`. The limit was 1024, which overflowed the stack before it was reached.
+  - HTML keeps the text of elements nested more than 256 levels, without the nesting. It used to overflow the stack.
+  - A line of Markdown with many `-`, `*` or `_` markers is read at once. The time used to double with every marker.
+
+- [#45](https://github.com/jpowersdev/effect-office/pull/45) [`ba78b83`](https://github.com/jpowersdev/effect-office/commit/ba78b83ab44e6d10dd2b8691ac5df2091e6dc92a) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Equations are read and written, as TeX. They used to be missing when a Word file was read:
+  
+  - `Document.math` is an equation in a line of text and `Document.mathBlock` one on its own line. Converting between Word, OpenDocument, HTML, EPUB and Markdown keeps them, and equations on PowerPoint slides are read too.
+  - `Docx.equation` and `Odt.equation` write equations that can be edited in the program that opens the file. HTML and EPUB have MathML.
+  - Plain text and PDF have equations on one line, such as `x² + (a + b)/2 ≤ √y`. They are not yet laid out as an equation in a PDF.
+  - In a Word file, an equation inside a link is written as text. So are equations in the headings, lists and links of an OpenDocument file.
+  - `\$` in Markdown math no longer ends the equation.
+  
+  **Breaking:** math in Markdown becomes `Math` and `MathBlock` in a `Document`, where it was `Code` and a `CodeBlock` with the language `math`. `Document.Inline`, `Document.Block`, `Docx.Inline` and `Odt.Inline` have new members, so a `switch` over all of them needs new cases.
+
+- [#42](https://github.com/jpowersdev/effect-office/pull/42) [`9cd06d3`](https://github.com/jpowersdev/effect-office/commit/9cd06d3baebeb2dc2d082de8f36f6b6d9de048c9) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Cells in PDF tables can span rows:
+  
+  - `Pdf.cell` takes `rowSpan`, alone or with `colSpan`, and `valign` to place text at the top, middle or bottom of its cell. As in HTML, later rows leave out the cells that are covered.
+  - `header` can be a number of rows. Rows that a header cell spans count as headers too, and all of them repeat on each page.
+  - `Pdf.flow` keeps rows joined by a cell on one page when they fit. When they don't, the table breaks between them and the cell's text carries on.
+  - Word, HTML, spreadsheet and other files converted to PDF keep their cells over several rows, which used to show in the first row with empty cells below.
+  
+  A table row taller than a page now continues on the next page. Its text used to run off the bottom.
+
+- [#44](https://github.com/jpowersdev/effect-office/pull/44) [`fe8fb24`](https://github.com/jpowersdev/effect-office/commit/fe8fb24ae2417af24207149a7de25e187e376f5b) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Table cells can hold paragraphs, lists, images and other tables, not just a line of text:
+  
+  - Converting between Word, OpenDocument, HTML, EPUB and PDF keeps what is in a cell. A table inside a table cell used to become plain text, and a list lost its bullets.
+  - `Document.cell`, `Docx.cell`, `Odt.cell` and `Pdf.cell` take a list of blocks. In a PDF, a cell taller than the page carries on to the next.
+  - `Document.headings`, `links`, `images` and `mapInlines` look inside cells too.
+  - In Markdown, whose cells are single lines, the blocks of a cell are joined on one line. A table inside a list item or quote now keeps its text as well.
+  
+  **Breaking:** the cells in `headers` and `rows` of a `Document.Table` are now lists of blocks, as list items already were. A cell with a line of text is one `Paragraph`, and an empty cell is an empty list. Use `Document.blocksText(cell)` where you used `Document.inlinesText(cell)`. Tables made with `Document.table` need no changes.
+
 ## 0.9.0
 
 ### Minor Changes
