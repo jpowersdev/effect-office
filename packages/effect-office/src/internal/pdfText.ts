@@ -98,7 +98,10 @@ const glyphNameToText = (name: string): string | undefined => {
   return undefined
 }
 
-const winAnsiChars = winAnsiDecode(Uint8Array.from({ length: 256 }, (_, i) => i))
+// In WinAnsiEncoding every unused code from 0x7f up is a bullet (ISO 32000-1, D.2, note 3)
+const winAnsiChars = Str.replaceAll(/[\u007f-\u009f]/g, "\u2022")(
+  winAnsiDecode(Uint8Array.from({ length: 256 }, (_, i) => i))
+)
 
 const baseEncodingChars = (name: string | undefined): string | undefined =>
   name === "WinAnsiEncoding"

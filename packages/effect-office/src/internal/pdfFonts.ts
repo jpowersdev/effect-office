@@ -59,6 +59,8 @@ const winAnsiCode = (char: string): number | undefined => {
     Arr.forEach(Array.from(winAnsiEncoding), (c, code) => {
       if (c !== "\u0000" && !codes.has(c)) codes.set(c, code)
     })
+    // The table also has a bullet at every unused code, the first of them before its own
+    codes.set("\u2022", 0x95)
     winAnsiCodes = codes
   }
   return winAnsiCodes.get(char)

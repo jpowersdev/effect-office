@@ -446,6 +446,31 @@ describe("Pdf boxes", () => {
       assert.strictEqual(content.split(" W n ").length - 1, 1)
     }))
 
+  it.effect("fills a solid border side between square corners rather than clip a stroke", () =>
+    Effect.gen(function*() {
+      const content = yield* contentOf(Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.box([], {
+        position: { left: 100, top: 92 },
+        width: 200,
+        height: 50,
+        border: { top: { width: 2, color: "2563EB" }, right: { width: 4, color: "000000" } }
+      })])])))
+      // They meet on the diagonal of the corner they share
+      assert.include(content, "0.145 0.388 0.922 rg 100 700 m 300 700 l 296 698 l 100 698 l h f")
+      assert.include(content, "0.000 0.000 0.000 rg 300 700 m 300 650 l 296 650 l 296 698 l h f")
+      assert.notInclude(content, " W n ")
+    }))
+
+  it.effect("draws a dashed border side between square corners as one line", () =>
+    Effect.gen(function*() {
+      const content = yield* contentOf(Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.box([], {
+        position: { left: 100, top: 92 },
+        width: 200,
+        height: 50,
+        border: { left: { width: 2, color: "2563EB", style: "dashed" } }
+      })])])))
+      assert.include(content, "2 w 0 J [6 4] 0 d 101 650 m 101 700 l S")
+    }))
+
   it.effect("reads the text inside boxes", () =>
     Effect.gen(function*() {
       const doc = yield* flowed([Pdf.box([p("One"), Pdf.box([p("Two")], { position: { top: 0, left: 0 } })])])

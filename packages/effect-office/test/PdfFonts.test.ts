@@ -26,6 +26,10 @@ describe("standard font metrics", () => {
     assert.strictEqual(showOperand(standardFace("Helvetica"), "AVo"), "[(A) 70 (V) 80 (o)]")
   })
 
+  it("writes a bullet as its own WinAnsi code, not one of the unused codes", () => {
+    assert.strictEqual(showOperand(standardFace("Helvetica"), "a • b"), "[(a \\225 b)]")
+  })
+
   it("reads a font's vertical metrics at a size", () => {
     const font = metrics.font({ size: 12 })
     assert.closeTo(font.ascent, 8.616, 1e-9)

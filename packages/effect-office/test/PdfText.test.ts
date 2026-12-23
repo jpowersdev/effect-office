@@ -140,6 +140,18 @@ describe("PDF text extraction", () => {
       assert.strictEqual(text, "café €")
     }))
 
+  it.effect("reads the unused codes of WinAnsiEncoding as bullets", () =>
+    Effect.gen(function*() {
+      const font = pdfDict([
+        ["Type", pdfName("Font")],
+        ["Subtype", pdfName("Type1")],
+        ["BaseFont", pdfName("Helvetica")],
+        ["Encoding", pdfName("WinAnsiEncoding")]
+      ])
+      const text = yield* pageText("BT /F1 12 Tf 72 720 Td (\\177 \\201 \\225 \\200) Tj ET", { font })
+      assert.strictEqual(text, "• • • €")
+    }))
+
   it.effect("maps Differences glyph names through the glyph list", () =>
     Effect.gen(function*() {
       const font = pdfDict([
