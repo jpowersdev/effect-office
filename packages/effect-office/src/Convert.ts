@@ -28,6 +28,7 @@ import * as Document from "./Document.ts"
 import * as Docx from "./Docx.ts"
 import * as Eml from "./Eml.ts"
 import * as Epub from "./Epub.ts"
+import type { Hyphenator } from "./Hyphenation.ts"
 import { appendDocx, readDocx, writeDocx } from "./internal/docxIr.ts"
 import { readEpub, writeEpub } from "./internal/epubIr.ts"
 import { type HtmlTheme as InternalHtmlTheme, readHtml, writeHtml } from "./internal/html.ts"
@@ -71,6 +72,27 @@ export interface HtmlOptions {
   readonly styled?: boolean | undefined
   readonly title?: string | undefined
   readonly theme?: HtmlTheme | undefined
+}
+
+/**
+ * Options for PDF output in `Convert.*ToPdf`.
+ *
+ * **Example** (Hyphenating a converted document)
+ *
+ * ```ts import.meta.vitest
+ * import { Convert, Hyphenation, Pdf } from "@jpowersdev/effect-office"
+ *
+ * const pdf = Convert.htmlToPdf("<p>Hello</p>", { hyphenate: Hyphenation.english })
+ * Pdf.pages(pdf).length // => 1
+ * ```
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.8.0
+ */
+export interface PdfOptions {
+  /** Hyphenates paragraphs, lists and tables, but not headings and code. */
+  readonly hyphenate?: Hyphenator | undefined
 }
 
 /**
@@ -140,7 +162,13 @@ export const appendMarkdownToDocx: {
  * @category Markdown
  * @since 0.1.0
  */
-export const markdownToPdf = (doc: Markdown.Document): Pdf.Document => doc.pipe(readMarkdown, writePdf)
+export const markdownToPdf: {
+  (options: PdfOptions): (doc: Markdown.Document) => Pdf.Document
+  (doc: Markdown.Document, options?: PdfOptions): Pdf.Document
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Markdown"),
+  (doc: Markdown.Document, options?: PdfOptions): Pdf.Document => writePdf(readMarkdown(doc), options)
+)
 
 /**
  * Converts a Markdown document into escaped semantic HTML.
@@ -222,7 +250,13 @@ export const docxToHtml: {
  * @category Docx
  * @since 0.1.0
  */
-export const docxToPdf = (doc: Docx.Document): Pdf.Document => doc.pipe(readDocx, writePdf)
+export const docxToPdf: {
+  (options: PdfOptions): (doc: Docx.Document) => Pdf.Document
+  (doc: Docx.Document, options?: PdfOptions): Pdf.Document
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  (doc: Docx.Document, options?: PdfOptions): Pdf.Document => writePdf(readDocx(doc), options)
+)
 
 // -- From HTML --------------------------------------------------------------
 
@@ -292,7 +326,13 @@ export const appendHtmlToDocx: {
  * @category HTML
  * @since 0.1.0
  */
-export const htmlToPdf = (html: string): Pdf.Document => writePdf(readHtml(html))
+export const htmlToPdf: {
+  (options: PdfOptions): (html: string) => Pdf.Document
+  (html: string, options?: PdfOptions): Pdf.Document
+} = dual(
+  (args) => typeof args[0] === "string",
+  (html: string, options?: PdfOptions): Pdf.Document => writePdf(readHtml(html), options)
+)
 
 // -- From Pptx & Xlsx -------------------------------------------------------
 
@@ -465,7 +505,13 @@ export const epubToHtml: {
  * @category EPUB
  * @since 0.2.0
  */
-export const epubToPdf = (book: Epub.Book): Pdf.Document => book.pipe(readEpub, writePdf)
+export const epubToPdf: {
+  (options: PdfOptions): (book: Epub.Book) => Pdf.Document
+  (book: Epub.Book, options?: PdfOptions): Pdf.Document
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Book"),
+  (book: Epub.Book, options?: PdfOptions): Pdf.Document => writePdf(readEpub(book), options)
+)
 
 // -- OpenDocument bridges ---------------------------------------------------
 
@@ -525,7 +571,13 @@ export const odtToHtml: {
  * @category OpenDocument
  * @since 0.2.0
  */
-export const odtToPdf = (doc: Odt.Document): Pdf.Document => doc.pipe(readOdt, writePdf)
+export const odtToPdf: {
+  (options: PdfOptions): (doc: Odt.Document) => Pdf.Document
+  (doc: Odt.Document, options?: PdfOptions): Pdf.Document
+} = dual(
+  (args) => Predicate.isTagged(args[0], "OdtDocument"),
+  (doc: Odt.Document, options?: PdfOptions): Pdf.Document => writePdf(readOdt(doc), options)
+)
 
 /**
  * Extracts slide titles, content, and speaker notes from an OpenDocument
@@ -745,6 +797,7 @@ export interface DecodeDocumentOptions {
 export interface EncodeDocumentOptions {
   readonly html?: HtmlOptions | undefined
   readonly epub?: EpubOptions | undefined
+  readonly pdf?: PdfOptions | undefined
 }
 
 /**
@@ -1094,7 +1147,13 @@ export const documentToHtml: {
  * @category Document IR
  * @since 0.3.0
  */
-export const documentToPdf = (doc: Document.Document): Pdf.Document => writePdf(doc)
+export const documentToPdf: {
+  (options: PdfOptions): (doc: Document.Document) => Pdf.Document
+  (doc: Document.Document, options?: PdfOptions): Pdf.Document
+} = dual(
+  (args) => Document.isDocument(args[0]),
+  (doc: Document.Document, options?: PdfOptions): Pdf.Document => writePdf(doc, options)
+)
 
 /**
  * Converts a semantic {@link Document.Document} into an EPUB 3 `Epub.Book`.
@@ -1329,7 +1388,7 @@ export const encodeDocument: {
       case "epub":
         return Effect.flatMap(tryOfficeSync(() => writeEpub(doc, options?.epub)), Epub.encode)
       case "pdf":
-        return Effect.flatMap(tryOfficeSync(() => writePdf(doc)), Pdf.encode)
+        return Effect.flatMap(tryOfficeSync(() => writePdf(doc, options?.pdf)), Pdf.encode)
       case "html":
         return tryOfficeSync(() => utf8Encode(writeHtml(doc, options?.html)))
       case "markdown":

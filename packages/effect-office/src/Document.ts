@@ -614,8 +614,7 @@ export const image = (
  *   Document.paragraph(["Beds are full", Document.footnote("As of 7 am."), "."])
  * ])
  *
- * console.log(Markdown.encodeString(Convert.documentToMarkdown(doc)))
- * // => "Beds are full[^1].\n\n[^1]: As of 7 am.\n"
+ * Markdown.encodeString(Convert.documentToMarkdown(doc)) // => "Beds are full[^1].\n\n[^1]: As of 7 am.\n"
  * ```
  *
  * @stability experimental
@@ -774,11 +773,9 @@ const spanOf = (span: number | undefined): number =>
  *   [[Document.cell("East", { rowSpan: 2 }), "Q1", "10"], ["Q2", "12"]]
  * )
  *
- * expect(block.merged).toEqual([
- *   { row: 0, column: 1, rowSpan: 1, colSpan: 2 },
- *   { row: 1, column: 0, rowSpan: 2, colSpan: 1 }
- * ])
- * expect(block.rows[1]).toEqual([[], [{ _tag: "Text", text: "Q2" }], [{ _tag: "Text", text: "12" }]])
+ * block.merged?.[0] // => { row: 0, column: 1, rowSpan: 1, colSpan: 2 }
+ * block.merged?.[1] // => { row: 1, column: 0, rowSpan: 2, colSpan: 1 }
+ * block.rows[1] // => [[], [{ _tag: "Text", text: "Q2" }], [{ _tag: "Text", text: "12" }]]
  * ```
  *
  * @stability experimental

@@ -24,6 +24,7 @@ import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
+import type { Hyphenator } from "./Hyphenation.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
   type Corners,
@@ -104,6 +105,7 @@ import {
   viewTransform,
   visibleBox
 } from "./internal/pdfTextLayout.ts"
+import { addSoftHyphens } from "./internal/softHyphens.ts"
 import { utf8Encode } from "./internal/text.ts"
 import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
@@ -832,6 +834,11 @@ export interface FlowOptions {
   /** The space between columns, in points; 18 when left out. */
   readonly columnGap?: number | undefined
   readonly footer?: string | ((page: number, total: number) => string) | undefined
+  /**
+   * Hyphenates the paragraphs, lists and tables that do not set their own `hyphenate`, but
+   * not those made with `title` and `heading`.
+   */
+  readonly hyphenate?: Hyphenator | undefined
 }
 
 /** A stamp and the page as it was shown when it was stamped. */
@@ -1049,6 +1056,13 @@ export interface TextStyle {
   readonly textTransform?: "uppercase" | "lowercase" | "capitalize" | "none" | undefined
   /** Draws the text smaller, raised or lowered. */
   readonly vertAlign?: "superscript" | "subscript" | undefined
+  /**
+   * Lets lines end inside words, with a hyphen, where this divides them. Text is not
+   * hyphenated when it is left out, and `false` turns off what a `flow` or the text around
+   * it turned on. Words with a hyphen or a digit inside them, addresses, and words with a
+   * capital after the first letter stay whole.
+   */
+  readonly hyphenate?: Hyphenator | false | undefined
 }
 
 /**
@@ -1254,10 +1268,12 @@ const flowWithFonts = (
   options: FlowOptions | undefined,
   parsedFonts: ReadonlyMap<string, ParsedFont>
 ): ReadonlyArray<Page> => {
+  const hyphenate = options?.hyphenate
+  const content = hyphenate === undefined ? blocks : Arr.map(blocks, (block) => withHyphenation(block, hyphenate))
   // Page counts are laid out with a guess at the total, then again with the total found
   let guess = 1
   for (let attempt = 0;; attempt++) {
-    const pass = flowPass(blocks, options, parsedFonts, guess)
+    const pass = flowPass(content, options, parsedFonts, guess)
     if (!pass.usesFields || pass.pages.length === guess || attempt >= 3) return pass.pages
     guess = pass.pages.length
   }
@@ -1728,7 +1744,7 @@ export const span = (text: string, style?: TextStyle & { readonly link?: string 
  * @since 0.1.0
  */
 export const title = (text: Content): Paragraph =>
-  paragraph(text, { bold: true, size: 22, color: "0F172A", spaceAfter: 6 })
+  paragraph(text, { bold: true, size: 22, color: "0F172A", spaceAfter: 6, hyphenate: false })
 
 /**
  * Creates a heading block.
@@ -1743,7 +1759,8 @@ export const heading = (level: 1 | 2, text: Content): Paragraph =>
     size: level === 1 ? 14 : 11.5,
     color: "0F172A",
     spaceBefore: level === 1 ? 14 : 10,
-    spaceAfter: 5
+    spaceAfter: 5,
+    hyphenate: false
   })
 
 /**
@@ -2127,7 +2144,7 @@ export interface PageText {
  * import { Pdf } from "@jpowersdev/effect-office"
  *
  * const doc = Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Unit 4 West")])]))
- * const [page] = Effect.runSync(Pdf.textContent(doc))
+ * const [page] = await Effect.runPromise(Pdf.textContent(doc))
  * page?.lines.map((line) => line.text) // => ["Unit 4 West"]
  * ```
  *
@@ -3712,7 +3729,8 @@ const styleKeys = [
   "highlight",
   "characterSpacing",
   "textTransform",
-  "vertAlign"
+  "vertAlign",
+  "hyphenate"
 ] as const
 
 /** The style of `over`, with what it leaves out taken from `base`. */
@@ -3756,7 +3774,7 @@ const highlightColor = (value: string | undefined): string | undefined => {
 
 interface ResolvedText {
   readonly runs: ReadonlyArray<Run<FontRef>>
-  /** Each run as a span, with its whole style and its text already transformed. */
+  /** Each run as a span, with its whole style and its text already transformed and hyphenated. */
   readonly spans: ReadonlyArray<Span>
   /** The style of a line with no text. */
   readonly empty: RunStyle<FontRef>
@@ -3799,9 +3817,15 @@ const resolveText = (
   let previous: string | undefined
   const runs: Array<Run<FontRef>> = []
   const spans: Array<Span> = []
-  for (const span of spansOf(content)) {
-    const style = mergeStyle(base, span)
-    const text = transformText(Str.replace(/\r\n?/g, "\n")(span.text), style.textTransform, previous)
+  const parts = Arr.map(spansOf(content), (span) => ({ span, style: mergeStyle(base, span) }))
+  const texts = addSoftHyphens(
+    Arr.map(parts, ({ span, style }) => ({
+      text: Str.replace(/\r\n?/g, "\n")(span.text),
+      hyphenate: style.hyphenate === false ? undefined : style.hyphenate
+    }))
+  )
+  for (const [index, { span, style }] of parts.entries()) {
+    const text = transformText(texts[index]!, style.textTransform, previous)
     const chars = Array.from(text)
     if (chars.length > 0) previous = chars[chars.length - 1]
     runs.push({ text, style: styleOf(style, span.link) })
@@ -3810,6 +3834,7 @@ const resolveText = (
       ...style,
       text,
       textTransform: "none",
+      hyphenate: false,
       ...(span.link === undefined ? {} : { link: span.link })
     })
   }
@@ -3879,6 +3904,32 @@ const mapBlockContent = (block: Block, f: (span: Span) => Span): Block => {
       return { ...block, ops: Arr.map(block.ops, (op) => mapOpContent(op, f)) }
     case "Box":
       return { ...block, children: Arr.map(block.children, (child) => mapBlockContent(child, f)) }
+    case "Image":
+    case "Rule":
+      return block
+  }
+}
+
+/** A block whose text is hyphenated unless it says otherwise. */
+const withHyphenation = (block: Block, hyphenate: Hyphenator): Block => {
+  const spans = (content: Content): Content =>
+    Arr.map(spansOf(content), (span) => ({ ...span, hyphenate: span.hyphenate ?? hyphenate }))
+  switch (block._tag) {
+    case "Paragraph":
+      return { ...block, hyphenate: block.hyphenate ?? hyphenate }
+    case "List":
+      return { ...block, items: Arr.map(block.items, spans) }
+    case "Table":
+      return {
+        ...block,
+        rows: Arr.map(
+          block.rows,
+          (row) => Arr.map(row, (c) => isTableCell(c) ? { ...c, hyphenate: c.hyphenate ?? hyphenate } : spans(c))
+        )
+      }
+    case "Box":
+      return { ...block, children: Arr.map(block.children, (child) => withHyphenation(child, hyphenate)) }
+    case "Drawing":
     case "Image":
     case "Rule":
       return block
