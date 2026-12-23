@@ -23,7 +23,9 @@ import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import type { Bitmap } from "./Bitmap.ts"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
@@ -102,9 +104,14 @@ import {
   type Rect,
   shownBox,
   shownToUser,
+  userUnit,
   viewTransform,
   visibleBox
 } from "./internal/pdfTextLayout.ts"
+import { invert } from "./internal/render/geometry.ts"
+import type { DrawableFont, FindFont } from "./internal/render/glyphs.ts"
+import { hexChannels } from "./internal/render/hex.ts"
+import { renderPage as drawPage } from "./internal/render/page.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
 import { utf8Encode } from "./internal/text.ts"
 import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
@@ -1988,7 +1995,8 @@ export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string
 
 /**
  * The pages a reader asked for, as decoded pages. Pages built in the document have no
- * positions until they are laid out, so a document with any is encoded and decoded first.
+ * positions until they are laid out, and stamps are not part of a page until it is written,
+ * so a document with any is encoded and decoded first.
  */
 const laidOutPages = Effect.fnUntraced(function*(self: Document, pages: ReadonlyArray<number> | undefined) {
   const numbers = pages ?? Arr.makeBy(self.items.length, Num.increment)
@@ -2002,7 +2010,10 @@ const laidOutPages = Effect.fnUntraced(function*(self: Document, pages: Readonly
       })
     })
   }
-  const laidOut = Arr.some(numbers, (n) => self.items[n - 1]!._tag === "Page")
+  const laidOut = Arr.some(numbers, (n) => {
+      const item = self.items[n - 1]!
+      return item._tag === "Page" || (item.stamps ?? []).length > 0
+    })
     ? yield* encode(self).pipe(Effect.flatMap(decode))
     : self
   const pageNumbers = pageNumbersOf(laidOut)
@@ -2255,6 +2266,244 @@ export const images: {
     }
     return out
   })
+)
+
+/**
+ * A font that a PDF names but does not bring along.
+ *
+ * **Details**
+ *
+ * `name` is the name in the file, such as `"Calibri-Bold"`. The rest is what the file says
+ * of the font, or what its name suggests.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.9.0
+ */
+export interface MissingFont {
+  readonly name: string
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly serif: boolean
+  readonly monospace: boolean
+}
+
+/**
+ * How to draw the pages of a PDF.
+ *
+ * **Details**
+ *
+ * - `dpi` is the number of pixels an inch, 150 when left out: enough to read a page on a
+ *   screen. Use 300 to print.
+ * - `width` and `height` make each page as large as fits in that many pixels, and take the
+ *   place of `dpi`. One of them is enough.
+ * - `background` is the hex colour of the paper, or `"transparent"` for none. It is white
+ *   when left out.
+ * - `annotations` says whether to draw comments, highlights and form fields. It is on when
+ *   left out.
+ * - `findFont` looks for the TTF, OTF or TTC file of a font the PDF does not bring along. When
+ *   it is left out or finds nothing, a font like Helvetica, Times or Courier stands in.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.9.0
+ */
+export interface RenderOptions<E = never, R = never> {
+  readonly dpi?: number | undefined
+  readonly width?: number | undefined
+  readonly height?: number | undefined
+  readonly background?: string | undefined
+  readonly annotations?: boolean | undefined
+  readonly findFont?: ((font: MissingFont) => Effect.Effect<Uint8Array | undefined, E, R>) | undefined
+}
+
+/**
+ * A page drawn as pixels.
+ *
+ * **Details**
+ *
+ * `problems` says what could not be drawn as the file means it, such as an image in a format
+ * that is not supported or characters of a font that is missing. It is empty for most pages.
+ * To find the pixel of a point that `textContent` or `images` gives, multiply it by the
+ * bitmap's width over the page's.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.9.0
+ */
+export interface PageBitmap extends Bitmap {
+  /** The page number, from 1. */
+  readonly page: number
+  readonly problems: ReadonlyArray<string>
+}
+
+const maxPixels = 100_000_000
+
+const renderPages = <E, R>(
+  self: Document,
+  pages: ReadonlyArray<number> | undefined,
+  options: RenderOptions<E, R> | undefined
+): Stream.Stream<PageBitmap, OfficeError | E, R> =>
+  Stream.unwrap(Effect.gen(function*() {
+    const context = yield* Effect.context<R>()
+    const laidOut = yield* laidOutPages(self, pages)
+    const fonts = new Map<PdfValue, DrawableFont>()
+    const look = options?.findFont
+    // The error of a search passes through the drawing, which only knows its own
+    const findFont = look === undefined
+      ? undefined
+      : ((font: MissingFont) => Effect.provideContext(look(font), context)) as FindFont
+    const background = options?.background ?? "FFFFFF"
+    return Stream.fromIterable(laidOut).pipe(
+      Stream.mapEffect(
+        ({ item, number, rootId }): Effect.Effect<PageBitmap, OfficeError | E> =>
+          Effect.gen(function*() {
+            const box = visibleBox(item.objects, item.pageId, item.cropBox)
+            const view = viewTransform(box, item.rotation)
+            const fits = Arr.flatMap(
+              [[options?.width, view.width], [options?.height, view.height]] as const,
+              ([limit, size]) => limit === undefined ? [] : [limit / size]
+            )
+            const scale = fits.length > 0
+              ? Arr.reduce(fits, Infinity, (a, b) => Math.min(a, b))
+              : ((options?.dpi ?? 150) / 72) * userUnit(item.objects, item.pageId)
+            const width = Math.max(1, Math.round(view.width * scale))
+            const height = Math.max(1, Math.round(view.height * scale))
+            const toShown = invert(shownToUser(box, item.rotation))
+            if (!(scale > 0) || !(width * height <= maxPixels) || toShown === undefined) {
+              return yield* OfficeError.make({
+                reason: Unsupported.make({
+                  message: scale > 0
+                    ? `Page ${number} would be ${width} × ${height} pixels, and at most ${maxPixels} can be drawn. Give a lower dpi, or a width or height`
+                    : `Page ${number} cannot be drawn at this size: dpi, width and height must be more than 0`
+                })
+              })
+            }
+            const drawn = yield* drawPage({
+              objects: item.objects,
+              pageId: item.pageId,
+              rootId,
+              resources: item.inheritedResources,
+              matrix: multiply(toShown, [width / view.width, 0, 0, -height / view.height, 0, height]),
+              width,
+              height,
+              background: background === "transparent" ? undefined : hexChannels(background),
+              annotations: options?.annotations ?? true,
+              findFont,
+              fonts
+            })
+            return { page: number, width, height, ...drawn }
+          }),
+        { concurrency: 1 }
+      )
+    )
+  }))
+
+/**
+ * Draws pages as bitmaps, for previews, thumbnails, or tools that work on images.
+ *
+ * **When to use**
+ *
+ * Use to turn a document into pictures. The pages come one at a time, so a long document
+ * does not have to fit in memory. Use `renderPage` for a single page.
+ *
+ * **Details**
+ *
+ * `pages` lists page numbers from 1; all pages are drawn when it is left out. The other
+ * options are those of `RenderOptions`. Pages built in this document and not yet encoded are
+ * laid out first.
+ *
+ * Text, vector drawings, gradients, patterns, transparency and blending, images, annotations
+ * and form fields are drawn. Fails with an `OfficeError` when there is no such page, or when
+ * a page would be more than 100 million pixels.
+ *
+ * **Gotchas**
+ *
+ * Whatever cannot be drawn is left out and listed in the bitmap's `problems`: images stored
+ * as CCITT fax, JBIG2 or JPEG 2000, and characters no font has, as for Chinese, Japanese and
+ * Korean text whose font the file does not bring. Colour profiles are not applied.
+ *
+ * Drawing takes the processor's full attention. In a server that draws large pages, do it in
+ * a worker.
+ *
+ * **Example** (Making thumbnails of all pages)
+ *
+ * ```ts import.meta.vitest
+ * import { Effect, Stream } from "effect"
+ * import { Bitmap, Pdf } from "@jpowersdev/effect-office"
+ *
+ * const doc = Pdf.empty.pipe(Pdf.append(Pdf.flow([Pdf.title("Unit 4 West"), Pdf.paragraph("Two nurses a shift")])))
+ * const thumbnails = await Pdf.render(doc, { width: 120, height: 120 }).pipe(
+ *   Stream.mapEffect((page) => Bitmap.encodePng(page)),
+ *   Stream.runCollect,
+ *   Effect.runPromise
+ * )
+ * thumbnails.length // => 1
+ * ```
+ *
+ * @see renderPage for one page
+ * @stability experimental
+ * @category rendering
+ * @since 0.9.0
+ */
+export const render: {
+  <E = never, R = never>(
+    options?: RenderOptions<E, R> & { readonly pages?: ReadonlyArray<number> | undefined }
+  ): (self: Document) => Stream.Stream<PageBitmap, OfficeError | E, R>
+  <E = never, R = never>(
+    self: Document,
+    options?: RenderOptions<E, R> & { readonly pages?: ReadonlyArray<number> | undefined }
+  ): Stream.Stream<PageBitmap, OfficeError | E, R>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  <E, R>(
+    self: Document,
+    options?: RenderOptions<E, R> & { readonly pages?: ReadonlyArray<number> | undefined }
+  ): Stream.Stream<PageBitmap, OfficeError | E, R> => renderPages(self, options?.pages, options)
+)
+
+/**
+ * Draws one page as a bitmap. Pages are numbered from 1.
+ *
+ * **Details**
+ *
+ * The page is drawn as `render` draws it, with the same limits.
+ *
+ * **Example** (Drawing the first page)
+ *
+ * ```ts import.meta.vitest
+ * import { Effect } from "effect"
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const doc = Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Unit 4 West")], { width: 612, height: 792 })]))
+ * const page = await Effect.runPromise(Pdf.renderPage(doc, 1, { dpi: 72 }))
+ * const size = [page.width, page.height]
+ * size // => [612, 792]
+ * ```
+ *
+ * @see render for several pages
+ * @stability experimental
+ * @category rendering
+ * @since 0.9.0
+ */
+export const renderPage: {
+  <E = never, R = never>(
+    page: number,
+    options?: RenderOptions<E, R>
+  ): (self: Document) => Effect.Effect<PageBitmap, OfficeError | E, R>
+  <E = never, R = never>(
+    self: Document,
+    page: number,
+    options?: RenderOptions<E, R>
+  ): Effect.Effect<PageBitmap, OfficeError | E, R>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Document"),
+  <E, R>(
+    self: Document,
+    page: number,
+    options?: RenderOptions<E, R>
+  ): Effect.Effect<PageBitmap, OfficeError | E, R> =>
+    renderPages(self, [page], options).pipe(Stream.runHead, Effect.map(Option.getOrThrow))
 )
 
 /**

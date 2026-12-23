@@ -1,4 +1,5 @@
 import {
+  Bitmap,
   Convert,
   Detect,
   Document,
@@ -10,6 +11,7 @@ import {
   Odp,
   Ods,
   Odt,
+  Pdf,
   Pptx,
   Vcard,
   Xlsx
@@ -331,6 +333,60 @@ const convertCommand = Command.make("convert", {
     yield* writeFileAtomic(output, outBytes)
     yield* Console.log(`Converted ${input} -> ${output} (${target}, ${outBytes.byteLength} bytes)`)
   })).pipe(Command.withDescription("Convert a document between supported formats via the Document IR"))
+
+// -- render -----------------------------------------------------------------
+
+/** Reads a list of pages such as `1,3-5`. */
+const parsePages = (text: string): Effect.Effect<ReadonlyArray<number>, ReturnType<typeof failOp>> =>
+  Effect.gen(function*() {
+    const pages: Array<number> = []
+    for (const part of Str.split(",")(text)) {
+      const range = /^\s*([1-9]\d{0,5})(?:\s*-\s*([1-9]\d{0,5}))?\s*$/.exec(part)
+      const first = Number(range?.[1])
+      const last = Number(range?.[2] ?? range?.[1])
+      if (range === null || last < first) return yield* failOp(`Invalid page list "${text}"; use one such as 1,3-5`)
+      for (let page = first; page <= last; page++) pages.push(page)
+    }
+    return pages
+  })
+
+const renderCommand = Command.make("render", {
+  file: Argument.String("file").pipe(Argument.withDescription("PDF file path")),
+  output: Argument.String("output").pipe(
+    Argument.withDescription("Output .png or .jpg path; several pages get their number before the extension")
+  ),
+  pages: Flag.String("pages").pipe(Flag.optional, Flag.withDescription("Pages to draw, such as 1,3-5 (default: all)")),
+  dpi: Flag.Finite("dpi").pipe(Flag.optional, Flag.withDescription("Pixels per inch (default: 150)")),
+  width: Flag.Int("width").pipe(Flag.optional, Flag.withDescription("Fit pages in this many pixels across")),
+  height: Flag.Int("height").pipe(Flag.optional, Flag.withDescription("Fit pages in this many pixels down")),
+  quality: Flag.Int("quality").pipe(Flag.optional, Flag.withDescription("JPEG quality from 1 to 100 (default: 85)")),
+  password: Flag.String("password").pipe(Flag.optional, Flag.withDescription("Password for encrypted PDF input"))
+}, ({ dpi, file, height, output, pages, password, quality, width }) =>
+  Effect.gen(function*() {
+    const extension = /\.(png|jpe?g)$/i.exec(output)?.[0]
+    if (extension === undefined) return yield* failOp(`Output "${output}" must end in .png or .jpg`)
+    const jpeg = Str.toLowerCase(extension) !== ".png"
+    const bytes = yield* readInputFile(file)
+    const doc = yield* Pdf.decode(bytes, { password: Option.getOrUndefined(password) })
+    const wanted = Option.isSome(pages) ? yield* parsePages(pages.value) : doc.pipe(Pdf.pages, Arr.map((_, i) => i + 1))
+    const stem = Str.slice(0, -extension.length)(output)
+    yield* Pdf.render(doc, {
+      pages: wanted,
+      dpi: Option.getOrUndefined(dpi),
+      width: Option.getOrUndefined(width),
+      height: Option.getOrUndefined(height)
+    }).pipe(Stream.runForEach((page) =>
+      Effect.gen(function*() {
+        const image = yield* (jpeg
+          ? Bitmap.encodeJpeg(page, { quality: Option.getOrUndefined(quality) })
+          : Bitmap.encodePng(page))
+        const path = wanted.length === 1 ? output : `${stem}-${page.page}${extension}`
+        yield* writeFileAtomic(path, image)
+        yield* Console.log(`Drew page ${page.page} -> ${path} (${page.width} × ${page.height})`)
+        for (const problem of page.problems) yield* Console.error(`Page ${page.page}: could not draw ${problem}`)
+      })
+    ))
+  })).pipe(Command.withDescription("Draw the pages of a PDF as PNG or JPEG images"))
 
 // -- replace ----------------------------------------------------------------
 
@@ -755,13 +811,14 @@ const skillCommand = Command.make("skill", {}, () =>
 
 export const officeCommand = Command.make("office").pipe(
   Command.withDescription(
-    "Inspect, read, convert, diff, check, replace, patch, and script Office, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files"
+    "Inspect, read, convert, render, diff, check, replace, patch, and script Office, PDF, Markdown, EPUB, OpenDocument, calendar, contact, and email files"
   ),
   Command.withSubcommands([
     detectCommand,
     inspectCommand,
     readCommand,
     convertCommand,
+    renderCommand,
     replaceCommand,
     patchCommand,
     diffCommand,

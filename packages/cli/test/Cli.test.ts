@@ -263,6 +263,24 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           assert.strictEqual(conv.status, 0, conv.stderr)
           assert.include(Fs.readFileSync(outHtml, "utf8"), "<")
 
+          // render draws PDF pages, numbered when there are several
+          const twoPages = yield* Pdf.empty.pipe(
+            Pdf.append([Pdf.page([Pdf.paragraph("One")]), Pdf.page([Pdf.paragraph("Two")])]),
+            Pdf.encode
+          )
+          const srcPdf = Path.join(dir, "two.pdf")
+          Fs.writeFileSync(srcPdf, twoPages)
+          const rendered = runBin(["render", srcPdf, Path.join(dir, "page.png"), "--width", "80"])
+          assert.strictEqual(rendered.status, 0, rendered.stderr)
+          assert.include(Fs.readFileSync(Path.join(dir, "page-2.png"), "latin1"), "PNG")
+          const oneJpeg = runBin(["render", srcPdf, Path.join(dir, "one.jpg"), "--pages", "2", "--dpi", "20"])
+          assert.strictEqual(oneJpeg.status, 0, oneJpeg.stderr)
+          assert.isTrue(Fs.existsSync(Path.join(dir, "one.jpg")))
+          assert.include(
+            runBin(["render", srcPdf, Path.join(dir, "x.png"), "--pages", "2-1"]).stderr,
+            "Invalid page list"
+          )
+
           // 4. replace + diff (--exit-code)
           const replacedDocx = Path.join(dir, "replaced.docx")
           const origDoc = yield* Docx.empty.pipe(Docx.append([Docx.paragraph("Hello {{name}}")]), Docx.encode)

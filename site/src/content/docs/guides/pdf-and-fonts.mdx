@@ -83,6 +83,55 @@ const program = Effect.gen(function*() {
 })
 ```
 
+## Page images
+
+`Pdf.render` draws pages as bitmaps, one after another, and `Bitmap` saves them as PNG or JPEG files:
+
+```ts
+import { Bitmap, Pdf } from "@jpowersdev/effect-office"
+import { Effect, FileSystem, Stream } from "effect"
+
+const thumbnails = (bytes: Uint8Array) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const doc = yield* Pdf.decode(bytes)
+    yield* Pdf.render(doc, { width: 240, height: 320 }).pipe(
+      Stream.runForEach((page) =>
+        Bitmap.encodePng(page).pipe(
+          Effect.flatMap((png) => fs.writeFile(`page-${page.page}.png`, png))
+        )
+      )
+    )
+  })
+```
+
+Give a `width` and `height` to fit pages in, or a `dpi` (150 when left out). `Pdf.renderPage(doc, 1)` draws a single page. `Bitmap.encodeJpeg(page, { quality: 80 })` makes smaller files of scans and photographs; PNG keeps text cleaner. The pixels themselves are in `page.data`, laid out as in `ImageData`.
+
+Many PDFs name fonts such as Calibri without bringing them along. A font like Helvetica, Times or Courier stands in for these, unless `findFont` returns the font's file:
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+import { Effect, FileSystem } from "effect"
+
+const firstPage = (doc: Pdf.Document) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    return yield* Pdf.renderPage(doc, 1, {
+      findFont: (font) =>
+        font.name.startsWith("Calibri")
+          ? fs.readFile(font.bold ? "fonts/Carlito-Bold.ttf" : "fonts/Carlito-Regular.ttf")
+          : Effect.succeed(undefined)
+    })
+  })
+```
+
+Each page has a list of `problems`, which says what could not be drawn. It is empty for most files. What to expect there:
+
+- Images stored as CCITT fax, JBIG2 or JPEG 2000, which some scanners use, are not supported yet.
+- Chinese, Japanese and Korean text needs `findFont` when the file does not bring its font.
+
+Color profiles and overprinting are ignored, so print colors can differ a little from other viewers. Drawing keeps the processor busy: a server that draws many or large pages should do it in a worker.
+
 ## Editing, forms, stamping, and extraction
 
 Decoded pages are `PageNode` values whose streams stay untouched when kept, duplicated, reordered, rotated (`Pdf.rotate`), cropped (`Pdf.setCropBox`), stamped (`Pdf.stamp`), or merged (`Pdf.merge`):

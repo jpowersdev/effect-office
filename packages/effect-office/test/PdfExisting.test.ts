@@ -5,41 +5,11 @@ import { Buffer } from "node:buffer"
 import { crc32, deflateSync } from "node:zlib"
 import { decodePngForPdf } from "../src/internal/pdfObjects.ts"
 import * as Pdf from "../src/Pdf.ts"
-
-type Part = string | Uint8Array
-
-/** A PDF of numbered objects, the first of which is the catalog, with page tree 2 and page 3. */
-const file = (...objects: ReadonlyArray<ReadonlyArray<Part>>): Uint8Array => {
-  let out = Buffer.from("%PDF-1.7\n")
-  const offsets = objects.map((parts, i) => {
-    const at = out.length
-    out = Buffer.concat([
-      out,
-      Buffer.from(`${i + 1} 0 obj\n`),
-      ...parts.map((part) => Buffer.from(part as string)),
-      Buffer.from("\nendobj\n")
-    ])
-    return at
-  })
-  const rows = offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")
-  const size = objects.length + 1
-  return new Uint8Array(Buffer.concat([
-    out,
-    Buffer.from(
-      `xref\n0 ${size}\n0000000000 65535 f \n${rows}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`
-    )
-  ]))
-}
+import { type Part, pdfFile as file, pdfStreamText as stream } from "./utils.ts"
 
 const font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
 const catalog = ["<< /Type /Catalog /Pages 2 0 R >>"]
 const hello = "BT /F1 12 Tf 60 700 Td (Hello) Tj ET"
-
-const stream = (dict: string, data: Part, length = data.length): ReadonlyArray<Part> => [
-  `<< ${dict} /Length ${length} >>\nstream\n`,
-  data,
-  "\nendstream"
-]
 
 const pageWith = (contents: ReadonlyArray<Part>, ...more: ReadonlyArray<ReadonlyArray<Part>>) =>
   file(
@@ -96,6 +66,90 @@ it.effect("stops at forms that draw each other too many times", () =>
     const limits = { maxStreamBytes: 1 << 20, maxPageItems: 500 }
     const error = yield* readText(nested).pipe(Effect.provideService(Pdf.ReadLimits, limits), Effect.flip)
     assert.match(error.message, /more than 500 characters, images and forms/)
+  }))
+
+const textOf = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1")
+const bytesOf = (text: string) => new Uint8Array(Buffer.from(text, "latin1"))
+const edit = (bytes: Uint8Array, from: string | RegExp, to: string) => bytesOf(textOf(bytes).replace(from, to))
+
+it.effect("finds the objects of files whose cross-reference table is wrong or missing", () =>
+  Effect.gen(function*() {
+    const good = pageWith(stream("", hello))
+    const contentAt = String(textOf(good).indexOf("4 0 obj")).padStart(10, "0")
+    const files = {
+      oneWrongOffset: edit(good, contentAt, "0000000011"),
+      offsetBeforeStart: edit(good, contentAt, "-400000000"),
+      moreEntriesThanThere: edit(good, "0 5\n", "0 4000000000\n"),
+      numberedFromOne: edit(good, /xref\n0 /, "xref\n1 "),
+      noTable: edit(good, /xref[^]*$/, "%%EOF"),
+      wrongStart: edit(good, /startxref\n\d+/, "startxref\n7"),
+      otherBytesFirst: bytesOf(`mail header\n${textOf(good)}`)
+    }
+    const read = yield* Effect.all(Arr.map(Object.values(files), readText), { concurrency: 1 })
+    assert.deepStrictEqual(read, ["Hello", "Hello", "Hello", "Hello", "Hello", "Hello", "Hello"])
+  }))
+
+it.effect("does not take a file that was cut short for a whole one", () =>
+  Effect.gen(function*() {
+    const good = textOf(pageWith(stream("", hello)))
+    const error = yield* Effect.flip(Pdf.decode(bytesOf(good.slice(0, good.indexOf("4 0 obj") + 20))))
+    assert.strictEqual(error.reason._tag, "Unsupported")
+  }))
+
+it.effect("reads names written with escapes, and writes them so", () =>
+  Effect.gen(function*() {
+    const escaped = file(
+      catalog,
+      [`<< /Type /Pages /Kids [3 0 R] /Count 1 >>`],
+      [`<< /Type /P#61ge /Parent 2 0 R /Contents 4 0 R /Resources << ${font.replace("/F1", "/My#20Font#231")} >> >>`],
+      stream("", hello.replace("/F1", "/My#20Font#231"))
+    )
+    const doc = yield* Pdf.decode(escaped)
+    const text = yield* Pdf.text(doc)
+    assert.strictEqual(text, "Hello")
+    const written = yield* Pdf.encode(doc)
+    assert.include(textOf(written), "/My#20Font#231")
+    const again = yield* readText(written)
+    assert.strictEqual(again, "Hello")
+  }))
+
+it.effect("undoes the predictor that stores differences", () =>
+  Effect.gen(function*() {
+    const source = Buffer.from(hello)
+    const differences = Uint8Array.from(source, (byte, i) => i === 0 ? byte : byte - source[i - 1]!)
+    const parms = `/DecodeParms << /Predictor 2 /Columns ${source.length} >>`
+    const text = yield* readText(pageWith(stream(`${flate} ${parms}`, deflateSync(differences))))
+    assert.strictEqual(text, "Hello")
+  }))
+
+it.effect("measures text by widths that are references, and survives absurd ranges of them", () =>
+  Effect.gen(function*() {
+    const widthOf = (fontText: string, shown: string, ...more: ReadonlyArray<ReadonlyArray<Part>>) =>
+      Pdf.decode(file(
+        catalog,
+        [`<< /Type /Pages /Kids [3 0 R] /Count 1 >>`],
+        [`<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font ${fontText} >> >> >> >>`],
+        stream("", `BT /F1 10 Tf 60 700 Td ${shown} Tj ET`),
+        ...more
+      )).pipe(Effect.flatMap(Pdf.textContent()), Effect.map(([page]) => page!.runs[0]!.width))
+    const indirect = yield* widthOf(
+      "/Subtype /TrueType /BaseFont /Acme /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 65 /Widths [5 0 R]",
+      "(A)",
+      ["300"]
+    )
+    assert.closeTo(indirect, 3, 1e-6)
+    const toUnicode = stream("", "1 beginbfchar <0001> <0041> endbfchar")
+    const composite = (widths: string) =>
+      widthOf(
+        `/Subtype /Type0 /BaseFont /Acme /Encoding /Identity-H /ToUnicode 5 0 R /DescendantFonts [<< /Type /Font 
+        /Subtype /CIDFontType2 /BaseFont /Acme /W [${widths}] >>]`,
+        "<0001>",
+        toUnicode
+      )
+    const range = yield* composite("0 4 250")
+    assert.closeTo(range, 2.5, 1e-6)
+    const absurd = yield* composite(`1 [400] 9007199254740992 9007199254740993 500 ${"0 65535 700 ".repeat(5000)}`)
+    assert.closeTo(absurd, 7, 1e-6)
   }))
 
 // -- page boxes and stamps -------------------------------------------------------

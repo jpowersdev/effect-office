@@ -15,6 +15,7 @@ Prefer declarative `office` verbs for reading, inspecting, converting, diffing, 
 | Inspect metadata, sheets, layouts, placeholder slots, PDF forms | `office inspect <file> [--password <pw>] [--json]`                                                             |
 | Extract Markdown, HTML, plain text, JSON, or CSV                | `office read <file> [--format md\|html\|text\|json\|csv] [--sheet <name>] [--limit <n>] [--password <pw>]`     |
 | Convert across formats                                          | `office convert <input> <output> [--to markdown\|html\|docx\|odt\|epub\|pdf] [--password <pw>]`                |
+| Draw PDF pages as PNG or JPEG images                            | `office render <file.pdf> <output.png> [--pages 1,3-5] [--dpi <n>] [--width <px>] [--height <px>]`             |
 | Validate file integrity                                         | `office check <file> [--password <pw>] [--json]`                                                               |
 | Semantic diff of two files                                      | `office diff <left> <right> [--sheet <name>] [--exit-code] [--json]`                                           |
 | Replace text across runs                                        | `office replace <file> <search> <replacement> -o <out>` (or `--in-place`)                                      |
