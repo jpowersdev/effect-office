@@ -661,6 +661,16 @@ const makeReader = (workbook: Workbook): Reader => {
   }
 }
 
+/** A date in ISO form, which strict workbooks use. A time without a date is on the first day, as when it is a number. */
+const isoValue = (raw: string, date1904: boolean): Value => {
+  const time = /^T?(\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?Z?$/.exec(raw)
+  if (time !== null) {
+    const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3] ?? 0)
+    return DateTime.makeUnsafe(fromSerial(seconds / 86_400, date1904))
+  }
+  return Option.match(DateTime.make(raw), { onNone: () => raw, onSome: DateTime.toUtc })
+}
+
 const readValue = (reader: Reader, cell: Xml.Element): Value | null => {
   if (cell.attributes.t === "inlineStr") return stringOf(child(cell, "is"))
   const value = child(cell, "v")
@@ -678,7 +688,7 @@ const readValue = (reader: Reader, cell: Xml.Element): Value | null => {
     case "e":
       return { _tag: "CellError", code: raw }
     case "d":
-      return DateTime.makeUnsafe(raw).pipe(DateTime.toUtc)
+      return isoValue(raw, reader.date1904)
     default: {
       const number = Number(raw)
       return reader.dateStyles.has(Number(cell.attributes.s ?? 0))

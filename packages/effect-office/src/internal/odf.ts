@@ -8,6 +8,7 @@ import * as Option from "effect/Option"
 import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
+import type { MergedArea } from "./spans.ts"
 import { utf8Decode, utf8Encode } from "./text.ts"
 import { child, childrenNamed, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
 import { readZipFiles, writeZipFiles } from "./zip.ts"
@@ -317,9 +318,22 @@ export const makeOdfBudget = (): OdfExpansionBudget => ({
   chars: 10_000_000
 })
 
+/** A count of repeated or spanned cells, which is 1 when there is none. */
+export const odfCount = (raw: string | undefined): number => {
+  const count = Option.getOrElse(Num.parse(raw ?? "1"), () => 1)
+  return Number.isFinite(count) ? Math.max(1, Math.trunc(count)) : 1
+}
+
+/** How many rows and columns a cell is over. */
+export const odfSpans = (cell: Xml.Element): { readonly rowSpan: number; readonly colSpan: number } => ({
+  rowSpan: odfCount(cell.attributes["table:number-rows-spanned"]),
+  colSpan: odfCount(cell.attributes["table:number-columns-spanned"])
+})
+
 export const readOdfTableGrid = (
   table: Xml.Element,
-  budget: OdfExpansionBudget = makeOdfBudget()
+  budget: OdfExpansionBudget = makeOdfBudget(),
+  merged?: Array<MergedArea>
 ): ReadonlyArray<ReadonlyArray<string>> => {
   const rows: Array<ReadonlyArray<string>> = []
   for (const tr of tableRowElements(table)) {
@@ -352,6 +366,8 @@ export const readOdfTableGrid = (
         budget.cells -= extraCols
         budget.chars -= extraCols * cellStride
       }
+      const area = { row: rows.length, column: rowCells.length, ...odfSpans(c) }
+      if (area.rowSpan > 1 || area.colSpan > 1) merged?.push(area)
       rowChars += colRepeat * cellStride
       for (let k = 0; k < colRepeat; k++) rowCells.push(text)
     }

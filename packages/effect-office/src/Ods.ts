@@ -21,6 +21,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
+import { formatAddress } from "./internal/cells.ts"
 import { decodeCsvGrid, encodeCsvGrid, parseCsvCell } from "./internal/csv.ts"
 import {
   addAutomaticStyle,
@@ -33,9 +34,11 @@ import {
   makeOdfBudget,
   makeOdfPackage,
   mapBody,
+  odfCount,
   type OdfExpansionBudget,
   type OdfMetadata,
   type OdfPackage,
+  odfSpans,
   readOdfMetadata,
   rowContainerTags,
   tableRowElements,
@@ -444,6 +447,42 @@ const makeCellElement = (
   }
   return el("table:table-cell", { "office:value-type": "string", ...extraAttrs }, [el("text:p", {}, [value])])
 }
+
+/**
+ * Lists the merged ranges of a sheet, such as `["A1:C1"]`.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.8.0
+ */
+export const mergedCells: {
+  (sheet: string): (self: Workbook) => ReadonlyArray<string>
+  (self: Workbook, sheet: string): ReadonlyArray<string>
+} = dual(2, (self: Workbook, sheet: string): ReadonlyArray<string> => {
+  const lower = Str.toLowerCase(sheet)
+  const found = self.pipe(
+    tableElements,
+    Arr.filter((t) => Str.toLowerCase(t.attributes["table:name"] ?? "") === lower)
+  )[0]
+  if (found === undefined) {
+    throw OfficeError.make({ reason: NotFound.make({ message: `There is no sheet "${sheet}"` }) })
+  }
+  const out: Array<string> = []
+  let row = 1
+  for (const tr of tableRowElements(found)) {
+    let column = 1
+    for (const tc of elements(tr)) {
+      if (tc.name !== "table:table-cell" && tc.name !== "table:covered-table-cell") continue
+      const { colSpan, rowSpan } = odfSpans(tc)
+      if (colSpan > 1 || rowSpan > 1) {
+        out.push(`${formatAddress(column, row)}:${formatAddress(column + colSpan - 1, row + rowSpan - 1)}`)
+      }
+      column += odfCount(tc.attributes["table:number-columns-repeated"])
+    }
+    row += odfCount(tr.attributes["table:number-rows-repeated"])
+  }
+  return out
+})
 
 /**
  * Reads all formula cells (`table:formula`) in a named sheet.

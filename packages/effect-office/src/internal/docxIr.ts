@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
+import { pipe } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
@@ -32,6 +33,7 @@ import {
   textBoxes
 } from "./docxText.ts"
 import { tryInspectImage } from "./images.ts"
+import { dropUnusedColumns, spanCells } from "./spans.ts"
 import { child, childrenNamed, elements, ownText } from "./xml.ts"
 
 // -- Docx reader ------------------------------------------------------------
@@ -536,6 +538,17 @@ const parseDocxGridSpan = (raw: string | undefined, fallback: number): number =>
   return Math.max(fallback, Math.trunc(parsed))
 }
 
+const tooManyCells = () =>
+  OfficeError.make({
+    reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
+  })
+
+/** Whether a cell starts a merged area (`"restart"`), or is part of the one above or before it. */
+const readMerge = (cellProperties: Xml.Element | undefined, name: "w:vMerge" | "w:hMerge") => {
+  const merge = child(cellProperties, name)
+  return merge === undefined ? undefined : merge.attributes["w:val"] === "restart" ? "restart" : "continue"
+}
+
 const extractTable = (
   tbl: Xml.Element,
   reader: PartReader,
@@ -543,61 +556,82 @@ const extractTable = (
 ): ReadonlyArray<IrBlock> => {
   const trs = shownRows(tbl)
   if (trs.length === 0) return []
-  const rowAligns: Array<Array<IrAlign>> = []
   const rows: Array<Array<ReadonlyArray<IrInline>>> = []
-  let maxCols = 0
+  const areas: Array<{ readonly row: number; readonly column: number; rowSpan: number; colSpan: number }> = []
+  const used = new Set<number>()
+  const aligns = new Map<number, IrAlign>()
+  const spannedAligns = new Map<number, IrAlign>()
+  // The areas that the row above is part of, by their first column
+  let above = new Map<number, { readonly area: typeof areas[number]; readonly width: number }>()
   let expandedCells = 0
-  for (const tr of trs) {
-    const trPr = child(tr, "w:trPr")
-    const gridBefore = parseDocxGridSpan(child(trPr, "w:gridBefore")?.attributes["w:val"], 0)
-    const rowCells: Array<ReadonlyArray<IrInline>> = []
-    const aligns: Array<IrAlign> = []
-    if (gridBefore > 0) {
-      if (gridBefore > rectBudget.remaining - expandedCells) {
-        throw OfficeError.make({
-          reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
-        })
-      }
-      expandedCells += gridBefore
-      for (let g = 0; g < gridBefore; g++) {
-        rowCells.push([])
-        aligns.push(undefined)
-      }
-    }
+  const expand = (count: number) => {
+    if (count > rectBudget.remaining - expandedCells) throw tooManyCells()
+    expandedCells += count
+  }
+  for (const [row, tr] of trs.entries()) {
+    const gridBefore = parseDocxGridSpan(child(child(tr, "w:trPr"), "w:gridBefore")?.attributes["w:val"], 0)
+    expand(gridBefore)
+    const cells: Array<ReadonlyArray<IrInline>> = []
+    for (let g = 0; g < gridBefore; g++) cells.push([])
+    const current: typeof above = new Map()
+    let previous: typeof areas[number] | undefined
     for (const tc of rowCellElements(tr)) {
-      const span = parseDocxGridSpan(child(child(tc, "w:tcPr"), "w:gridSpan")?.attributes["w:val"], 1)
-      if (span > rectBudget.remaining - expandedCells) {
-        throw OfficeError.make({
-          reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
-        })
+      const tcPr = child(tc, "w:tcPr")
+      const colSpan = parseDocxGridSpan(child(tcPr, "w:gridSpan")?.attributes["w:val"], 1)
+      expand(colSpan)
+      const column = cells.length
+      const vertical = readMerge(tcPr, "w:vMerge")
+      const started = vertical === "continue" ? above.get(column) : undefined
+      if (previous !== undefined && readMerge(tcPr, "w:hMerge") === "continue") {
+        if (previous.row === row) previous.colSpan += colSpan
+        for (let s = 0; s < colSpan; s++) cells.push([])
+        continue
       }
-      expandedCells += span
-      const cellAlign = readCellAlign(tc)
-      rowCells.push(joinInlines(inlineLines(tc, reader), { _tag: "HardBreak" }))
-      aligns.push(cellAlign)
-      for (let s = 1; s < span; s++) {
-        rowCells.push([])
-        aligns.push(cellAlign)
+      // Word shows a cell that continues an area of another width as a cell of its own
+      if (started !== undefined && started.width === colSpan) {
+        started.area.rowSpan++
+        current.set(column, started)
+        previous = started.area
+        for (let s = 0; s < colSpan; s++) cells.push([])
+        continue
+      }
+      const area = { row, column, rowSpan: 1, colSpan }
+      areas.push(area)
+      previous = area
+      if (vertical !== undefined) current.set(column, { area, width: colSpan })
+      used.add(column)
+      const align = readCellAlign(tc)
+      if (colSpan === 1 && !aligns.has(column)) aligns.set(column, align)
+      cells.push(joinInlines(inlineLines(tc, reader), { _tag: "HardBreak" }))
+      for (let s = 0; s < colSpan; s++) {
+        if (s > 0) cells.push([])
+        if (row === 0) spannedAligns.set(column + s, align)
       }
     }
-    if (rowCells.length > maxCols) maxCols = rowCells.length
-    rows.push(rowCells)
-    rowAligns.push(aligns)
+    above = current
+    rows.push(cells)
   }
+  const maxCols = Arr.reduce(rows, 0, (max, cells) => Math.max(max, cells.length))
   if (maxCols === 0) return []
-  if (maxCols > Math.floor(rectBudget.remaining / rows.length)) {
-    throw OfficeError.make({
-      reason: Unsupported.make({ message: "DOCX tables exceed the maximum conversion size (500000 cells)" })
-    })
-  }
+  if (maxCols > Math.floor(rectBudget.remaining / rows.length)) throw tooManyCells()
   rectBudget.remaining -= rows.length * maxCols
-  const firstRow = rows[0]!
-  const firstAligns = rowAligns[0]!
+  const grid = dropUnusedColumns({
+    rows: [Arr.makeBy(maxCols, (c) => rows[0]![c] ?? []), ...Arr.drop(rows, 1)],
+    merged: Arr.filter(areas, (area) => area.rowSpan > 1 || area.colSpan > 1)
+  }, used)
   const unwrapHeader = (cell: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
     cell.length === 1 && cell[0]!._tag === "Strong" ? cell[0]!.children : cell
-  const headers = Arr.makeBy(maxCols, (c) => unwrapHeader(firstRow[c] ?? []))
-  const align = Arr.makeBy(maxCols, (c) => firstAligns[c])
-  return [{ _tag: "Table", headers, align, rows: Arr.drop(rows, 1) }]
+  return [{
+    _tag: "Table",
+    headers: Arr.map(grid.rows[0] ?? [], unwrapHeader),
+    align: pipe(
+      Arr.range(0, maxCols - 1),
+      Arr.filter((column) => used.has(column)),
+      Arr.map((column) => aligns.has(column) ? aligns.get(column) : spannedAligns.get(column))
+    ),
+    rows: Arr.drop(grid.rows, 1),
+    ...(grid.merged.length === 0 ? {} : { merged: grid.merged })
+  }]
 }
 
 export const readDocx = (doc: Docx.Document): IrDocument => {
@@ -935,10 +969,14 @@ const renderDocxBlocks = (
         const widths = Arr.makeBy(cols, () => Math.floor(468 / cols))
         return [
           Docx.table(
-            [
-              Arr.map(block.headers, (cell) => toDocxInlines(cell)),
-              ...Arr.map(block.rows, (row) => Arr.map(row, (cell) => toDocxInlines(cell)))
-            ],
+            Arr.map(
+              spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []),
+              (row) =>
+                Arr.map(row, ({ colSpan, rowSpan, value }) =>
+                  colSpan === 1 && rowSpan === 1
+                    ? toDocxInlines(value)
+                    : Docx.cell(toDocxInlines(value), { colSpan, rowSpan }))
+            ),
             {
               header: true,
               headerFill: "0F172A",

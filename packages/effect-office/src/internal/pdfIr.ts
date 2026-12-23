@@ -1,15 +1,30 @@
 import * as Arr from "effect/Array"
+import { pipe } from "effect/Function"
 import * as Pdf from "../Pdf.ts"
 import {
   blocksInlines,
   flattenListItems,
   type IrDocument,
   type IrInline,
+  type IrTable,
   notesAtEnd,
   plainText,
   unwrapFormattingInline
 } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
+import { type MergedArea, type SpanCell, spanCells } from "./spans.ts"
+
+/** The cells of a table. A PDF table has no cells over several rows, so those are empty below their first row. */
+const tableRows = (table: IrTable): ReadonlyArray<ReadonlyArray<SpanCell<ReadonlyArray<IrInline>>>> => {
+  const rows = [table.headers, ...table.rows]
+  const merged = Arr.flatMap(table.merged ?? [], (area): ReadonlyArray<MergedArea> =>
+    pipe(
+      rows,
+      Arr.map((_, row) => ({ ...area, row, rowSpan: 1 })),
+      Arr.filter(({ row }) => row >= area.row && row < area.row + area.rowSpan)
+    ))
+  return spanCells({ rows, merged }, [])
+}
 
 /** Inline content as PDF spans, keeping bold, italics, underlines, strikes, scripts, code and links. */
 const spansOf = (
@@ -96,11 +111,12 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
       case "Table":
         return [
           Pdf.table(
-            [
-              // Header text, links included, shows in the header color on its dark fill
-              Arr.map(block.headers, (cell) => spansOf(cell, { color: "FFFFFF" })),
-              ...Arr.map(block.rows, (row) => Arr.map(row, (cell) => spansOf(cell)))
-            ],
+            Arr.map(tableRows(block), (row, index) =>
+              Arr.map(row, ({ colSpan, value }) => {
+                // Header text, links included, shows in the header color on its dark fill
+                const text = index === 0 ? spansOf(value, { color: "FFFFFF" }) : spansOf(value)
+                return colSpan === 1 ? text : Pdf.cell(text, { colSpan })
+              })),
             { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
           )
         ]

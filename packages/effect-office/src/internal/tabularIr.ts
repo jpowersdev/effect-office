@@ -3,11 +3,14 @@ import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Csv from "effect/encoding/Csv"
 import * as Schema from "effect/Schema"
+import * as Str from "effect/String"
 import * as Ods from "../Ods.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Xlsx from "../Xlsx.ts"
+import { tryParseAddress } from "./cells.ts"
 import { decodeCsvGrid, isNumericText } from "./csv.ts"
 import { type IrAlign, type IrDocument, type IrInline, makeDocument } from "./document.ts"
+import type { MergedArea } from "./spans.ts"
 
 const maxRectangularCells = 500_000
 
@@ -22,7 +25,8 @@ const toInline = (text: string): ReadonlyArray<IrInline> => text.length === 0 ? 
 const tableFromStringGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
   title?: string,
-  budget: TabularBudget = makeTabularBudget()
+  budget: TabularBudget = makeTabularBudget(),
+  ranges: ReadonlyArray<string> = []
 ): IrDocument => {
   if (grid.length === 0) return makeDocument([], title === undefined ? undefined : { title })
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
@@ -52,7 +56,21 @@ const tableFromStringGrid = (
 
   const headers = Arr.makeBy(cols, (c) => toInline(grid[0]![c] ?? ""))
   const rows = Arr.map(bodyRows, (row) => Arr.makeBy(cols, (c) => toInline(row[c] ?? "")))
-  return makeDocument([{ _tag: "Table", headers, align, rows }], title === undefined ? undefined : { title })
+  const merged = Arr.flatMap(ranges, (range): ReadonlyArray<MergedArea> => {
+    const [from, to] = Str.split(":")(range)
+    const start = tryParseAddress(from)
+    const end = to === undefined ? start : tryParseAddress(to)
+    // An area around cells past the last value is not part of the table
+    if (start === undefined || end === undefined || start.row > grid.length || start.column > cols) return []
+    return [{
+      row: start.row - 1,
+      column: start.column - 1,
+      rowSpan: Math.min(end.row, grid.length) - start.row + 1,
+      colSpan: Math.min(end.column, cols) - start.column + 1
+    }]
+  })
+  const table = { _tag: "Table", headers, align, rows, ...(merged.length === 0 ? {} : { merged }) } as const
+  return makeDocument([table], title === undefined ? undefined : { title })
 }
 
 export const readCsv = (
@@ -81,10 +99,22 @@ export const readXlsxSheet = (
   workbook: Xlsx.Workbook,
   sheet: string,
   budget?: TabularBudget
-): IrDocument => tableFromStringGrid(workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))), sheet, budget)
+): IrDocument =>
+  tableFromStringGrid(
+    workbook.pipe(Xlsx.rows(sheet), Arr.map(Arr.map(formatCell))),
+    sheet,
+    budget,
+    Xlsx.mergedCells(workbook, sheet)
+  )
 
 export const readOdsSheet = (
   workbook: Ods.Workbook,
   sheet: string,
   budget?: TabularBudget
-): IrDocument => tableFromStringGrid(workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))), sheet, budget)
+): IrDocument =>
+  tableFromStringGrid(
+    workbook.pipe(Ods.rows(sheet), Arr.map(Arr.map(formatCell))),
+    sheet,
+    budget,
+    Ods.mergedCells(workbook, sheet)
+  )
