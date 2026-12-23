@@ -95,7 +95,7 @@ export interface LineRange {
 }
 
 /** Whether a line may break before each character (index 0 never does). */
-const breakPoints = (chars: ReadonlyArray<string>, start: number, end: number): ReadonlyArray<number> => {
+export const breakPoints = (chars: ReadonlyArray<string>, start: number, end: number): ReadonlyArray<number> => {
   const points: Array<number> = []
   for (let i = start + 1; i < end; i++) {
     if (breaksBetween(chars[i - 1]!, chars[i]!, i - 2 >= start ? chars[i - 2] : undefined)) points.push(i)
@@ -124,7 +124,8 @@ export const breakRanges = (
   }
   const fits = (start: number, end: number, last: boolean): boolean => {
     const [e, hyphen] = shownEnd(start, end, last)
-    return measure(start, e, hyphen) <= widthOf(out.length)
+    // A tolerance, so text laid out at exactly its own width (as a box sized to it is) stays on one line
+    return measure(start, e, hyphen) <= widthOf(out.length) + 1e-6
   }
   const push = (start: number, end: number, last: boolean, paragraphEnd: boolean) => {
     const [e, hyphen] = shownEnd(start, end, last)
