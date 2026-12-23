@@ -246,7 +246,14 @@ export interface List {
 }
 
 /**
- * A styled or column-spanning PDF table cell.
+ * A PDF table cell with its own style, or one that spans several columns or rows.
+ *
+ * **Details**
+ *
+ * As in HTML, a row leaves out the cells that a cell above or before it spans: each cell
+ * goes in the first free column of its row. A `rowSpan` that reaches past the end of the
+ * table stops there. When a cell needs more height than the rows it spans, those rows grow
+ * in proportion. `valign` places the text in a cell taller than it, at the top unless set.
  *
  * @stability experimental
  * @category models
@@ -256,12 +263,24 @@ export interface TableCell extends TextStyle {
   readonly _tag: "TableCell"
   readonly text: Content
   readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
   readonly fill?: string | undefined
   readonly align?: "left" | "center" | "right" | "justify" | undefined
+  readonly valign?: "top" | "middle" | "bottom" | undefined
 }
 
 /**
  * A table block.
+ *
+ * **Details**
+ *
+ * `header` is how many rows at the top are headers, `true` for one. Rows that a header
+ * cell spans are headers too. Headers use `headerFill` and `headerColor`, and repeat on
+ * each page the table goes on to.
+ *
+ * `Pdf.flow` keeps rows joined by a `rowSpan` on one page when they fit on one. Otherwise
+ * it breaks between them, and the text of a cell that spans the break carries on after it.
+ * A row too tall for a page is broken the same way.
  *
  * @stability experimental
  * @category models
@@ -270,7 +289,7 @@ export interface TableCell extends TextStyle {
 export interface Table {
   readonly _tag: "Table"
   readonly rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>
-  readonly header?: boolean | undefined
+  readonly header?: boolean | number | undefined
   readonly headerFill?: string | undefined
   readonly headerColor?: string | undefined
   readonly stripeFill?: string | undefined
@@ -977,7 +996,8 @@ export const page = (
 })
 
 /**
- * Creates a styled or spanning table cell (`colSpan`, `fill`, `color`, `bold`, `align`).
+ * Creates a table cell with its own style (`fill`, `color`, `bold`, `align`, `valign`), or
+ * one that spans several columns or rows (`colSpan`, `rowSpan`).
  *
  * @stability experimental
  * @category constructors
@@ -1244,18 +1264,94 @@ const cellColSpan = (c: Content | TableCell | undefined): number => {
   return Math.max(1, Math.trunc(c.colSpan))
 }
 
+const cellRowSpan = (c: Content | TableCell | undefined): number => {
+  if (c === undefined || !isTableCell(c) || c.rowSpan === undefined) return 1
+  if (!Number.isFinite(c.rowSpan)) throw textError(`PDF table rowSpan must be a finite number, got ${c.rowSpan}`)
+  return Math.max(1, Math.trunc(c.rowSpan))
+}
+
+/** How many rows at the top of a table are headers: those asked for, and any their cells reach into. */
+const headerRowCount = (block: Table): number => {
+  const asked = block.header === true ? 1 : block.header === false ? 0 : block.header ?? 0
+  if (!Number.isInteger(asked) || asked < 0) {
+    throw textError(`PDF table header must be a whole number of rows of at least 0, got ${asked}`)
+  }
+  let count = Math.min(asked, block.rows.length)
+  for (let row = 0; row < count; row++) {
+    for (const raw of block.rows[row]!) {
+      count = Num.clamp(row + cellRowSpan(raw), { minimum: count, maximum: block.rows.length })
+    }
+  }
+  return count
+}
+
+/** A cell in its place on a table's grid. Slots that a short row leaves empty have no `raw` cell. */
+interface GridCell {
+  readonly raw: Content | TableCell | undefined
+  readonly row: number
+  readonly column: number
+  readonly colSpan: number
+  readonly rowSpan: number
+}
+
+/**
+ * Places a table's cells, called for each row in order. As in a browser, a cell goes in the
+ * first column that no cell above reaches into, and is cut short where it would run into one.
+ * With a finite number of columns, slots left over at the end of a row get empty cells.
+ */
+const cellPlacer = (block: Table, columns: number): (row: number) => ReadonlyArray<GridCell> => {
+  /** The cells that span rows, by first column: the row they end before, and the column. */
+  const spanning = new Map<number, { readonly endRow: number; readonly endColumn: number }>()
+  let lastEnd = 0
+  const covering = (row: number, column: number) => {
+    const cover = row < lastEnd ? spanning.get(column) : undefined
+    return cover !== undefined && cover.endRow > row ? cover : undefined
+  }
+  return (row) => {
+    const cells: Array<GridCell> = []
+    let column = 0
+    const skipCovered = () => {
+      for (let cover = covering(row, column); cover !== undefined; cover = covering(row, column)) {
+        column = cover.endColumn
+      }
+    }
+    const put = (raw: Content | TableCell | undefined) => {
+      const wanted = Math.min(cellColSpan(raw), columns - column)
+      let colSpan = 1
+      while (colSpan < wanted && covering(row, column + colSpan) === undefined) colSpan++
+      const rowSpan = Math.min(cellRowSpan(raw), block.rows.length - row)
+      cells.push({ raw, row, column, colSpan, rowSpan })
+      if (rowSpan > 1) {
+        spanning.set(column, { endRow: row + rowSpan, endColumn: column + colSpan })
+        lastEnd = Math.max(lastEnd, row + rowSpan)
+      }
+      column += colSpan
+    }
+    for (const raw of block.rows[row]!) {
+      skipCovered()
+      if (column >= columns) break
+      put(raw)
+    }
+    if (Number.isFinite(columns)) {
+      for (skipCovered(); column < columns; skipCovered()) put(undefined)
+    }
+    return cells
+  }
+}
+
 const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): number => {
   let cols = Math.max(1, block.widths?.length ?? 0)
-  let authoredSlots = 0
-  for (const r of block.rows) {
-    let rowCols = 0
-    for (const c of r) rowCols += cellColSpan(c)
-    authoredSlots += rowCols
-    if (rowCols > cols) cols = rowCols
+  let filledSlots = 0
+  const place = cellPlacer(block, Number.POSITIVE_INFINITY)
+  for (let row = 0; row < block.rows.length; row++) {
+    for (const cell of place(row)) {
+      filledSlots += cell.colSpan * cell.rowSpan
+      cols = Math.max(cols, cell.column + cell.colSpan)
+    }
   }
   if (block.rows.length > 0) {
     const limit = paddingBudget === undefined ? 500_000 : paddingBudget.remaining
-    if (cols > Math.floor((authoredSlots + limit) / block.rows.length)) {
+    if (cols > Math.floor((filledSlots + limit) / block.rows.length)) {
       throw OfficeError.make({
         reason: Unsupported.make({
           message: `PDF table (${block.rows.length} rows x ${cols} columns) exceeds the maximum implicit padding limit`
@@ -1263,8 +1359,7 @@ const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): 
       })
     }
     if (paddingBudget !== undefined) {
-      const implicitPadding = Math.max(0, block.rows.length * cols - authoredSlots)
-      paddingBudget.remaining -= implicitPadding
+      paddingBudget.remaining -= Math.max(0, block.rows.length * cols - filledSlots)
     }
   }
   return cols
@@ -1539,67 +1634,24 @@ const flowPass = (
         break
       }
       case "Table": {
-        const cols = tableColumnCount(block, tablePaddingBudget)
-        const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
-        const rowHeight = (row: ReadonlyArray<Content | TableCell>, isHeader: boolean): number => {
-          let col = 0
-          let contentHeight = tableTextSize * tableLineHeight
-          for (const raw of row) {
-            if (col >= cols) break
-            const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
-            const w = Num.sumAll(widths.slice(col, col + span))
-            const text = cellText(raw, isHeader, "1E293B", registered)
-            const laid = layoutRuns(text.runs, {
-              width: Math.max(20, w - tablePadX * 2),
-              lineHeight: tableLineHeight,
-              empty: text.empty
-            })
-            contentHeight = Math.max(contentHeight, laid.height)
-            col += span
-          }
-          return contentHeight + tablePadY * 2
-        }
-
-        const hasHeader = block.header === true && block.rows.length > 0
-        const headerRow = hasHeader ? block.rows[0]! : undefined
-        const headerH = headerRow === undefined ? 0 : rowHeight(headerRow, true)
-        const bodyRows = hasHeader ? Arr.drop(block.rows, 1) : block.rows
-
-        if (bodyRows.length === 0) {
-          if (headerRow !== undefined) {
-            if (y - headerH < bottomLimit && placed > 0) flushPage()
-            place(block)
-            y -= headerH + 10
-          }
-          break
-        }
-
-        let chunkRows: Array<ReadonlyArray<Content | TableCell>> = []
-        const startChunk = () => {
-          chunkRows = headerRow === undefined ? [] : [headerRow]
-          if (headerRow !== undefined) y -= headerH
-        }
-        const flushTableChunk = () => {
-          if (chunkRows.length === 0) return
-          place({ ...block, rows: chunkRows })
-          chunkRows = []
-        }
-
-        const firstBodyH = rowHeight(bodyRows[0]!, false)
-        if (y - headerH - firstBodyH < bottomLimit && placed > 0) flushPage()
-        startChunk()
-
-        for (const row of bodyRows) {
-          const h = rowHeight(row, false)
-          if (y - h < bottomLimit && chunkRows.length > (headerRow === undefined ? 0 : 1)) {
-            flushTableChunk()
+        const widths = tableWidths(block, contentWidth, tablePaddingBudget)
+        if (block.rows.length === 0) break
+        let piece: Table | undefined = block
+        while (piece !== undefined) {
+          const result: TableSplit | undefined = splitTable(piece, widths, registered, {
+            available: y - bottomLimit,
+            page: columnTop - bottomLimit,
+            force: placed === 0
+          })
+          if (result === undefined) {
             flushPage()
-            startChunk()
+            continue
           }
-          chunkRows.push(row)
-          y -= h
+          place(result.head)
+          y -= result.height
+          piece = result.tail
+          if (piece !== undefined) flushPage()
         }
-        flushTableChunk()
         y -= 10
         break
       }
@@ -4220,12 +4272,12 @@ const fillFields = (block: Block, page: number, total: number): Block =>
         : { ...span, text: String(span.field === "page" ? page : total), field: undefined })
     : block
 
-/** A paragraph piece that `flow` split off and that carries on past its last line. */
+/** A piece of a paragraph or table cell that `flow` split off and that carries on past its last line. */
 const continues: unique symbol = Symbol.for("effect-office/Pdf/continues")
 
-const carriesOn = (block: Paragraph): boolean => Predicate.hasProperty(block, continues)
+const carriesOn = (block: Paragraph | TableCell): boolean => Predicate.hasProperty(block, continues)
 
-const continued = (block: Paragraph): Paragraph => Object.assign({ ...block }, { [continues]: true })
+const continued = <B extends Paragraph | TableCell>(block: B): B => Object.assign({ ...block }, { [continues]: true })
 
 // -- Page resources -------------------------------------------------------------
 
@@ -5141,36 +5193,98 @@ const tableWidths = (block: Table, width: number, budget?: { remaining: number }
   return Arr.makeBy(cols, (c) => block.widths?.[c] ?? width / cols)
 }
 
-/** The height of a table row, as the page draws it. */
-const tableRowHeight = (
-  widths: ReadonlyArray<number>,
-  row: ReadonlyArray<Content | TableCell>,
-  isHeader: boolean,
-  registered: Registered
-): number => {
-  const cols = widths.length
-  let col = 0
-  let contentHeight = tableTextSize * tableLineHeight
-  for (const raw of row) {
-    if (col >= cols) break
-    const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
-    const w = Num.sumAll(widths.slice(col, col + span))
-    const text = cellText(raw, isHeader, "1E293B", registered)
-    const laid = layoutRuns(text.runs, {
-      width: Math.max(20, w - tablePadX * 2),
-      lineHeight: tableLineHeight,
-      empty: text.empty
-    })
-    contentHeight = Math.max(contentHeight, laid.height)
-    col += span
-  }
-  return contentHeight + tablePadY * 2
+/** A cell with its text laid out, `x` from the left of the table. */
+interface LaidCell extends GridCell {
+  readonly x: number
+  readonly width: number
+  readonly isHeader: boolean
+  readonly align: "left" | "center" | "right" | "justify"
+  readonly text: ResolvedText
+  readonly lines: ReadonlyArray<Line<FontRef>>
+  readonly textHeight: number
 }
 
-const tableRowHeights = (block: Table, width: number, registered: Registered): ReadonlyArray<number> => {
-  const widths = tableWidths(block, width)
-  return Arr.map(block.rows, (row, i) => tableRowHeight(widths, row, block.header === true && i === 0, registered))
+interface LaidTable {
+  readonly headerRows: number
+  /** The heights of the rows that fit. */
+  readonly heights: ReadonlyArray<number>
+  /** The cells that start in each row, for the rows that fit and the first that doesn't. */
+  readonly rows: ReadonlyArray<ReadonlyArray<LaidCell>>
 }
+
+/** Lays out a table's rows as the page draws them: as many as fit in `limit`, and at least `least`. */
+const layTable = (
+  block: Table,
+  widths: ReadonlyArray<number>,
+  registered: Registered,
+  limit: number = Number.POSITIVE_INFINITY,
+  least = 0
+): LaidTable => {
+  const headerRows = headerRowCount(block)
+  const lefts = [0]
+  for (const width of widths) lefts.push(lefts[lefts.length - 1]! + width)
+  const place = cellPlacer(block, widths.length)
+  const layCell = (cell: GridCell): LaidCell => {
+    const tc = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw : undefined
+    const isHeader = cell.row < headerRows
+    const x = lefts[cell.column]!
+    const width = lefts[cell.column + cell.colSpan]! - x
+    const align = tc?.align ?? "left"
+    const text = cellText(cell.raw, isHeader, isHeader ? block.headerColor ?? "FFFFFF" : "1E293B", registered)
+    const laid = layoutRuns(text.runs, {
+      width: Math.max(20, width - tablePadX * 2),
+      lineHeight: tableLineHeight,
+      align,
+      empty: text.empty,
+      endsParagraph: tc === undefined || !carriesOn(tc)
+    })
+    return { ...cell, x, width, isHeader, align, text, lines: laid.lines, textHeight: laid.height }
+  }
+  const rows: Array<ReadonlyArray<LaidCell>> = []
+  /** The cells over several rows, by the last of them. */
+  const ending = new Map<number, Array<LaidCell>>()
+  let heights: Array<number> = []
+  let total = 0
+  for (let row = 0; row < block.rows.length; row++) {
+    const cells = Arr.map(place(row), layCell)
+    rows.push(cells)
+    let textHeight = tableTextSize * tableLineHeight
+    for (const cell of cells) {
+      if (cell.rowSpan === 1) {
+        textHeight = Math.max(textHeight, cell.textHeight)
+        continue
+      }
+      const last = row + cell.rowSpan - 1
+      const others = ending.get(last)
+      if (others === undefined) ending.set(last, [cell])
+      else others.push(cell)
+    }
+    const height = textHeight + tablePadY * 2
+    total += height
+    if (total > limit && row >= least) break
+    const ends = ending.get(row)
+    if (ends === undefined) {
+      heights.push(height)
+      continue
+    }
+    // Rows grow to hold the cells that span them, those over the fewest rows first
+    const grown = [...heights, height]
+    for (const cell of Arr.sortBy(Order.mapInput(Num.Order, (c: LaidCell) => c.rowSpan))(ends)) {
+      let spanned = 0
+      for (let r = cell.row; r <= row; r++) spanned += grown[r]!
+      const needed = cell.textHeight + tablePadY * 2
+      if (needed <= spanned) continue
+      for (let r = cell.row; r <= row; r++) grown[r] = grown[r]! * needed / spanned
+      total += needed - spanned
+    }
+    if (total > limit && row >= least) break
+    heights = grown
+  }
+  return { headerRows, heights, rows }
+}
+
+const tableHeight = (block: Table, width: number, registered: Registered): number =>
+  Num.sumAll(layTable(block, tableWidths(block, width), registered).heights)
 
 /**
  * The width a table needs so nothing wraps (`max`), or so no word breaks. Columns without a
@@ -5179,21 +5293,18 @@ const tableRowHeights = (block: Table, width: number, registered: Registered): R
 const tableIntrinsic = (block: Table, registered: Registered, max: boolean): number => {
   const cols = tableColumnCount(block)
   const natural = Arr.makeBy(cols, () => 0)
-  Arr.forEach(block.rows, (row, rowIndex) => {
-    let col = 0
-    for (const raw of row) {
-      if (col >= cols) break
-      const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
-      if (span === 1) {
-        const text = cellText(raw, block.header === true && rowIndex === 0, "1E293B", registered)
-        const width = max
-          ? layoutRuns(text.runs, { lineHeight: tableLineHeight, empty: text.empty }).width
-          : minContentWidth(text.runs)
-        natural[col] = Math.max(natural[col]!, Math.max(20, width) + tablePadX * 2)
-      }
-      col += span
+  const headerRows = headerRowCount(block)
+  const place = cellPlacer(block, cols)
+  for (let row = 0; row < block.rows.length; row++) {
+    for (const cell of place(row)) {
+      if (cell.colSpan > 1) continue
+      const text = cellText(cell.raw, row < headerRows, "1E293B", registered)
+      const width = max
+        ? layoutRuns(text.runs, { lineHeight: tableLineHeight, empty: text.empty }).width
+        : minContentWidth(text.runs)
+      natural[cell.column] = Math.max(natural[cell.column]!, Math.max(20, width) + tablePadX * 2)
     }
-  })
+  }
   const set = Arr.makeBy(cols, (c) => block.widths?.[c])
   const setCount = Arr.filter(set, Predicate.isNotUndefined).length
   const setWidth = Num.sumAll(Arr.map(set, (width) => width ?? 0))
@@ -5209,7 +5320,7 @@ const leafHeight = (block: Block, width: number, registered: Registered): number
       return Num.sumAll(Arr.map(block.items, (item) => layoutListItem(item, width, registered).height)) +
         3 * Math.max(0, block.items.length - 1)
     case "Table":
-      return Num.sumAll(tableRowHeights(block, width, registered))
+      return tableHeight(block, width, registered)
     case "Image":
       return imageSize(block, width).height
     case "Drawing":
@@ -5316,31 +5427,144 @@ const splitList = (
   return { head, tail }
 }
 
+interface TableSplit {
+  readonly head: Table
+  /** The height of `head`. */
+  readonly height: number
+  readonly tail: Table | undefined
+}
+
+/** The text of a cell from line `from` to line `to`, in a cell that keeps its style. */
+const sliceCell = (cell: LaidCell, from: number, to: number, rowSpan: number): TableCell => {
+  const own: Partial<TableCell> = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw : {}
+  const { colSpan, lines, text } = cell
+  const piece: TableCell = {
+    ...own,
+    _tag: "TableCell",
+    colSpan,
+    rowSpan,
+    text: from >= to ? "" : sliceSpans(text.spans, lines[from]!.start, lines[to - 1]!.end)
+  }
+  return from < to && to < lines.length && !lines[to - 1]!.last ? continued(piece) : piece
+}
+
+/** How many of a cell's lines fit in `height`, of which it has at least `least`. */
+const linesWithin = (cell: LaidCell, height: number, least: number): number => {
+  let count = 0
+  let used = tablePadY * 2
+  while (count < cell.lines.length) {
+    used += cell.lines[count]!.height
+    if (count >= least && used > height + 1e-6) break
+    count++
+  }
+  return count
+}
+
+/**
+ * Splits a table where `available` ends, or gives nothing when none of it fits. Rows that a
+ * cell joins stay together, unless they are taller than a whole `page` (when that is known)
+ * or have a page to themselves (`force`). Then the table breaks between them, or inside a row
+ * when not even one fits, and the text of the cells across the break is shared out.
+ */
 const splitTable = (
   block: Table,
-  width: number,
-  available: number,
-  force: boolean,
-  registered: Registered
-): BoxSplit | undefined => {
-  const heights = tableRowHeights(block, width, registered)
-  const rows = block.rows
-  const header = block.header === true && rows.length > 0
-  const first = header ? 1 : 0
-  let used = header ? heights[0]! : 0
-  let end = first
-  while (end < rows.length && used + heights[end]! <= available + 1e-6) {
-    used += heights[end]!
-    end++
+  widths: ReadonlyArray<number>,
+  registered: Registered,
+  options: { readonly available: number; readonly page?: number | undefined; readonly force: boolean }
+): TableSplit | undefined => {
+  const headerRows = headerRowCount(block)
+  const limit = options.available + 1e-6
+  let laid = layTable(block, widths, registered, limit)
+  if (laid.heights.length <= headerRows && laid.heights.length < block.rows.length) {
+    if (!options.force) return undefined
+    laid = layTable(block, widths, registered, limit, headerRows + 1)
   }
-  if (end === first) {
-    if (!force) return undefined
-    end = first + 1
+  const { heights, rows } = laid
+  const fitting = heights.length
+  const heightOf = (from: number, to: number) => Num.sumAll(heights.slice(from, to))
+
+  const header = block.rows.slice(0, headerRows)
+  const piece = (rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>): Table => {
+    const table: Table = { ...block, rows, ...(headerRows === 0 ? {} : { header: headerRows }) }
+    // A piece without the widest row keeps the columns of the whole table
+    return tableColumnCount(table) === widths.length ? table : { ...table, widths }
   }
-  if (end >= rows.length) return { head: block, tail: undefined }
-  const head: Table = { ...block, rows: rows.slice(0, end) }
-  const tail: Table = { ...block, rows: header ? [rows[0]!, ...rows.slice(end)] : rows.slice(end) }
-  return { head, tail }
+  const breakBefore = (row: number): TableSplit => ({
+    head: piece(block.rows.slice(0, row)),
+    height: heightOf(0, row),
+    tail: piece([...header, ...block.rows.slice(row)])
+  })
+  // A cell cut short by one above it is written as wide as it is drawn: in the next piece it comes first
+  const contentOf = ({ colSpan, raw = "" }: GridCell) =>
+    isTableCell(raw) && raw.colSpan !== undefined ? { ...raw, colSpan } : raw
+
+  if (fitting === headerRows + 1 && heightOf(0, fitting) > limit) {
+    // Not one row fits on an empty page, so the first is split between its lines
+    const cells = rows[headerRows]!
+    const cuts = Arr.map(cells, (cell) => linesWithin(cell, limit - heightOf(0, headerRows), 1))
+    if (Arr.some(cells, (cell, i) => cell.rowSpan === 1 && cuts[i]! < cell.lines.length)) {
+      const head = piece([...header, Arr.map(cells, (cell, i) => sliceCell(cell, 0, cuts[i]!, 1))])
+      const rest = Arr.map(cells, (cell, i) => sliceCell(cell, cuts[i]!, cell.lines.length, cell.rowSpan))
+      return {
+        head,
+        height: Num.sumAll(layTable(head, widths, registered).heights),
+        tail: piece([...header, rest, ...block.rows.slice(headerRows + 1)])
+      }
+    }
+  }
+  if (fitting === block.rows.length) return { head: block, height: heightOf(0, fitting), tail: undefined }
+
+  // The last row that starts below every cell before it
+  let together = headerRows
+  let reach = headerRows
+  for (let row = headerRows; row <= fitting; row++) {
+    if (reach <= row) together = row
+    for (const cell of rows[row]!) reach = Math.max(reach, row + cell.rowSpan)
+  }
+  if (together === fitting) return breakBefore(fitting)
+  const joinedFit = () => {
+    if (options.page === undefined) return true
+    const rest: Table = { ...block, header: headerRows, rows: [...header, ...block.rows.slice(together)] }
+    const laid = layTable(rest, widths, registered, options.page + 1e-6)
+    let end = headerRows + 1
+    for (let row = headerRows; row < Math.min(end, laid.rows.length); row++) {
+      for (const cell of laid.rows[row]!) end = Math.max(end, row + cell.rowSpan)
+    }
+    return end <= laid.heights.length
+  }
+  if (joinedFit()) {
+    if (together > headerRows) return breakBefore(together)
+    if (!options.force) return undefined
+  }
+
+  // Break inside joined rows: each cell across the break keeps the lines that fit above it
+  const headRows = Arr.fromIterable(block.rows.slice(0, fitting))
+  const below: Array<{ readonly column: number; readonly content: Content | TableCell }> = Arr.map(
+    rows[fitting]!,
+    (cell) => ({ column: cell.column, content: contentOf(cell) })
+  )
+  for (let row = together; row < fitting; row++) {
+    const cells = rows[row]!
+    if (!Arr.some(cells, (cell) => row + cell.rowSpan > fitting)) continue
+    headRows[row] = Arr.map(cells, (cell) => {
+      if (row + cell.rowSpan <= fitting) return contentOf(cell)
+      const lines = linesWithin(cell, heightOf(row, fitting), 0)
+      below.push({
+        column: cell.column,
+        content: sliceCell(cell, lines, cell.lines.length, row + cell.rowSpan - fitting)
+      })
+      return sliceCell(cell, 0, lines, fitting - row)
+    })
+  }
+  const first = Arr.map(
+    Arr.sortBy(Order.mapInput(Num.Order, (cell: { readonly column: number }) => cell.column))(below),
+    ({ content }) => content
+  )
+  return {
+    head: piece(headRows),
+    height: heightOf(0, fitting),
+    tail: piece([...header, first, ...block.rows.slice(fitting + 1)])
+  }
 }
 
 /** How the box layout measures and splits the blocks inside boxes, as the page draws them. */
@@ -5368,7 +5592,7 @@ const makeMeasure = (registered: Registered): BoxMeasure => {
         case "List":
           return splitList(block, width, available, force, registered)
         case "Table":
-          return splitTable(block, width, available, force, registered)
+          return splitTable(block, tableWidths(block, width), registered, { available, force })
         case "Image":
         case "Drawing":
         case "Rule":
@@ -5615,64 +5839,55 @@ const renderNewPage = (
           }
           case "Table": {
             const widths = tableWidths(block, width, state.tablePaddingBudget)
-            const cols = widths.length
-            const totalWidth = Num.sumAll(widths)
+            const { headerRows, heights, rows } = layTable(block, widths, registered)
+            const right = x + Num.sumAll(widths)
             const borderColor = block.borderColor ?? "CBD5E1"
-            let rowTop = top
-            for (const [rowIndex, row] of block.rows.entries()) {
-              const isHeader = block.header === true && rowIndex === 0
-              const defaultColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
-              const rowFill = isHeader
+            const tops = [top]
+            for (const height of heights) tops.push(tops[tops.length - 1]! - height)
+            const stripe = (headerRows + 1) % 2
+            for (const cell of Arr.flatten(rows)) {
+              const tc = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw : undefined
+              const rowFill = cell.isHeader
                 ? block.headerFill ?? "0F172A"
-                : block.stripeFill !== undefined && (block.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
+                : cell.row % 2 === stripe
                 ? block.stripeFill
                 : undefined
-
-              const cellInfos: Array<{
-                readonly x: number
-                readonly w: number
-                readonly lines: ReadonlyArray<Line<FontRef>>
-                readonly fill: string | undefined
-                readonly align: "left" | "center" | "right" | "justify"
-              }> = []
-              let col = 0
-              let cx = x
-              let contentHeight = 0
-              for (let idx = 0; col < cols; idx++) {
-                const raw = row[idx]
-                const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
-                const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
-                const w = Num.sumAll(widths.slice(col, col + span))
-                const text = cellText(raw, isHeader, defaultColor, registered)
-                const align = tc?.align ?? "left"
-                const laid = layoutRuns(text.runs, {
-                  width: Math.max(20, w - tablePadX * 2),
-                  lineHeight: tableLineHeight,
-                  align,
-                  empty: text.empty
-                })
-                contentHeight = Math.max(contentHeight, laid.height)
-                cellInfos.push({ x: cx, w, lines: laid.lines, fill: tc?.fill ?? rowFill, align })
-                cx += w
-                col += span
-              }
-              const rowHeight = Math.max(contentHeight, tableTextSize * tableLineHeight) + tablePadY * 2
-              const rowBottom = rowTop - rowHeight
-              for (const ci of cellInfos) {
-                if (ci.fill !== undefined) drawRect(ci.x, rowBottom, ci.w, rowHeight, ci.fill)
-                drawLines(
-                  ci.lines,
-                  rowTop - tablePadY,
-                  (line) => ci.x + tablePadX + alignOffset(line, ci.w - tablePadX * 2, ci.align)
-                )
-                drawLine(ci.x, rowTop, ci.x, rowBottom, borderColor)
-              }
-              drawLine(x + totalWidth, rowTop, x + totalWidth, rowBottom, borderColor)
-              drawLine(x, rowTop, x + totalWidth, rowTop, borderColor)
-              drawLine(x, rowBottom, x + totalWidth, rowBottom, borderColor)
-              rowTop = rowBottom
+              const fill = tc?.fill ?? rowFill
+              const bottom = tops[cell.row + cell.rowSpan]!
+              if (fill !== undefined) drawRect(x + cell.x, bottom, cell.width, tops[cell.row]! - bottom, fill)
             }
-            return top - rowTop
+            /** The cells that cross each line between rows. */
+            const crossing = new Map<number, Array<LaidCell>>()
+            for (const cell of Arr.flatten(rows)) {
+              const cellTop = tops[cell.row]!
+              const bottom = tops[cell.row + cell.rowSpan]!
+              const valign = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw.valign ?? "top" : "top"
+              const spare = cellTop - bottom - tablePadY * 2 - cell.textHeight
+              drawLines(
+                cell.lines,
+                cellTop - tablePadY - (valign === "top" ? 0 : valign === "bottom" ? spare : spare / 2),
+                (line) => x + cell.x + tablePadX + alignOffset(line, cell.width - tablePadX * 2, cell.align)
+              )
+              for (let row = cell.row + 1; row < cell.row + cell.rowSpan; row++) {
+                const others = crossing.get(row)
+                if (others === undefined) crossing.set(row, [cell])
+                else others.push(cell)
+              }
+            }
+            for (const cell of Arr.flatten(rows)) {
+              drawLine(x + cell.x, tops[cell.row]!, x + cell.x, tops[cell.row + cell.rowSpan]!, borderColor)
+            }
+            if (rows.length > 0) drawLine(right, top, right, tops[rows.length]!, borderColor)
+            for (let row = 0; rows.length > 0 && row <= rows.length; row++) {
+              let from = x
+              const cells = Arr.sortBy(Order.mapInput(Num.Order, (cell: LaidCell) => cell.x))(crossing.get(row) ?? [])
+              for (const cell of cells) {
+                if (x + cell.x > from + 1e-6) drawLine(from, tops[row]!, x + cell.x, tops[row]!, borderColor)
+                from = x + cell.x + cell.width
+              }
+              if (right > from + 1e-6) drawLine(from, tops[row]!, right, tops[row]!, borderColor)
+            }
+            return top - tops[rows.length]!
           }
           case "Image": {
             const size = imageSize(block, width)

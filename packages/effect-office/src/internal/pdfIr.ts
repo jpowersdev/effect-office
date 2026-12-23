@@ -1,5 +1,4 @@
 import * as Arr from "effect/Array"
-import { pipe } from "effect/Function"
 import type { Hyphenator } from "../Hyphenation.ts"
 import * as Pdf from "../Pdf.ts"
 import {
@@ -13,18 +12,27 @@ import {
   unwrapFormattingInline
 } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
-import { type MergedArea, type SpanCell, spanCells } from "./spans.ts"
+import { type MergedArea, spanCells } from "./spans.ts"
 
-/** The cells of a table. A PDF table has no cells over several rows, so those are empty below their first row. */
-const tableRows = (table: IrTable): ReadonlyArray<ReadonlyArray<SpanCell<ReadonlyArray<IrInline>>>> => {
+/**
+ * The cells of a table, and how many rows are headers. When cells of the first row span
+ * columns, the rows its other cells reach into hold the headings of those columns, so they
+ * are headers too. Otherwise a header cell that spans rows is cut at the end of the first.
+ */
+const tableRows = (table: IrTable) => {
   const rows = [table.headers, ...table.rows]
-  const merged = Arr.flatMap(table.merged ?? [], (area): ReadonlyArray<MergedArea> =>
-    pipe(
-      rows,
-      Arr.map((_, row) => ({ ...area, row, rowSpan: 1 })),
-      Arr.filter(({ row }) => row >= area.row && row < area.row + area.rowSpan)
-    ))
-  return spanCells({ rows, merged }, [])
+  const merged = table.merged ?? []
+  const first = spanCells({ rows, merged }, [])[0]!
+  const reach = Arr.reduce(first, 1, (max, { rowSpan }) => Math.max(max, rowSpan))
+  const headers = reach < rows.length && Arr.some(first, ({ colSpan }) => colSpan > 1) ? reach : 1
+  const cut = Arr.flatMap(
+    merged,
+    (area): ReadonlyArray<MergedArea> =>
+      headers === 1 && area.row === 0 && area.rowSpan > 1
+        ? [{ ...area, rowSpan: 1 }, { ...area, row: 1, rowSpan: area.rowSpan - 1 }]
+        : [area]
+  )
+  return { headers, rows: spanCells({ rows, merged: cut }, []) }
 }
 
 /** Inline content as PDF spans, keeping bold, italics, underlines, strikes, scripts, code and links. */
@@ -119,18 +127,20 @@ export const writePdf = (
         const items = Arr.map(flattenListItems(block.items), (item) => spansOf(item))
         return items.length === 0 ? [] : [block.ordered ? Pdf.numbered(items) : Pdf.bullets(items)]
       }
-      case "Table":
+      case "Table": {
+        const { headers, rows } = tableRows(block)
         return [
           Pdf.table(
-            Arr.map(tableRows(block), (row, index) =>
-              Arr.map(row, ({ colSpan, value }) => {
+            Arr.map(rows, (row, index) =>
+              Arr.map(row, ({ colSpan, rowSpan, value }) => {
                 // Header text, links included, shows in the header color on its dark fill
-                const text = index === 0 ? spansOf(value, { color: "FFFFFF" }) : spansOf(value)
-                return colSpan === 1 ? text : Pdf.cell(text, { colSpan })
+                const text = index < headers ? spansOf(value, { color: "FFFFFF" }) : spansOf(value)
+                return colSpan === 1 && rowSpan === 1 ? text : Pdf.cell(text, { colSpan, rowSpan })
               })),
-            { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
+            { header: headers, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
           )
         ]
+      }
       case "Rule":
         return [Pdf.rule()]
     }
