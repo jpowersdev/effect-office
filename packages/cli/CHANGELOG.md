@@ -1,5 +1,12 @@
 # @jpowersdev/effect-office-cli
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [[`44a415f`](https://github.com/jpowersdev/effect-office/commit/44a415ff2a7b0e8dc440f45b17f879376204fd32), [`ba78b83`](https://github.com/jpowersdev/effect-office/commit/ba78b83ab44e6d10dd2b8691ac5df2091e6dc92a), [`9cd06d3`](https://github.com/jpowersdev/effect-office/commit/9cd06d3baebeb2dc2d082de8f36f6b6d9de048c9), [`fe8fb24`](https://github.com/jpowersdev/effect-office/commit/fe8fb24ae2417af24207149a7de25e187e376f5b)]:
+  - @jpowersdev/effect-office@0.10.0
+
 ## 0.3.0
 
 ### Minor Changes
