@@ -1,4 +1,6 @@
 import * as Arr from "effect/Array"
+import * as Option from "effect/Option"
+import * as Str from "effect/String"
 import type { Hyphenator } from "../Hyphenation.ts"
 import * as Pdf from "../Pdf.ts"
 import {
@@ -14,6 +16,8 @@ import {
   unwrapFormattingInline
 } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
+import { characterTex, mathParts } from "./math.ts"
+import { standardFace } from "./pdfFonts.ts"
 import { type MergedArea, spanCells } from "./spans.ts"
 
 /**
@@ -36,6 +40,72 @@ const tableRows = (table: IrTable) => {
   )
   return { headers, rows: spanCells({ rows, merged: cut }, []) }
 }
+
+const isShown = (font: "Helvetica" | "Symbol", character: string): boolean =>
+  standardFace(font).glyphs(character)[0]?.char === character
+
+/** Signs that neither standard font has, as others that say the same. */
+const signs: Readonly<Record<string, string>> = {
+  "⟨": "\u2329",
+  "⟩": "\u232a",
+  "⟹": "⇒",
+  "⟸": "⇐",
+  "⟺": "⇔",
+  "⟶": "→",
+  "⟵": "←",
+  "⟷": "↔",
+  "⋯": "…",
+  "∘": "°",
+  "∙": "•",
+  "∖": "\\",
+  "∣": "|",
+  "∥": "||",
+  "‖": "||",
+  "≪": "<<",
+  "≫": ">>",
+  "≔": ":=",
+  "∬": "∫∫",
+  "∭": "∫∫∫",
+  "ϵ": "ε",
+  "⩽": "≤",
+  "⩾": "≥"
+}
+
+/**
+ * The characters that show one of an equation in the standard fonts: itself, one that says the
+ * same, the plain letter for one such as `ℝ`, or else its name in TeX.
+ */
+const shownCharacters = (character: string): string => {
+  const isKnown = (text: string) =>
+    Arr.every(Arr.fromIterable(text), (c) => isShown("Helvetica", c) || isShown("Symbol", c))
+  const plain = Str.replace(/\p{M}/gu, "")(Str.normalize("NFKD")(character))
+  return Option.getOrElse(
+    Arr.findFirst([character, signs[character] ?? character, plain], isKnown),
+    () => ` ${characterTex(character)} `
+  )
+}
+
+/** An equation on one line. The standard fonts leave Greek letters and most signs to the Symbol font. */
+const equationSpans = (
+  tex: string,
+  style: Pdf.TextStyle & { readonly link?: string | undefined }
+): ReadonlyArray<Pdf.Span> =>
+  Arr.flatMap(mathParts(tex), ({ script, text }) => {
+    const parts: Array<{ text: string; readonly isSymbol: boolean }> = []
+    for (const character of Arr.join(Arr.map(Arr.fromIterable(text), shownCharacters), "")) {
+      const isInSymbol = !isShown("Helvetica", character)
+      const last = parts[parts.length - 1]
+      if (last !== undefined && last.isSymbol === isInSymbol) last.text += character
+      else parts.push({ text: character, isSymbol: isInSymbol })
+    }
+    return Arr.map(parts, (part) =>
+      Pdf.span(part.text, {
+        ...style,
+        hyphenate: false,
+        ...(part.isSymbol ? { font: "symbol" as const } : {}),
+        ...(script === undefined ? {} : { vertAlign: script })
+      }))
+  })
 
 /** Inline content as PDF spans, keeping bold, italics, underlines, strikes, scripts, code and links. */
 const spansOf = (
@@ -66,6 +136,8 @@ const spansOf = (
         return spansOf(node.children, { ...style, vertAlign: "subscript" })
       case "Link":
         return spansOf(node.children, { ...style, link: node.url, color: style.color ?? "1D4ED8", underline: true })
+      case "Math":
+        return equationSpans(node.tex, style)
       case "Footnote":
         // `notesAtEnd` has replaced these with numbers
         return []
@@ -149,6 +221,8 @@ const renderBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Pdf.Block> 
       }
       case "Rule":
         return [Pdf.rule()]
+      case "MathBlock":
+        return [Pdf.paragraph(equationSpans(block.tex, {}), { align: "center" })]
     }
   })
 

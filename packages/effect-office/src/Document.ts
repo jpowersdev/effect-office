@@ -18,6 +18,7 @@ import { dual } from "effect/Function"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
+import { mathText } from "./internal/math.ts"
 import { placeCells } from "./internal/spans.ts"
 
 /**
@@ -164,6 +165,20 @@ export interface Footnote {
 }
 
 /**
+ * An equation in a line of text, as TeX.
+ *
+ * @see {@link MathBlock} for an equation on a line of its own
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.10.0
+ */
+export interface MathInline {
+  readonly _tag: "Math"
+  readonly tex: string
+}
+
+/**
  * Explicit hard line break within a paragraph or inline sequence.
  *
  * @stability experimental
@@ -194,6 +209,7 @@ export type Inline =
   | Image
   | HardBreak
   | Footnote
+  | MathInline
 
 /**
  * Shorthand input accepted by inline and block constructors.
@@ -267,6 +283,20 @@ export interface CodeBlock {
   readonly _tag: "CodeBlock"
   readonly language?: string | undefined
   readonly code: string
+}
+
+/**
+ * An equation on a line of its own, as TeX.
+ *
+ * @see {@link MathInline} for an equation in a line of text
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.10.0
+ */
+export interface MathBlock {
+  readonly _tag: "MathBlock"
+  readonly tex: string
 }
 
 /**
@@ -390,6 +420,7 @@ export type Block =
   | List
   | Table
   | Rule
+  | MathBlock
 
 /**
  * Portable document-level metadata.
@@ -638,6 +669,34 @@ export const image = (
 export const footnote = (content: InlineInput): Footnote => ({ _tag: "Footnote", children: toInlines(content) })
 
 /**
+ * Creates an equation in a line of text, from TeX.
+ *
+ * **Details**
+ *
+ * The equation is the TeX between the `$` signs, without them. It becomes an equation that can be
+ * edited in Word and OpenDocument files, MathML in web pages and books, and `$…$` in Markdown.
+ * PDF files have it as text on one line.
+ *
+ * **Example** (Writing an equation)
+ *
+ * ```ts import.meta.vitest
+ * import { Convert, Document, Markdown } from "@jpowersdev/effect-office"
+ *
+ * const doc = Document.make([Document.paragraph(["Mass is ", Document.math("E = mc^2"), "."])])
+ *
+ * Markdown.encodeString(Convert.documentToMarkdown(doc)) // => "Mass is $E = mc^2$.\n"
+ * Document.plainText(doc) // => "Mass is E = mc²."
+ * ```
+ *
+ * @see {@link mathBlock} for an equation on a line of its own
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.10.0
+ */
+export const math = (tex: string): MathInline => ({ _tag: "Math", tex })
+
+/**
  * Explicit hard line break inline singleton.
  *
  * @stability experimental
@@ -683,6 +742,17 @@ export const codeBlock = (value: string, language?: string): CodeBlock => ({
   ...(language === undefined ? {} : { language }),
   code: value
 })
+
+/**
+ * Creates an equation on a line of its own, from TeX.
+ *
+ * @see {@link math} for an equation in a line of text
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.10.0
+ */
+export const mathBlock = (tex: string): MathBlock => ({ _tag: "MathBlock", tex })
 
 /**
  * Creates a {@link Blockquote} (or callout when `options.callout` is set).
@@ -773,7 +843,8 @@ const blockTags: Readonly<Record<Block["_tag"], true>> = {
   Blockquote: true,
   List: true,
   Table: true,
-  Rule: true
+  Rule: true,
+  MathBlock: true
 }
 
 const isBlock = (part: string | Inline | Block): part is Block => typeof part !== "string" && part._tag in blockTags
@@ -884,6 +955,8 @@ export const inlinesText = (inlines: ReadonlyArray<Inline>): string =>
           return "\n"
         case "Footnote":
           return ""
+        case "Math":
+          return mathText(node.tex)
         case "Strong":
         case "Emphasis":
         case "Underline":
@@ -1070,6 +1143,7 @@ const normalizeBlock = (block: Block): Block => {
       }
     case "CodeBlock":
     case "Rule":
+    case "MathBlock":
       return block
   }
 }
@@ -1111,6 +1185,8 @@ const renderBlockText = (block: Block): string => {
     }
     case "Rule":
       return ""
+    case "MathBlock":
+      return mathText(block.tex)
   }
 }
 
@@ -1206,6 +1282,7 @@ const visitAllInlines = (blocks: ReadonlyArray<Block>, onNode: (node: Inline) =>
         break
       case "CodeBlock":
       case "Rule":
+      case "MathBlock":
         break
     }
   }
@@ -1379,6 +1456,7 @@ const mapBlockInlines = (block: Block, f: (node: Inline) => Inline): Block => {
       }
     case "CodeBlock":
     case "Rule":
+    case "MathBlock":
       return block
   }
 }

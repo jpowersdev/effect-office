@@ -29,6 +29,7 @@ import {
 } from "./internal/docxText.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import { mathNamespace, texToOmml } from "./internal/omml.ts"
 import * as Replace from "./internal/replace.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren, ownText, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
@@ -154,17 +155,30 @@ export interface TrackedChange {
 }
 
 /**
+ * An equation, as TeX. With `display` it is on a line of its own, and larger.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.10.0
+ */
+export interface Equation {
+  readonly _tag: "Equation"
+  readonly tex: string
+  readonly display?: boolean | undefined
+}
+
+/**
  * A single inline element inside a paragraph.
  *
  * @stability experimental
  * @category models
  * @since 0.2.0
  */
-export type Inline = string | Text | Link | Image | Field | Footnote | Comment | TrackedChange
+export type Inline = string | Text | Link | Image | Field | Footnote | Comment | TrackedChange | Equation
 
 /**
  * Content of one paragraph: plain text, formatted text, links, inline images,
- * fields, footnotes, comments, tracked changes, or several in a row.
+ * fields, footnotes, comments, tracked changes, equations, or several in a row.
  *
  * @stability experimental
  * @category models
@@ -570,6 +584,38 @@ export const field = (kind: Field["kind"], style?: TextStyle): Field => ({
  * @since 0.2.0
  */
 export const footnote = (content: Content): Footnote => ({ _tag: "Footnote", content })
+
+/**
+ * Creates an equation from TeX, which Word shows and edits as one of its own.
+ *
+ * **Details**
+ *
+ * `display` puts the equation on a line of its own. TeX that has no equal in Word, such as a
+ * command from a package, is written as text.
+ *
+ * **Example** (Reading an equation back)
+ *
+ * ```ts import.meta.vitest
+ * import { Convert, Docx } from "@jpowersdev/effect-office"
+ *
+ * const doc = Docx.append(Docx.empty, [
+ *   Docx.paragraph(["The area is ", Docx.equation("\\pi r^2"), "."]),
+ *   Docx.paragraph(Docx.equation("x = \\frac{a}{b}", { display: true }))
+ * ])
+ *
+ * Docx.plainText(doc) // => "The area is πr².\nx = a/b"
+ * Convert.docxToDocument(doc).blocks[1] // => { _tag: "MathBlock", tex: "x = \\frac{a}{b}" }
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.10.0
+ */
+export const equation = (tex: string, options?: { readonly display?: boolean | undefined }): Equation => ({
+  _tag: "Equation",
+  tex,
+  ...options
+})
 
 /**
  * Wraps inline content in a Word comment written to `word/comments.xml`.
@@ -2234,6 +2280,16 @@ const inlineElements = (
   if (typeof part === "string") return [runElement(context, { ...base, _tag: "Text", text: part })]
   if (part._tag === "Text") return [runElement(context, { ...base, ...part })]
   if (part._tag === "Image") return [imageRun(context, part)]
+  if (part._tag === "Equation") {
+    const children = texToOmml(part.tex, textProperties({ color: base.color, size: base.size }))
+    if (children.length === 0) return []
+    const namespace = { "xmlns:m": mathNamespace }
+    return [
+      part.display === true
+        ? el("m:oMathPara", namespace, [el("m:oMath", {}, children)])
+        : el("m:oMath", namespace, children)
+    ]
+  }
   if (part._tag === "Field") {
     const { instr, fallback } = fieldInstruction(part.kind)
     return [

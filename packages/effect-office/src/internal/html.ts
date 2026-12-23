@@ -9,6 +9,7 @@ import * as Str from "effect/String"
 import {
   blocksInlines,
   cellLine,
+  displayMath,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -16,11 +17,15 @@ import {
   type IrInline,
   makeDocument,
   normalizeInlines,
+  paragraphBlocks,
   trimInlines
 } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
+import { maxDepth } from "./math.ts"
+import { isDisplayMath, type MathmlElement, mathmlToTex, texToMathml } from "./mathml.ts"
 import { type Grid, placeCells, spanCells } from "./spans.ts"
 import { normalizeNewlines } from "./text.ts"
+import type { Node } from "./xml.ts"
 
 // -- HTML writer ------------------------------------------------------------
 
@@ -137,6 +142,13 @@ const sanitizeHtmlUrl = (url: string, allowDataImage: boolean): string | undefin
   return undefined
 }
 
+const elementHtml = (node: Node): string =>
+  typeof node === "string"
+    ? escapeHtml(node)
+    : `<${node.name}${
+      Arr.join(Arr.map(Record.toEntries(node.attributes), ([name, value]) => ` ${name}="${escapeHtml(value)}"`), "")
+    }>${Arr.join(Arr.map(node.children, elementHtml), "")}</${node.name}>`
+
 const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles: Rendering): string =>
   Arr.join(
     Arr.map(inlines, (node): string => {
@@ -176,6 +188,8 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles
         }
         case "HardBreak":
           return "<br>"
+        case "Math":
+          return elementHtml(texToMathml(node.tex, false))
         case "Footnote": {
           const existing = styles.notes.get(node)
           const number = existing ?? styles.notes.size + 1
@@ -287,6 +301,8 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: Rendering): string
     }
     case "Rule":
       return `<hr${styleAttr(styled, styles.hr)}>`
+    case "MathBlock":
+      return elementHtml(texToMathml(block.tex, true))
   }
 }
 
@@ -705,6 +721,17 @@ const decodeDataUrlImage = (url: string): Uint8Array | undefined => {
   return Result.isSuccess(decoded) ? decoded.success : undefined
 }
 
+const toMathml = (node: HtmlElement, depth = 0): MathmlElement => ({
+  name: node.name,
+  attributes: node.attrs,
+  children: depth > maxDepth
+    ? []
+    : Arr.map(node.children, (child) => child._tag === "Text" ? child.text : toMathml(child, depth + 1))
+})
+
+/** KaTeX draws an equation a second time next to its MathML. */
+const isDrawnMath = (node: HtmlElement): boolean => /(?:^|\s)katex-html(?:\s|$)/.test(node.attrs.class ?? "")
+
 const isBlockElement = (name: string): boolean =>
   name === "h1" ||
   name === "h2" ||
@@ -742,7 +769,13 @@ const extractInlines = (nodes: ReadonlyArray<HtmlNode>): ReadonlyArray<IrInline>
         const text = collapseWhitespace(node.text)
         return text.length === 0 ? [] : [{ _tag: "Text", text }]
       }
-      if (skippedTags.has(node.name)) return []
+      if (skippedTags.has(node.name) || isDrawnMath(node)) return []
+      // XHTML can have a prefix
+      if (/^(?:[a-z0-9]+:)?math$/.test(node.name)) {
+        const math = toMathml(node)
+        const tex = mathmlToTex(math)
+        return tex === "" ? [] : [isDisplayMath(math) ? displayMath(tex) : { _tag: "Math", tex }]
+      }
       switch (node.name) {
         case "strong":
         case "b":
@@ -899,7 +932,7 @@ const extractBlocks = (
     if (inlineBuf.length === 0) return
     const inlines = trimInlines(extractInlines(inlineBuf))
     inlineBuf = []
-    if (inlines.length > 0) blocks.push({ _tag: "Paragraph", children: inlines })
+    for (const block of paragraphBlocks(inlines)) blocks.push(block)
   }
 
   for (const node of nodes) {
@@ -940,7 +973,7 @@ const extractBlocks = (
       }
       case "p": {
         const children = trimInlines(extractInlines(node.children))
-        if (children.length > 0) blocks.push({ _tag: "Paragraph", children })
+        for (const block of paragraphBlocks(children)) blocks.push(block)
         break
       }
       case "pre":

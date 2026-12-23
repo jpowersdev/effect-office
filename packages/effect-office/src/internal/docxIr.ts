@@ -10,6 +10,7 @@ import * as Opc from "../Opc.ts"
 import {
   blocksInlines,
   cellLine,
+  displayMath,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -17,6 +18,7 @@ import {
   isMonospaceFont,
   makeDocument,
   normalizeInlines,
+  paragraphBlocks,
   plainText,
   trimInlines,
   unwrapFormattingInline,
@@ -34,8 +36,10 @@ import {
   textBoxes
 } from "./docxText.ts"
 import { tryInspectImage } from "./images.ts"
+import { mathText } from "./math.ts"
+import { ommlToTex } from "./omml.ts"
 import { dropUnusedColumns, spanCells } from "./spans.ts"
-import { child, childrenNamed, elements, ownText } from "./xml.ts"
+import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
 
 // -- Docx reader ------------------------------------------------------------
 
@@ -407,6 +411,13 @@ const extractParagraphInlines = (
         } else {
           for (const item of inner) out.push(item)
         }
+      } else if (node.name === "m:oMath" || node.name === "m:oMathPara") {
+        const isDisplay = node.name === "m:oMathPara"
+        for (const math of isDisplay ? descendants(node, "m:oMath") : [node]) {
+          const tex = ommlToTex(math)
+          if (tex.length === 0) continue
+          out.push(rawCode ? { _tag: "Text", text: tex } : isDisplay ? displayMath(tex) : { _tag: "Math", tex })
+        }
       } else if (isWrapper(node)) {
         visit(elements(node), out)
       }
@@ -751,7 +762,7 @@ const readBlocks = (container: Xml.Element, body: BodyReader): ReadonlyArray<IrB
       flushList()
       flushCode()
       const trimmed = trimInlines(inlines)
-      if (trimmed.length > 0) quoteBuf.push({ _tag: "Paragraph", children: trimmed })
+      for (const block of paragraphBlocks(trimmed)) quoteBuf.push(block)
       continue
     }
 
@@ -762,7 +773,7 @@ const readBlocks = (container: Xml.Element, body: BodyReader): ReadonlyArray<IrB
     if (kind._tag === "Heading") {
       blocks.push({ _tag: "Heading", level: kind.level, children: trimmed })
     } else {
-      blocks.push({ _tag: "Paragraph", children: trimmed })
+      for (const block of paragraphBlocks(trimmed)) blocks.push(block)
     }
   }
 
@@ -805,7 +816,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
 // -- Docx writer ------------------------------------------------------------
 
-type DocxInline = string | Docx.Text | Docx.Link | Docx.Image | Docx.Footnote
+type DocxInline = string | Docx.Text | Docx.Link | Docx.Image | Docx.Footnote | Docx.Equation
 
 const toDocxInlines = (
   inlines: ReadonlyArray<IrInline>,
@@ -840,9 +851,15 @@ const toDocxInlines = (
         return [Docx.text(node.code, { ...style, style: "Code" })]
       case "Link": {
         const parts = toDocxInlines(node.children, style)
-        const inner = Arr.filter(
+        const inner = Arr.flatMap(
           parts,
-          (part): part is string | Docx.Text => typeof part === "string" || part._tag === "Text"
+          (part): ReadonlyArray<string | Docx.Text> =>
+            typeof part === "string" || part._tag === "Text"
+              ? [part]
+              // Links hold only text
+              : part._tag === "Equation"
+              ? [Docx.text(mathText(part.tex), style)]
+              : []
         )
         const notes = Arr.filter(parts, (part) => typeof part !== "string" && part._tag === "Footnote")
         return [Docx.link(inner.length === 0 ? node.url : inner, node.url), ...notes]
@@ -855,6 +872,8 @@ const toDocxInlines = (
       }
       case "HardBreak":
         return ["\n"]
+      case "Math":
+        return [Docx.equation(node.tex)]
       case "Footnote":
         return [Docx.footnote(toDocxInlines(withoutNotes(node.children)))]
     }
@@ -896,6 +915,8 @@ const renderDocxBlocks = (
       }
       case "CodeBlock":
         return [Docx.paragraph(block.code, { style: "Code Block" })]
+      case "MathBlock":
+        return [Docx.paragraph(Docx.equation(block.tex, { display: true }))]
       case "Blockquote": {
         const content = toDocxInlines(blocksInlines(block.blocks))
         return content.length === 0 ? [] : [Docx.paragraph(content, { style: "Callout" })]

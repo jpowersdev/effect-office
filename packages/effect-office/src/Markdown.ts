@@ -452,6 +452,14 @@ const findClosing = (text: string, marker: string, from: number): number => {
   return Option.isSome(idx) ? from + idx.value : -1
 }
 
+/** The next `$` that is not `\\$`, which is a dollar sign inside an equation. */
+const findDollar = (text: string, from: number): number => {
+  for (let at = findClosing(text, "$", from); at >= 0; at = findClosing(text, "$", at + 1)) {
+    if (text[at - 1] !== "\\") return at
+  }
+  return -1
+}
+
 const maxMarkdownInlineDepth = 64
 const maxMarkdownBlockDepth = 128
 
@@ -507,7 +515,7 @@ const parseInlinesWithRefs = (
     }
     // Inline TeX math ($...$, Pandoc rule: no space after opening $, no space before closing $, closing $ not followed by digit)
     if (ch === "$" && input[i + 1] !== "$" && input[i + 1] !== " " && i + 1 < input.length) {
-      const close = findClosing(input, "$", i + 1)
+      const close = findDollar(input, i + 1)
       if (
         close > i + 1 &&
         input[close - 1] !== " " &&

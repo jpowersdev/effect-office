@@ -3,6 +3,8 @@ import type * as Xml from "effect/encoding/Xml"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
+import { mathText } from "./math.ts"
+import { ommlToTex } from "./omml.ts"
 import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
 
 // What a Word document shows: which elements hold content, which only wrap it, and which hold
@@ -40,7 +42,10 @@ const shownVersion = (alternate: Xml.Element): ReadonlyArray<Xml.Element> => {
   const old = elements(fallback)
   if (choice === undefined) return old
   // Ink and the like, which only the version for older readers has as a picture
-  const isReadable = hasPicture(chosen) || Arr.some(chosen, (node) => descendants(node, "w:t").length > 0)
+  const isReadable = hasPicture(chosen) || Arr.some(
+    chosen,
+    (node) => Arr.some(["w:t", "a:t", "m:t"], (text) => descendants(node, text).length > 0)
+  )
   return !isReadable && hasPicture(old) ? old : chosen
 }
 
@@ -221,6 +226,8 @@ const joinLines = (lines: ReadonlyArray<string>): string => Arr.join(Arr.filter(
 const inlineText = (element: Xml.Element): string => {
   if (hidden.has(element.name)) return ""
   if (element.name === "mc:AlternateContent") return Arr.join(Arr.map(shownVersion(element), inlineText), "")
+  if (element.name === "m:oMath") return mathText(ommlToTex(element))
+  if (element.name === "m:oMathPara") return Arr.join(Arr.map(descendants(element, "m:oMath"), inlineText), "\n")
   return runElementText(element) ?? Arr.join(Arr.map(elements(element), inlineText), "")
 }
 
