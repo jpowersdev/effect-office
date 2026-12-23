@@ -34,10 +34,10 @@ export const openFile = Effect.fnUntraced(function*<Tag extends string>(tag: Tag
   }
   const parsed = yield* Opc.parseParts(pkg, [main])
   const root = Opc.getXml(parsed, main)
-  // Other producers can bind another prefix, or the ISO strict namespace
+  // Other producers can bind another prefix
   if (root?.name !== options.root || root.attributes[options.xmlns] !== options.namespace) {
     return yield* OfficeError.make({
-      reason: Unsupported.make({ message: `${main} is <${root?.name}>, not a transitional <${options.root}>` })
+      reason: Unsupported.make({ message: `${main} is <${root?.name}>, not <${options.root}>` })
     })
   }
   return makeFile(tag, parsed, main)

@@ -54,6 +54,18 @@ Source: <https://github.com/mangstadt/ez-vcard>
 - `vcard-gmail-single.vcf` (`gmail-single.vcf`)
 - `vcard-outlook.vcf` (`outlook-2003.vcf`)
 
+## `apache/poi` — Apache-2.0
+
+Source: <https://github.com/apache/poi>
+
+- `poi-strict.xlsx` (`SimpleStrict.xlsx`)
+
+## `mwilliamson/mammoth.js` — BSD-2-Clause
+
+Source: <https://github.com/mwilliamson/mammoth.js>
+
+- `mammoth-strict.docx` (`strict-format.docx`)
+
 ## Generated locally with Pandoc — MIT (part of this repository)
 
 - `pandoc-sample.epub`

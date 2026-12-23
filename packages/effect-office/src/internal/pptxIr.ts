@@ -1,5 +1,7 @@
 import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import * as Opc from "../Opc.ts"
 import * as Pptx from "../Pptx.ts"
 import {
@@ -11,6 +13,7 @@ import {
   normalizeInlines,
   trimInlines
 } from "./document.ts"
+import type { MergedArea } from "./spans.ts"
 import { child, childrenNamed, descend, descendants, elements, ownText } from "./xml.ts"
 
 const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
@@ -40,9 +43,21 @@ const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
   return trimInlines(normalizeInlines(out))
 }
 
+const isOn = (value: string | undefined): boolean => value === "1" || value === "true"
+
+const readSpan = (raw: string | undefined): number => {
+  const span = Option.getOrElse(Num.parse(raw ?? "1"), () => 1)
+  return Number.isFinite(span) ? Math.max(1, Math.trunc(span)) : 1
+}
+
 const extractTableBlock = (tbl: Xml.Element): ReadonlyArray<IrBlock> => {
-  const rows = Arr.map(childrenNamed(tbl, "a:tr"), (tr) =>
-    Arr.map(childrenNamed(tr, "a:tc"), (tc) => {
+  const merged: Array<MergedArea> = []
+  const rows = Arr.map(childrenNamed(tbl, "a:tr"), (tr, row) =>
+    Arr.map(childrenNamed(tr, "a:tc"), (tc, column) => {
+      // PowerPoint does not show the content of a cell that another covers
+      if (isOn(tc.attributes.hMerge) || isOn(tc.attributes.vMerge)) return []
+      const area = { row, column, rowSpan: readSpan(tc.attributes.rowSpan), colSpan: readSpan(tc.attributes.gridSpan) }
+      if (area.rowSpan > 1 || area.colSpan > 1) merged.push(area)
       const ps = descendants(tc, "a:p")
       const inlines: Array<IrInline> = []
       for (const p of ps) {
@@ -59,7 +74,8 @@ const extractTableBlock = (tbl: Xml.Element): ReadonlyArray<IrBlock> => {
     _tag: "Table",
     headers: first,
     align: Arr.makeBy(first.length, () => undefined),
-    rows: Arr.drop(rows, 1)
+    rows: Arr.drop(rows, 1),
+    ...(merged.length === 0 ? {} : { merged })
   }]
 }
 

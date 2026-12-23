@@ -15,6 +15,7 @@ import {
   withoutNotes
 } from "./document.ts"
 import { collectOdfText, makeOdfBudget, type OdfExpansionBudget, readOdfTableGrid } from "./odf.ts"
+import { type MergedArea, spanCells } from "./spans.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren } from "./xml.ts"
 
 type NoteSplitter = (text: string) => ReadonlyArray<IrInline>
@@ -228,10 +229,11 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>, notes: { next: number }
       case "Table":
         return [
           Odt.table(
-            [
-              Arr.map(block.headers, (cell) => plainText(withoutNotes(cell))),
-              ...Arr.map(block.rows, (r) => Arr.map(r, (cell) => plainText(withoutNotes(cell))))
-            ],
+            Arr.map(spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []), (row) =>
+                Arr.map(row, ({ colSpan, rowSpan, value }) => {
+                  const text = plainText(withoutNotes(value))
+                  return colSpan === 1 && rowSpan === 1 ? text : Odt.cell(text, { colSpan, rowSpan })
+                })),
             { header: true }
           )
         ]
@@ -259,7 +261,8 @@ const readOdfTable = (
   rectBudget: { remaining: number },
   toInlines: NoteSplitter = plainInlines
 ): IrBlock | undefined => {
-  const grid = readOdfTableGrid(tbl, budget)
+  const merged: Array<MergedArea> = []
+  const grid = readOdfTableGrid(tbl, budget, merged)
   const first = grid[0]
   if (first === undefined || first.length === 0) return undefined
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
@@ -276,7 +279,8 @@ const readOdfTable = (
     _tag: "Table",
     headers: Arr.makeBy(cols, (c) => toCell(first[c] ?? "")),
     align: Arr.makeBy(cols, () => undefined),
-    rows: Arr.map(Arr.drop(grid, 1), (row) => Arr.makeBy(cols, (c) => toCell(row[c] ?? "")))
+    rows: Arr.map(Arr.drop(grid, 1), (row) => Arr.makeBy(cols, (c) => toCell(row[c] ?? ""))),
+    ...(merged.length === 0 ? {} : { merged })
   }
 }
 

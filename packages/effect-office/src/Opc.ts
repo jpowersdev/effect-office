@@ -15,7 +15,9 @@ import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Zip from "effect/encoding/Zip"
 import { pipe } from "effect/Function"
+import * as Option from "effect/Option"
 import * as Str from "effect/String"
+import { toTransitional } from "./internal/strict.ts"
 import { childrenNamed, el, parse, print, withAttributes, withChildren } from "./internal/xml.ts"
 import { readZipFiles, writeZipFiles } from "./internal/zip.ts"
 import { MissingPart, OfficeError } from "./OfficeError.ts"
@@ -523,6 +525,9 @@ export const unlink = (pkg: Package, owner: string, paths: ReadonlyArray<string>
   )
 }
 
+const parsePart = (path: string, bytes: Uint8Array): Effect.Effect<Xml.Element, OfficeError> =>
+  Effect.map(parse(path, bytes), toTransitional)
+
 /**
  * Parses parts, so that the pure functions can read and edit them.
  *
@@ -540,15 +545,45 @@ export const parseParts = Effect.fnUntraced(function*(pkg: Package, paths: Reado
       })
     }
     if (part.xml !== undefined) continue
-    const xml = yield* parse(path, part.bytes)
+    const xml = yield* parsePart(path, part.bytes)
     parts.set(path, { bytes: part.bytes, xml, source: xml })
   }
   const parsed: Package = { parts }
   return parsed
 })
 
+const strictMarker = new TextEncoder().encode("purl.oclc.org/ooxml/")
+
+const mentionsStrict = (bytes: Uint8Array): boolean => {
+  const first = strictMarker[0]!
+  for (let at = bytes.indexOf(first); at !== -1; at = bytes.indexOf(first, at + 1)) {
+    let matched = 1
+    while (matched < strictMarker.length && bytes[at + matched] === strictMarker[matched]) matched++
+    if (matched === strictMarker.length) return true
+  }
+  return false
+}
+
+/** Parses every strict part, so that they are all written in the transitional form that edits are made in. */
+const convertStrict = Effect.fnUntraced(function*(pkg: Package) {
+  const parts = new Map(pkg.parts)
+  for (const [path, { bytes }] of pkg.parts) {
+    if (bytes === undefined || !/\.(xml|rels)$/i.test(path) || !mentionsStrict(bytes)) continue
+    const converted = yield* Effect.option(parsePart(path, bytes))
+    // A part that cannot be read only fails the files that need it
+    if (Option.isSome(converted)) parts.set(path, { bytes, xml: converted.value })
+  }
+  const converted: Package = { parts }
+  return converted
+})
+
 /**
  * Reads a package, and parses its content types and relationships.
+ *
+ * **Details**
+ *
+ * A package in the "Strict Open XML" form is converted to the transitional form that
+ * Office saves by default, and is written in that form.
  *
  * @stability experimental
  * @category decoding
@@ -559,7 +594,9 @@ export const decode = Effect.fnUntraced(function*(bytes: Uint8Array) {
   const parts: ReadonlyArray<readonly [string, Part]> = Arr.map(entries, ([path, data]) => [path, { bytes: data }])
   const pkg: Package = { parts: new Map(parts) }
   const rels = Arr.filter(Arr.fromIterable(pkg.parts.keys()), Str.endsWith(".rels"))
-  return yield* parseParts(pkg, [contentTypes, ...rels])
+  const main = pkg.parts.get(relsPath(""))?.bytes
+  const isStrict = main !== undefined && mentionsStrict(main)
+  return yield* parseParts(isStrict ? yield* convertStrict(pkg) : pkg, [contentTypes, ...rels])
 })
 
 /**

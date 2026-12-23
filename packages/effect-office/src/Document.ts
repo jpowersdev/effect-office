@@ -18,6 +18,7 @@ import { dual } from "effect/Function"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
+import { placeCells } from "./internal/spans.ts"
 
 /**
  * Plain text inline run.
@@ -297,7 +298,45 @@ export interface List {
 }
 
 /**
+ * Cells of a table that are shown as one.
+ *
+ * **Details**
+ *
+ * `row` and `column` count from 0 and give the top-left cell, whose content is shown. Row 0
+ * is the header row, and row 1 is the first of the table's `rows`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.8.0
+ */
+export interface MergedCells {
+  readonly row: number
+  readonly column: number
+  readonly rowSpan: number
+  readonly colSpan: number
+}
+
+/**
+ * A table cell that can span columns and rows, for {@link table}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.8.0
+ */
+export interface TableCell {
+  readonly _tag: "TableCell"
+  readonly content: InlineInput
+  readonly colSpan?: number | undefined
+  readonly rowSpan?: number | undefined
+}
+
+/**
  * Structured table block with header row, column alignments, and body rows.
+ *
+ * **Details**
+ *
+ * `headers` and `rows` have a cell for every column, also where cells are merged. Those that
+ * an area in `merged` covers, other than its top-left cell, are empty.
  *
  * @stability experimental
  * @category models
@@ -308,6 +347,7 @@ export interface Table {
   readonly headers: ReadonlyArray<ReadonlyArray<Inline>>
   readonly align: ReadonlyArray<Align>
   readonly rows: ReadonlyArray<ReadonlyArray<ReadonlyArray<Inline>>>
+  readonly merged?: ReadonlyArray<MergedCells> | undefined
 }
 
 /**
@@ -697,22 +737,76 @@ export const orderedList = (items: ReadonlyArray<InlineInput>, start?: number): 
 })
 
 /**
+ * Creates a table cell that spans columns or rows.
+ *
+ * @see {@link table} for where such cells go
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.8.0
+ */
+export const cell = (
+  content: InlineInput,
+  options?: { readonly colSpan?: number | undefined; readonly rowSpan?: number | undefined }
+): TableCell => ({ _tag: "TableCell", content, ...options })
+
+const isTableCell = (input: InlineInput | TableCell): input is TableCell =>
+  typeof input !== "string" && "_tag" in input && input._tag === "TableCell"
+
+const spanOf = (span: number | undefined): number =>
+  span === undefined || Number.isNaN(span) ? 1 : Math.max(1, Math.trunc(span))
+
+/**
  * Creates a {@link Table} block.
+ *
+ * **Details**
+ *
+ * A row leaves out the cells that a {@link cell} with a `colSpan` or `rowSpan` covers, as in
+ * HTML.
+ *
+ * **Example** (Merging cells)
+ *
+ * ```ts import.meta.vitest
+ * import { Document } from "@jpowersdev/effect-office"
+ *
+ * const block = Document.table(
+ *   ["Region", Document.cell("Sales", { colSpan: 2 })],
+ *   [[Document.cell("East", { rowSpan: 2 }), "Q1", "10"], ["Q2", "12"]]
+ * )
+ *
+ * expect(block.merged).toEqual([
+ *   { row: 0, column: 1, rowSpan: 1, colSpan: 2 },
+ *   { row: 1, column: 0, rowSpan: 2, colSpan: 1 }
+ * ])
+ * expect(block.rows[1]).toEqual([[], [{ _tag: "Text", text: "Q2" }], [{ _tag: "Text", text: "12" }]])
+ * ```
  *
  * @stability experimental
  * @category constructors
  * @since 0.3.0
  */
 export const table = (
-  headers: ReadonlyArray<InlineInput>,
-  rows: ReadonlyArray<ReadonlyArray<InlineInput>>,
+  headers: ReadonlyArray<InlineInput | TableCell>,
+  rows: ReadonlyArray<ReadonlyArray<InlineInput | TableCell>>,
   align?: ReadonlyArray<Align>
-): Table => ({
-  _tag: "Table",
-  headers: Arr.map(headers, toInlines),
-  align: align ?? Arr.makeBy(headers.length, () => undefined),
-  rows: Arr.map(rows, (row) => Arr.map(row, toInlines))
-})
+): Table => {
+  const grid = placeCells<ReadonlyArray<Inline>>(
+    Arr.map([headers, ...rows], (cells) =>
+      Arr.map(cells, (input) =>
+        isTableCell(input)
+          ? { value: toInlines(input.content), colSpan: spanOf(input.colSpan), rowSpan: spanOf(input.rowSpan) }
+          : { value: toInlines(input), colSpan: 1, rowSpan: 1 })),
+    []
+  )
+  const placed = grid.rows[0] ?? []
+  return {
+    _tag: "Table",
+    headers: placed,
+    align: align ?? Arr.makeBy(placed.length, () => undefined),
+    rows: Arr.drop(grid.rows, 1),
+    ...(grid.merged.length === 0 ? {} : { merged: grid.merged })
+  }
+}
 
 /**
  * Horizontal rule block singleton.

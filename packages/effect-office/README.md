@@ -409,7 +409,7 @@ Option.map(md, (d) => d.mimeType) // => Option.some("text/markdown")
 
 - **Word:** no charts, SmartArt, or arbitrary drawing-canvas layout editing.
 - **Spreadsheets (`Xlsx` / `Ods`):** no formula evaluation, pivot tables, or charts; DOM `decode`/`encode` holds workbooks in memory. Streaming (`streamRows`, `streamRecords`, `encodeStream`) avoids building the worksheet DOM (`Xlsx` streaming reads still take a complete `Uint8Array` and buffer workbook metadata/shared strings; `Ods` also accepts a byte `Stream`).
-- **OOXML:** DOM editing assumes transitional namespaces with standard Office prefixes (`Xlsx` streaming also accepts Strict worksheet namespaces); XML comments are dropped from edited parts.
+- **OOXML:** files saved as "Strict Open XML" are read, and written back in the transitional form that Office saves by default; XML comments are dropped from edited parts.
 - **PDF:** no complex script shaping (RTL/Indic ligatures), XFA forms, public-key encryption, or encryption on write. Decryption supports Standard Security Handler RC4 and AES-128 (user password) and AES-256 R5/R6 (user or owner password).
 - **Markdown:** nested lists are flattened; setext headings, indented code blocks, hard breaks, and ordered-list start numbers are not preserved.
 - **Images:** embedded images in `Docx`, `Xlsx`, `Pptx`, `Pdf`, `Odt`, and `Odp` are PNG/JPEG only (`Epub` accepts any asset media type, auto-detecting PNG/JPEG for covers).

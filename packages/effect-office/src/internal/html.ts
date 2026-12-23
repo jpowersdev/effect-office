@@ -18,6 +18,7 @@ import {
   trimInlines
 } from "./document.ts"
 import { tryInspectImage } from "./images.ts"
+import { type Grid, placeCells, spanCells } from "./spans.ts"
 import { normalizeNewlines } from "./text.ts"
 
 // -- HTML writer ------------------------------------------------------------
@@ -253,34 +254,28 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: Rendering): string
         const alignCss = align === undefined ? "" : `text-align:${align};`
         return styleAttr(true, `${base}${alignCss}`)
       }
-      const headCells = Arr.join(
-        Arr.map(
-          block.headers,
-          (cell, idx) => `<th${cellStyle(styles.th, idx)}>${renderInlines(cell, styled, styles)}</th>`
-        ),
-        ""
-      )
-      const body = block.rows.length === 0
-        ? ""
-        : `\n<tbody>\n${
+      const rows = spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, [])
+      // A cell cannot reach out of the table head, so rows that a header cell reaches into are in it
+      let headRows = 1
+      for (let row = 0; row < headRows; row++) {
+        for (const cell of rows[row] ?? []) headRows = Math.max(headRows, row + cell.rowSpan)
+      }
+      const renderRow = (tag: "th" | "td") => (row: typeof rows[number]): string =>
+        `<tr>${
           Arr.join(
-            Arr.map(
-              block.rows,
-              (row) =>
-                `<tr>${
-                  Arr.join(
-                    Arr.map(
-                      row,
-                      (cell, idx) => `<td${cellStyle(styles.td, idx)}>${renderInlines(cell, styled, styles)}</td>`
-                    ),
-                    ""
-                  )
-                }</tr>`
-            ),
-            "\n"
+            Arr.map(row, ({ colSpan, column, rowSpan, value }) => {
+              const spans = `${colSpan > 1 ? ` colspan="${colSpan}"` : ""}${rowSpan > 1 ? ` rowspan="${rowSpan}"` : ""}`
+              return `<${tag}${spans}${cellStyle(styles[tag], column)}>${renderInlines(value, styled, styles)}</${tag}>`
+            }),
+            ""
           )
-        }\n</tbody>`
-      return `<table${styleAttr(styled, styles.table)}>\n<thead>\n<tr>${headCells}</tr>\n</thead>${body}\n</table>`
+        }</tr>`
+      const lines = (tag: "th" | "td", part: typeof rows): string => Arr.join(Arr.map(part, renderRow(tag)), "\n")
+      const bodyRows = Arr.drop(rows, headRows)
+      const body = bodyRows.length === 0 ? "" : `\n<tbody>\n${lines("td", bodyRows)}\n</tbody>`
+      return `<table${styleAttr(styled, styles.table)}>\n<thead>\n${
+        lines("th", Arr.take(rows, headRows))
+      }\n</thead>${body}\n</table>`
     }
     case "Rule":
       return `<hr${styleAttr(styled, styles.hr)}>`
@@ -793,37 +788,82 @@ const parseCellAlign = (elem: HtmlElement): IrAlign => {
   return undefined
 }
 
-const collectRows = (table: HtmlElement): ReadonlyArray<HtmlElement> => {
-  const rows: Array<HtmlElement> = []
+/** The rows of each section of a table. */
+const collectSections = (table: HtmlElement): ReadonlyArray<ReadonlyArray<HtmlElement>> => {
+  const sections: Array<Array<HtmlElement>> = [[]]
   const visit = (nodes: ReadonlyArray<HtmlNode>) => {
     for (const node of nodes) {
       if (node._tag !== "Element") continue
-      if (node.name === "tr") rows.push(node)
-      else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot") visit(node.children)
+      if (node.name === "tr") sections[sections.length - 1]!.push(node)
+      else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot") {
+        sections.push([])
+        visit(node.children)
+        sections.push([])
+      }
     }
   }
   visit(table.children)
-  return rows
+  return sections
+}
+
+/** Reads a span with the limits that browsers have. A `rowspan` of 0 reaches to the end of the section. */
+const parseSpan = (raw: string | undefined, max: number, zero: number): number => {
+  const digits = /^\s*\+?(\d+)/.exec(raw ?? "")?.[1]
+  if (digits === undefined) return 1
+  const span = Number(digits)
+  return span === 0 ? zero : Math.min(span, max)
 }
 
 const extractTable = (table: HtmlElement): ReadonlyArray<IrBlock> => {
-  const trs = collectRows(table)
-  if (trs.length === 0) return []
-  const rowCells = Arr.map(
-    trs,
-    (tr) =>
-      Arr.filter(tr.children, (n): n is HtmlElement => n._tag === "Element" && (n.name === "th" || n.name === "td"))
+  const rowCells = Arr.flatMap(collectSections(table), (section) =>
+    Arr.map(section, (tr, index) =>
+      pipe(
+        tr.children,
+        Arr.filter((n): n is HtmlElement => n._tag === "Element" && (n.name === "th" || n.name === "td")),
+        Arr.map((cell) => {
+          const left = section.length - index
+          return {
+            value: { inlines: trimInlines(extractInlines(cell.children)), align: parseCellAlign(cell) },
+            colSpan: parseSpan(cell.attrs.colspan, 1000, 1),
+            rowSpan: Math.min(parseSpan(cell.attrs.rowspan, 65_534, left), left)
+          }
+        })
+      )))
+  const placed = placeCells<{ readonly inlines: ReadonlyArray<IrInline>; readonly align: IrAlign } | undefined>(
+    rowCells,
+    undefined
   )
-  const nonEmpty = Arr.filter(rowCells, (cells) => cells.length > 0)
-  if (nonEmpty.length === 0) return []
-  const first = nonEmpty[0]!
-  const headers = Arr.map(first, (cell) => trimInlines(extractInlines(cell.children)))
-  const align = Arr.map(first, parseCellAlign)
-  const rows = Arr.map(
-    Arr.drop(nonEmpty, 1),
-    (cells) => Arr.map(cells, (cell) => trimInlines(extractInlines(cell.children)))
+  const grid = withoutEmptyRows(placed)
+  const first = grid.rows[0]
+  if (first === undefined) return []
+  const wide = new Set(
+    Arr.map(Arr.filter(grid.merged, (area) => area.colSpan > 1), (area) => `${area.row},${area.column}`)
   )
-  return [{ _tag: "Table", headers, align, rows }]
+  const isSpanned = (row: number, column: number): boolean => wide.has(`${row},${column}`)
+  // Where a header is over several columns, each has the alignment of its own cells
+  const align = Arr.map(first, (cell, column): IrAlign => {
+    if (cell !== undefined && !isSpanned(0, column)) return cell.align
+    const row = Arr.findFirstIndex(grid.rows, (row, index) => row[column] !== undefined && !isSpanned(index, column))
+    return Option.match(row, { onNone: () => cell?.align, onSome: (index) => grid.rows[index]![column]?.align })
+  })
+  const rows = Arr.map(grid.rows, Arr.map((cell) => cell?.inlines ?? []))
+  return [{
+    _tag: "Table",
+    headers: rows[0]!,
+    align,
+    rows: Arr.drop(rows, 1),
+    ...(grid.merged.length === 0 ? {} : { merged: grid.merged })
+  }]
+}
+
+/** Removes rows without cells, unless a cell above reaches into them. */
+const withoutEmptyRows = <A>(grid: Grid<A>): Grid<A> => {
+  const places: Array<number> = [0]
+  for (const row of grid.rows) places.push(places[places.length - 1]! + (row.length > 0 ? 1 : 0))
+  return places[places.length - 1] === grid.rows.length ? grid : {
+    rows: Arr.filter(grid.rows, (row) => row.length > 0),
+    merged: Arr.map(grid.merged, (area) => ({ ...area, row: places[area.row]! }))
+  }
 }
 
 const extractCodeBlock = (pre: HtmlElement): IrBlock => {
