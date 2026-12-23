@@ -50,6 +50,25 @@ const bodyShape = (body: ReadonlyArray<RichTextOrParagraph>) => {
 type RichTextOrParagraph = string | Pptx.Paragraph
 
 describe("Pptx paragraphs", () => {
+  it("keeps the size of an empty last line at the end of its paragraph, without an empty run", () => {
+    const shape = textBoxShape([
+      Pptx.paragraph([Pptx.text("", { size: 10 })]),
+      Pptx.paragraph([Pptx.text("a\n", { size: 9 })]),
+      "b"
+    ])
+    assert.deepStrictEqual(
+      Arr.map(
+        descendants(shape, "a:p"),
+        (p) => Arr.map(elementsOf(p), (e) => [e.name, e.name === "a:endParaRPr" ? e.attributes.sz : undefined])
+      ),
+      [
+        [["a:endParaRPr", "1000"]],
+        [["a:r", undefined], ["a:br", undefined], ["a:endParaRPr", "900"]],
+        [["a:r", undefined]]
+      ]
+    )
+  })
+
   it("hangs a bullet in a text box, a half inch further in at each level", () => {
     const shape = textBoxShape(Pptx.bullets(["a", { content: "b", items: ["c"] }]))
     assert.deepStrictEqual(paragraphs(shape), [

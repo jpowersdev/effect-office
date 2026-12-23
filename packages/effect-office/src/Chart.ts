@@ -64,12 +64,13 @@ export interface Title extends TextStyle {
 }
 
 /**
- * The stroke of a series: the line of a line or scatter series, or the border of
- * bars, areas and slices.
+ * The stroke of a series (the line of a line or scatter series, or the border of
+ * bars, areas and slices), of an axis, or of its gridlines.
  *
  * **Details**
  *
- * `width` is in points, and `color` defaults to the series' color.
+ * `width` is in points. `color` defaults to the series' color, or to light gray for an
+ * axis and its gridlines.
  *
  * @stability experimental
  * @category models
@@ -155,7 +156,8 @@ export interface DataLabels extends TextStyle {
  * application otherwise works out from the data; `logBase` makes it logarithmic.
  * `numberFormat` is an Excel number format for the labels, and `labelRotation`
  * turns them, in degrees. `gridlines` draws a line across the plot at each label
- * (default: on for a value axis, off for categories). `reverse` runs the axis the
+ * (default: on for a value axis, off for categories), and `line` draws the axis
+ * itself (default: on); give either a `Line` to set how it looks. `reverse` runs the axis the
  * other way; reversing the categories of a bar chart lists them from the top, and
  * keeps the values along the bottom. `visible: false` hides the axis line and
  * labels but keeps the scale.
@@ -171,7 +173,8 @@ export interface Axis {
   readonly max?: number | undefined
   readonly majorUnit?: number | undefined
   readonly logBase?: number | undefined
-  readonly gridlines?: boolean | undefined
+  readonly gridlines?: boolean | Line | undefined
+  readonly line?: boolean | Line | undefined
   readonly reverse?: boolean | undefined
   readonly visible?: boolean | undefined
   readonly labelRotation?: number | undefined

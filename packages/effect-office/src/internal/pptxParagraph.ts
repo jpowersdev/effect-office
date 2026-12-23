@@ -4,8 +4,8 @@
  */
 import * as Arr from "effect/Array"
 import type * as Xml from "effect/encoding/Xml"
-import { pipe } from "effect/Function"
 import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
@@ -300,15 +300,24 @@ export const runProperties = (run: RunInput, name = "a:rPr"): Xml.Element => {
   ])
 }
 
-/** The runs of some content, with line breaks for newlines. */
+/** The runs of some content, with line breaks for newlines. An empty line has no run, as PowerPoint writes it. */
 export const runElements = (content: RichText.Content): ReadonlyArray<Xml.Element> =>
   Arr.flatMap(RichText.toTexts(content), (run) => {
     const properties = runProperties(run)
-    return pipe(
-      Str.split("\n")(run.text),
-      Arr.map((line) => el("a:r", {}, [properties, el("a:t", {}, [line])])),
-      Arr.intersperse(el("a:br", {}, [properties]))
-    )
+    return Arr.flatMap(Str.split("\n")(run.text), (line, index) => [
+      ...(index === 0 ? [] : [el("a:br", {}, [properties])]),
+      ...(line === "" ? [] : [el("a:r", {}, [properties, el("a:t", {}, [line])])])
+    ])
+  })
+
+/**
+ * The formatting at the end of a paragraph whose last line is empty, which gives the line
+ * its height; without it, applications make the line 18 points.
+ */
+const endProperties = (content: RichText.Content): ReadonlyArray<Xml.Element> =>
+  Option.match(Arr.last(RichText.toTexts(content)), {
+    onNone: () => [],
+    onSome: (run) => run.text === "" || Str.endsWith("\n")(run.text) ? [runProperties(run, "a:endParaRPr")] : []
   })
 
 /** A paragraph as written, with how it lays out, given what its text body inherits. */
@@ -327,7 +336,7 @@ export const writeParagraph = (
   const inherited = context?.levels[level] ?? {}
   const { layout, properties } = paragraphProperties(paragraph, level, inherited, defaults)
   return {
-    element: el("a:p", {}, [...properties, ...runElements(paragraph.content)]),
+    element: el("a:p", {}, [...properties, ...runElements(paragraph.content), ...endProperties(paragraph.content)]),
     layout,
     runs: RichText.toTexts(paragraph.content),
     inherited

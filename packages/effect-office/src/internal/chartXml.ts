@@ -176,10 +176,21 @@ const checkLabels = (
   }
 }
 
+const checkLine = (line: Chart.Line | undefined, what: string): void => {
+  if (line === undefined) return
+  checkColor(line.color, `${what} color`)
+  checkNumber(line.width, `${what} width`, 0, 1584)
+  if (line.dash !== undefined && !(line.dash in dashes)) {
+    throw unsupported(`Unknown line dash "${String(line.dash)}"`)
+  }
+}
+
 const checkAxis = (axis: Chart.Axis | undefined, what: string): void => {
   if (axis === undefined) return
   checkText(axis.text, `the ${what} labels`)
   if (typeof axis.title === "object") checkText(axis.title, `the ${what} title`)
+  if (typeof axis.gridlines === "object") checkLine(axis.gridlines, `The ${what} gridlines'`)
+  if (typeof axis.line === "object") checkLine(axis.line, `The ${what} line's`)
   for (const [name, value] of [["min", axis.min], ["max", axis.max], ["majorUnit", axis.majorUnit]] as const) {
     if (value !== undefined && !Number.isFinite(value)) throw unsupported(`The ${what} ${name} is not finite`)
   }
@@ -303,13 +314,7 @@ export const validate = (chart: Chart.Chart): void => {
     if (series.pointColors !== undefined && series.pointColors.length > series.values.length) {
       throw unsupported(`${what} has more point colors than values`)
     }
-    if (series.line !== undefined) {
-      checkColor(series.line.color, `${what}'s line color`)
-      checkNumber(series.line.width, `${what}'s line width`, 0, 1584)
-      if (series.line.dash !== undefined && !(series.line.dash in dashes)) {
-        throw unsupported(`Unknown line dash "${String(series.line.dash)}"`)
-      }
-    }
+    checkLine(series.line, `${what}'s line`)
     if (series.marker !== undefined) {
       if (drawn !== "line" && drawn !== "scatter") {
         throw unsupported(`${what}: only line and scatter series have markers, not a ${drawn} series`)
@@ -648,9 +653,20 @@ const plotElement = (chart: Chart.Chart, plot: Plot, source: Source | undefined,
   }
 }
 
-const gridlines = (): Xml.Element =>
-  el("c:majorGridlines", {}, [
-    el("c:spPr", {}, [el("a:ln", { w: "9525" }, [el("a:solidFill", {}, [el("a:srgbClr", { val: "D9D9D9" })])])])
+// The strokes of an axis and its gridlines where the chart doesn't say
+const axisStroke = { color: "BFBFBF", width: 0.75 }
+const gridStroke = { color: "D9D9D9", width: 0.75 }
+
+/** The shape properties of an axis or its gridlines, with `defaults` for what `line` leaves out. */
+const strokeShape = (line: boolean | Chart.Line, defaults: typeof axisStroke): Xml.Element =>
+  el("c:spPr", {}, [
+    line === false
+      ? el("a:ln", {}, [el("a:noFill")])
+      : lineElement(
+        line === true ? defaults : { ...line, width: line.width ?? defaults.width },
+        defaults.color,
+        false
+      )
   ])
 
 interface AxisLayout {
@@ -677,7 +693,9 @@ const axisHead = (
   ]),
   val("c:delete", layout.deleted || axis?.visible === false),
   val("c:axPos", layout.position),
-  ...((axis?.gridlines ?? gridDefault) ? [gridlines()] : []),
+  ...((axis?.gridlines ?? gridDefault) === false
+    ? []
+    : [el("c:majorGridlines", {}, [strokeShape(axis?.gridlines ?? true, gridStroke)])]),
   ...(axis?.title === undefined ? [] : [titleElement(axis.title, text ?? {}, titleRotation)])
 ]
 
@@ -685,7 +703,7 @@ const axisTail = (axis: Chart.Axis | undefined, layout: AxisLayout, text: Chart.
   val("c:majorTickMark", "out"),
   val("c:minorTickMark", "none"),
   val("c:tickLblPos", "nextTo"),
-  el("c:spPr", {}, [el("a:ln", { w: "9525" }, [solidFill("BFBFBF")])]),
+  strokeShape(axis?.line ?? true, axisStroke),
   ...(axis?.text !== undefined || axis?.labelRotation !== undefined || text !== undefined
     ? [textProperties({ ...text, ...axis?.text }, axis?.labelRotation)]
     : []),
@@ -1095,6 +1113,21 @@ const plotTypeOf = (plot: Xml.Element): Chart.ChartType | undefined => {
   return type
 }
 
+/** How an axis or its gridlines are drawn: not at all, plainly, or with what differs from `defaults`. */
+const readStroke = (element: Xml.Element | undefined, defaults: typeof axisStroke): boolean | Chart.Line => {
+  const ln = descend(element, "c:spPr", "a:ln")
+  if (child(ln, "a:noFill") !== undefined) return false
+  const line = readLine(ln)
+  if (line === undefined) return true
+  const { color, width, ...rest } = line
+  const styled: Chart.Line = {
+    ...(color === undefined || color === defaults.color ? {} : { color }),
+    ...(width === undefined || width === defaults.width ? {} : { width }),
+    ...rest
+  }
+  return isEmpty(styled) ? true : styled
+}
+
 const readAxis = (
   axis: Xml.Element | undefined,
   resolve: Resolve | undefined,
@@ -1111,7 +1144,9 @@ const readAxis = (
       Num.between(parsedRotation, { minimum: -5_400_000, maximum: 5_400_000 })
     ? parsedRotation
     : undefined
-  const gridlines = child(axis, "c:majorGridlines") !== undefined
+  const majorGridlines = child(axis, "c:majorGridlines")
+  const gridlines = majorGridlines === undefined ? false : readStroke(majorGridlines, gridStroke)
+  const line = readStroke(axis, axisStroke)
   const min = numberOf(child(scaling, "c:min"))
   const max = numberOf(child(scaling, "c:max"))
   const majorUnit = numberOf(child(axis, "c:majorUnit"))
@@ -1127,6 +1162,7 @@ const readAxis = (
     ...(majorUnit === undefined ? {} : { majorUnit }),
     ...(logBase === undefined ? {} : { logBase }),
     ...(gridlines === defaults.gridlines ? {} : { gridlines }),
+    ...(line === true ? {} : { line }),
     ...(valueOf(child(scaling, "c:orientation")) === "maxMin" ? { reverse: true } : {}),
     ...(flag(child(axis, "c:delete")) === true ? { visible: false } : {}),
     ...(rotation === undefined || !Number.isFinite(rotation) || rotation === 0
