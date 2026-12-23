@@ -5068,9 +5068,12 @@ const sameSide = (a: BorderSide | undefined, b: BorderSide | undefined): boolean
   (a.style ?? "solid") === (b.style ?? "solid")
 
 /**
- * The operations that draw a box's borders, `x`, `y` its bottom left. Each side strokes the
- * box's outline inset by half its width, clipped to its own corner-to-corner trapezoid, so
- * sides of different widths and colors meet on the diagonal, as CSS draws them.
+ * The operations that draw a box's borders, `x`, `y` its bottom left. Each side keeps to its
+ * own corner-to-corner trapezoid, so sides of different widths and colors meet on the
+ * diagonal, as CSS draws them. Between square corners a side is that shape filled, or a
+ * dashed line clipped to it. One that turns a rounded corner strokes the box's outline,
+ * clipped; a square one can't, since viewers let the outline's other sides show at the
+ * clip's edge.
  */
 const borderOps = (laid: LaidBox, x: number, y: number): ReadonlyArray<string> => {
   const { borders, borderWidth: bw, height: h, radii, width: w } = laid
@@ -5092,16 +5095,46 @@ const borderOps = (laid: LaidBox, x: number, y: number): ReadonlyArray<string> =
   const right = x + w
   const polygon = (points: ReadonlyArray<readonly [number, number]>) =>
     Arr.join(Arr.map(points, ([px, py], i) => `${num(px)} ${num(py)} ${i === 0 ? "m" : "l"}`), " ") + " h"
-  const clips: ReadonlyArray<readonly [BorderSide | undefined, ReadonlyArray<readonly [number, number]>]> = [
-    [borders.top, [[x, top], [right, top], [right - bw.right, top - bw.top], [x + bw.left, top - bw.top]]],
-    [borders.right, [[right, top], [right, y], [right - bw.right, y + bw.bottom], [right - bw.right, top - bw.top]]],
-    [borders.bottom, [[right, y], [x, y], [x + bw.left, y + bw.bottom], [right - bw.right, y + bw.bottom]]],
-    [borders.left, [[x, y], [x, top], [x + bw.left, top - bw.top], [x + bw.left, y + bw.bottom]]]
+  type Point = readonly [number, number]
+  const topLeft: Point = [x, top]
+  const topRight: Point = [right, top]
+  const bottomRight: Point = [right, y]
+  const bottomLeft: Point = [x, y]
+  const innerTopLeft: Point = [x + bw.left, top - bw.top]
+  const innerTopRight: Point = [right - bw.right, top - bw.top]
+  const innerBottomRight: Point = [right - bw.right, y + bw.bottom]
+  const innerBottomLeft: Point = [x + bw.left, y + bw.bottom]
+  const paint = (
+    side: BorderSide | undefined,
+    points: readonly [Point, Point, Point, Point],
+    [dx, dy]: Point,
+    square: boolean
+  ): ReadonlyArray<string> => {
+    if (side === undefined) return []
+    if (!square) return [`q ${polygon(points)} W n ${strokeStyle(side)} ${outline(side)} S Q`]
+    if ((side.style ?? "solid") === "solid") return [`q ${hexToRgb(side.color)} rg ${polygon(points)} f Q`]
+    const [[x1, y1], [x2, y2]] = points
+    const [ox, oy] = [dx * side.width / 2, dy * side.width / 2]
+    const line = `${num(x1 + ox)} ${num(y1 + oy)} m ${num(x2 + ox)} ${num(y2 + oy)} l`
+    return [`q ${polygon(points)} W n ${strokeStyle(side)} ${line} S Q`]
+  }
+  const r = radii
+  return [
+    ...paint(borders.top, [topLeft, topRight, innerTopRight, innerTopLeft], [0, -1], r.topLeft + r.topRight === 0),
+    ...paint(
+      borders.right,
+      [topRight, bottomRight, innerBottomRight, innerTopRight],
+      [-1, 0],
+      r.topRight + r.bottomRight === 0
+    ),
+    ...paint(
+      borders.bottom,
+      [bottomRight, bottomLeft, innerBottomLeft, innerBottomRight],
+      [0, 1],
+      r.bottomRight + r.bottomLeft === 0
+    ),
+    ...paint(borders.left, [bottomLeft, topLeft, innerTopLeft, innerBottomLeft], [1, 0], r.bottomLeft + r.topLeft === 0)
   ]
-  return Arr.flatMap(
-    clips,
-    ([side, points]) => side === undefined ? [] : [`q ${polygon(points)} W n ${strokeStyle(side)} ${outline(side)} S Q`]
-  )
 }
 
 const renderNewPage = (
