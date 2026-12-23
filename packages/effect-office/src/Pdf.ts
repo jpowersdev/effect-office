@@ -1634,20 +1634,25 @@ const flowPass = (
         break
       }
       case "Table": {
-        const widths = tableWidths(block, contentWidth, tablePaddingBudget)
         if (block.rows.length === 0) break
-        let piece: Table | undefined = block
+        const widths = tableWidths(block, contentWidth, tablePaddingBudget)
+        const rest = tableParts(block)
+        let piece: Table | undefined = rest.take(undefined)
         while (piece !== undefined) {
           const result: TableSplit | undefined = splitTable(piece, widths, registered, {
             available: y - bottomLimit,
             page: columnTop - bottomLimit,
             force: placed === 0
           })
+          if (result !== undefined && result.tail === undefined && !rest.isEmpty()) {
+            piece = rest.take(piece)
+            continue
+          }
           if (result === undefined) {
             flushPage()
             continue
           }
-          place(result.head)
+          place(withColumns(result.head, widths))
           y -= result.height
           piece = result.tail
           if (piece !== undefined) flushPage()
@@ -5461,10 +5466,48 @@ const linesWithin = (cell: LaidCell, height: number, least: number): number => {
 }
 
 /**
+ * Gives out a long table some rows at a time, never parting rows that a cell joins. `flow`
+ * copies the rows that are left on each page, which would take too long with all of them.
+ */
+const tableParts = (block: Table) => {
+  const headerRows = headerRowCount(block)
+  let next = 0
+  let size = headerRows + 1000
+  return {
+    isEmpty: () => next === block.rows.length,
+    /** The rows of `piece` and then more, at least as many as in the last part. */
+    take: (piece: Table | undefined): Table => {
+      const start = next
+      const wanted = start + size
+      size *= 2
+      let reach = 0
+      while (next < block.rows.length && (next < wanted || next < reach)) {
+        for (const raw of block.rows[next]!) reach = Math.max(reach, next + cellRowSpan(raw))
+        next++
+      }
+      next = Math.min(next, block.rows.length)
+      if (start === 0 && next === block.rows.length) return block
+      return {
+        ...(piece ?? block),
+        ...(headerRows === 0 ? {} : { header: headerRows }),
+        rows: [...(piece?.rows ?? []), ...block.rows.slice(start, next)]
+      }
+    }
+  }
+}
+
+/** A piece of a table with the columns of the whole, also when the widest row is in another piece. */
+const withColumns = (piece: Table, widths: ReadonlyArray<number>): Table =>
+  tableColumnCount(piece) === widths.length ? piece : { ...piece, widths }
+
+/**
  * Splits a table where `available` ends, or gives nothing when none of it fits. Rows that a
  * cell joins stay together, unless they are taller than a whole `page` (when that is known)
  * or have a page to themselves (`force`). Then the table breaks between them, or inside a row
  * when not even one fits, and the text of the cells across the break is shared out.
+ *
+ * The pieces are not given `widths`, as `withColumns` reads every row and the rest of a long
+ * table is split again for each page.
  */
 const splitTable = (
   block: Table,
@@ -5484,11 +5527,11 @@ const splitTable = (
   const heightOf = (from: number, to: number) => Num.sumAll(heights.slice(from, to))
 
   const header = block.rows.slice(0, headerRows)
-  const piece = (rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>): Table => {
-    const table: Table = { ...block, rows, ...(headerRows === 0 ? {} : { header: headerRows }) }
-    // A piece without the widest row keeps the columns of the whole table
-    return tableColumnCount(table) === widths.length ? table : { ...table, widths }
-  }
+  const piece = (rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>): Table => ({
+    ...block,
+    rows,
+    ...(headerRows === 0 ? {} : { header: headerRows })
+  })
   const breakBefore = (row: number): TableSplit => ({
     head: piece(block.rows.slice(0, row)),
     height: heightOf(0, row),
@@ -5591,8 +5634,14 @@ const makeMeasure = (registered: Registered): BoxMeasure => {
           return splitParagraph(block, width, available, force, registered)
         case "List":
           return splitList(block, width, available, force, registered)
-        case "Table":
-          return splitTable(block, tableWidths(block, width), registered, { available, force })
+        case "Table": {
+          const widths = tableWidths(block, width)
+          const result = splitTable(block, widths, registered, { available, force })
+          return result === undefined || result.tail === undefined ? result : {
+            head: withColumns(result.head, widths),
+            tail: withColumns(result.tail, widths)
+          }
+        }
         case "Image":
         case "Drawing":
         case "Rule":
