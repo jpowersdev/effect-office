@@ -898,7 +898,9 @@ export const style: {
  *   Xlsx.addSheet("Notes", [[["Due ", RichText.text("today", { bold: true })]]])
  * )
  *
- * Xlsx.richText(workbook, "Notes", "A1") // => [RichText.text("Due "), RichText.text("today", { bold: true })]
+ * const [due, today] = Xlsx.richText(workbook, "Notes", "A1")
+ * due // => RichText.text("Due ")
+ * today?.bold // => true
  * ```
  *
  * @see style for the cell's own format

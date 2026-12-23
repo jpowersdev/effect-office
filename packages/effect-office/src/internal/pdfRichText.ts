@@ -82,6 +82,8 @@ export interface LayoutOptions<F> {
   readonly endsParagraph?: boolean | undefined
 }
 
+const invisible = new Set(["\u200b", "\u00ad"])
+
 const isWordChar = (char: string): boolean => /[\p{L}\p{N}]/u.test(char)
 
 /** Applies a text transform as CSS does; `previous` is the character before the text. */
@@ -100,7 +102,8 @@ export const transformText = (
       let out = ""
       for (const char of text) {
         out += isWordChar(char) && (before === undefined || !isWordChar(before)) ? Str.toUpperCase(char) : char
-        before = char
+        // A place to break in a word does not start another word
+        if (!invisible.has(char)) before = char
       }
       return out
     }
@@ -108,8 +111,6 @@ export const transformText = (
       return text
   }
 }
-
-const invisible = new Set(["\u200b", "\u00ad"])
 
 /** The width of `text` in a run's style. */
 export const measureRun = <F>(style: RunStyle<F>, text: string, wordSpacing = 0): number =>

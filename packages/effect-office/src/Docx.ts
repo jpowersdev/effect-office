@@ -856,8 +856,7 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
  *   Docx.append([Docx.title("Rounds"), Docx.table([["Unit", "Beds"], ["4 West", "24"]])])
  * )
  *
- * console.log(Docx.plainText(doc))
- * // => "Rounds\nUnit\tBeds\n4 West\t24"
+ * Docx.plainText(doc) // => "Rounds\nUnit\tBeds\n4 West\t24"
  * ```
  *
  * @stability experimental

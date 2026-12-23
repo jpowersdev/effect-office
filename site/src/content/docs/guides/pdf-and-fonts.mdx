@@ -43,6 +43,25 @@ const doc = Pdf.empty.pipe(
 const bytesPromise = doc.pipe(Pdf.encode, Effect.runPromise)
 ```
 
+## Hyphenation
+
+Lines end between words unless you turn hyphenation on, which helps most in justified text, narrow columns and tables. Give `Pdf.flow` a hyphenator to use it for paragraphs, lists and tables:
+
+```ts
+import { Hyphenation, Pdf } from "@jpowersdev/effect-office"
+
+const pages = Pdf.flow(
+  [
+    Pdf.heading(1, "Headings stay whole"),
+    Pdf.paragraph("Interdisciplinary rehabilitation programs coordinate documentation.", { align: "justify" }),
+    Pdf.paragraph("This paragraph is not hyphenated.", { hyphenate: false })
+  ],
+  { hyphenate: Hyphenation.english }
+)
+```
+
+`hyphenate` is also a text style, for a single paragraph, cell or span, and an option of the conversions to PDF, such as `Convert.htmlToPdf(html, { hyphenate: Hyphenation.english })`. `Hyphenation.english` is for American English. For other languages, give `Hyphenation.fromPatterns` the [TeX patterns](https://www.hyphenation.org/tex) of the language. Addresses, numbers, abbreviations in capitals and words that already have a hyphen are never divided.
+
 ## Custom TTF and OTF fonts
 
 `Pdf.registerFont` embeds TrueType (`.ttf`) and OpenType CFF (`.otf`) fonts. TrueType fonts are subsetted to used glyphs (including composite dependencies) with a `/ToUnicode` CMap for copy-paste and text extraction:

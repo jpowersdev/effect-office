@@ -63,6 +63,14 @@ export * as Eml from "./Eml.ts"
 export * as Epub from "./Epub.ts"
 
 /**
+ * Where words divide at the end of a line, for hyphenating PDF text.
+ *
+ * @stability experimental
+ * @since 0.8.0
+ */
+export * as Hyphenation from "./Hyphenation.ts"
+
+/**
  * iCalendar files (`.ics`).
  *
  * @stability experimental

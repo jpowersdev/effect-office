@@ -134,7 +134,7 @@ Pptx.nodes(deck).length // => 2
 
 ### `Pdf`
 
-Lay out paginated PDFs with rich text (spans in any font, size, color and decoration; justified paragraphs), flexbox-style boxes (rows, columns, padding, borders, rounded corners, repeating headers and footers with page numbers, splitting across pages, multi-column flow), vector drawings (SVG paths, gradients, images, wrapped text boxes, transforms and clipping) and custom TTF/OTF fonts (TrueType subsetted). For existing PDF 1.4/1.5+ files: extract text and images, fill or flatten AcroForms, decrypt RC4/AES-128/AES-256, stamp, reorder, and merge pages without touching their streams.
+Lay out paginated PDFs with rich text (spans in any font, size, color and decoration; justified and hyphenated paragraphs), flexbox-style boxes (rows, columns, padding, borders, rounded corners, repeating headers and footers with page numbers, splitting across pages, multi-column flow), vector drawings (SVG paths, gradients, images, wrapped text boxes, transforms and clipping) and custom TTF/OTF fonts (TrueType subsetted). For existing PDF 1.4/1.5+ files: extract text and images, fill or flatten AcroForms, decrypt RC4/AES-128/AES-256, stamp, reorder, and merge pages without touching their streams.
 
 ```ts import.meta.vitest name="Pdf README example"
 import { Pdf } from "@jpowersdev/effect-office"

@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array"
 import { pipe } from "effect/Function"
+import type { Hyphenator } from "../Hyphenation.ts"
 import * as Pdf from "../Pdf.ts"
 import {
   blocksInlines,
@@ -36,7 +37,7 @@ const spansOf = (
       case "Text":
         return [Pdf.span(node.text, style)]
       case "Code":
-        return [Pdf.span(node.code, { ...style, font: "mono" })]
+        return [Pdf.span(node.code, { ...style, font: "mono", hyphenate: false })]
       case "Image":
         return node.alt.length === 0 ? [] : [Pdf.span(node.alt, style)]
       case "HardBreak":
@@ -61,7 +62,10 @@ const spansOf = (
     }
   })
 
-export const writePdf = (ir: IrDocument): Pdf.Document => {
+export const writePdf = (
+  ir: IrDocument,
+  options?: { readonly hyphenate?: Hyphenator | undefined }
+): Pdf.Document => {
   let titleText = ir.metadata?.title
   let usedTitle = false
 
@@ -88,7 +92,14 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
       }
       case "CodeBlock":
         return [
-          Pdf.paragraph(block.code, { font: "mono", size: 9, fill: "F8FAFC", leftBorder: "0F766E", spaceAfter: 10 })
+          Pdf.paragraph(block.code, {
+            font: "mono",
+            size: 9,
+            fill: "F8FAFC",
+            leftBorder: "0F766E",
+            spaceAfter: 10,
+            hyphenate: false
+          })
         ]
       case "Blockquote": {
         const content = spansOf(blocksInlines(block.blocks))
@@ -125,7 +136,7 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
     }
   })
 
-  const doc = Pdf.empty.pipe(Pdf.append(Pdf.flow(pdfBlocks)))
+  const doc = Pdf.empty.pipe(Pdf.append(Pdf.flow(pdfBlocks, options)))
   const author = ir.metadata?.author
   const subject = ir.metadata?.subject
   if (titleText === undefined && author === undefined && subject === undefined) return doc

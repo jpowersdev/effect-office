@@ -11,7 +11,7 @@ export default defineConfig({
   },
   test: {
     include: ["packages/*/test/**/*.test.ts"],
-    includeSource: ["README.md"],
+    includeSource: ["README.md", "packages/*/src/**/*.ts"],
     coverage: {
       provider: "v8",
       include: ["packages/*/src/**/*.ts"],
