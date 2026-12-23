@@ -7,9 +7,11 @@ import * as Record from "effect/Record"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import {
+  blocksInlines,
   type IrAlign,
   type IrBlock,
   type IrDocument,
+  type IrFootnote,
   type IrInline,
   makeDocument,
   normalizeInlines,
@@ -65,6 +67,11 @@ interface ResolvedStyles {
   readonly a: string
   readonly hr: string
   readonly img: string
+}
+
+/** The styles of the page being written, and its notes with their numbers, in the order they appear. */
+interface Rendering extends ResolvedStyles {
+  readonly notes: Map<IrFootnote, number>
 }
 
 const makeEmailStyles = (theme?: HtmlTheme): ResolvedStyles => {
@@ -128,7 +135,7 @@ const sanitizeHtmlUrl = (url: string, allowDataImage: boolean): string | undefin
   return undefined
 }
 
-const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles: ResolvedStyles): string =>
+const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles: Rendering): string =>
   Arr.join(
     Arr.map(inlines, (node): string => {
       switch (node._tag) {
@@ -167,6 +174,15 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles
         }
         case "HardBreak":
           return "<br>"
+        case "Footnote": {
+          const existing = styles.notes.get(node)
+          const number = existing ?? styles.notes.size + 1
+          styles.notes.set(node, number)
+          const id = existing === undefined ? ` id="footnote-ref-${number}"` : ""
+          return `<sup><a href="#footnote-${number}"${id} role="doc-noteref"${
+            styleAttr(styled, styles.a)
+          }>${number}</a></sup>`
+        }
       }
     }),
     ""
@@ -175,7 +191,7 @@ const renderInlines = (inlines: ReadonlyArray<IrInline>, styled: boolean, styles
 const renderListItem = (
   blocks: ReadonlyArray<IrBlock>,
   styled: boolean,
-  styles: ResolvedStyles,
+  styles: Rendering,
   checked: boolean | undefined
 ): string => {
   const checkbox = checked === undefined
@@ -191,7 +207,7 @@ const renderListItem = (
 
 const validCallouts = new Set(["note", "tip", "important", "warning", "caution"])
 
-const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): string => {
+const renderBlock = (block: IrBlock, styled: boolean, styles: Rendering): string => {
   switch (block._tag) {
     case "Heading": {
       const level: 1 | 2 | 3 | 4 | 5 | 6 =
@@ -271,10 +287,28 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: ResolvedStyles): s
   }
 }
 
+const renderNotes = (styled: boolean, styles: Rendering): string => {
+  const items: Array<string> = []
+  // Writing a note can add those it refers to, which the loop then reaches
+  for (const [note, number] of styles.notes) {
+    items.push(
+      `<li id="footnote-${number}"${styleAttr(styled, styles.li)}>${
+        renderInlines(note.children, styled, styles)
+      } <a href="#footnote-ref-${number}" role="doc-backlink"${styleAttr(styled, styles.a)}>↩</a></li>`
+    )
+  }
+  return items.length === 0
+    ? ""
+    : `\n<section role="doc-endnotes">\n<ol${styleAttr(styled, styles.list)}>\n${
+      Arr.join(items, "\n")
+    }\n</ol>\n</section>`
+}
+
 export const writeHtml = (doc: IrDocument, options?: HtmlOptions): string => {
   const styled = options?.styled === true || options?.theme !== undefined
-  const styles = makeEmailStyles(options?.theme)
-  const fragment = Arr.join(Arr.map(doc.blocks, (b) => renderBlock(b, styled, styles)), "\n")
+  const styles: Rendering = { ...makeEmailStyles(options?.theme), notes: new Map() }
+  const body = Arr.join(Arr.map(doc.blocks, (b) => renderBlock(b, styled, styles)), "\n")
+  const fragment = `${body}${renderNotes(styled, styles)}`
   if (options?.standalone !== true) {
     return styled ? `<div${styleAttr(true, styles.body)}>\n${fragment}\n</div>` : fragment
   }
@@ -542,6 +576,113 @@ const parseHtmlTree = (html: string): HtmlElement => {
   return root
 }
 
+// -- HTML notes -------------------------------------------------------------
+
+/** The name given to a reference to a note once the note is found, which no parsed element can have. */
+const noteName = "#note"
+
+const hasToken = (value: string | undefined, token: string): boolean =>
+  value !== undefined && Arr.contains(Str.split(/\s+/)(Str.toLowerCase(value)), token)
+
+const isNoteReference = (node: HtmlElement): boolean =>
+  node.name === "a" &&
+  (hasToken(node.attrs.role, "doc-noteref") || hasToken(node.attrs["epub:type"], "noteref") ||
+    "data-footnote-ref" in node.attrs)
+
+const isNoteSection = (node: HtmlElement): boolean =>
+  hasToken(node.attrs.role, "doc-endnotes") || hasToken(node.attrs["epub:type"], "footnotes") ||
+  hasToken(node.attrs["epub:type"], "endnotes") || "data-footnotes" in node.attrs
+
+const isBacklink = (node: HtmlElement): boolean =>
+  node.name === "a" &&
+  (hasToken(node.attrs.role, "doc-backlink") || hasToken(node.attrs["epub:type"], "backlink") ||
+    "data-footnote-backref" in node.attrs)
+
+/** Copies a tree with elements replaced, or left out for `undefined`. */
+const rewriteTree = (
+  nodes: ReadonlyArray<HtmlNode>,
+  f: (node: HtmlElement) => HtmlElement | undefined
+): Array<HtmlNode> =>
+  Arr.flatMap(nodes, (node): ReadonlyArray<HtmlNode> => {
+    if (node._tag === "Text") return [node]
+    const next = f(node)
+    if (next === undefined) return []
+    return [next === node ? { ...node, children: rewriteTree(node.children, f) } : next]
+  })
+
+/** Puts each marked note where the text refers to it, and takes it out of the list it is in. */
+const placeNotes = (root: ReadonlyArray<HtmlNode>): ReadonlyArray<HtmlNode> => {
+  const byId = new Map<string, HtmlElement>()
+  const references: Array<HtmlElement> = []
+  const scan = (nodes: ReadonlyArray<HtmlNode>): void => {
+    for (const node of nodes) {
+      if (node._tag === "Text") continue
+      if (node.attrs.id !== undefined && !byId.has(node.attrs.id)) byId.set(node.attrs.id, node)
+      if (isNoteReference(node)) references.push(node)
+      scan(node.children)
+    }
+  }
+  scan(root)
+  if (references.length === 0) return root
+
+  const targetOf = (reference: HtmlElement): HtmlElement | undefined => {
+    const href = reference.attrs.href ?? ""
+    return Str.startsWith("#")(href) ? byId.get(Str.slice(1)(href)) : undefined
+  }
+  // A reference inside a note stays a link, as notes can refer to each other
+  const inNotes = new Set<HtmlElement>()
+  const markInside = (node: HtmlElement): void => {
+    for (const inner of node.children) {
+      if (inner._tag === "Text" || inNotes.has(inner)) continue
+      inNotes.add(inner)
+      markInside(inner)
+    }
+  }
+  for (const reference of references) {
+    const target = targetOf(reference)
+    if (target !== undefined) markInside(target)
+  }
+  const notes = new Map<HtmlElement, HtmlElement>()
+  for (const reference of references) {
+    const target = targetOf(reference)
+    if (target === undefined || inNotes.has(reference) || notes.has(target)) continue
+    notes.set(target, {
+      _tag: "Element",
+      name: noteName,
+      attrs: {},
+      children: rewriteTree(target.children, (node) => isBacklink(node) ? undefined : node)
+    })
+  }
+
+  const placed = (node: HtmlElement): HtmlElement | undefined => {
+    const target = isNoteReference(node) && !inNotes.has(node) ? targetOf(node) : undefined
+    return target === undefined ? undefined : notes.get(target)
+  }
+  const hasOtherNotes = (nodes: ReadonlyArray<HtmlNode>): boolean =>
+    Arr.some(nodes, (node) =>
+      node._tag === "Element" && !notes.has(node) &&
+      (node.name === "li" || node.name === "aside" || hasOtherNotes(node.children)))
+  return rewriteTree(root, (node) => {
+    if (notes.has(node) || (isNoteSection(node) && !hasOtherNotes(node.children))) return undefined
+    const note = placed(node)
+    if (note !== undefined) return note
+    // The raised number is not part of the text
+    const only = node.name === "sup" && node.children.length === 1 ? node.children[0] : undefined
+    return (only?._tag === "Element" ? placed(only) : undefined) ?? node
+  })
+}
+
+const noteContents = new WeakMap<HtmlElement, IrInline>()
+
+/** Reads a note once, so that references to the same note share it. */
+const readNote = (node: HtmlElement): IrInline => {
+  const existing = noteContents.get(node)
+  if (existing !== undefined) return existing
+  const note: IrInline = { _tag: "Footnote", children: blocksInlines(extractBlocks(node.children, {})) }
+  noteContents.set(node, note)
+  return note
+}
+
 const collapseWhitespace = (text: string): string => Str.replace(/\s+/g, " ")(text)
 
 const collectRawText = (nodes: ReadonlyArray<HtmlNode>): string =>
@@ -634,6 +775,8 @@ const extractInlines = (nodes: ReadonlyArray<HtmlNode>): ReadonlyArray<IrInline>
         }
         case "br":
           return [{ _tag: "HardBreak" }]
+        case noteName:
+          return [readNote(node)]
         default:
           return extractInlines(node.children)
       }
@@ -839,6 +982,6 @@ const extractBlocks = (
 export const readHtml = (html: string): IrDocument => {
   const root = parseHtmlTree(html)
   const meta: { title?: string | undefined } = {}
-  const blocks = extractBlocks(root.children, meta)
+  const blocks = extractBlocks(placeNotes(root.children), meta)
   return makeDocument(blocks, meta.title === undefined ? undefined : { title: meta.title })
 }

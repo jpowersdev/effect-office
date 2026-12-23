@@ -19,6 +19,14 @@ import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
+import {
+  blockElements,
+  noteElements,
+  resolveAlternates,
+  rowCellElements,
+  tableRowElements,
+  textOf
+} from "./internal/docxText.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
 import * as Replace from "./internal/replace.ts"
@@ -829,66 +837,36 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
   })
 }
 
-const tableRowElements = (tbl: Xml.Element): ReadonlyArray<Xml.Element> => {
-  const rows: Array<Xml.Element> = []
-  const walk = (elNode: Xml.Element): void => {
-    for (const ch of elNode.children) {
-      if (typeof ch === "string") continue
-      if (ch.name === "w:tr") {
-        rows.push(ch)
-        continue
-      }
-      if (ch.name === "w:tbl" || ch.name === "w:tc" || ch.name === "w:del") continue
-      walk(ch)
-    }
-  }
-  walk(tbl)
-  return rows
-}
-
-const rowCellElements = (tr: Xml.Element): ReadonlyArray<Xml.Element> => {
-  const cells: Array<Xml.Element> = []
-  const walk = (elNode: Xml.Element): void => {
-    for (const ch of elNode.children) {
-      if (typeof ch === "string") continue
-      if (ch.name === "w:tc") {
-        cells.push(ch)
-        continue
-      }
-      if (ch.name === "w:tbl" || ch.name === "w:tr" || ch.name === "w:del") continue
-      walk(ch)
-    }
-  }
-  walk(tr)
-  return cells
-}
-
-const textOf = (element: Xml.Element): string => {
-  switch (element.name) {
-    case "w:t":
-      return ownText(element)
-    case "w:del":
-    case "w:delText":
-      return ""
-    case "w:tab":
-      return "\t"
-    case "w:br":
-    case "w:cr":
-      return "\n"
-    case "w:pPr":
-    case "w:rPr":
-    case "w:tblPr":
-    case "w:tcPr":
-      return ""
-    case "w:tbl":
-      return Arr.join(Arr.map(tableRowElements(element), textOf), "\n")
-    case "w:tr":
-      return Arr.join(Arr.map(rowCellElements(element), textOf), "\t")
-    case "w:tc":
-      return Arr.join(Arr.filter(Arr.map(elements(element), textOf), Str.isNonEmpty), "\n")
-    default:
-      return Arr.join(Arr.map(elements(element), textOf), "")
-  }
+/**
+ * Reads all the text of a document's body.
+ *
+ * **Details**
+ *
+ * Each paragraph and table row is on a line of its own, with tabs between the cells of a
+ * row. Text in content controls and text boxes is included, and tracked deletions are left
+ * out. Use {@link header}, {@link footer}, {@link footnotes}, {@link endnotes} and
+ * {@link comments} for the text outside the body.
+ *
+ * **Example** (Reading the text of a document)
+ *
+ * ```ts import.meta.vitest
+ * import { Docx } from "@jpowersdev/effect-office"
+ *
+ * const doc = Docx.empty.pipe(
+ *   Docx.append([Docx.title("Rounds"), Docx.table([["Unit", "Beds"], ["4 West", "24"]])])
+ * )
+ *
+ * console.log(Docx.plainText(doc))
+ * // => "Rounds\nUnit\tBeds\n4 West\t24"
+ * ```
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.7.0
+ */
+export const plainText = (doc: Document): string => {
+  const body = child(root(doc), "w:body")
+  return body === undefined ? "" : Arr.join(Arr.map(blockElements(body), textOf), "\n")
 }
 
 /**
@@ -1100,7 +1078,7 @@ const readHeaderOrFooter = (
     (variant === "default" && refs.length === 0 ? Opc.related(doc.package, doc.main, kind)[0] : undefined)
   const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
   if (xml === undefined) return undefined
-  return Arr.join(Arr.filter(Arr.map(elements(xml), textOf), Str.isNonEmpty), "\n")
+  return textOf(xml)
 }
 
 /**
@@ -1185,24 +1163,19 @@ const setHeaderOrFooter = (
   blocks: ReadonlyArray<Block>,
   variant: "default" | "first" = "default"
 ): Document => {
-  const context = makeContext(self)
+  const existingRelId = Arr.filter(
+    childrenNamed(bodyOf(self).end[0] ?? el("w:sectPr"), kind === "header" ? "w:headerReference" : "w:footerReference"),
+    (node) => (node.attributes["w:type"] ?? "default") === variant
+  )[0]?.attributes["r:id"]
+  const existingPath = existingRelId === undefined
+    ? undefined
+    : Arr.filter(Opc.relationships(self.package, self.main), (rel) => rel.id === existingRelId)[0]?.path
+  const partPath = existingPath ?? Opc.freePath(self.package, `word/${kind}`)
+  const context = makeContext(self, partPath)
   const rendered = renderAll(context, blocks)
   const rootTag = kind === "header" ? "w:hdr" : "w:ftr"
   const refTag = kind === "header" ? "w:headerReference" : "w:footerReference"
   const partXml = el(rootTag, { ...w, ...r }, rendered)
-
-  const { end: currentEnd } = bodyOf(context.doc)
-  const existingSect = currentEnd[0]
-  const existingRef = existingSect === undefined
-    ? undefined
-    : Arr.filter(
-      childrenNamed(existingSect, refTag),
-      (node) => (node.attributes["w:type"] ?? "default") === variant
-    )[0]
-  const existingRelId = existingRef?.attributes["r:id"]
-  const existingPath = existingRelId === undefined
-    ? undefined
-    : Arr.filter(Opc.relationships(context.doc.package, context.doc.main), (rel) => rel.id === existingRelId)[0]?.path
 
   if (existingPath !== undefined) {
     let nextDoc = make(Opc.setXml(context.doc.package, existingPath, partXml), context.doc.main)
@@ -1221,7 +1194,6 @@ const setHeaderOrFooter = (
     return nextDoc
   }
 
-  const partPath = Opc.freePath(context.doc.package, `word/${kind}`)
   const pkg = Opc.addPart(context.doc.package, context.doc.main, {
     path: partPath,
     type: kind,
@@ -1429,6 +1401,22 @@ export const setPageSetup: {
   return make(Opc.setXml(self.package, self.main, nextRoot), self.main)
 })
 
+const readNotes = (
+  doc: Document,
+  kind: "footnote" | "endnote"
+): ReadonlyArray<{ readonly id: number; readonly text: string }> => {
+  const path = Opc.related(doc.package, doc.main, `${kind}s`)[0]
+  const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
+  if (xml === undefined) return []
+  return Arr.flatMap(
+    Arr.fromIterable(noteElements(xml, `w:${kind}`)),
+    ([key, note]) => {
+      const id = Number(key)
+      return Number.isFinite(id) && id > 0 ? [{ id, text: Str.trim(textOf(note)) }] : []
+    }
+  )
+}
+
 /**
  * Lists footnotes stored in `word/footnotes.xml` (excluding Word's built-in separator entries).
  *
@@ -1436,22 +1424,18 @@ export const setPageSetup: {
  * @category accessors
  * @since 0.2.0
  */
-export const footnotes = (doc: Document): ReadonlyArray<{ readonly id: number; readonly text: string }> => {
-  const path = Opc.related(doc.package, doc.main, "footnotes")[0]
-  const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
-  if (xml === undefined) return []
-  return pipe(
-    childrenNamed(xml, "w:footnote"),
-    Arr.filter((fn) => {
-      const id = Number(fn.attributes["w:id"])
-      return Number.isFinite(id) && id > 0 && fn.attributes["w:type"] === undefined
-    }),
-    Arr.map((fn) => ({
-      id: Number(fn.attributes["w:id"]),
-      text: Str.trim(Arr.join(Arr.filter(Arr.map(elements(fn), textOf), Str.isNonEmpty), "\n"))
-    }))
-  )
-}
+export const footnotes = (doc: Document): ReadonlyArray<{ readonly id: number; readonly text: string }> =>
+  readNotes(doc, "footnote")
+
+/**
+ * Lists endnotes stored in `word/endnotes.xml` (excluding Word's built-in separator entries).
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.7.0
+ */
+export const endnotes = (doc: Document): ReadonlyArray<{ readonly id: number; readonly text: string }> =>
+  readNotes(doc, "endnote")
 
 /**
  * Lists comments stored in `word/comments.xml`.
@@ -1473,7 +1457,7 @@ export const comments = (doc: Document): ReadonlyArray<{
     id: Number(c.attributes["w:id"] ?? 0),
     author: c.attributes["w:author"] ?? "",
     date: c.attributes["w:date"],
-    text: Arr.join(Arr.filter(Arr.map(elements(c), textOf), Str.isNonEmpty), "\n")
+    text: textOf(c)
   }))
 }
 
@@ -1492,8 +1476,9 @@ export const trackedChanges = (doc: Document): ReadonlyArray<{
   readonly text: string
 }> =>
   Arr.flatMap(textParts(doc.package, doc.main), (path) => {
-    const xml = Opc.getXml(doc.package, path)
-    if (xml === undefined) return []
+    const part = Opc.getXml(doc.package, path)
+    if (part === undefined) return []
+    const xml = resolveAlternates(part)
     const ins = Arr.map(descendants(xml, "w:ins"), (elNode) => ({
       kind: "insert" as const,
       id: elNode.attributes["w:id"] ?? "",
@@ -1662,6 +1647,8 @@ const markup: Replace.Markup = {
 /** The document as rendering adds the styles, lists, footnotes, comments and links that blocks need. */
 interface Context {
   doc: Document
+  /** The part being written, which the links and images in it belong to. */
+  part: string
   lastBookmark: number
   lastDrawing: number
   lastFootnote: number
@@ -1669,8 +1656,9 @@ interface Context {
   lastRevision: number
 }
 
-const makeContext = (doc: Document): Context => ({
+const makeContext = (doc: Document, part = doc.main): Context => ({
   doc,
+  part,
   lastBookmark: pipe(
     textParts(doc.package, doc.main),
     Arr.flatMap((path) => {
@@ -1698,6 +1686,13 @@ const makeContext = (doc: Document): Context => ({
     Arr.reduce(0, (max, node) => Math.max(max, Number(node.attributes["w:id"]) || 0))
   )
 })
+
+/** The declaration of the `r` prefix, when the part being written does not make it already. */
+const relationshipNamespace = (context: Context): Readonly<Record<string, string>> => {
+  const xml = Opc.getXml(context.doc.package, context.part)
+  // A part that is yet to be added declares the prefix
+  return xml === undefined || xml.attributes["xmlns:r"] === r["xmlns:r"] ? {} : r
+}
 
 const setContent = (doc: Document, content: ReadonlyArray<Xml.Element>): Document => {
   const { body, end } = bodyOf(doc)
@@ -1777,7 +1772,7 @@ const ptToEmu = (points: number) => String(Math.round(points * 12_700))
 
 const imageRun = (context: Context, image: Image): Xml.Element => {
   const info = inspectImage(image.bytes)
-  const [pkg, relId] = Opc.addBinary(context.doc.package, context.doc.main, {
+  const [pkg, relId] = Opc.addBinary(context.doc.package, context.part, {
     prefix: "word/media/image",
     extension: info.extension,
     type: "image",
@@ -1797,7 +1792,6 @@ const imageRun = (context: Context, image: Image): Xml.Element => {
   const id = String(++context.lastDrawing)
   const name = `Image ${id}`
   const descr = image.alt === undefined ? {} : { descr: image.alt }
-  const declared = root(context.doc).attributes["xmlns:r"] === r["xmlns:r"]
   const graphic = el("a:graphic", { "xmlns:a": drawingNs }, [
     el("a:graphicData", { uri: picNs }, [
       el("pic:pic", { "xmlns:pic": picNs }, [
@@ -1806,7 +1800,7 @@ const imageRun = (context: Context, image: Image): Xml.Element => {
           el("pic:cNvPicPr")
         ]),
         el("pic:blipFill", {}, [
-          el("a:blip", { ...(declared ? {} : r), "r:embed": relId }),
+          el("a:blip", { ...relationshipNamespace(context), "r:embed": relId }),
           el("a:stretch", {}, [el("a:fillRect")])
         ]),
         el("pic:spPr", {}, [
@@ -2136,7 +2130,10 @@ const emptyFootnotes = el("w:footnotes", { ...w, ...r }, [
 
 const addFootnote = (context: Context, content: Content): number => {
   const id = ++context.lastFootnote
+  const owner = context.part
+  context.part = Opc.related(context.doc.package, context.doc.main, "footnotes")[0] ?? "word/footnotes.xml"
   const noteRuns = Arr.flatMap(inlines(content), (part) => inlineElements(context, part, {}))
+  context.part = owner
   const noteEl = el("w:footnote", { "w:id": String(id) }, [
     el("w:p", {}, [
       el("w:r", {}, [
@@ -2253,10 +2250,9 @@ const inlineElements = (
     (text) => inlineElements(context, text, { ...base, style: "Hyperlink" })
   )
   if (Str.startsWith("#")(part.url)) return [el("w:hyperlink", { "w:anchor": Str.slice(1)(part.url) }, runs)]
-  const [pkg, id] = Opc.relateExternal(context.doc.package, context.doc.main, "hyperlink", part.url)
+  const [pkg, id] = Opc.relateExternal(context.doc.package, context.part, "hyperlink", part.url)
   context.doc = make(pkg, context.doc.main)
-  const declared = root(context.doc).attributes["xmlns:r"] === r["xmlns:r"]
-  return [el("w:hyperlink", { ...(declared ? {} : r), "r:id": id }, runs)]
+  return [el("w:hyperlink", { ...relationshipNamespace(context), "r:id": id }, runs)]
 }
 
 const runElement = (context: Context, run: Text): Xml.Element =>
@@ -2586,6 +2582,7 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Document, OfficeError>
       ...Opc.related(doc.package, doc.main, "styles"),
       ...Opc.related(doc.package, doc.main, "numbering"),
       ...Opc.related(doc.package, doc.main, "footnotes"),
+      ...Opc.related(doc.package, doc.main, "endnotes"),
       ...Opc.related(doc.package, doc.main, "comments"),
       ...(corePath === undefined ? [] : [corePath])
     ])

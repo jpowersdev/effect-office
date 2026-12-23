@@ -59,6 +59,7 @@ const rewriteImageAssets = (
       case "Subscript":
         return { _tag: node._tag, children: rewriteImageAssets(node.children, assets, seenBySize) }
       case "Link":
+      case "Footnote":
         return { ...node, children: rewriteImageAssets(node.children, assets, seenBySize) }
       default:
         return node

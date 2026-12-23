@@ -5,22 +5,66 @@ import * as Str from "effect/String"
 import * as Odp from "../Odp.ts"
 import * as Odt from "../Odt.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { type IrBlock, type IrDocument, makeDocument, plainBlocksText, plainText } from "./document.ts"
+import {
+  blocksInlines,
+  type IrBlock,
+  type IrDocument,
+  type IrInline,
+  makeDocument,
+  plainText,
+  withoutNotes
+} from "./document.ts"
 import { collectOdfText, makeOdfBudget, type OdfExpansionBudget, readOdfTableGrid } from "./odf.ts"
-import { childrenNamed, descendants, elements } from "./xml.ts"
+import { child, childrenNamed, descendants, el, elements, mapChildren } from "./xml.ts"
 
-const readOdtList = (listEl: Xml.Element, budget: OdfExpansionBudget): IrBlock | undefined => {
+type NoteSplitter = (text: string) => ReadonlyArray<IrInline>
+
+const plainInlines: NoteSplitter = (text) => text.length === 0 ? [] : [{ _tag: "Text", text }]
+
+/**
+ * Takes the notes out of an element, leaving marks that survive reading it as plain text, and
+ * gives a function that puts them back.
+ */
+const markNotes = (element: Xml.Element, budget: OdfExpansionBudget): readonly [Xml.Element, NoteSplitter] => {
+  const notes: Array<IrInline> = []
+  const visit = (parent: Xml.Element): Xml.Element =>
+    mapChildren(parent, (node) => {
+      if (node.name !== "text:note") return visit(node)
+      const lines = Arr.map(
+        elements(child(node, "text:note-body") ?? node),
+        (line) => Str.trim(collectOdfText(line, budget))
+      )
+      notes.push({ _tag: "Footnote", children: plainInlines(Arr.join(Arr.filter(lines, Str.isNonEmpty), "\n")) })
+      // XML cannot contain U+FFFF, so the text cannot have one of its own
+      return el("text:span", {}, [`\uffff${notes.length - 1}\uffff`])
+    })
+  const marked = visit(element)
+  return notes.length === 0 ? [element, plainInlines] : [
+    marked,
+    (text) =>
+      Arr.flatMap(Str.split("\uffff")(text), (part, index): ReadonlyArray<IrInline> => {
+        const note = index % 2 === 0 ? undefined : notes[Number(part)]
+        return note === undefined ? plainInlines(part) : [note]
+      })
+  ]
+}
+
+const readOdtList = (
+  listEl: Xml.Element,
+  budget: OdfExpansionBudget,
+  toInlines: NoteSplitter
+): IrBlock | undefined => {
   const style = Str.toLowerCase(listEl.attributes["text:style-name"] ?? "")
   const ordered = Str.includes("number")(style)
   const items = Arr.map(childrenNamed(listEl, "text:list-item"), (li): ReadonlyArray<IrBlock> => {
     const itemBlocks: Array<IrBlock> = []
     for (const childEl of elements(li)) {
       if (childEl.name === "text:list") {
-        const nested = readOdtList(childEl, budget)
+        const nested = readOdtList(childEl, budget, toInlines)
         if (nested !== undefined) itemBlocks.push(nested)
       } else {
         const text = Str.trim(collectOdfText(childEl, budget))
-        if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: [{ _tag: "Text", text }] })
+        if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: toInlines(text) })
       }
     }
     return itemBlocks.length > 0 ? itemBlocks : [{ _tag: "Paragraph", children: [] }]
@@ -33,27 +77,29 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   const rectBudget = { remaining: 500_000 }
   const blocks: Array<IrBlock> = []
   for (const node of Odt.nodes(doc)) {
+    const [element, toInlines] = markNotes(node.element, budget)
+    const text = element === node.element ? node.text : collectOdfText(element, budget)
     switch (node.kind) {
       case "Heading": {
         const level = Num.clamp(node.level ?? 1, { minimum: 1, maximum: 6 }) as 1 | 2 | 3 | 4 | 5 | 6
-        if (node.text.length > 0) {
-          blocks.push({ _tag: "Heading", level, children: [{ _tag: "Text", text: node.text }] })
+        if (text.length > 0) {
+          blocks.push({ _tag: "Heading", level, children: toInlines(text) })
         }
         break
       }
       case "Paragraph": {
-        if (node.text.length > 0) {
-          blocks.push({ _tag: "Paragraph", children: [{ _tag: "Text", text: node.text }] })
+        if (text.length > 0) {
+          blocks.push({ _tag: "Paragraph", children: toInlines(text) })
         }
         break
       }
       case "List": {
-        const listBlock = readOdtList(node.element, budget)
+        const listBlock = readOdtList(element, budget, toInlines)
         if (listBlock !== undefined) blocks.push(listBlock)
         break
       }
       case "Table": {
-        const tbl = readOdfTable(node.element, budget, rectBudget)
+        const tbl = readOdfTable(element, budget, rectBudget, toInlines)
         if (tbl !== undefined) blocks.push(tbl)
         break
       }
@@ -74,6 +120,23 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   return makeDocument(blocks, metadata)
 }
 
+/** The text of inline content, with its notes apart when `Odt` can write them. */
+const odtParagraph = (inlines: ReadonlyArray<IrInline>, notes: { next: number }): Odt.Paragraph => {
+  const segments: Array<Odt.Inline> = []
+  let hasNotes = false
+  const visit = (nodes: ReadonlyArray<IrInline>): void => {
+    for (const node of nodes) {
+      if (node._tag === "Footnote") {
+        hasNotes = true
+        segments.push(Odt.footnote(`${notes.next++}`, plainText(withoutNotes(node.children))))
+      } else if ("children" in node) visit(node.children)
+      else segments.push(plainText([node]))
+    }
+  }
+  visit(inlines)
+  return Odt.paragraph(hasNotes ? segments : plainText(inlines))
+}
+
 const isInlineableOdtFirst = (b: IrBlock): boolean =>
   b._tag === "Paragraph" || b._tag === "Heading" || b._tag === "CodeBlock" || b._tag === "Blockquote"
 
@@ -88,7 +151,9 @@ const isSimpleOdtListEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
 
 const toSimpleOdtListItem = (itemBlocks: ReadonlyArray<IrBlock>): Odt.ListItem => {
   const first = itemBlocks[0]!
-  const text = first._tag === "Paragraph" ? plainText(first.children) : plainBlocksText([first])
+  const text = first._tag === "Paragraph"
+    ? plainText(withoutNotes(first.children))
+    : plainText(withoutNotes(blocksInlines([first])))
   const nestedLists = Arr.filter(
     Arr.drop(itemBlocks, 1),
     (b): b is Extract<IrBlock, { readonly _tag: "List" }> => b._tag === "List"
@@ -98,18 +163,18 @@ const toSimpleOdtListItem = (itemBlocks: ReadonlyArray<IrBlock>): Odt.ListItem =
   return { text, items, ordered: nestedLists[0]!.ordered }
 }
 
-const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Block> =>
+const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>, notes: { next: number }): ReadonlyArray<Odt.Block> =>
   Arr.flatMap(blocks, (block): ReadonlyArray<Odt.Block> => {
     switch (block._tag) {
       case "Heading":
-        return [Odt.heading(block.level, plainText(block.children))]
+        return [Odt.heading(block.level, plainText(withoutNotes(block.children)))]
       case "Paragraph":
-        return [Odt.paragraph(plainText(block.children))]
+        return [odtParagraph(block.children, notes)]
       case "CodeBlock":
         return [Odt.paragraph(block.code)]
       case "Blockquote": {
-        const text = plainBlocksText(block.blocks)
-        return text.length === 0 ? [] : [Odt.paragraph(text)]
+        const content = blocksInlines(block.blocks)
+        return content.length === 0 ? [] : [odtParagraph(content, notes)]
       }
       case "List": {
         const out: Array<Odt.Block> = []
@@ -128,7 +193,9 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Bloc
           let idx = 0
           if (isInlineableOdtFirst(itemBlocks[0]!)) {
             const first = itemBlocks[0]!
-            const text = first._tag === "Paragraph" ? plainText(first.children) : plainBlocksText([first])
+            const text = first._tag === "Paragraph"
+              ? plainText(withoutNotes(first.children))
+              : plainText(withoutNotes(blocksInlines([first])))
             idx = 1
             const nestedLists: Array<Extract<IrBlock, { readonly _tag: "List" }>> = []
             while (idx < itemBlocks.length) {
@@ -152,7 +219,7 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Bloc
           }
           flushPending()
           for (; idx < itemBlocks.length; idx++) {
-            for (const extra of renderOdtBlocks([itemBlocks[idx]!])) out.push(extra)
+            for (const extra of renderOdtBlocks([itemBlocks[idx]!], notes)) out.push(extra)
           }
         }
         flushPending()
@@ -162,8 +229,8 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Bloc
         return [
           Odt.table(
             [
-              Arr.map(block.headers, plainText),
-              ...Arr.map(block.rows, (r) => Arr.map(r, plainText))
+              Arr.map(block.headers, (cell) => plainText(withoutNotes(cell))),
+              ...Arr.map(block.rows, (r) => Arr.map(r, (cell) => plainText(withoutNotes(cell))))
             ],
             { header: true }
           )
@@ -174,7 +241,7 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Odt.Bloc
   })
 
 export const writeOdt = (ir: IrDocument): Odt.Document => {
-  const odtBlocks = renderOdtBlocks(ir.blocks)
+  const odtBlocks = renderOdtBlocks(ir.blocks, { next: 1 })
   const base = ir.metadata === undefined
     ? Odt.empty
     : Odt.setMetadata(Odt.empty, {
@@ -189,7 +256,8 @@ export const writeOdt = (ir: IrDocument): Odt.Document => {
 const readOdfTable = (
   tbl: Xml.Element,
   budget: OdfExpansionBudget,
-  rectBudget: { remaining: number }
+  rectBudget: { remaining: number },
+  toInlines: NoteSplitter = plainInlines
 ): IrBlock | undefined => {
   const grid = readOdfTableGrid(tbl, budget)
   const first = grid[0]
@@ -203,10 +271,7 @@ const readOdfTable = (
     })
   }
   rectBudget.remaining -= grid.length * cols
-  const toCell = (raw: string): ReadonlyArray<{ readonly _tag: "Text"; readonly text: string }> => {
-    const text = Str.trim(raw)
-    return text.length > 0 ? [{ _tag: "Text" as const, text }] : []
-  }
+  const toCell = (raw: string): ReadonlyArray<IrInline> => toInlines(Str.trim(raw))
   return {
     _tag: "Table",
     headers: Arr.makeBy(cols, (c) => toCell(first[c] ?? "")),

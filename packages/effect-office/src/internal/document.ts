@@ -8,6 +8,7 @@ import {
   type CodeBlock as IrCodeBlock,
   type Document as IrDocument,
   type Emphasis as IrEmphasis,
+  type Footnote as IrFootnote,
   type HardBreak as IrHardBreak,
   type Heading as IrHeading,
   type Image as IrImage,
@@ -37,6 +38,7 @@ export {
   type IrCodeBlock,
   type IrDocument,
   type IrEmphasis,
+  type IrFootnote,
   type IrHardBreak,
   type IrHeading,
   type IrImage,
@@ -122,30 +124,109 @@ export const flattenListItems = (
     return lines
   })
 
-/** Extracts plain text lines from nested blocks (such as a blockquote). */
-export const plainBlocksText = (blocks: ReadonlyArray<IrBlock>): string =>
-  Arr.join(
-    Arr.filter(
-      Arr.map(blocks, (inner): string => {
-        switch (inner._tag) {
-          case "Paragraph":
-          case "Heading":
-            return plainText(inner.children)
-          case "CodeBlock":
-            return inner.code
-          case "Blockquote":
-            return plainBlocksText(inner.blocks)
-          case "List":
-            return Arr.join(Arr.map(flattenListItems(inner.items), plainText), "\n")
-          case "Table":
-          case "Rule":
-            return ""
+/** The content of nested blocks (such as a blockquote) as one sequence, with a line for each. */
+export const blocksInlines = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<IrInline> => {
+  const lines = Arr.flatMap(blocks, (block): ReadonlyArray<ReadonlyArray<IrInline>> => {
+    switch (block._tag) {
+      case "Paragraph":
+      case "Heading":
+        return [block.children]
+      case "CodeBlock":
+        return [[{ _tag: "Text", text: block.code }]]
+      case "Blockquote":
+        return [blocksInlines(block.blocks)]
+      case "List":
+        return flattenListItems(block.items)
+      case "Table":
+      case "Rule":
+        return []
+    }
+  })
+  return joinLines(lines)
+}
+
+/** Joins lines of inline content with line breaks, leaving out empty ones. */
+const joinLines = (lines: ReadonlyArray<ReadonlyArray<IrInline>>): ReadonlyArray<IrInline> => {
+  const out: Array<IrInline> = []
+  for (const line of lines) {
+    if (line.length === 0) continue
+    if (out.length > 0) out.push({ _tag: "HardBreak" })
+    for (const node of line) out.push(node)
+  }
+  return out
+}
+
+const mapNotes = (
+  inlines: ReadonlyArray<IrInline>,
+  f: (note: IrFootnote) => ReadonlyArray<IrInline>
+): ReadonlyArray<IrInline> =>
+  Arr.flatMap(inlines, (node): ReadonlyArray<IrInline> => {
+    switch (node._tag) {
+      case "Footnote":
+        return f(node)
+      case "Strong":
+      case "Emphasis":
+      case "Underline":
+      case "Strike":
+      case "Superscript":
+      case "Subscript":
+      case "Link":
+        return [{ ...node, children: mapNotes(node.children, f) }]
+      default:
+        return [node]
+    }
+  })
+
+/** Puts notes in brackets where they are referred to, for places that cannot have a note, such as another note. */
+export const withoutNotes = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
+  mapNotes(inlines, (note) => [
+    { _tag: "Text", text: " (" },
+    ...withoutNotes(note.children),
+    { _tag: "Text", text: ")" }
+  ])
+
+/** Replaces notes with raised numbers, and puts their text after a rule at the end. */
+export const notesAtEnd = (doc: IrDocument): IrDocument => {
+  const notes = new Map<IrFootnote, { readonly mark: IrInline; readonly text: IrBlock }>()
+  const number = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
+    mapNotes(inlines, (note) => {
+      const existing = notes.get(note)
+      if (existing !== undefined) return [existing.mark]
+      const mark: IrInline = { _tag: "Superscript", children: [{ _tag: "Text", text: `${notes.size + 1}` }] }
+      notes.set(note, {
+        mark,
+        text: { _tag: "Paragraph", children: [mark, { _tag: "Text", text: " " }, ...withoutNotes(note.children)] }
+      })
+      return [mark]
+    })
+  const visit = (block: IrBlock): IrBlock => {
+    switch (block._tag) {
+      case "Heading":
+      case "Paragraph":
+        return { ...block, children: number(block.children) }
+      case "Blockquote":
+        return { ...block, blocks: Arr.map(block.blocks, visit) }
+      case "List":
+        return { ...block, items: Arr.map(block.items, (item) => Arr.map(item, visit)) }
+      case "Table":
+        return {
+          ...block,
+          headers: Arr.map(block.headers, number),
+          rows: Arr.map(block.rows, (row) => Arr.map(row, number))
         }
-      }),
-      Str.isNonEmpty
-    ),
-    "\n"
-  )
+      case "CodeBlock":
+      case "Rule":
+        return block
+    }
+  }
+  const blocks = Arr.map(doc.blocks, visit)
+  return notes.size === 0
+    ? doc
+    : makeDocument(
+      [...blocks, { _tag: "Rule" }, ...Arr.map(Arr.fromIterable(notes.values()), (note) => note.text)],
+      doc.metadata
+    )
+}
 
 /** Peels pure formatting wrappers around a single inline child (for standalone image/link detection). */
 export const unwrapFormattingInline = (node: IrInline): IrInline => {
