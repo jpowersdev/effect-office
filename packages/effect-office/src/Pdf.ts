@@ -25,6 +25,19 @@ import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
 import {
+  type Corners,
+  type Engine as BoxEngine,
+  fitContent,
+  type LaidBox,
+  layout,
+  layoutAbsolute,
+  makeEngine,
+  type Measure as BoxMeasure,
+  resolveLength,
+  type Split as BoxSplit,
+  split as splitBox
+} from "./internal/pdfBox.ts"
+import {
   builtinEncoding,
   type Face,
   glyphsOf,
@@ -69,6 +82,7 @@ import {
   layoutRuns,
   type Line,
   type Matrix,
+  minContentWidth,
   multiply,
   rgb,
   type Run,
@@ -180,6 +194,11 @@ export interface Span extends TextStyle {
   readonly _tag: "Text"
   readonly text: string
   readonly link?: string | undefined
+  /**
+   * Shows the number of the page the text is on (`"page"`) or the number of pages
+   * (`"pages"`) in place of `text`. Made by `pageNumber` and `pageCount`.
+   */
+  readonly field?: "page" | "pages" | undefined
 }
 
 /**
@@ -518,6 +537,136 @@ export interface Drawing {
 }
 
 /**
+ * A length in points, or a percentage of the parent box's content width (for widths) or
+ * height (for heights), written like `"50%"`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type Length = number | `${number}%`
+
+/**
+ * One side of a box's border: its width in points, hex RGB color, and line style
+ * (`"solid"` when left out).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface BorderSide {
+  readonly width: number
+  readonly color: string
+  readonly style?: "solid" | "dashed" | "dotted" | undefined
+}
+
+/**
+ * A box: blocks laid out in a row or a column, with padding, borders, rounded corners and
+ * a background, sized and placed as CSS flexbox does.
+ *
+ * **Details**
+ *
+ * Children stack in a column unless `direction` is `"row"`. Along that main axis, `gap`
+ * separates them and `justify` places them; across it, `align` (or a child box's
+ * `alignSelf`) places them, and `"stretch"`, the default, makes a child box as wide as a
+ * column or as tall as its row. In a row, a child starts as wide as its content (or its
+ * `width`); leftover space goes to children with `grow`, and when they don't fit, children
+ * without a `width` shrink, no narrower than their longest word. With `wrap`, a row breaks
+ * onto more lines instead.
+ *
+ * `width` and `height` include padding and border. A child box with `position` leaves the
+ * flow and sits that far inside its parent's padding box (or the page, for a box at the top
+ * of a page or flow).
+ *
+ * In a column, blocks keep their `spaceBefore` and `spaceAfter` from their neighbors, as on
+ * a page, but not from the box's edges. In a row they don't apply.
+ *
+ * In `flow`, a box too tall for the page is split between children, and a row by cutting
+ * each of its children at the same depth; the part before the break loses its bottom
+ * border and padding, the part after loses its top ones. A box with `keepTogether` moves
+ * to the next page instead, if it fits there; one with a `height`, or a wrapping column,
+ * is never split. `breakBefore` starts a new page. A box with `fixed`, at the top of a
+ * flow, repeats on every page from the one it appears on: with `position`, at that place
+ * on each page; otherwise at the top of each page, above the content (one that comes after
+ * content on a page starts on the next page).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Box {
+  readonly _tag: "Box"
+  readonly children: ReadonlyArray<Block>
+  /** `"column"` (the default) stacks children; `"row"` puts them side by side. */
+  readonly direction?: "row" | "column" | undefined
+  /** How children are placed along the main axis when there is room left. */
+  readonly justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly" | undefined
+  /** How children are placed across the main axis; `"stretch"` when left out. */
+  readonly align?: "stretch" | "start" | "center" | "end" | undefined
+  /** How this box is placed across its parent's main axis, in place of the parent's `align`. */
+  readonly alignSelf?: "stretch" | "start" | "center" | "end" | undefined
+  /** Breaks a row that doesn't fit onto more lines (or a column of set height into more columns). */
+  readonly wrap?: boolean | undefined
+  /** Space between children, and between wrapped lines, in points. */
+  readonly gap?: number | undefined
+  /** Space inside the border, in points: one for every side, or each side. */
+  readonly padding?:
+    | number
+    | {
+      readonly top?: number | undefined
+      readonly right?: number | undefined
+      readonly bottom?: number | undefined
+      readonly left?: number | undefined
+    }
+    | undefined
+  /** One border for every side, or each side. */
+  readonly border?:
+    | BorderSide
+    | {
+      readonly top?: BorderSide | undefined
+      readonly right?: BorderSide | undefined
+      readonly bottom?: BorderSide | undefined
+      readonly left?: BorderSide | undefined
+    }
+    | undefined
+  /** Corner radius in points: one for every corner, or each corner. */
+  readonly radius?:
+    | number
+    | {
+      readonly topLeft?: number | undefined
+      readonly topRight?: number | undefined
+      readonly bottomRight?: number | undefined
+      readonly bottomLeft?: number | undefined
+    }
+    | undefined
+  /** Background color, hex RGB. */
+  readonly fill?: string | undefined
+  readonly width?: Length | undefined
+  readonly height?: Length | undefined
+  /** This box's share of the space left over in its parent's main axis; 0 when left out. */
+  readonly grow?: number | undefined
+  /** How much this box gives up, against its siblings, when they don't fit; 1 when left out. */
+  readonly shrink?: number | undefined
+  /** Takes the box out of the flow and places it this many points inside its parent. */
+  readonly position?:
+    | {
+      readonly top?: number | undefined
+      readonly right?: number | undefined
+      readonly bottom?: number | undefined
+      readonly left?: number | undefined
+    }
+    | undefined
+  /** At the top of a flow: repeats the box on every page from the one it appears on. */
+  readonly fixed?: boolean | undefined
+  /** In a flow: moves the box to the next page rather than split it, if it fits there. */
+  readonly keepTogether?: boolean | undefined
+  /** In a flow: starts the box on a new page. */
+  readonly breakBefore?: boolean | undefined
+  readonly spaceBefore?: number | undefined
+  readonly spaceAfter?: number | undefined
+}
+
+/**
  * A clickable link annotation rectangle on a page (PDF coordinates, origin bottom-left).
  *
  * @stability experimental
@@ -601,7 +750,7 @@ export interface ExtractedImage {
  * @category models
  * @since 0.1.0
  */
-export type Block = Paragraph | List | Table | Image | Rule | Drawing
+export type Block = Paragraph | List | Table | Image | Rule | Drawing | Box
 
 /**
  * A new PDF page described by blocks. Dimensions and margin are in points
@@ -635,7 +784,9 @@ export interface FlowOptions {
   readonly width?: number | undefined
   readonly height?: number | undefined
   readonly margin?: number | undefined
+  /** Flows the content down this many columns side by side on each page; 1 when left out. */
   readonly columns?: number | undefined
+  /** The space between columns, in points; 18 when left out. */
   readonly columnGap?: number | undefined
   readonly footer?: string | ((page: number, total: number) => string) | undefined
 }
@@ -803,7 +954,13 @@ export const drawing = (
 
 /**
  * Flows blocks across as many pages as needed, splitting long paragraphs,
- * lists, and tables (repeating header rows on continuation pages).
+ * lists, tables (repeating header rows on continuation pages) and boxes.
+ *
+ * **Details**
+ *
+ * With `columns`, the content fills each column of a page in turn. Boxes with `fixed`
+ * repeat on every page (see `Box`). `pageNumber` and `pageCount` count the pages of the
+ * flow; a page number shows the page its block starts on.
  *
  * @stability experimental
  * @category constructors
@@ -1049,42 +1206,203 @@ const flowWithFonts = (
   options: FlowOptions | undefined,
   parsedFonts: ReadonlyMap<string, ParsedFont>
 ): ReadonlyArray<Page> => {
+  // Page counts are laid out with a guess at the total, then again with the total found
+  let guess = 1
+  for (let attempt = 0;; attempt++) {
+    const pass = flowPass(blocks, options, parsedFonts, guess)
+    if (!pass.usesFields || pass.pages.length === guess || attempt >= 3) return pass.pages
+    guess = pass.pages.length
+  }
+}
+
+/** Rejects `fixed` on a box inside another box: only boxes at the top of a flow repeat. */
+const checkNotFixed = (children: ReadonlyArray<Block>): void =>
+  Arr.forEach(children, (child) => {
+    if (child._tag !== "Box") return
+    if (child.fixed === true) throw textError("PDF box fixed applies only to boxes at the top of a flow")
+    checkNotFixed(child.children)
+  })
+
+interface FlowedPage {
+  readonly top: ReadonlyArray<Block>
+  readonly columns: ReadonlyArray<ReadonlyArray<Block>>
+  readonly overlay: ReadonlyArray<Block>
+  /** Where the columns start, down from the top of the page. */
+  readonly columnTop: number
+}
+
+const flowPass = (
+  blocks: ReadonlyArray<Block>,
+  options: FlowOptions | undefined,
+  parsedFonts: ReadonlyMap<string, ParsedFont>,
+  totalGuess: number
+): { readonly pages: ReadonlyArray<Page>; readonly usesFields: boolean } => {
   const width = options?.width ?? 612
   const height = options?.height ?? 792
   const margin = options?.margin ?? 54
-  const contentWidth = width - margin * 2
+  const columns = options?.columns ?? 1
+  if (!Number.isInteger(columns) || columns < 1 || columns > 64) {
+    throw textError(`PDF flow columns must be a whole number from 1 to 64, got ${columns}`)
+  }
+  const columnGap = options?.columnGap ?? 18
+  if (!Number.isFinite(columnGap) || columnGap < 0) {
+    throw textError(`PDF flow column gap must be a finite number of at least 0, got ${columnGap}`)
+  }
+  const pageContentWidth = width - margin * 2
+  const pageContentHeight = height - margin * 2
+  const contentWidth = (pageContentWidth - columnGap * (columns - 1)) / columns
+  if (!(contentWidth > 0)) {
+    throw textError(`PDF flow has no room for ${columns} columns ${columnGap} pt apart in ${pageContentWidth} pt`)
+  }
   const bottomLimit = margin
-  const usableHeight = height - margin * 2
   const registered = (name: string) => parsedFonts.get(name)
+  const engine = makeBoxEngine(registered)
 
-  const pagesOut: Array<Array<Block>> = []
+  const pagesOut: Array<FlowedPage> = []
+  const fixedTop: Array<Box> = []
+  const fixedOverlay: Array<Box> = []
+  let usesFields = false
+  let pageTop: Array<Block> = []
+  let pageOverlay: Array<Block> = []
+  let pageColumns: Array<ReadonlyArray<Block>> = []
   let current: Array<Block> = []
-  let y = height - margin
+  let placed = 0
+  let columnIndex = 0
+  let columnTop = height - margin
+  let y = columnTop
   const tablePaddingBudget = { remaining: 500_000 }
 
-  const flushPage = () => {
-    pagesOut.push(current)
-    current = []
-    y = height - margin
+  /** A block with its page number fields filled for the page being laid out. */
+  const fill = <B extends Block>(block: B): B => {
+    if (!hasFields(block)) return block
+    usesFields = true
+    return fillFields(block, pagesOut.length + 1, totalGuess) as B
   }
 
-  for (const block of blocks) {
+  /** Puts a fixed box at the top of the page, above the columns. */
+  const placeTop = (box: Box) => {
+    const filled = fill(box)
+    const space = spacingOf(filled)
+    const root = rootGeometry(engine, filled, pageContentWidth, pageContentHeight)
+    pageTop.push(filled)
+    columnTop -= space.before + layout(engine, filled, root.width, root.height).height + space.after
+    y = columnTop
+  }
+
+  const startPage = () => {
+    pageTop = []
+    pageColumns = []
+    current = []
+    placed = 0
+    columnIndex = 0
+    columnTop = height - margin
+    y = columnTop
+    pageOverlay = Arr.map(fixedOverlay, fill)
+    Arr.forEach(fixedTop, placeTop)
+  }
+
+  const endPage = () => {
+    pagesOut.push({ top: pageTop, columns: [...pageColumns, current], overlay: pageOverlay, columnTop })
+  }
+
+  const finishPage = () => {
+    endPage()
+    startPage()
+  }
+
+  /** Moves on to the next column, or the next page after the last column. */
+  const flushPage = () => {
+    if (columnIndex < columns - 1) {
+      pageColumns.push(current)
+      current = []
+      placed = 0
+      columnIndex++
+      y = columnTop
+      return
+    }
+    finishPage()
+  }
+
+  const place = (block: Block) => {
+    current.push(block)
+    placed++
+  }
+
+  const flowBox = (box: Box) => {
+    if (box.breakBefore === true && (placed > 0 || columnIndex > 0)) finishPage()
+    // A height in percent is of the page's content area
+    let piece: Box | undefined = typeof box.height === "string"
+      ? { ...box, height: resolveLength(engine.measure, box.height, pageContentHeight, "height") }
+      : box
+    while (piece !== undefined) {
+      const space = spacingOf(piece)
+      const before = placed === 0 ? 0 : space.before
+      const root = rootGeometry(engine, piece, contentWidth, pageContentHeight)
+      const available = y - before - bottomLimit
+      let result: BoxSplit | undefined
+      if (piece.keepTogether === true) {
+        const whole: number = layout(engine, piece, root.width, root.height).height
+        result = whole <= available + 1e-6
+          ? { head: piece, tail: undefined }
+          : placed > 0 && whole <= columnTop - bottomLimit + 1e-6
+          ? undefined
+          : splitBox(engine, { ...piece, keepTogether: false }, root.width, root.height, available, placed === 0)
+      } else {
+        result = splitBox(engine, piece, root.width, root.height, available, placed === 0)
+      }
+      if (result === undefined) {
+        flushPage()
+        continue
+      }
+      // A box as wide as its content keeps the width it was split at
+      const keepWidth: boolean = result.tail !== undefined && piece.width === undefined
+      const head = keepWidth ? { ...result.head as Box, width: root.width } : result.head as Box
+      place(placed === 0 ? { ...head, spaceBefore: 0 } : head)
+      y -= before + layout(engine, head, root.width, root.height).height + spacingOf(head).after
+      piece = result.tail === undefined
+        ? undefined
+        : keepWidth
+        ? { ...result.tail as Box, width: root.width }
+        : result.tail as Box
+      if (piece !== undefined) flushPage()
+    }
+  }
+
+  for (const raw of blocks) {
+    if (raw._tag === "Box") {
+      checkNotFixed(raw.children)
+      if (raw.fixed === true) {
+        if (raw.position !== undefined) {
+          fixedOverlay.push(raw)
+          pageOverlay.push(fill(raw))
+        } else {
+          fixedTop.push(raw)
+          if (placed === 0 && columnIndex === 0) placeTop(raw)
+        }
+        continue
+      }
+      if (raw.position !== undefined) {
+        pageOverlay.push(fill(raw))
+        continue
+      }
+    }
+    const block = fill(raw)
     switch (block._tag) {
       case "Paragraph": {
         const pad = paragraphPadding(block)
-        const spaceBefore = current.length === 0 ? 0 : (block.spaceBefore ?? 0)
+        const spaceBefore = placed === 0 ? 0 : (block.spaceBefore ?? 0)
         const spaceAfter = block.spaceAfter ?? 7
         const { text, laid } = layoutParagraph(block, contentWidth, registered)
         const boxHeight = laid.height + pad.y * 2
 
         if (y - spaceBefore - boxHeight >= bottomLimit) {
-          current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
+          place(placed === 0 ? { ...block, spaceBefore: 0 } : block)
           y -= spaceBefore + boxHeight + spaceAfter
           break
         }
-        if (current.length > 0 && boxHeight <= usableHeight) {
+        if (placed > 0 && boxHeight <= (columnTop - bottomLimit)) {
           flushPage()
-          current.push({ ...block, spaceBefore: 0 })
+          place({ ...block, spaceBefore: 0 })
           y -= boxHeight + spaceAfter
           break
         }
@@ -1092,7 +1410,7 @@ const flowWithFonts = (
         const lines = laid.lines
         let index = 0
         while (index < lines.length) {
-          const lead = index === 0 && current.length > 0 ? spaceBefore : 0
+          const lead = index === 0 && placed > 0 ? spaceBefore : 0
           const available = y - lead - bottomLimit - pad.y * 2
           let count = 0
           let height = 0
@@ -1101,7 +1419,7 @@ const flowWithFonts = (
             count++
           }
           if (count === 0) {
-            if (current.length > 0) {
+            if (placed > 0) {
               flushPage()
               continue
             }
@@ -1119,7 +1437,7 @@ const flowWithFonts = (
           }
           // A piece whose last line wrapped carries on; one that ends at a newline ends a paragraph
           const wraps = !isLast && block.align === "justify" && !lines[index + count - 1]!.last
-          current.push(wraps ? continued(piece) : piece)
+          place(wraps ? continued(piece) : piece)
           y -= lead + height + pad.y * 2 + (isLast ? spaceAfter : 0)
           index += count
           if (!isLast) flushPage()
@@ -1133,7 +1451,7 @@ const flowWithFonts = (
 
         const flushListChunk = () => {
           if (chunk.length === 0) return
-          current.push({
+          place({
             _tag: "List",
             kind: block.kind,
             items: chunk,
@@ -1145,7 +1463,7 @@ const flowWithFonts = (
         for (let i = 0; i < block.items.length; i++) {
           const item = block.items[i]!
           const itemHeight = layoutListItem(item, contentWidth, registered).height + 3
-          if (y - itemHeight < bottomLimit && (current.length > 0 || chunk.length > 0)) {
+          if (y - itemHeight < bottomLimit && (placed > 0 || chunk.length > 0)) {
             flushListChunk()
             flushPage()
             chunkStart = baseStart + i
@@ -1186,8 +1504,8 @@ const flowWithFonts = (
 
         if (bodyRows.length === 0) {
           if (headerRow !== undefined) {
-            if (y - headerH < bottomLimit && current.length > 0) flushPage()
-            current.push(block)
+            if (y - headerH < bottomLimit && placed > 0) flushPage()
+            place(block)
             y -= headerH + 10
           }
           break
@@ -1200,12 +1518,12 @@ const flowWithFonts = (
         }
         const flushTableChunk = () => {
           if (chunkRows.length === 0) return
-          current.push({ ...block, rows: chunkRows })
+          place({ ...block, rows: chunkRows })
           chunkRows = []
         }
 
         const firstBodyH = rowHeight(bodyRows[0]!, false)
-        if (y - headerH - firstBodyH < bottomLimit && current.length > 0) flushPage()
+        if (y - headerH - firstBodyH < bottomLimit && placed > 0) flushPage()
         startChunk()
 
         for (const row of bodyRows) {
@@ -1229,40 +1547,57 @@ const flowWithFonts = (
           : block.height * (info.width / info.height))
         const imgH = block.height ?? imgW * (info.height / info.width)
         const spaceAfter = block.spaceAfter ?? 10
-        if (y - imgH < bottomLimit && current.length > 0) flushPage()
-        current.push(block)
+        if (y - imgH < bottomLimit && placed > 0) flushPage()
+        place(block)
         y -= imgH + spaceAfter
         break
       }
       case "Rule": {
-        const spaceBefore = current.length === 0 ? 0 : (block.spaceBefore ?? 4)
+        const spaceBefore = placed === 0 ? 0 : (block.spaceBefore ?? 4)
         const spaceAfter = block.spaceAfter ?? 10
-        if (y - spaceBefore - 2 < bottomLimit && current.length > 0) flushPage()
-        current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
+        if (y - spaceBefore - 2 < bottomLimit && placed > 0) flushPage()
+        place(placed === 0 ? { ...block, spaceBefore: 0 } : block)
         y -= spaceBefore + spaceAfter
         break
       }
       case "Drawing": {
         const spaceAfter = block.spaceAfter ?? 10
-        if (y - block.height < bottomLimit && current.length > 0) flushPage()
-        current.push(block)
+        if (y - block.height < bottomLimit && placed > 0) flushPage()
+        place(block)
         y -= block.height + spaceAfter
+        break
+      }
+      case "Box": {
+        flowBox(block)
         break
       }
     }
   }
 
-  if (current.length > 0 || pagesOut.length === 0) pagesOut.push(current)
+  if (placed > 0 || pageColumns.length > 0 || pagesOut.length === 0) endPage()
 
   const total = pagesOut.length
-  return Arr.map(pagesOut, (pageBlocks, index): Page => {
+  const pages = Arr.map(pagesOut, (out, index): Page => {
     const footer = options?.footer === undefined
       ? undefined
       : typeof options.footer === "function"
       ? options.footer(index + 1, total)
       : options.footer
-    return page(pageBlocks, { width, height, margin, ...(footer === undefined ? {} : { footer }) })
+    const body = columns === 1
+      ? out.columns[0] ?? []
+      : Arr.map(out.columns, (columnBlocks, i) =>
+        box(columnBlocks, {
+          position: { top: height - out.columnTop, left: margin + i * (contentWidth + columnGap) },
+          width: contentWidth
+        }))
+    return page([...out.top, ...body, ...out.overlay], {
+      width,
+      height,
+      margin,
+      ...(footer === undefined ? {} : { footer })
+    })
   })
+  return { pages, usesFields }
 }
 
 /**
@@ -1385,6 +1720,75 @@ export const image = (
 export const rule = (options?: Omit<Rule, "_tag">): Rule => ({ _tag: "Rule", ...options })
 
 /**
+ * Creates a box: blocks laid out in a row or a column, with padding, borders, rounded
+ * corners and a background. See `Box` for how children are sized and placed.
+ *
+ * **Example** (Two cards side by side, the second twice as wide)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const card = (title: string, body: string, grow: number) =>
+ *   Pdf.box([Pdf.heading(2, title), Pdf.paragraph(body)], {
+ *     grow,
+ *     padding: 12,
+ *     radius: 6,
+ *     fill: "F1F5F9",
+ *     border: { left: { width: 3, color: "2563EB" } }
+ *   })
+ *
+ * const pages = Pdf.flow([
+ *   Pdf.box([card("Census", "142 of 160 beds filled.", 1), card("Staffing", "Two units need a float nurse.", 2)], {
+ *     direction: "row",
+ *     gap: 12
+ *   })
+ * ])
+ * pages.length // => 1
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const box = (children: ReadonlyArray<Block>, options?: Omit<Box, "_tag" | "children">): Box => ({
+  _tag: "Box",
+  children,
+  ...options
+})
+
+/**
+ * A span that shows the number of the page it is on, counted from 1: within the flow it
+ * was laid out in, or within the document for a page made with `page`.
+ *
+ * **Example** (A footer repeated on every page)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const footer = Pdf.box([
+ *   Pdf.paragraph(["Page ", Pdf.pageNumber(), " of ", Pdf.pageCount()], { align: "center", size: 8 })
+ * ], { fixed: true, position: { left: 54, right: 54, bottom: 24 } })
+ *
+ * Pdf.flow([footer, Pdf.paragraph("Shift report")]).length // => 1
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const pageNumber = (style?: TextStyle): Span => ({ _tag: "Text", text: "", ...style, field: "page" })
+
+/**
+ * A span that shows the number of pages: of the flow it was laid out in, or of the document
+ * for a page made with `page`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const pageCount = (style?: TextStyle): Span => ({ _tag: "Text", text: "", ...style, field: "pages" })
+
+/**
  * Lists the pages of a PDF document, in order.
  *
  * @stability experimental
@@ -1410,36 +1814,37 @@ const drawnText = (ops: ReadonlyArray<DrawOp>): ReadonlyArray<string> =>
     return text.length > 0 ? [text] : []
   })
 
-const extractBlockPageText = (pageSpec: Page): string => {
-  const lines: Array<string> = []
-  for (const block of pageSpec.blocks) {
-    switch (block._tag) {
-      case "Paragraph": {
-        const text = plainText(block.text, block)
-        if (text.length > 0) lines.push(text)
-        break
-      }
-      case "List": {
-        const start = block.start ?? 1
-        Arr.forEach(block.items, (item, i) => {
-          const text = plainText(item)
-          lines.push(block.kind === "bullet" ? `• ${text}` : `${start + i}. ${text}`)
-        })
-        break
-      }
-      case "Table":
-        for (const row of block.rows) lines.push(Arr.join(Arr.map(row, cellTextOf), "\t"))
-        break
-      case "Drawing":
-        lines.push(...drawnText(block.ops))
-        break
-      case "Image":
-      case "Rule":
-        break
+const blockText = (block: Block): ReadonlyArray<string> => {
+  switch (block._tag) {
+    case "Paragraph": {
+      const text = plainText(block.text, block)
+      return text.length > 0 ? [text] : []
     }
+    case "List": {
+      const start = block.start ?? 1
+      return Arr.map(block.items, (item, i) => {
+        const text = plainText(item)
+        return block.kind === "bullet" ? `• ${text}` : `${start + i}. ${text}`
+      })
+    }
+    case "Table":
+      return Arr.map(block.rows, (row) => Arr.join(Arr.map(row, cellTextOf), "\t"))
+    case "Drawing":
+      return drawnText(block.ops)
+    case "Box":
+      return Arr.flatMap(block.children, blockText)
+    case "Image":
+    case "Rule":
+      return []
   }
-  if (pageSpec.footer !== undefined && pageSpec.footer.length > 0) lines.push(pageSpec.footer)
-  return Arr.join(lines, "\n")
+}
+
+const extractBlockPageText = (pageSpec: Page, pageNumber: number, pageCount: number): string => {
+  const lines = Arr.flatMap(pageSpec.blocks, (block) => blockText(fillFields(block, pageNumber, pageCount)))
+  return Arr.join(
+    pageSpec.footer !== undefined && pageSpec.footer.length > 0 ? [...lines, pageSpec.footer] : lines,
+    "\n"
+  )
 }
 
 /**
@@ -1460,9 +1865,9 @@ export const extractText: (self: Document) => Effect.Effect<ReadonlyArray<string
     "Pdf.extractText"
   )(function*(self: Document) {
     const out: Array<string> = []
-    for (const item of self.items) {
+    for (const [index, item] of self.items.entries()) {
       if (item._tag === "Page") {
-        out.push(extractBlockPageText(item))
+        out.push(extractBlockPageText(item, index + 1, self.items.length))
       } else {
         const pageText = yield* extractExistingPageText(item.objects, item.pageId, item.inheritedResources)
         out.push(pageText)
@@ -3288,6 +3693,82 @@ const sliceSpans = (spans: ReadonlyArray<Span>, start: number, end: number): Rea
   return out
 }
 
+// -- Page number fields ---------------------------------------------------------
+
+const mapContent = (content: Content, f: (span: Span) => Span): Content =>
+  typeof content === "string"
+    ? content
+    : "_tag" in content
+    ? f(content)
+    : Arr.map(content, (part) => typeof part === "string" ? part : f(part))
+
+const mapOpContent = (op: DrawOp, f: (span: Span) => Span): DrawOp =>
+  op.op === "text" || op.op === "textBox"
+    ? { ...op, text: mapContent(op.text, f) }
+    : op.op === "group"
+    ? { ...op, ops: Arr.map(op.ops, (inner) => mapOpContent(inner, f)) }
+    : op
+
+/** A block with `f` applied to every span of its text, its children's included. */
+const mapBlockContent = (block: Block, f: (span: Span) => Span): Block => {
+  switch (block._tag) {
+    case "Paragraph":
+      return { ...block, text: mapContent(block.text, f) }
+    case "List":
+      return { ...block, items: Arr.map(block.items, (item) => mapContent(item, f)) }
+    case "Table":
+      return {
+        ...block,
+        rows: Arr.map(
+          block.rows,
+          (row) => Arr.map(row, (c) => isTableCell(c) ? { ...c, text: mapContent(c.text, f) } : mapContent(c, f))
+        )
+      }
+    case "Drawing":
+      return { ...block, ops: Arr.map(block.ops, (op) => mapOpContent(op, f)) }
+    case "Box":
+      return { ...block, children: Arr.map(block.children, (child) => mapBlockContent(child, f)) }
+    case "Image":
+    case "Rule":
+      return block
+  }
+}
+
+const contentHasFields = (content: Content): boolean =>
+  typeof content !== "string" && Arr.some(spansOf(content), (span) => span.field !== undefined)
+
+const opHasFields = (op: DrawOp): boolean =>
+  op.op === "text" || op.op === "textBox"
+    ? contentHasFields(op.text)
+    : op.op === "group" && Arr.some(op.ops, opHasFields)
+
+const hasFields = (block: Block): boolean => {
+  switch (block._tag) {
+    case "Paragraph":
+      return contentHasFields(block.text)
+    case "List":
+      return Arr.some(block.items, contentHasFields)
+    case "Table":
+      return Arr.some(block.rows, (row) => Arr.some(row, (c) => contentHasFields(isTableCell(c) ? c.text : c)))
+    case "Drawing":
+      return Arr.some(block.ops, opHasFields)
+    case "Box":
+      return Arr.some(block.children, hasFields)
+    case "Image":
+    case "Rule":
+      return false
+  }
+}
+
+/** A block with its page number fields showing `page` and `total`. */
+const fillFields = (block: Block, page: number, total: number): Block =>
+  hasFields(block)
+    ? mapBlockContent(block, (span) =>
+      span.field === undefined
+        ? span
+        : { ...span, text: String(span.field === "page" ? page : total), field: undefined })
+    : block
+
 /** A paragraph piece that `flow` split off and that carries on past its last line. */
 const continues: unique symbol = Symbol.for("effect-office/Pdf/continues")
 
@@ -4166,15 +4647,406 @@ const layoutListItem = (
   return layoutRuns(text.runs, { width: width - listIndent, lineHeight: 1.35, empty: text.empty })
 }
 
+// -- Boxes ----------------------------------------------------------------------
+
+type Registered = (name: string) => ParsedFont | undefined
+
+/** The space a block keeps from its neighbors in a column: on a page, in a flow, in a box. */
+const spacingOf = (block: Block): { readonly before: number; readonly after: number } => {
+  switch (block._tag) {
+    case "Paragraph":
+      return { before: block.spaceBefore ?? 0, after: block.spaceAfter ?? 7 }
+    case "List":
+      return { before: 0, after: block.items.length === 0 ? 5 : 8 }
+    case "Table":
+      return { before: 0, after: 10 }
+    case "Image":
+    case "Drawing":
+      return { before: 0, after: block.spaceAfter ?? 10 }
+    case "Rule":
+      return { before: block.spaceBefore ?? 4, after: block.spaceAfter ?? 10 }
+    case "Box":
+      return { before: block.spaceBefore ?? 0, after: block.spaceAfter ?? 0 }
+  }
+}
+
+/** The size an image is drawn at, no wider than `width` unless it was given a size. */
+const imageSize = (block: Image, width: number) => {
+  const info = inspectImage(block.bytes)
+  const w = block.width ?? (block.height === undefined
+    ? Math.min(width, info.width * 0.75)
+    : block.height * (info.width / info.height))
+  return { width: w, height: block.height ?? w * (info.height / info.width) }
+}
+
+const tableWidths = (block: Table, width: number, budget?: { remaining: number }): ReadonlyArray<number> => {
+  const cols = tableColumnCount(block, budget)
+  return Arr.makeBy(cols, (c) => block.widths?.[c] ?? width / cols)
+}
+
+/** The height of a table row, as the page draws it. */
+const tableRowHeight = (
+  widths: ReadonlyArray<number>,
+  row: ReadonlyArray<Content | TableCell>,
+  isHeader: boolean,
+  registered: Registered
+): number => {
+  const cols = widths.length
+  let col = 0
+  let contentHeight = tableTextSize * tableLineHeight
+  for (const raw of row) {
+    if (col >= cols) break
+    const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+    const w = Num.sumAll(widths.slice(col, col + span))
+    const text = cellText(raw, isHeader, "1E293B", registered)
+    const laid = layoutRuns(text.runs, {
+      width: Math.max(20, w - tablePadX * 2),
+      lineHeight: tableLineHeight,
+      empty: text.empty
+    })
+    contentHeight = Math.max(contentHeight, laid.height)
+    col += span
+  }
+  return contentHeight + tablePadY * 2
+}
+
+const tableRowHeights = (block: Table, width: number, registered: Registered): ReadonlyArray<number> => {
+  const widths = tableWidths(block, width)
+  return Arr.map(block.rows, (row, i) => tableRowHeight(widths, row, block.header === true && i === 0, registered))
+}
+
+/** The width of a table's columns when nothing wraps (`max`), or when every word is on its own line. */
+const tableIntrinsic = (block: Table, registered: Registered, max: boolean): number => {
+  const cols = tableColumnCount(block)
+  const natural = Arr.makeBy(cols, () => 0)
+  Arr.forEach(block.rows, (row, rowIndex) => {
+    let col = 0
+    for (const raw of row) {
+      if (col >= cols) break
+      const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+      if (span === 1) {
+        const text = cellText(raw, block.header === true && rowIndex === 0, "1E293B", registered)
+        const width = max
+          ? layoutRuns(text.runs, { lineHeight: tableLineHeight, empty: text.empty }).width
+          : minContentWidth(text.runs)
+        natural[col] = Math.max(natural[col]!, Math.max(20, width) + tablePadX * 2)
+      }
+      col += span
+    }
+  })
+  return Num.sumAll(Arr.makeBy(cols, (c) => block.widths?.[c] ?? natural[c]!))
+}
+
+const leafHeight = (block: Block, width: number, registered: Registered): number => {
+  switch (block._tag) {
+    case "Paragraph":
+      return layoutParagraph(block, width, registered).laid.height + paragraphPadding(block).y * 2
+    case "List":
+      return Num.sumAll(Arr.map(block.items, (item) => layoutListItem(item, width, registered).height)) +
+        3 * Math.max(0, block.items.length - 1)
+    case "Table":
+      return Num.sumAll(tableRowHeights(block, width, registered))
+    case "Image":
+      return imageSize(block, width).height
+    case "Drawing":
+      return block.height
+    case "Rule":
+    case "Box":
+      return 0
+  }
+}
+
+const leafIntrinsic = (block: Block, registered: Registered, max: boolean): number => {
+  switch (block._tag) {
+    case "Paragraph": {
+      const pad = paragraphPadding(block).x * 2
+      if (max) return layoutParagraph(block, Number.POSITIVE_INFINITY, registered).laid.width + pad
+      const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, registered)
+      return minContentWidth(text.runs, block.indent ?? 0) + pad
+    }
+    case "List":
+      return Arr.reduce(block.items, 0, (widest, item) => {
+        const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, registered)
+        const width = max
+          ? layoutRuns(text.runs, { lineHeight: 1.35, empty: text.empty }).width
+          : minContentWidth(text.runs)
+        return Math.max(widest, width + listIndent)
+      })
+    case "Table":
+      return tableIntrinsic(block, registered, max)
+    case "Image":
+      return imageSize(block, Number.POSITIVE_INFINITY).width
+    case "Drawing":
+      return block.width
+    case "Rule":
+    case "Box":
+      return 0
+  }
+}
+
+const splitParagraph = (
+  block: Paragraph,
+  width: number,
+  available: number,
+  force: boolean,
+  registered: Registered
+): BoxSplit | undefined => {
+  const pad = paragraphPadding(block)
+  const { laid, text } = layoutParagraph(block, width, registered)
+  const lines = laid.lines
+  let count = 0
+  let height = 0
+  while (count < lines.length && height + lines[count]!.height <= available - pad.y * 2 + 1e-6) {
+    height += lines[count]!.height
+    count++
+  }
+  if (count === 0) {
+    if (!force) return undefined
+    count = 1
+  }
+  if (count >= lines.length) return { head: block, tail: undefined }
+  const last = lines[lines.length - 1]!
+  const head: Paragraph = {
+    ...block,
+    text: sliceSpans(text.spans, lines[0]!.start, lines[count - 1]!.end),
+    spaceAfter: 0
+  }
+  const tail: Paragraph = {
+    ...block,
+    text: sliceSpans(text.spans, lines[count]!.start, last.end),
+    indent: 0,
+    spaceBefore: 0
+  }
+  // A piece whose last line wrapped carries on; one that ends at a newline ends a paragraph
+  const wraps = block.align === "justify" && !lines[count - 1]!.last
+  return { head: wraps ? continued(head) : head, tail: carriesOn(block) ? continued(tail) : tail }
+}
+
+const splitList = (
+  block: List,
+  width: number,
+  available: number,
+  force: boolean,
+  registered: Registered
+): BoxSplit | undefined => {
+  let count = 0
+  let used = 0
+  for (const item of block.items) {
+    const height = layoutListItem(item, width, registered).height + (count === 0 ? 0 : 3)
+    if (used + height > available + 1e-6) break
+    used += height
+    count++
+  }
+  if (count === 0) {
+    if (!force) return undefined
+    count = 1
+  }
+  if (count >= block.items.length) return { head: block, tail: undefined }
+  const start = block.start ?? 1
+  const head: List = { ...block, items: block.items.slice(0, count) }
+  const tail: List = {
+    ...block,
+    items: block.items.slice(count),
+    ...(block.kind === "number" ? { start: start + count } : {})
+  }
+  return { head, tail }
+}
+
+const splitTable = (
+  block: Table,
+  width: number,
+  available: number,
+  force: boolean,
+  registered: Registered
+): BoxSplit | undefined => {
+  const heights = tableRowHeights(block, width, registered)
+  const rows = block.rows
+  const header = block.header === true && rows.length > 0
+  const first = header ? 1 : 0
+  let used = header ? heights[0]! : 0
+  let end = first
+  while (end < rows.length && used + heights[end]! <= available + 1e-6) {
+    used += heights[end]!
+    end++
+  }
+  if (end === first) {
+    if (!force) return undefined
+    end = first + 1
+  }
+  if (end >= rows.length) return { head: block, tail: undefined }
+  const head: Table = { ...block, rows: rows.slice(0, end) }
+  const tail: Table = { ...block, rows: header ? [rows[0]!, ...rows.slice(end)] : rows.slice(end) }
+  return { head, tail }
+}
+
+/** How the box layout measures and splits the blocks inside boxes, as the page draws them. */
+const makeMeasure = (registered: Registered): BoxMeasure => {
+  const heights = new WeakMap<object, Map<number, number>>()
+  return {
+    height: (node, width) => {
+      const block = node as Block
+      const byWidth = heights.get(block) ?? new Map<number, number>()
+      heights.set(block, byWidth)
+      const known = byWidth.get(width)
+      if (known !== undefined) return known
+      const height = leafHeight(block, width, registered)
+      byWidth.set(width, height)
+      return height
+    },
+    maxContent: (node) => leafIntrinsic(node as Block, registered, true),
+    minContent: (node) => leafIntrinsic(node as Block, registered, false),
+    spacing: (node) => spacingOf(node as Block),
+    split: (node, width, available, force) => {
+      const block = node as Block
+      switch (block._tag) {
+        case "Paragraph":
+          return splitParagraph(block, width, available, force, registered)
+        case "List":
+          return splitList(block, width, available, force, registered)
+        case "Table":
+          return splitTable(block, width, available, force, registered)
+        case "Image":
+        case "Drawing":
+        case "Rule":
+        case "Box":
+          return leafHeight(block, width, registered) <= available + 1e-6 || force
+            ? { head: block, tail: undefined }
+            : undefined
+      }
+    },
+    fail: (message) => {
+      throw textError(message)
+    }
+  }
+}
+
+const makeBoxEngine = (registered: Registered): BoxEngine => makeEngine(makeMeasure(registered))
+
+/** Where a box at the top of a page or column sits: how far in, how wide, and its set height. */
+const rootGeometry = (engine: BoxEngine, block: Box, width: number, height: number) => {
+  const own = resolveLength(engine.measure, block.width, width, "width")
+  const align = block.alignSelf ?? "stretch"
+  const w = own ?? (align === "stretch" ? width : fitContent(engine, block, width))
+  return {
+    x: align === "center" ? (width - w) / 2 : align === "end" ? width - w : 0,
+    width: w,
+    height: resolveLength(engine.measure, block.height, height, "height")
+  }
+}
+
+/** A path around a rectangle with each corner rounded on its own (PDF coordinates, `y` at the bottom). */
+const cornersPath = (x: number, y: number, w: number, h: number, r: Corners): string => {
+  const k = kappa
+  const top = y + h
+  const right = x + w
+  return Arr.join([
+    `${num(x + r.topLeft)} ${num(top)} m`,
+    `${num(right - r.topRight)} ${num(top)} l`,
+    ...(r.topRight > 0
+      ? [
+        `${num(right - r.topRight + k * r.topRight)} ${num(top)} ${num(right)} ${
+          num(top - r.topRight + k * r.topRight)
+        } ${num(right)} ${num(top - r.topRight)} c`
+      ]
+      : []),
+    `${num(right)} ${num(y + r.bottomRight)} l`,
+    ...(r.bottomRight > 0
+      ? [
+        `${num(right)} ${num(y + r.bottomRight - k * r.bottomRight)} ${
+          num(right - r.bottomRight + k * r.bottomRight)
+        } ${num(y)} ${num(right - r.bottomRight)} ${num(y)} c`
+      ]
+      : []),
+    `${num(x + r.bottomLeft)} ${num(y)} l`,
+    ...(r.bottomLeft > 0
+      ? [
+        `${num(x + r.bottomLeft - k * r.bottomLeft)} ${num(y)} ${num(x)} ${num(y + r.bottomLeft - k * r.bottomLeft)} ${
+          num(x)
+        } ${num(y + r.bottomLeft)} c`
+      ]
+      : []),
+    `${num(x)} ${num(top - r.topLeft)} l`,
+    ...(r.topLeft > 0
+      ? [
+        `${num(x)} ${num(top - r.topLeft + k * r.topLeft)} ${num(x + r.topLeft - k * r.topLeft)} ${num(top)} ${
+          num(x + r.topLeft)
+        } ${num(top)} c`
+      ]
+      : []),
+    "h"
+  ], " ")
+}
+
+const insetCorners = (r: Corners, by: number): Corners => ({
+  topLeft: Math.max(0, r.topLeft - by),
+  topRight: Math.max(0, r.topRight - by),
+  bottomRight: Math.max(0, r.bottomRight - by),
+  bottomLeft: Math.max(0, r.bottomLeft - by)
+})
+
+const strokeStyle = (side: BorderSide): string => {
+  const w = side.width
+  const dash = side.style === "dashed"
+    ? `0 J [${num(w * 3)} ${num(w * 2)}] 0 d`
+    : side.style === "dotted"
+    ? `1 J [0 ${num(w * 2)}] 0 d`
+    : "0 J [] 0 d"
+  return `${hexToRgb(side.color)} RG ${num(w)} w ${dash}`
+}
+
+const sameSide = (a: BorderSide | undefined, b: BorderSide | undefined): boolean =>
+  a !== undefined && b !== undefined && a.width === b.width && a.color === b.color &&
+  (a.style ?? "solid") === (b.style ?? "solid")
+
+/**
+ * The operations that draw a box's borders, `x`, `y` its bottom left. Each side strokes the
+ * box's outline inset by half its width, clipped to its own corner-to-corner trapezoid, so
+ * sides of different widths and colors meet on the diagonal, as CSS draws them.
+ */
+const borderOps = (laid: LaidBox, x: number, y: number): ReadonlyArray<string> => {
+  const { borders, borderWidth: bw, height: h, radii, width: w } = laid
+  const outline = (side: BorderSide) =>
+    cornersPath(
+      x + side.width / 2,
+      y + side.width / 2,
+      w - side.width,
+      h - side.width,
+      insetCorners(radii, side.width / 2)
+    )
+  if (
+    sameSide(borders.top, borders.right) && sameSide(borders.top, borders.bottom) &&
+    sameSide(borders.top, borders.left)
+  ) {
+    return [`q ${strokeStyle(borders.top!)} ${outline(borders.top!)} S Q`]
+  }
+  const top = y + h
+  const right = x + w
+  const polygon = (points: ReadonlyArray<readonly [number, number]>) =>
+    Arr.join(Arr.map(points, ([px, py], i) => `${num(px)} ${num(py)} ${i === 0 ? "m" : "l"}`), " ") + " h"
+  const clips: ReadonlyArray<readonly [BorderSide | undefined, ReadonlyArray<readonly [number, number]>]> = [
+    [borders.top, [[x, top], [right, top], [right - bw.right, top - bw.top], [x + bw.left, top - bw.top]]],
+    [borders.right, [[right, top], [right, y], [right - bw.right, y + bw.bottom], [right - bw.right, top - bw.top]]],
+    [borders.bottom, [[right, y], [x, y], [x + bw.left, y + bw.bottom], [right - bw.right, y + bw.bottom]]],
+    [borders.left, [[x, y], [x, top], [x + bw.left, top - bw.top], [x + bw.left, y + bw.bottom]]]
+  ]
+  return Arr.flatMap(
+    clips,
+    ([side, points]) => side === undefined ? [] : [`q ${polygon(points)} W n ${strokeStyle(side)} ${outline(side)} S Q`]
+  )
+}
+
 const renderNewPage = (
   state: EncoderState,
   pageSpec: Page,
-  pagesId: number
+  pagesId: number,
+  pageNumber: number,
+  pageCount: number
 ): Effect.Effect<number, OfficeError> =>
   Effect.gen(function*() {
     const ops: Array<string> = []
     const res = makeResources("")
     const registered = registeredIn(state)
+    const engine = makeBoxEngine(registered)
     res.links.push(...(pageSpec.annotations ?? []))
     const contentWidth = pageSpec.width - pageSpec.margin * 2
     let y = pageSpec.height - pageSpec.margin
@@ -4206,145 +5078,173 @@ const renderNewPage = (
       ops.push(`q ${hexToRgb(colorHex)} RG ${num(lineWidth)} w ${num(x1)} ${num(y1)} m ${num(x2)} ${num(y2)} l S Q`)
     }
 
-    for (const block of pageSpec.blocks) {
-      switch (block._tag) {
-        case "Paragraph": {
-          const pad = paragraphPadding(block)
-          y -= block.spaceBefore ?? 0
-          const { laid } = layoutParagraph(block, contentWidth, registered)
-          const boxHeight = laid.height + pad.y * 2
-          const boxBottom = y - boxHeight
-          if (block.link !== undefined) {
-            res.links.push({
-              rect: [pageSpec.margin, boxBottom, pageSpec.margin + contentWidth, y],
-              url: block.link
-            })
+    /** Draws a block that is not a box `width` wide from `top` down at `x`; gives its height. */
+    const paintLeaf = (block: Block, x: number, top: number, width: number): Effect.Effect<number, OfficeError> =>
+      Effect.gen(function*() {
+        switch (block._tag) {
+          case "Paragraph": {
+            const pad = paragraphPadding(block)
+            const { laid } = layoutParagraph(block, width, registered)
+            const boxHeight = laid.height + pad.y * 2
+            const boxBottom = top - boxHeight
+            if (block.link !== undefined) {
+              res.links.push({ rect: [x, boxBottom, x + width, top], url: block.link })
+            }
+            if (block.fill !== undefined) drawRect(x, boxBottom, width, boxHeight, block.fill)
+            if (block.leftBorder !== undefined) drawRect(x, boxBottom, 2.5, boxHeight, block.leftBorder)
+            const textWidth = width - pad.x * 2
+            drawLines(laid.lines, top - pad.y, (line) => x + pad.x + alignOffset(line, textWidth, block.align))
+            return boxHeight
           }
-          if (block.fill !== undefined) {
-            drawRect(pageSpec.margin, boxBottom, contentWidth, boxHeight, block.fill)
+          case "List": {
+            const start = block.start ?? 1
+            let itemTop = top
+            for (const [index, item] of block.items.entries()) {
+              const marker = block.kind === "bullet" ? "•" : `${start + index}.`
+              const laid = layoutListItem(item, width, registered)
+              const first = laid.lines[0]!
+              if (index > 0) itemTop -= 3
+              drawTextLine(marker, x + 4, itemTop - first.baseline, "F1", listTextSize, "0F172A")
+              drawLines(laid.lines, itemTop, (line) => x + listIndent + line.indent)
+              itemTop -= laid.height
+            }
+            return top - itemTop
           }
-          if (block.leftBorder !== undefined) {
-            drawRect(pageSpec.margin, boxBottom, 2.5, boxHeight, block.leftBorder)
-          }
-          const textWidth = contentWidth - pad.x * 2
-          drawLines(
-            laid.lines,
-            y - pad.y,
-            (line) => pageSpec.margin + pad.x + alignOffset(line, textWidth, block.align)
-          )
-          y = boxBottom - (block.spaceAfter ?? 7)
-          break
-        }
-        case "List": {
-          const start = block.start ?? 1
-          for (const [index, item] of block.items.entries()) {
-            const marker = block.kind === "bullet" ? "•" : `${start + index}.`
-            const laid = layoutListItem(item, contentWidth, registered)
-            const first = laid.lines[0]!
-            drawTextLine(marker, pageSpec.margin + 4, y - first.baseline, "F1", listTextSize, "0F172A")
-            drawLines(laid.lines, y, (line) => pageSpec.margin + listIndent + line.indent)
-            y -= laid.height + 3
-          }
-          y -= 5
-          break
-        }
-        case "Table": {
-          const cols = tableColumnCount(block, state.tablePaddingBudget)
-          const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
-          const totalWidth = Num.sumAll(widths)
-          const borderColor = block.borderColor ?? "CBD5E1"
-          for (const [rowIndex, row] of block.rows.entries()) {
-            const isHeader = block.header === true && rowIndex === 0
-            const defaultColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
-            const rowFill = isHeader
-              ? block.headerFill ?? "0F172A"
-              : block.stripeFill !== undefined && (block.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
-              ? block.stripeFill
-              : undefined
+          case "Table": {
+            const widths = tableWidths(block, width, state.tablePaddingBudget)
+            const cols = widths.length
+            const totalWidth = Num.sumAll(widths)
+            const borderColor = block.borderColor ?? "CBD5E1"
+            let rowTop = top
+            for (const [rowIndex, row] of block.rows.entries()) {
+              const isHeader = block.header === true && rowIndex === 0
+              const defaultColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
+              const rowFill = isHeader
+                ? block.headerFill ?? "0F172A"
+                : block.stripeFill !== undefined && (block.header === true ? rowIndex % 2 === 0 : rowIndex % 2 === 1)
+                ? block.stripeFill
+                : undefined
 
-            const cellInfos: Array<{
-              readonly x: number
-              readonly w: number
-              readonly lines: ReadonlyArray<Line<FontRef>>
-              readonly fill: string | undefined
-              readonly align: "left" | "center" | "right" | "justify"
-            }> = []
-            let col = 0
-            let cx = pageSpec.margin
-            let contentHeight = 0
-            for (let idx = 0; col < cols; idx++) {
-              const raw = row[idx]
-              const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
-              const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
-              const w = Num.sumAll(widths.slice(col, col + span))
-              const text = cellText(raw, isHeader, defaultColor, registered)
-              const align = tc?.align ?? "left"
-              const laid = layoutRuns(text.runs, {
-                width: Math.max(20, w - tablePadX * 2),
-                lineHeight: tableLineHeight,
-                align,
-                empty: text.empty
-              })
-              contentHeight = Math.max(contentHeight, laid.height)
-              cellInfos.push({ x: cx, w, lines: laid.lines, fill: tc?.fill ?? rowFill, align })
-              cx += w
-              col += span
+              const cellInfos: Array<{
+                readonly x: number
+                readonly w: number
+                readonly lines: ReadonlyArray<Line<FontRef>>
+                readonly fill: string | undefined
+                readonly align: "left" | "center" | "right" | "justify"
+              }> = []
+              let col = 0
+              let cx = x
+              let contentHeight = 0
+              for (let idx = 0; col < cols; idx++) {
+                const raw = row[idx]
+                const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
+                const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
+                const w = Num.sumAll(widths.slice(col, col + span))
+                const text = cellText(raw, isHeader, defaultColor, registered)
+                const align = tc?.align ?? "left"
+                const laid = layoutRuns(text.runs, {
+                  width: Math.max(20, w - tablePadX * 2),
+                  lineHeight: tableLineHeight,
+                  align,
+                  empty: text.empty
+                })
+                contentHeight = Math.max(contentHeight, laid.height)
+                cellInfos.push({ x: cx, w, lines: laid.lines, fill: tc?.fill ?? rowFill, align })
+                cx += w
+                col += span
+              }
+              const rowHeight = Math.max(contentHeight, tableTextSize * tableLineHeight) + tablePadY * 2
+              const rowBottom = rowTop - rowHeight
+              for (const ci of cellInfos) {
+                if (ci.fill !== undefined) drawRect(ci.x, rowBottom, ci.w, rowHeight, ci.fill)
+                drawLines(
+                  ci.lines,
+                  rowTop - tablePadY,
+                  (line) => ci.x + tablePadX + alignOffset(line, ci.w - tablePadX * 2, ci.align)
+                )
+                drawLine(ci.x, rowTop, ci.x, rowBottom, borderColor)
+              }
+              drawLine(x + totalWidth, rowTop, x + totalWidth, rowBottom, borderColor)
+              drawLine(x, rowTop, x + totalWidth, rowTop, borderColor)
+              drawLine(x, rowBottom, x + totalWidth, rowBottom, borderColor)
+              rowTop = rowBottom
             }
-            const rowHeight = Math.max(contentHeight, tableTextSize * tableLineHeight) + tablePadY * 2
-            const rowBottom = y - rowHeight
-            for (const ci of cellInfos) {
-              if (ci.fill !== undefined) drawRect(ci.x, rowBottom, ci.w, rowHeight, ci.fill)
-              drawLines(
-                ci.lines,
-                y - tablePadY,
-                (line) => ci.x + tablePadX + alignOffset(line, ci.w - tablePadX * 2, ci.align)
-              )
-              drawLine(ci.x, y, ci.x, rowBottom, borderColor)
-            }
-            drawLine(pageSpec.margin + totalWidth, y, pageSpec.margin + totalWidth, rowBottom, borderColor)
-            drawLine(pageSpec.margin, y, pageSpec.margin + totalWidth, y, borderColor)
-            drawLine(pageSpec.margin, rowBottom, pageSpec.margin + totalWidth, rowBottom, borderColor)
-            y = rowBottom
+            return top - rowTop
           }
-          y -= 10
-          break
+          case "Image": {
+            const size = imageSize(block, width)
+            const imgName = yield* imageResource(state, res, block.bytes)
+            const left = block.align === "center"
+              ? x + (width - size.width) / 2
+              : block.align === "right"
+              ? x + width - size.width
+              : x
+            ops.push(
+              `q ${num(size.width)} 0 0 ${num(size.height)} ${num(left)} ${num(top - size.height)} cm /${imgName} Do Q`
+            )
+            return size.height
+          }
+          case "Rule": {
+            drawLine(x, top, x + width, top, block.color ?? "CBD5E1", block.width ?? 0.75)
+            return 0
+          }
+          case "Drawing": {
+            const left = block.align === "center"
+              ? x + (width - block.width) / 2
+              : block.align === "right"
+              ? x + width - block.width
+              : x
+            const drawn = yield* drawingOps(state, res, block, left, top - block.height)
+            ops.push(drawn)
+            return block.height
+          }
+          case "Box": {
+            const laid = layout(engine, block, width, undefined)
+            yield* paintBox(laid, x, top)
+            return laid.height
+          }
         }
-        case "Image": {
-          const info = inspectImage(block.bytes)
-          const width = block.width ?? (block.height === undefined
-            ? Math.min(contentWidth, info.width * 0.75)
-            : block.height * (info.width / info.height))
-          const height = block.height ?? width * (info.height / info.width)
-          const imgName = yield* imageResource(state, res, block.bytes)
-          const x = block.align === "center"
-            ? pageSpec.margin + (contentWidth - width) / 2
-            : block.align === "right"
-            ? pageSpec.margin + contentWidth - width
-            : pageSpec.margin
-          const bottomY = y - height
-          ops.push(`q ${num(width)} 0 0 ${num(height)} ${num(x)} ${num(bottomY)} cm /${imgName} Do Q`)
-          y = bottomY - (block.spaceAfter ?? 10)
-          break
+      })
+
+    /** Draws a laid-out box with its top left at `x`, `top`, then its children. */
+    const paintBox = (laid: LaidBox, x: number, top: number): Effect.Effect<void, OfficeError> =>
+      Effect.gen(function*() {
+        const bottom = top - laid.height
+        if (laid.node.fill !== undefined) {
+          ops.push(
+            `q ${hexToRgb(laid.node.fill)} rg ${cornersPath(x, bottom, laid.width, laid.height, laid.radii)} f Q`
+          )
         }
-        case "Rule": {
-          y -= block.spaceBefore ?? 4
-          drawLine(pageSpec.margin, y, pageSpec.margin + contentWidth, y, block.color ?? "CBD5E1", block.width ?? 0.75)
-          y -= block.spaceAfter ?? 10
-          break
+        ops.push(...borderOps(laid, x, bottom))
+        for (const child of laid.flow) {
+          if (child._tag === "Box") yield* paintBox(child, x + child.x, top - child.y)
+          else yield* paintLeaf(child.node as Block, x + child.x, top - child.y, child.width)
         }
-        case "Drawing": {
-          const x = block.align === "center"
-            ? pageSpec.margin + (contentWidth - block.width) / 2
-            : block.align === "right"
-            ? pageSpec.margin + contentWidth - block.width
-            : pageSpec.margin
-          const bottomY = y - block.height
-          const drawn = yield* drawingOps(state, res, block, x, bottomY)
-          ops.push(drawn)
-          y = bottomY - (block.spaceAfter ?? 10)
-          break
-        }
+        for (const child of laid.absolute) yield* paintBox(child, x + child.x, top - child.y)
+      })
+
+    for (const block of Arr.map(pageSpec.blocks, (b) => fillFields(b, pageNumber, pageCount))) {
+      if (block._tag === "Box" && block.position !== undefined) {
+        const laid = layoutAbsolute(
+          engine,
+          block,
+          { x: 0, y: 0, width: pageSpec.width, height: pageSpec.height },
+          { x: pageSpec.margin, y: pageSpec.margin }
+        )
+        yield* paintBox(laid, laid.x, pageSpec.height - laid.y)
+        continue
       }
+      const space = spacingOf(block)
+      y -= space.before
+      if (block._tag === "Box") {
+        const root = rootGeometry(engine, block, contentWidth, pageSpec.height - pageSpec.margin * 2)
+        const laid = layout(engine, block, root.width, root.height)
+        yield* paintBox(laid, pageSpec.margin + root.x, y)
+        y -= laid.height
+      } else {
+        y -= yield* paintLeaf(block, pageSpec.margin, y, contentWidth)
+      }
+      y -= space.after
     }
 
     if (pageSpec.footer !== undefined && pageSpec.footer.length > 0) {
@@ -4868,7 +5768,7 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     }
 
     const pageUseCount = new Map<ReadonlyMap<number, PdfValue>, Map<number, number>>()
-    for (const item of self.items) {
+    for (const [pageIndex, item] of self.items.entries()) {
       if (item._tag === "Existing") {
         const sanitized = getSanitized(item.objects)
         let sourceCounts = pageUseCount.get(item.objects)
@@ -4896,7 +5796,7 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
         const importedId = yield* importExistingPage(state, sanitizedItem, pagesId, idMapForPage)
         pageIds.push(importedId)
       } else {
-        const renderedId = yield* renderNewPage(state, item, pagesId)
+        const renderedId = yield* renderNewPage(state, item, pagesId, pageIndex + 1, self.items.length)
         pageIds.push(renderedId)
       }
     }

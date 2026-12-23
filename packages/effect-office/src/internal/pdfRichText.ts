@@ -9,7 +9,7 @@
 import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
-import { breakRanges, type LineRange } from "./lineBreak.ts"
+import { breakPoints, breakRanges, type LineRange } from "./lineBreak.ts"
 import { type Face, measureLine, showOperand } from "./pdfFonts.ts"
 
 /** How one run of text looks, with its font already chosen. `F` names the font for the writer. */
@@ -259,6 +259,34 @@ export const layoutRuns = <F>(runs: ReadonlyArray<Run<F>>, options: LayoutOption
     width: Arr.reduce(lines, 0, (widest, line) => Math.max(widest, line.indent + line.width)),
     height: Num.sumAll(Arr.map(lines, (line) => line.height))
   }
+}
+
+/**
+ * The narrowest the runs can be laid out without breaking inside a word: the widest stretch
+ * between two break opportunities (trailing spaces left out), the first one after `indent`.
+ */
+export const minContentWidth = <F>(runs: ReadonlyArray<Run<F>>, indent = 0): number => {
+  const source = sourceOf(runs)
+  const { chars } = source
+  let widest = 0
+  let first = true
+  let start = 0
+  while (start <= chars.length) {
+    let end = start
+    while (end < chars.length && chars[end] !== "\n") end++
+    const points = [start, ...breakPoints(chars, start, end), end]
+    for (let i = 0; i + 1 < points.length; i++) {
+      const from = points[i]!
+      let to = points[i + 1]!
+      const hyphen = to > from && chars[to - 1] === "\u00ad" && to < end
+      while (to > from && (chars[to - 1] === " " || invisible.has(chars[to - 1]!))) to--
+      const width = measureRange(source, from, to, hyphen) + (first ? indent : 0)
+      first = false
+      widest = Math.max(widest, width)
+    }
+    start = end + 1
+  }
+  return widest
 }
 
 /**
