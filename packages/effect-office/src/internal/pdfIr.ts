@@ -1,10 +1,11 @@
 import * as Arr from "effect/Array"
 import * as Pdf from "../Pdf.ts"
 import {
+  blocksInlines,
   flattenListItems,
   type IrDocument,
   type IrInline,
-  plainBlocksText,
+  notesAtEnd,
   plainText,
   unwrapFormattingInline
 } from "./document.ts"
@@ -39,6 +40,9 @@ const spansOf = (
         return spansOf(node.children, { ...style, vertAlign: "subscript" })
       case "Link":
         return spansOf(node.children, { ...style, link: node.url, color: style.color ?? "1D4ED8", underline: true })
+      case "Footnote":
+        // `notesAtEnd` has replaced these with numbers
+        return []
     }
   })
 
@@ -46,13 +50,14 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
   let titleText = ir.metadata?.title
   let usedTitle = false
 
-  const pdfBlocks = Arr.flatMap(ir.blocks, (block): ReadonlyArray<Pdf.Block> => {
+  const pdfBlocks = Arr.flatMap(notesAtEnd(ir).blocks, (block, index): ReadonlyArray<Pdf.Block> => {
     switch (block._tag) {
       case "Heading": {
-        const text = plainText(block.children)
         if (block.level === 1 && !usedTitle) {
           usedTitle = true
-          titleText ??= text
+          // Without the numbers of its notes
+          const original = ir.blocks[index]
+          titleText ??= original?._tag === "Heading" ? plainText(original.children) : undefined
           return [Pdf.title(spansOf(block.children))]
         }
         return [Pdf.heading(block.level <= 2 ? 1 : 2, spansOf(block.children))]
@@ -71,11 +76,17 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
           Pdf.paragraph(block.code, { font: "mono", size: 9, fill: "F8FAFC", leftBorder: "0F766E", spaceAfter: 10 })
         ]
       case "Blockquote": {
-        const text = plainBlocksText(block.blocks)
-        return text.length === 0
+        const content = spansOf(blocksInlines(block.blocks))
+        return content.length === 0
           ? []
           : [
-            Pdf.paragraph(text, { italic: true, color: "334155", fill: "F8FAFC", leftBorder: "0F766E", spaceAfter: 10 })
+            Pdf.paragraph(content, {
+              italic: true,
+              color: "334155",
+              fill: "F8FAFC",
+              leftBorder: "0F766E",
+              spaceAfter: 10
+            })
           ]
       }
       case "List": {

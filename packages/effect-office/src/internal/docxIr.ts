@@ -7,6 +7,7 @@ import * as Docx from "../Docx.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Opc from "../Opc.ts"
 import {
+  blocksInlines,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -14,13 +15,24 @@ import {
   isMonospaceFont,
   makeDocument,
   normalizeInlines,
-  plainBlocksText,
   plainText,
   trimInlines,
-  unwrapFormattingInline
+  unwrapFormattingInline,
+  withoutNotes
 } from "./document.ts"
+import {
+  blockElements,
+  hyperlinkInstruction,
+  isWrapper,
+  noteElements,
+  resolveAlternates,
+  rowCellElements,
+  runElementText,
+  tableRowElements,
+  textBoxes
+} from "./docxText.ts"
 import { tryInspectImage } from "./images.ts"
-import { child, childrenNamed, descendants, elements, ownText } from "./xml.ts"
+import { child, childrenNamed, elements, ownText } from "./xml.ts"
 
 // -- Docx reader ------------------------------------------------------------
 
@@ -132,17 +144,6 @@ const readNumberingMap = (doc: Docx.Document): ReadonlyMap<string, ReadonlyMap<n
   return result
 }
 
-const readExternalRels = (doc: Docx.Document): ReadonlyMap<string, string> =>
-  new Map(Arr.map(Opc.externalRelationships(doc.package, doc.main), (rel) => [rel.id, rel.path] as const))
-
-const readInternalRels = (doc: Docx.Document): ReadonlyMap<string, string> => {
-  const map = new Map<string, string>()
-  for (const rel of Opc.relationships(doc.package, doc.main)) {
-    map.set(rel.id, rel.path)
-  }
-  return map
-}
-
 const walkStyleChain = (
   styles: ReadonlyMap<string, StyleInfo>,
   styleId: string | undefined
@@ -245,97 +246,230 @@ const isCodeRun = (rPr: Xml.Element | undefined, styles: ReadonlyMap<string, Sty
   return isMonospaceFont(font)
 }
 
-const extractDrawingImage = (
-  drawing: Xml.Element,
-  doc: Docx.Document,
-  internalRels: ReadonlyMap<string, string>
-): ReadonlyArray<IrInline> => {
-  const blip = descendants(drawing, "a:blip")[0]
-  const embedId = blip?.attributes["r:embed"]
-  if (embedId === undefined) return []
-  const path = internalRels.get(embedId)
-  if (path === undefined) return []
-  const bytes = doc.package.parts.get(path)?.bytes
-  const docPr = descendants(drawing, "wp:docPr")[0]
-  const alt = docPr?.attributes.descr ?? docPr?.attributes.name ?? ""
-  return [{ _tag: "Image", url: path, alt, ...(bytes === undefined ? {} : { bytes }) }]
+/** What reading the inline content of a part needs. Links and pictures belong to the part they are in. */
+interface PartReader {
+  readonly doc: Docx.Document
+  readonly styles: ReadonlyMap<string, StyleInfo>
+  readonly externalRels: ReadonlyMap<string, string>
+  readonly internalRels: ReadonlyMap<string, string>
+  /** The note a reference is to, or `undefined` inside a note, which cannot have notes. */
+  readonly note: ((reference: Xml.Element) => IrInline | undefined) | undefined
 }
 
-const extractRunInlines = (
-  run: Xml.Element,
+const partReader = (
   doc: Docx.Document,
   styles: ReadonlyMap<string, StyleInfo>,
-  internalRels: ReadonlyMap<string, string>,
-  rawCode = false
-): ReadonlyArray<IrInline> => {
+  part: string,
+  note: PartReader["note"]
+): PartReader => ({
+  doc,
+  styles,
+  externalRels: new Map(Arr.map(Opc.externalRelationships(doc.package, part), (rel) => [rel.id, rel.path])),
+  internalRels: new Map(Arr.map(Opc.relationships(doc.package, part), (rel) => [rel.id, rel.path])),
+  note
+})
+
+/** The elements with a name in a drawing, without those in its text boxes, which are read as text. */
+const drawn = (element: Xml.Element, name: string): ReadonlyArray<Xml.Element> =>
+  Arr.flatMap(
+    elements(element),
+    (node) => node.name === "w:txbxContent" ? [] : node.name === name ? [node] : drawn(node, name)
+  )
+
+const extractImages = (drawing: Xml.Element, reader: PartReader): ReadonlyArray<IrInline> => {
+  const image = (id: string | undefined, alt: string): ReadonlyArray<IrInline> => {
+    const path = id === undefined ? undefined : reader.internalRels.get(id)
+    if (path === undefined) return []
+    const bytes = reader.doc.package.parts.get(path)?.bytes
+    return [{ _tag: "Image", url: path, alt, ...(bytes === undefined ? {} : { bytes }) }]
+  }
+  if (drawing.name === "w:drawing") {
+    const properties = drawn(drawing, "wp:docPr")[0]?.attributes
+    const alt = properties?.descr ?? properties?.name ?? ""
+    return Arr.flatMap(drawn(drawing, "a:blip"), (blip) => image(blip.attributes["r:embed"], alt))
+  }
+  return Arr.flatMap(
+    drawn(drawing, "v:imagedata"),
+    (picture) => image(picture.attributes["r:id"], picture.attributes["o:title"] ?? "")
+  )
+}
+
+const extractRunInlines = (run: Xml.Element, reader: PartReader, rawCode: boolean): ReadonlyArray<IrInline> => {
   const rPr = child(run, "w:rPr")
-  const code = !rawCode && isCodeRun(rPr, styles)
-  const bold = !rawCode && !code && isToggleOn(child(rPr, "w:b"))
-  const italic = !rawCode && !code && isToggleOn(child(rPr, "w:i"))
-  const strike = !rawCode && !code && isToggleOn(child(rPr, "w:strike"))
+  const code = !rawCode && isCodeRun(rPr, reader.styles)
+  const isFormatted = (name: string) => !rawCode && !code && isToggleOn(child(rPr, name))
+  const underline = child(rPr, "w:u")?.attributes["w:val"]
   const vertAlign = !rawCode && !code ? child(rPr, "w:vertAlign")?.attributes["w:val"] : undefined
 
   const parts: Array<IrInline> = []
+  const notes: Array<IrInline> = []
   for (const node of elements(run)) {
-    if (node.name === "w:t") {
-      const text = ownText(node)
-      if (text.length > 0) parts.push(code ? { _tag: "Code", code: text } : { _tag: "Text", text })
-    } else if (node.name === "w:tab") {
-      parts.push(code ? { _tag: "Code", code: "\t" } : { _tag: "Text", text: " " })
-    } else if (node.name === "w:br") {
+    const text = runElementText(node)
+    if (text === "\n" && node.name !== "w:t") {
       if (node.attributes["w:type"] !== "page") {
         parts.push(rawCode ? { _tag: "Text", text: "\n" } : { _tag: "HardBreak" })
       }
-    } else if (node.name === "w:drawing") {
-      for (const img of extractDrawingImage(node, doc, internalRels)) parts.push(img)
+    } else if (text !== undefined) {
+      if (code) parts.push({ _tag: "Code", code: text })
+      else parts.push({ _tag: "Text", text: text === "\t" && !rawCode ? " " : text })
+    } else if (node.name === "w:drawing" || node.name === "w:pict" || node.name === "w:object") {
+      for (const image of extractImages(node, reader)) parts.push(image)
+    } else if (node.name === "w:footnoteReference" || node.name === "w:endnoteReference") {
+      const note = reader.note?.(node)
+      if (note !== undefined) notes.push(note)
     }
   }
 
   let wrapped: ReadonlyArray<IrInline> = normalizeInlines(parts)
-  if (wrapped.length === 0) return []
+  if (wrapped.length === 0) return notes
   if (vertAlign === "superscript") wrapped = [{ _tag: "Superscript", children: wrapped }]
   else if (vertAlign === "subscript") wrapped = [{ _tag: "Subscript", children: wrapped }]
-  if (strike) wrapped = [{ _tag: "Strike", children: wrapped }]
-  if (italic) wrapped = [{ _tag: "Emphasis", children: wrapped }]
-  if (bold) wrapped = [{ _tag: "Strong", children: wrapped }]
-  return wrapped
+  if (isFormatted("w:strike") || isFormatted("w:dstrike")) wrapped = [{ _tag: "Strike", children: wrapped }]
+  if (!rawCode && !code && underline !== undefined && underline !== "none") {
+    wrapped = [{ _tag: "Underline", children: wrapped }]
+  }
+  if (isFormatted("w:i")) wrapped = [{ _tag: "Emphasis", children: wrapped }]
+  if (isFormatted("w:b")) wrapped = [{ _tag: "Strong", children: wrapped }]
+  return [...wrapped, ...notes]
 }
+
+/** The text of a link without its underline, which every link has. */
+const withoutUnderline = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
+  Arr.flatMap(inlines, (node): ReadonlyArray<IrInline> => {
+    switch (node._tag) {
+      case "Underline":
+        return withoutUnderline(node.children)
+      case "Strong":
+      case "Emphasis":
+      case "Strike":
+        return [{ _tag: node._tag, children: withoutUnderline(node.children) }]
+      default:
+        return [node]
+    }
+  })
 
 const extractParagraphInlines = (
   paragraph: Xml.Element,
-  doc: Docx.Document,
-  styles: ReadonlyMap<string, StyleInfo>,
-  externalRels: ReadonlyMap<string, string>,
-  internalRels: ReadonlyMap<string, string>,
+  reader: PartReader,
   rawCode = false
 ): ReadonlyArray<IrInline> => {
-  const out: Array<IrInline> = []
-  const visit = (nodes: ReadonlyArray<Xml.Element>) => {
-    for (const node of nodes) {
-      if (node.name === "w:r") {
-        for (const inline of extractRunInlines(node, doc, styles, internalRels, rawCode)) out.push(inline)
-      } else if (node.name === "w:hyperlink") {
-        const rid = node.attributes["r:id"]
-        const anchor = node.attributes["w:anchor"]
-        const url = rid !== undefined ? externalRels.get(rid) : anchor !== undefined ? `#${anchor}` : undefined
-        const inner = Arr.flatMap(
-          childrenNamed(node, "w:r"),
-          (r) => extractRunInlines(r, doc, styles, internalRels, rawCode)
-        )
-        if (inner.length > 0) {
-          if (url !== undefined && !rawCode) {
-            out.push({ _tag: "Link", url, children: normalizeInlines(inner) })
-          } else {
-            for (const item of inner) out.push(item)
+  // Fields that have begun: a link can be written as a field, whose result is the runs between
+  // its "separate" and "end" marks
+  const fields: Array<{ instruction: string; out: Array<IrInline> | undefined; start: number }> = []
+
+  const readFieldMarks = (run: Xml.Element, out: Array<IrInline>): void => {
+    for (const node of elements(run)) {
+      const field = fields[fields.length - 1]
+      if (node.name === "w:instrText") {
+        if (field !== undefined) field.instruction += ownText(node)
+        continue
+      }
+      if (node.name !== "w:fldChar") continue
+      switch (node.attributes["w:fldCharType"]) {
+        case "begin":
+          fields.push({ instruction: "", out: undefined, start: 0 })
+          break
+        case "separate":
+          if (field !== undefined) {
+            field.out = out
+            field.start = out.length
           }
+          break
+        case "end": {
+          fields.pop()
+          const url = field === undefined || rawCode ? undefined : hyperlinkInstruction(field.instruction)
+          if (field === undefined || url === undefined || field.out !== out || out.length <= field.start) break
+          const inner = out.splice(field.start)
+          out.push({ _tag: "Link", url, children: normalizeInlines(withoutUnderline(inner)) })
+          break
         }
-      } else if (node.name === "w:ins") {
-        visit(elements(node))
       }
     }
   }
-  visit(elements(paragraph))
-  return normalizeInlines(out)
+
+  const visit = (nodes: ReadonlyArray<Xml.Element>, out: Array<IrInline>): Array<IrInline> => {
+    for (const node of nodes) {
+      if (node.name === "w:r") {
+        readFieldMarks(node, out)
+        for (const inline of extractRunInlines(node, reader, rawCode)) out.push(inline)
+      } else if (node.name === "w:hyperlink") {
+        const rid = node.attributes["r:id"]
+        const anchor = node.attributes["w:anchor"]
+        const target = rid === undefined ? undefined : reader.externalRels.get(rid)
+        const url = target ?? (anchor === undefined ? undefined : `#${anchor}`)
+        const inner = visit(elements(node), [])
+        if (inner.length === 0) continue
+        if (url !== undefined && !rawCode) {
+          out.push({ _tag: "Link", url, children: normalizeInlines(withoutUnderline(inner)) })
+        } else {
+          for (const item of inner) out.push(item)
+        }
+      } else if (isWrapper(node)) {
+        visit(elements(node), out)
+      }
+    }
+    return out
+  }
+  return normalizeInlines(visit(elements(paragraph), []))
+}
+
+/** The paragraphs and tables of a container, with those of a text box after the paragraph it is anchored in. */
+const shownBlocks = (container: Xml.Element): ReadonlyArray<Xml.Element> =>
+  Arr.flatMap(
+    blockElements(container),
+    (block) => block.name === "w:p" ? [block, ...Arr.flatMap(textBoxes(block), shownBlocks)] : [block]
+  )
+
+/** The content of a table cell or note as lines, with a line for each row of a table inside it. */
+const inlineLines = (container: Xml.Element, reader: PartReader): ReadonlyArray<ReadonlyArray<IrInline>> =>
+  Arr.filter(
+    Arr.flatMap(shownBlocks(container), (block): ReadonlyArray<ReadonlyArray<IrInline>> =>
+      block.name === "w:p"
+        ? [trimInlines(extractParagraphInlines(block, reader))]
+        : Arr.map(shownRows(block), (row) =>
+          joinInlines(
+            Arr.filter(
+              Arr.map(rowCellElements(row), (cell) => joinInlines(inlineLines(cell, reader), { _tag: "HardBreak" })),
+              (cell) => cell.length > 0
+            ),
+            { _tag: "Text", text: " " }
+          ))),
+    (line) => line.length > 0
+  )
+
+const joinInlines = (lines: ReadonlyArray<ReadonlyArray<IrInline>>, separator: IrInline): ReadonlyArray<IrInline> =>
+  normalizeInlines(Arr.flatMap(lines, (line, index) => index === 0 ? line : [separator, ...line]))
+
+/** The rows of a table without those that are tracked as deleted. */
+const shownRows = (table: Xml.Element): ReadonlyArray<Xml.Element> =>
+  Arr.filter(tableRowElements(table), (row) => child(child(row, "w:trPr"), "w:del") === undefined)
+
+/** Finds the note that a reference is to, reading each note once. */
+const makeNoteReader = (doc: Docx.Document, styles: ReadonlyMap<string, StyleInfo>): PartReader["note"] => {
+  const load = (kind: "footnote" | "endnote") => {
+    const path = Opc.related(doc.package, doc.main, `${kind}s`)[0]
+    const xml = path === undefined ? undefined : Opc.getXml(doc.package, path)
+    if (path === undefined || xml === undefined) return () => undefined
+    const notes = noteElements(xml, `w:${kind}`)
+    const reader = partReader(doc, styles, path, undefined)
+    const read = new Map<string, IrInline>()
+    return (id: string): IrInline | undefined => {
+      const existing = read.get(id)
+      const note = notes.get(id)
+      if (existing !== undefined || note === undefined) return existing
+      const children = joinInlines(inlineLines(resolveAlternates(note), reader), { _tag: "HardBreak" })
+      const next: IrInline = { _tag: "Footnote", children }
+      read.set(id, next)
+      return next
+    }
+  }
+  const footnote = load("footnote")
+  const endnote = load("endnote")
+  return (reference) => {
+    const id = reference.attributes["w:id"]
+    if (id === undefined) return undefined
+    return reference.name === "w:footnoteReference" ? footnote(id) : endnote(id)
+  }
 }
 
 interface RawListItem {
@@ -404,13 +538,10 @@ const parseDocxGridSpan = (raw: string | undefined, fallback: number): number =>
 
 const extractTable = (
   tbl: Xml.Element,
-  doc: Docx.Document,
-  styles: ReadonlyMap<string, StyleInfo>,
-  externalRels: ReadonlyMap<string, string>,
-  internalRels: ReadonlyMap<string, string>,
+  reader: PartReader,
   rectBudget: { remaining: number }
 ): ReadonlyArray<IrBlock> => {
-  const trs = childrenNamed(tbl, "w:tr")
+  const trs = shownRows(tbl)
   if (trs.length === 0) return []
   const rowAligns: Array<Array<IrAlign>> = []
   const rows: Array<Array<ReadonlyArray<IrInline>>> = []
@@ -433,7 +564,7 @@ const extractTable = (
         aligns.push(undefined)
       }
     }
-    for (const tc of childrenNamed(tr, "w:tc")) {
+    for (const tc of rowCellElements(tr)) {
       const span = parseDocxGridSpan(child(child(tc, "w:tcPr"), "w:gridSpan")?.attributes["w:val"], 1)
       if (span > rectBudget.remaining - expandedCells) {
         throw OfficeError.make({
@@ -441,16 +572,8 @@ const extractTable = (
         })
       }
       expandedCells += span
-      const ps = childrenNamed(tc, "w:p")
-      const cellParts: Array<IrInline> = []
-      for (const p of ps) {
-        const inlines = trimInlines(extractParagraphInlines(p, doc, styles, externalRels, internalRels))
-        if (inlines.length === 0) continue
-        if (cellParts.length > 0) cellParts.push({ _tag: "HardBreak" })
-        for (const item of inlines) cellParts.push(item)
-      }
       const cellAlign = readCellAlign(tc)
-      rowCells.push(normalizeInlines(cellParts))
+      rowCells.push(joinInlines(inlineLines(tc, reader), { _tag: "HardBreak" }))
       aligns.push(cellAlign)
       for (let s = 1; s < span; s++) {
         rowCells.push([])
@@ -484,8 +607,7 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
   const styles = readStyleMap(doc)
   const numbering = readNumberingMap(doc)
-  const externalRels = readExternalRels(doc)
-  const internalRels = readInternalRels(doc)
+  const reader = partReader(doc, styles, doc.main, makeNoteReader(doc, styles))
   const rectBudget = { remaining: 500_000 }
 
   const blocks: Array<IrBlock> = []
@@ -515,13 +637,12 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
     flushQuote()
   }
 
-  for (const node of elements(body)) {
+  for (const node of shownBlocks(resolveAlternates(body))) {
     if (node.name === "w:tbl") {
       flushAll()
-      for (const table of extractTable(node, doc, styles, externalRels, internalRels, rectBudget)) blocks.push(table)
+      for (const table of extractTable(node, reader, rectBudget)) blocks.push(table)
       continue
     }
-    if (node.name !== "w:p") continue
 
     const pPr = child(node, "w:pPr")
     const kind = classifyParagraph(pPr, styles, numbering)
@@ -529,12 +650,12 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
     if (kind._tag === "CodeBlock") {
       flushList()
       flushQuote()
-      const rawInlines = extractParagraphInlines(node, doc, styles, externalRels, internalRels, true)
+      const rawInlines = extractParagraphInlines(node, reader, true)
       codeBuf.push(plainText(rawInlines))
       continue
     }
 
-    const inlines = extractParagraphInlines(node, doc, styles, externalRels, internalRels)
+    const inlines = extractParagraphInlines(node, reader)
     const hasBottomBorder = child(child(pPr, "w:pBdr"), "w:bottom") !== undefined
     const hasContent = inlines.length > 0
 
@@ -625,6 +746,8 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
 
 // -- Docx writer ------------------------------------------------------------
 
+type DocxInline = string | Docx.Text | Docx.Link | Docx.Image | Docx.Footnote
+
 const toDocxInlines = (
   inlines: ReadonlyArray<IrInline>,
   style: {
@@ -634,8 +757,8 @@ const toDocxInlines = (
     readonly strike?: boolean | undefined
     readonly vertAlign?: "superscript" | "subscript" | undefined
   } = {}
-): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> =>
-  Arr.flatMap(inlines, (node): ReadonlyArray<string | Docx.Text | Docx.Link | Docx.Image> => {
+): ReadonlyArray<DocxInline> =>
+  Arr.flatMap(inlines, (node): ReadonlyArray<DocxInline> => {
     switch (node._tag) {
       case "Text":
         return style.bold === true || style.italic === true || style.underline === true || style.strike === true ||
@@ -657,11 +780,13 @@ const toDocxInlines = (
       case "Code":
         return [Docx.text(node.code, { ...style, style: "Code" })]
       case "Link": {
-        const inner = Arr.flatMap(
-          toDocxInlines(node.children, style),
-          (part) => typeof part === "string" || part._tag === "Text" ? [part] : []
+        const parts = toDocxInlines(node.children, style)
+        const inner = Arr.filter(
+          parts,
+          (part): part is string | Docx.Text => typeof part === "string" || part._tag === "Text"
         )
-        return [Docx.link(inner.length === 0 ? node.url : inner, node.url)]
+        const notes = Arr.filter(parts, (part) => typeof part !== "string" && part._tag === "Footnote")
+        return [Docx.link(inner.length === 0 ? node.url : inner, node.url), ...notes]
       }
       case "Image": {
         if (node.bytes !== undefined && tryInspectImage(node.bytes) !== undefined) {
@@ -671,6 +796,8 @@ const toDocxInlines = (
       }
       case "HardBreak":
         return ["\n"]
+      case "Footnote":
+        return [Docx.footnote(toDocxInlines(withoutNotes(node.children)))]
     }
   })
 
@@ -702,8 +829,8 @@ const renderDocxBlocks = (
       case "CodeBlock":
         return [Docx.paragraph(block.code, { style: "Code Block" })]
       case "Blockquote": {
-        const text = plainBlocksText(block.blocks)
-        return text.length === 0 ? [] : [Docx.paragraph(text, { style: "Callout" })]
+        const content = toDocxInlines(blocksInlines(block.blocks))
+        return content.length === 0 ? [] : [Docx.paragraph(content, { style: "Callout" })]
       }
       case "List": {
         const isStandaloneImage = (b: IrBlock): boolean =>
@@ -718,7 +845,7 @@ const renderDocxBlocks = (
           b._tag === "CodeBlock" ||
           b._tag === "Blockquote"
         const inlineContentOf = (b: IrBlock): Docx.Content =>
-          b._tag === "Paragraph" ? toDocxInlines(b.children) : [plainBlocksText([b])]
+          b._tag === "Paragraph" ? toDocxInlines(b.children) : toDocxInlines(blocksInlines([b]))
         const isSimpleEntry = (itemBlocks: ReadonlyArray<IrBlock>): boolean => {
           if (itemBlocks.length === 0) return false
           const startIdx = isInlineableFirst(itemBlocks[0]!) ? 1 : itemBlocks[0]!._tag === "List" ? 0 : -1

@@ -5,7 +5,7 @@
  *
  * Conversions pass through an internal semantic document representation
  * (headings, paragraphs, bold, italic, strikethrough, inline code, links,
- * images, code blocks, blockquotes, nested lists, tables, rules, and metadata).
+ * images, notes, code blocks, blockquotes, nested lists, tables, rules, and metadata).
  * Unlike native format edits (`Docx.flatMap`, `Pdf.flatMap`), cross-format
  * conversion is lossy: page layout, custom styles, headers/footers, comments,
  * and arbitrary CSS are not preserved.
@@ -172,8 +172,8 @@ export const markdownToHtml: {
  * **Details**
  *
  * Lossy conversion: preserves document structure (headings, paragraphs, bold,
- * italic, strikethrough, inline code, hyperlinks, lists, blockquotes, code
- * blocks, tables, horizontal rules, and image references). Drops page layout,
+ * italic, strikethrough, inline code, hyperlinks, footnotes, endnotes, lists,
+ * blockquotes, code blocks, tables, horizontal rules, and image references). Drops page layout,
  * margins, custom styles, colors, headers/footers, comments, bookmarks, and
  * nested list hierarchy (flattened into Markdown list items).
  *
@@ -190,7 +190,9 @@ export const docxToMarkdown = (doc: Docx.Document): Markdown.Document => doc.pip
  *
  * Lossy conversion: extracts semantic document structure (including nested
  * lists, strikethrough, and hyperlinks) into bare HTML tags by default, or
- * inline-styled/standalone HTML when configured via `options`. Drops Word page
+ * inline-styled/standalone HTML when configured via `options`. The text of a text
+ * box follows the paragraph it is anchored in, and footnotes and endnotes are
+ * numbered in a list at the end. Drops Word page
  * setup, custom styles, colors, headers/footers, comments, and tracked
  * deletions. Embedded image references emit `<img src="word/media/...">`.
  *

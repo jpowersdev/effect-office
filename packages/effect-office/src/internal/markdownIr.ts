@@ -5,42 +5,49 @@ import {
   flattenListItems,
   type IrBlock,
   type IrDocument,
+  type IrFootnote,
   type IrInline,
   makeDocument,
   normalizeInlines
 } from "./document.ts"
 
-const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>): ReadonlyArray<IrInline> =>
+/** Finds the note that a reference is to, or what to show for a reference to no note. */
+type NoteLookup = (id: string) => IrInline
+
+const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>, note: NoteLookup): ReadonlyArray<IrInline> =>
   Arr.map(inlines, (node): IrInline => {
     switch (node._tag) {
       case "Text":
         return { _tag: "Text", text: node.text }
       case "Strong":
-        return { _tag: "Strong", children: fromMarkdownInlines(node.children) }
+        return { _tag: "Strong", children: fromMarkdownInlines(node.children, note) }
       case "Emphasis":
-        return { _tag: "Emphasis", children: fromMarkdownInlines(node.children) }
+        return { _tag: "Emphasis", children: fromMarkdownInlines(node.children, note) }
       case "Strike":
-        return { _tag: "Strike", children: fromMarkdownInlines(node.children) }
+        return { _tag: "Strike", children: fromMarkdownInlines(node.children, note) }
       case "Code":
         return { _tag: "Code", code: node.code }
       case "Link":
-        return { _tag: "Link", url: node.url, children: fromMarkdownInlines(node.children) }
+        return { _tag: "Link", url: node.url, children: fromMarkdownInlines(node.children, note) }
       case "Image":
         return { _tag: "Image", url: node.url, alt: node.alt }
       case "Math":
         return { _tag: "Code", code: node.tex }
       case "FootnoteRef":
-        return { _tag: "Text", text: `[${node.id}]` }
+        return note(node.id)
     }
   })
 
-const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<IrBlock> =>
-  Arr.map(blocks, (block): IrBlock => {
+const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>, note: NoteLookup): ReadonlyArray<IrBlock> => {
+  const readInlines = (inlines: ReadonlyArray<Markdown.Inline>) => fromMarkdownInlines(inlines, note)
+  // `readMarkdown` puts notes where the text refers to them
+  const shown = Arr.filter(blocks, (block) => block._tag !== "FootnoteDef")
+  return Arr.map(shown, (block): IrBlock => {
     switch (block._tag) {
       case "Heading":
-        return { _tag: "Heading", level: block.level, children: fromMarkdownInlines(block.children) }
+        return { _tag: "Heading", level: block.level, children: readInlines(block.children) }
       case "Paragraph":
-        return { _tag: "Paragraph", children: fromMarkdownInlines(block.children) }
+        return { _tag: "Paragraph", children: readInlines(block.children) }
       case "CodeBlock":
         return {
           _tag: "CodeBlock",
@@ -48,32 +55,27 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArra
           code: block.code
         }
       case "Blockquote":
-        return { _tag: "Blockquote", blocks: fromMarkdownBlocks(block.blocks) }
+        return { _tag: "Blockquote", blocks: fromMarkdownBlocks(block.blocks, note) }
       case "List":
         return {
           _tag: "List",
           ordered: block.ordered,
           items: Arr.map(block.items, (item): ReadonlyArray<IrBlock> => [
-            { _tag: "Paragraph", children: fromMarkdownInlines(item) }
+            { _tag: "Paragraph", children: readInlines(item) }
           ]),
           ...(block.checked === undefined ? {} : { checked: block.checked })
         }
       case "Table":
         return {
           _tag: "Table",
-          headers: Arr.map(block.headers, fromMarkdownInlines),
+          headers: Arr.map(block.headers, readInlines),
           align: block.align,
-          rows: Arr.map(block.rows, (row) => Arr.map(row, fromMarkdownInlines))
+          rows: Arr.map(block.rows, (row) => Arr.map(row, readInlines))
         }
       case "Rule":
         return { _tag: "Rule" }
       case "MathBlock":
         return { _tag: "CodeBlock", language: "math", code: block.tex }
-      case "FootnoteDef":
-        return {
-          _tag: "Paragraph",
-          children: [{ _tag: "Text", text: `[${block.id}] ` }, ...fromMarkdownInlines(block.children)]
-        }
       case "DefinitionList":
         return {
           _tag: "List",
@@ -82,18 +84,50 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArra
             {
               _tag: "Paragraph",
               children: [
-                { _tag: "Strong", children: fromMarkdownInlines(item.term) },
+                { _tag: "Strong", children: readInlines(item.term) },
                 { _tag: "Text", text: ": " },
                 ...Arr.flatMap(item.definitions, (d, idx) =>
                   idx === 0
-                    ? fromMarkdownInlines(d)
-                    : [{ _tag: "Text", text: "; " } as IrInline, ...fromMarkdownInlines(d)])
+                    ? readInlines(d)
+                    : [{ _tag: "Text", text: "; " } as IrInline, ...readInlines(d)])
               ]
             }
           ])
         }
     }
   })
+}
+
+const footnoteDefs = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<Markdown.FootnoteDefBlock> =>
+  Arr.flatMap(
+    blocks,
+    (block) => block._tag === "FootnoteDef" ? [block] : block._tag === "Blockquote" ? footnoteDefs(block.blocks) : []
+  )
+
+/** Reads blocks with each note where the text refers to it. Notes that nothing refers to are at the end. */
+const readBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<IrBlock> => {
+  const defs = new Map(Arr.map(footnoteDefs(blocks), (def) => [def.id, def]))
+  const missing: NoteLookup = (id) => ({ _tag: "Text", text: `[${id}]` })
+  const used = new Map<string, IrInline>()
+  const body = fromMarkdownBlocks(blocks, (id) => {
+    const existing = used.get(id)
+    if (existing !== undefined) return existing
+    const def = defs.get(id)
+    if (def === undefined) return missing(id)
+    // A note in a note stays a reference, as notes can refer to each other
+    const note: IrInline = { _tag: "Footnote", children: fromMarkdownInlines(def.children, missing) }
+    used.set(id, note)
+    return note
+  })
+  const unused = Arr.filter(Arr.fromIterable(defs.values()), (def) => !used.has(def.id))
+  return [
+    ...body,
+    ...Arr.map(unused, (def): IrBlock => ({
+      _tag: "Paragraph",
+      children: [{ _tag: "Text", text: `[${def.id}] ` }, ...fromMarkdownInlines(def.children, missing)]
+    }))
+  ]
+}
 
 export const readMarkdown = (doc: Markdown.Document): IrDocument => {
   const fm = doc.frontmatter
@@ -116,7 +150,7 @@ export const readMarkdown = (doc: Markdown.Document): IrDocument => {
       ...(keywords === undefined || keywords.length === 0 ? {} : { keywords })
     }
     : undefined
-  return makeDocument(fromMarkdownBlocks(doc.blocks), metadata)
+  return makeDocument(readBlocks(doc.blocks), metadata)
 }
 
 const unwrapUnsupportedForMarkdown = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
@@ -139,6 +173,7 @@ const unwrapUnsupportedForMarkdown = (inlines: ReadonlyArray<IrInline>): Readonl
 
 const toMarkdownInlines = (
   inlines: ReadonlyArray<IrInline>,
+  notes: Map<IrFootnote, string>,
   inlineOnly = false
 ): ReadonlyArray<Markdown.Inline> =>
   Arr.flatMap(normalizeInlines(unwrapUnsupportedForMarkdown(inlines)), (node): ReadonlyArray<Markdown.Inline> => {
@@ -146,23 +181,28 @@ const toMarkdownInlines = (
       case "Text":
         return [{ _tag: "Text", text: node.text }]
       case "Strong":
-        return [{ _tag: "Strong", children: toMarkdownInlines(node.children, inlineOnly) }]
+        return [{ _tag: "Strong", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
       case "Emphasis":
-        return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, inlineOnly) }]
+        return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
       case "Strike":
-        return [{ _tag: "Strike", children: toMarkdownInlines(node.children, inlineOnly) }]
+        return [{ _tag: "Strike", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
       case "Underline":
       case "Superscript":
       case "Subscript":
-        return toMarkdownInlines(node.children, inlineOnly)
+        return toMarkdownInlines(node.children, notes, inlineOnly)
       case "Code":
         return [{ _tag: "Code", code: node.code }]
       case "Link":
-        return [{ _tag: "Link", url: node.url, children: toMarkdownInlines(node.children, inlineOnly) }]
+        return [{ _tag: "Link", url: node.url, children: toMarkdownInlines(node.children, notes, inlineOnly) }]
       case "Image":
         return [{ _tag: "Image", url: node.url, alt: node.alt }]
       case "HardBreak":
         return [{ _tag: "Text", text: inlineOnly ? " " : "  \n" }]
+      case "Footnote": {
+        const id = notes.get(node) ?? `${notes.size + 1}`
+        notes.set(node, id)
+        return [{ _tag: "FootnoteRef", id }]
+      }
     }
   })
 
@@ -170,14 +210,15 @@ const maxMarkdownTablePaddingCells = 500_000
 
 const toMarkdownBlocks = (
   blocks: ReadonlyArray<IrBlock>,
-  paddingBudget: { remaining: number }
+  paddingBudget: { remaining: number },
+  notes: Map<IrFootnote, string>
 ): ReadonlyArray<Markdown.Block> =>
   Arr.map(blocks, (block): Markdown.Block => {
     switch (block._tag) {
       case "Heading":
-        return { _tag: "Heading", level: block.level, children: toMarkdownInlines(block.children, true) }
+        return { _tag: "Heading", level: block.level, children: toMarkdownInlines(block.children, notes, true) }
       case "Paragraph":
-        return { _tag: "Paragraph", children: toMarkdownInlines(block.children) }
+        return { _tag: "Paragraph", children: toMarkdownInlines(block.children, notes) }
       case "CodeBlock":
         return {
           _tag: "CodeBlock",
@@ -185,12 +226,12 @@ const toMarkdownBlocks = (
           code: block.code
         }
       case "Blockquote":
-        return { _tag: "Blockquote", blocks: toMarkdownBlocks(block.blocks, paddingBudget) }
+        return { _tag: "Blockquote", blocks: toMarkdownBlocks(block.blocks, paddingBudget, notes) }
       case "List":
         return {
           _tag: "List",
           ordered: block.ordered,
-          items: Arr.map(flattenListItems(block.items), (item) => toMarkdownInlines(item, true)),
+          items: Arr.map(flattenListItems(block.items), (item) => toMarkdownInlines(item, notes, true)),
           ...(block.checked === undefined ? {} : { checked: block.checked })
         }
       case "Table": {
@@ -210,9 +251,9 @@ const toMarkdownBlocks = (
         if (addedPadding > 0) paddingBudget.remaining -= addedPadding
         return {
           _tag: "Table",
-          headers: Arr.makeBy(cols, (c) => toMarkdownInlines(block.headers[c] ?? [], true)),
+          headers: Arr.makeBy(cols, (c) => toMarkdownInlines(block.headers[c] ?? [], notes, true)),
           align: Arr.makeBy(cols, (c) => block.align[c]),
-          rows: Arr.map(block.rows, (row) => Arr.makeBy(cols, (c) => toMarkdownInlines(row[c] ?? [], true)))
+          rows: Arr.map(block.rows, (row) => Arr.makeBy(cols, (c) => toMarkdownInlines(row[c] ?? [], notes, true)))
         }
       }
       case "Rule":
@@ -220,5 +261,13 @@ const toMarkdownBlocks = (
     }
   })
 
-export const writeMarkdown = (ir: IrDocument): Markdown.Document =>
-  Markdown.append(Markdown.empty, toMarkdownBlocks(ir.blocks, { remaining: maxMarkdownTablePaddingCells }))
+export const writeMarkdown = (ir: IrDocument): Markdown.Document => {
+  const notes = new Map<IrFootnote, string>()
+  const blocks = toMarkdownBlocks(ir.blocks, { remaining: maxMarkdownTablePaddingCells }, notes)
+  const defs: Array<Markdown.Block> = []
+  // Reading a note can add those it refers to, which the loop then reaches
+  for (const [note, id] of notes) {
+    defs.push({ _tag: "FootnoteDef", id, children: toMarkdownInlines(note.children, notes, true) })
+  }
+  return Markdown.append(Markdown.empty, [...blocks, ...defs])
+}

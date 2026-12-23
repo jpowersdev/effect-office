@@ -146,6 +146,23 @@ export interface Image {
 }
 
 /**
+ * A note, at the place in the text that refers to it.
+ *
+ * **Details**
+ *
+ * Notes have no number of their own. Each format numbers them in the order they appear, and
+ * a note that is used in several places is numbered once where the format allows it.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.7.0
+ */
+export interface Footnote {
+  readonly _tag: "Footnote"
+  readonly children: ReadonlyArray<Inline>
+}
+
+/**
  * Explicit hard line break within a paragraph or inline sequence.
  *
  * @stability experimental
@@ -175,6 +192,7 @@ export type Inline =
   | Link
   | Image
   | HardBreak
+  | Footnote
 
 /**
  * Shorthand input accepted by inline and block constructors.
@@ -545,6 +563,28 @@ export const image = (
 })
 
 /**
+ * Creates a note, which belongs where the text refers to it.
+ *
+ * **Example** (Adding a note to a paragraph)
+ *
+ * ```ts import.meta.vitest
+ * import { Convert, Document, Markdown } from "@jpowersdev/effect-office"
+ *
+ * const doc = Document.make([
+ *   Document.paragraph(["Beds are full", Document.footnote("As of 7 am."), "."])
+ * ])
+ *
+ * console.log(Markdown.encodeString(Convert.documentToMarkdown(doc)))
+ * // => "Beds are full[^1].\n\n[^1]: As of 7 am.\n"
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.7.0
+ */
+export const footnote = (content: InlineInput): Footnote => ({ _tag: "Footnote", children: toInlines(content) })
+
+/**
  * Explicit hard line break inline singleton.
  *
  * @stability experimental
@@ -704,6 +744,8 @@ export const inlinesText = (inlines: ReadonlyArray<Inline>): string =>
           return node.alt
         case "HardBreak":
           return "\n"
+        case "Footnote":
+          return ""
         case "Strong":
         case "Emphasis":
         case "Underline":
@@ -947,6 +989,10 @@ export const blocksText = (blocks: ReadonlyArray<Block>): string =>
 /**
  * Extracts plain text from an entire {@link Document}.
  *
+ * **Details**
+ *
+ * Leaves out notes, which {@link footnotes} collects.
+ *
  * @stability experimental
  * @category accessors
  * @since 0.3.0
@@ -993,6 +1039,7 @@ const collectFromInlines = (
       case "Superscript":
       case "Subscript":
       case "Link":
+      case "Footnote":
         collectFromInlines(node.children, onNode)
         break
       default:
@@ -1046,6 +1093,21 @@ export const links = (doc: Document): ReadonlyArray<LinkEntry> => {
     }
   })
   return out
+}
+
+/**
+ * Collects every note in a {@link Document}, in the order the text refers to them.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.7.0
+ */
+export const footnotes = (doc: Document): ReadonlyArray<Footnote> => {
+  const out = new Set<Footnote>()
+  visitAllInlines(doc.blocks, (node) => {
+    if (node._tag === "Footnote") out.add(node)
+  })
+  return Arr.fromIterable(out)
 }
 
 /**
@@ -1155,6 +1217,7 @@ const mapInlineList = (
       case "Subscript":
         return f({ _tag: node._tag, children: mapInlineList(node.children, f) })
       case "Link":
+      case "Footnote":
         return f({ ...node, children: mapInlineList(node.children, f) })
       default:
         return f(node)
