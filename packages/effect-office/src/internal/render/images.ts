@@ -19,6 +19,7 @@ import {
 } from "../pdfObjects.ts"
 import type { Loader } from "../pdfText.ts"
 import { type ColorSpace, deviceCmyk, deviceGray, deviceRgb, readColorSpace, type Rgb } from "./color.ts"
+import { decodeFax } from "./fax.ts"
 import { numbersIn } from "./functions.ts"
 import {
   type Box,
@@ -31,7 +32,9 @@ import {
   maxStretch,
   Path
 } from "./geometry.ts"
+import { decodeJbig2 } from "./jbig2.ts"
 import { decodeJpeg } from "./jpeg.ts"
+import { decodeJpx } from "./jpx.ts"
 import type { Picture } from "./layer.ts"
 import { fillPolylines, type Mask } from "./raster.ts"
 
@@ -56,7 +59,7 @@ export interface DecodedImage {
 
 /** Reads what a codec made of an image, or why it could not be shown. */
 export type ImageResult =
-  | { readonly image: DecodedImage; readonly maskProblem?: string }
+  | { readonly image: DecodedImage; readonly partProblem?: string }
   | { readonly problem: string }
 
 const problem = (text: string): ImageResult => ({ problem: text })
@@ -242,6 +245,26 @@ const colorKeyAlpha = (samples: Samples, key: ReadonlyArray<number>): Plane => {
   return { width, height, channels: 1, data: out }
 }
 
+const sizeOf = (width: PdfValue | undefined, height: PdfValue | undefined) =>
+  typeof width === "number" && typeof height === "number" && width >= 1 && height >= 1
+    ? { width: Math.floor(width), height: Math.floor(height) }
+    : undefined
+
+/** Some of the values of each pixel. */
+const channel = (data: Uint8Array, components: number, first: number, count: number): Uint8Array => {
+  const pixels = data.length / components
+  const out = new Uint8Array(pixels * count)
+  for (let i = 0; i < pixels; i++) {
+    for (let k = 0; k < count; k++) out[i * count + k] = data[i * components + first + k]!
+  }
+  return out
+}
+
+/** Turns every bit round. */
+const turnOver = (data: Uint8Array) => {
+  for (let i = 0; i < data.length; i++) data[i] = ~data[i]!
+}
+
 /** Decodes an image XObject or an inline image. */
 export const decodeImage = (
   loader: Loader,
@@ -263,7 +286,12 @@ export const decodeImage = (
     const given = stencil ? undefined : yield* readColorSpace(loader, spaceValue, namedSpaces)
     const decode = numbersIn(loader, stream.dict.entries.get("Decode") ?? stream.dict.entries.get("D"))
 
+    const parm = (name: string) => parms === undefined ? undefined : loader.resolve(parms.entries.get(name))
+
     let samples: Samples
+    let jpxMatte: Rgb | undefined
+    // What is wrong with an image that can still be shown
+    let partProblem: string | undefined
     if (codec === "DCTDecode" || codec === "DCT") {
       const transform = parms === undefined ? undefined : loader.resolve(parms.entries.get("ColorTransform"))
       const jpeg = decodeJpeg(
@@ -280,23 +308,79 @@ export const decodeImage = (
         data: jpeg.data,
         space: jpeg.components === 1 ? deviceGray : jpeg.components === 3 ? deviceRgb : deviceCmyk
       }
+    } else if (codec === "CCITTFaxDecode" || codec === "CCF") {
+      const size = sizeOf(width, height)
+      if (size === undefined) return problem("an image without a size")
+      const k = parm("K")
+      const columns = parm("Columns")
+      const options = {
+        k: typeof k === "number" ? k : 0,
+        columns: typeof columns === "number" && columns >= 1 ? Math.floor(columns) : 1728,
+        rows: size.height,
+        aligned: parm("EncodedByteAlign") === true,
+        endOfBlock: parm("EndOfBlock") !== false
+      }
+      if (options.columns * options.rows / 8 > maxStreamBytes) {
+        return problem("an image larger than Pdf.ReadLimits allows")
+      }
+      const { data } = decodeFax(bytes, options)
+      if (parm("BlackIs1") !== true) turnOver(data)
+      samples = { ...size, components: 1, bits: 1, data, space: deviceGray }
+    } else if (codec === "JBIG2Decode") {
+      const globals = parm("JBIG2Globals")
+      const decoded = decodeJbig2(
+        bytes,
+        isStream(globals) ? yield* loader.decode(globals) : undefined,
+        typeof height === "number" ? Math.floor(height) : 0,
+        maxStreamBytes
+      )
+      if (decoded === undefined) return problem("a JBIG2 image that cannot be decoded")
+      if (decoded.width < 1 || decoded.height < 1) return problem("an image without a size")
+      if (decoded.damaged > 0) partProblem = "a JBIG2 image with damaged parts"
+      turnOver(decoded.data)
+      samples = { ...decoded, components: 1, bits: 1, space: deviceGray }
+    } else if (codec === "JPXDecode") {
+      const decoded = decodeJpx(bytes, Math.floor(maxStreamBytes / 4), given?.name === "Indexed", given?.components)
+      if (typeof decoded === "string") return problem(decoded)
+      const { height, width } = decoded
+      const size = { width, height }
+      const opacity = entry("SMaskInData", "SMaskInData")
+      const usesOpacity = opacity === 1 || opacity === 2
+      if (opacity === 2) {
+        const values = numbersIn(loader, stream.dict.entries.get("Matte"))
+        jpxMatte = given !== undefined && values.length === given.components ? given.toRgb(values) : [0, 0, 0]
+      }
+      // Channels that are neither colours of the space nor said to be anything else
+      const colors = given !== undefined && given.components <= decoded.components
+        ? given.components
+        : decoded.components === 2
+        ? 1
+        : decoded.components
+      const extra = colors < decoded.components ? channel(decoded.data, decoded.components, colors, 1) : undefined
+      const alpha = decoded.alpha ?? extra
+      samples = {
+        ...size,
+        components: colors,
+        bits: 8,
+        data: extra === undefined ? decoded.data : channel(decoded.data, decoded.components, 0, colors),
+        space: colors === 1 ? deviceGray : colors === 3 ? deviceRgb : colors === 4 ? deviceCmyk : undefined,
+        alpha: usesOpacity && alpha !== undefined ? { ...size, channels: 1, data: alpha } : undefined
+      }
     } else if (codec !== undefined) return problem(`an image stored as ${codec}`)
     else {
-      if (typeof width !== "number" || typeof height !== "number" || !(width >= 1) || !(height >= 1)) {
-        return problem("an image without a size")
-      }
+      const size = sizeOf(width, height)
+      if (size === undefined) return problem("an image without a size")
       const bits = stencil ? 1 : typeof bitsValue === "number" ? bitsValue : 8
       const components = stencil ? 1 : given?.components ?? 0
       if (components === 0) return problem("an image in an unknown colour space")
-      if (components > 1 && width * height * 3 > maxStreamBytes) {
+      if (components > 1 && size.width * size.height * 3 > maxStreamBytes) {
         return problem("an image larger than Pdf.ReadLimits allows")
       }
       if (bits !== 1 && bits !== 2 && bits !== 4 && bits !== 8 && bits !== 16) {
         return problem(`an image with ${bits} bits per component`)
       }
       samples = {
-        width: Math.floor(width),
-        height: Math.floor(height),
+        ...size,
         components,
         bits,
         data: bytes,
@@ -307,31 +391,33 @@ export const decodeImage = (
     if (stencil) {
       // A stencil paints where its samples are 0, unless its Decode turns that round
       const plane = toPlane(samples, deviceGray, decode[0] === 1 ? [0, 1] : [1, 0])
-      return { image: { color: plane, stencil, alpha: undefined, matte: undefined, smooth } }
+      const image = { color: plane, stencil, alpha: undefined, matte: undefined, smooth }
+      return partProblem === undefined ? { image } : { image, partProblem }
     }
     const space = given !== undefined && given.components === samples.components ? given : samples.space
     if (space === undefined) return problem("an image in an unknown colour space")
-    const color = toPlane(samples, space, decode)
+    // JPEG 2000 says itself what its values mean
+    const color = toPlane(samples, space, codec === "JPXDecode" ? [] : decode)
 
     let alpha = samples.alpha
-    let matte: Rgb | undefined
-    let maskProblem: string | undefined
+    let matte = samples.alpha === undefined ? undefined : jpxMatte
     const softMask = entry("SMask", "SMask")
     const mask = entry("Mask", "Mask")
     if (isStream(softMask) && depth === 0) {
       const decoded = yield* decodeImage(loader, softMask, undefined, 1)
       if ("image" in decoded) {
         alpha = decoded.image.color
+        matte = undefined
         const matteValues = numbersIn(loader, softMask.dict.entries.get("Matte"))
         if (matteValues.length === space.components) matte = space.toRgb(matteValues)
-      } else maskProblem = decoded.problem
+      } else partProblem = `the mask of an image: ${decoded.problem}`
     } else if (isStream(mask) && depth === 0) {
       const decoded = yield* decodeImage(loader, mask, undefined, 1)
       if ("image" in decoded) alpha = decoded.image.color
-      else maskProblem = decoded.problem
+      else partProblem = `the mask of an image: ${decoded.problem}`
     } else if (isArray(mask)) alpha = colorKeyAlpha(samples, numbersIn(loader, mask))
     const image = { color, stencil, alpha, matte, smooth }
-    return maskProblem === undefined ? { image } : { image, maskProblem }
+    return partProblem === undefined ? { image } : { image, partProblem }
   })
 
 // -- Fitting to pixels ----------------------------------------------------------------
@@ -402,16 +488,24 @@ const resize = (
   const { channels, data } = plane
   const width = box.x1 - box.x0
   const height = box.y1 - box.y0
+  // A tall image that gets wider is first made less tall, so that few rows are made wider
+  if (plane.width < width && plane.height > height * 4) {
+    const columns = { x0: 0, x1: plane.width }
+    const low = resize(plane, { ...target, ...columns }, { ...box, ...columns }, false, flipY, smooth)
+    const rows = { y0: 0, y1: height }
+    return resize(low, { ...target, ...rows }, { ...box, ...rows }, flipX, false, smooth)
+  }
   const across = weigh(plane.width, target.x0, target.x1, flipX, box.x0, box.x1, smooth)
   const down = weigh(plane.height, target.y0, target.y1, flipY, box.y0, box.y1, smooth)
   const out = new Uint8ClampedArray(width * height * channels)
   const rows = new Map<number, Float32Array>()
-  const rowOf = (row: number): Float32Array => {
+  const scratch = new Float32Array(width * channels)
+  const rowOf = (row: number, isShared: boolean): Float32Array => {
     const known = rows.get(row)
     if (known !== undefined) return known
-    // Rows are used in order, so only the last few are needed again
-    let line: Float32Array | undefined
-    if (rows.size > down.most) {
+    // Pixels next to each other share only the rows at their edges
+    let line: Float32Array | undefined = isShared ? undefined : scratch
+    if (isShared && rows.size > 2) {
       const [oldest, reused] = rows.entries().next().value!
       rows.delete(oldest)
       line = reused
@@ -428,7 +522,7 @@ const resize = (
         line[x * channels + c] = sum
       }
     }
-    rows.set(row, line)
+    if (isShared) rows.set(row, line)
     return line
   }
   const total = new Float32Array(width * channels)
@@ -436,7 +530,7 @@ const resize = (
     total.fill(0)
     for (let k = 0; k < down.count[y]!; k++) {
       const weight = down.values[y * down.most + k]!
-      const line = rowOf(down.first[y]! + k)
+      const line = rowOf(down.first[y]! + k, k === 0 || k >= down.count[y]! - 1)
       for (let i = 0; i < total.length; i++) total[i] = total[i]! + line[i]! * weight
     }
     out.set(total, y * width * channels)

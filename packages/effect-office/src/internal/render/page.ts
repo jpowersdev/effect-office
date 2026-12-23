@@ -620,7 +620,7 @@ export const renderPage = (request: RenderRequest): Effect.Effect<RenderedPixels
           problems.add(result.problem)
           return
         }
-        if (result.maskProblem !== undefined) problems.add(`the mask of an image: ${result.maskProblem}`)
+        if (result.partProblem !== undefined) problems.add(result.partProblem)
         const placed = placeImage(result.image, state.ctm, state.clip.box)
         if (placed === undefined) return
         if (placed._tag === "Stencil") {
