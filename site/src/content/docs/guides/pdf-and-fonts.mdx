@@ -127,7 +127,7 @@ const firstPage = (doc: Pdf.Document) =>
 
 Each page has a list of `problems`, which says what could not be drawn. It is empty for most files. What to expect there:
 
-- Images stored as CCITT fax, JBIG2 or JPEG 2000, which some scanners use, are not supported yet.
+- Images are drawn in every format of the PDF standard, also those that scanners use: CCITT fax, JBIG2 and JPEG 2000. The parts of a damaged image that can still be read are drawn.
 - Chinese, Japanese and Korean text needs `findFont` when the file does not bring its font.
 
 Color profiles and overprinting are ignored, so print colors can differ a little from other viewers. Drawing keeps the processor busy: a server that draws many or large pages should do it in a worker.

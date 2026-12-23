@@ -7,8 +7,8 @@ PDF pages can be drawn as images, for previews, thumbnails and tools that work o
 
 - `Pdf.render` draws pages as a stream of bitmaps, and `Pdf.renderPage` draws one. Choose the size with `dpi`, or with a `width` and `height` to fit in. The background can be any color or transparent.
 - The new `Bitmap` module saves them with `encodePng` and `encodeJpeg`.
-- Text, vector drawings, gradients, patterns, transparency and blending, images, annotations and form fields are drawn. `findFont` can supply fonts that a file does not bring along; without it, a similar standard font stands in.
-- `problems` on each page lists what could not be drawn. Images stored as CCITT fax, JBIG2 or JPEG 2000 are not supported yet.
+- Text, vector drawings, gradients, patterns, transparency and blending, images, annotations and form fields are drawn, and so are scans stored as CCITT fax, JBIG2 or JPEG 2000. `findFont` can supply fonts that a file does not bring along; without it, a similar standard font stands in.
+- `problems` on each page lists what could not be drawn.
 - `office render` does the same from the command line.
 
 Reading PDFs is better too:

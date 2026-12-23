@@ -2419,9 +2419,9 @@ const renderPages = <E, R>(
  *
  * **Gotchas**
  *
- * Whatever cannot be drawn is left out and listed in the bitmap's `problems`: images stored
- * as CCITT fax, JBIG2 or JPEG 2000, and characters no font has, as for Chinese, Japanese and
- * Korean text whose font the file does not bring. Colour profiles are not applied.
+ * Whatever cannot be drawn is left out and listed in the bitmap's `problems`: images that are
+ * damaged, and characters no font has, as for Chinese, Japanese and Korean text whose font the
+ * file does not bring. Colour profiles are not applied.
  *
  * Drawing takes the processor's full attention. In a server that draws large pages, do it in
  * a worker.

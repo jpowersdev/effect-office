@@ -4,7 +4,6 @@ Directions for `@jpowersdev/effect-office` and its companion CLI. Unscheduled an
 
 ## Next
 
-- **Scanned pages in `Pdf.render`** — CCITT fax, JBIG2 and JPEG 2000 images.
 - **CLI (`@jpowersdev/effect-office-cli`)** — standalone `office` executable and `SKILL.md` for `detect`, `inspect`, `read`, `convert`, `diff`, `check`, `replace`, Schema-validated batch `patch`, template registries (`.potx` / `.dotx` / `.xltx`), and zero-setup `office run <script.ts>`.
 - **Multi-placeholder PowerPoint templates** — populate named and indexed slide placeholders (multi-column bodies, subtitles, tables, image slots) in `Pptx` using `Pptx.layoutInfo`.
 

@@ -393,16 +393,167 @@ describe("images", () => {
       shows(page, [20, 50, red], [80, 50, blue])
     }))
 
-  it.effect("are reported when their format is not supported, and the rest is drawn", () =>
+  it.effect("are left out and reported when they cannot be read, and the rest is drawn", () =>
     Effect.gen(function*() {
-      const page = yield* draw(
-        `q ${place} Q 1 0 0 rg 0 0 50 100 re f`,
-        image("/Width 1 /Height 1 /Filter /JPXDecode", new Uint8Array(10))
-      )
-      assert.strictEqual(page.problems.length, 1)
-      assert.include(page.problems[0]!, "JPXDecode")
-      shows(page, [25, 50, red])
+      for (const filter of ["JPXDecode", "JBIG2Decode", "DCTDecode"]) {
+        const page = yield* draw(
+          `q ${place} Q 1 0 0 rg 0 0 50 100 re f`,
+          image(`/Width 1 /Height 1 /Filter /${filter}`, new Uint8Array(10))
+        )
+        assert.strictEqual(page.problems.length, 1)
+        assert.include(page.problems[0]!, "cannot be decoded")
+        shows(page, [25, 50, red])
+      }
     }))
+
+  describe("from scanners", () => {
+    const bytes = (base64: string) => Effect.fromResult(Base64.decode(base64))
+
+    const scan = [
+      "....................",
+      ".########...........",
+      ".########...........",
+      ".##.................",
+      ".##.................",
+      ".######.............",
+      ".######..........#..",
+      ".##.............##..",
+      ".##............###..",
+      ".##...........#####.",
+      ".##.................",
+      "....................",
+      "####################",
+      ".#.#.#.#.#.#.#.#.#.#",
+      "#..................#",
+      "#..................#",
+      "#..................#",
+      "#.......####.......#",
+      ".........##.........",
+      "...................."
+    ]
+
+    /** What a page of 100 × 100 shows in each of 20 × 20 cells. */
+    const cells = (page: Bitmap.Bitmap) =>
+      Arr.makeBy(
+        20,
+        (y) => Arr.makeBy(20, (x) => page.data[((y * 5 + 2) * page.width + x * 5 + 2) * 4]! < 128 ? "#" : ".").join("")
+      )
+
+    const drawScan = (dict: string, base64: string, more?: ReadonlyArray<ReadonlyArray<Part>>) =>
+      Effect.flatMap(
+        bytes(base64),
+        (data) =>
+          draw(place, image(`/Width 20 /Height 20 /BitsPerComponent 1 /ColorSpace /DeviceGray ${dict}`, data, more))
+      )
+
+    const group4 = "kcX56/JB4ILOH69PjGTUNDKHKHKHKHKHKHKHKHCVIRERER//PvFpjABABA=="
+
+    it.effect("are read from faxes of each kind", () =>
+      Effect.gen(function*() {
+        const faxes = [
+          [-1, group4],
+          [
+            0,
+            "ABEAAjioABHFQACP1gAj9YAI5BgAjkdOACPh7gAj5E4AI+gxwAR+sAEQACahoABHQ6HQ6HQ6HQ6HQ6ABNUnQAJqk6ABNUnQAJqvfoAGnQAEQ"
+          ],
+          [
+            4,
+            "ABiAARHFgAxxUAAp6wAY/WACkgwAY5HTgApw8AGPkTgAtOADH6wAQwAZqGgAEyhyhyhyhyhyhyhyhwlABmqToAF4AM1SdAAs" +
+            "+8AHToACGA=="
+          ]
+        ] as const
+        for (const [k, data] of faxes) {
+          const page = yield* drawScan(`/Filter /CCITTFaxDecode /DecodeParms << /K ${k} /Columns 20 >>`, data)
+          assert.deepStrictEqual(cells(page), scan)
+        }
+      }))
+
+    it.effect("leave a fax that is cut short white where it ends", () =>
+      Effect.gen(function*() {
+        const page = yield* drawScan(
+          "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 20 >>",
+          group4.slice(0, 16)
+        )
+        assert.deepStrictEqual(cells(page).slice(0, 6), scan.slice(0, 6))
+        assert.deepStrictEqual(cells(page).slice(-4), Arr.makeBy(4, () => ".".repeat(20)))
+      }))
+
+    it.effect("are read from JBIG2", () =>
+      Effect.gen(function*() {
+        const page = yield* drawScan(
+          "/Filter /JBIG2Decode",
+          "AAAAADAAAQAAABMAAAAUAAAAFAAAAAAAAAAAAAAAAAAAASYAAQAAADkAAAAUAAAAFAAAAAAAAAAAAAgD//3/Av7+/vFYvEkK" +
+            "9JsURL5OJcRUUhXC4Mtkr9vAxN1f6hHL/6w="
+        )
+        assert.deepStrictEqual(page.problems, [])
+        assert.deepStrictEqual(cells(page), scan)
+      }))
+
+    const text = "AAAAATAAAQAAABMAAAAUAAAAFAAAAAAAAAAAAAAAAAAAAgYgAAEAAAAeAAAAFAAAABQAAAAAAAAAAAAAEAAAAAOlqRshf/+s"
+
+    it.effect("place the letters that a JBIG2 image shares with others", () =>
+      Effect.gen(function*() {
+        const letters = yield* bytes("AAAAAAAAAQAAABwAAAP//f8C/v7+AAAAAgAAAAJmTwgbZJzkS/+s")
+        const page = yield* drawScan("/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>", text, [
+          pdfStreamText("", letters)
+        ])
+        assert.deepStrictEqual(page.problems, [])
+        assert.deepStrictEqual(cells(page).slice(1, 14), [
+          ".#####.##...........",
+          ".#.....###..........",
+          ".###....##..........",
+          ".#..................",
+          ".#..................",
+          "....................",
+          "....................",
+          "....................",
+          "...#####............",
+          "...#................",
+          "...###..............",
+          "...#................",
+          "...#................"
+        ])
+      }))
+
+    it.effect("report the parts of a JBIG2 image that are missing", () =>
+      Effect.gen(function*() {
+        const page = yield* drawScan("/Filter /JBIG2Decode", text)
+        assert.deepStrictEqual(page.problems, ["a JBIG2 image with damaged parts"])
+      }))
+
+    it.effect("are read from JPEG 2000, cut in tiles and with lost detail", () =>
+      Effect.gen(function*() {
+        const data = yield* bytes(
+          "/0//UQAvAAAAAAAUAAAAFAAAAAAAAAAAAAAADAAAAAwAAAAAAAAAAAADBwEBBwEBBwEB/1IADAACAAEBAgQEAAD/XAARQl9S" +
+            "UAVQBVBHV9NX01di/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAAAigAB/5PD8AoI7Jfg" +
+            "hgBLXwTzw/AKCOdcrh5wY3+3TM/YMAIvIaOlQQCeQ8BQ38PtBgAWlOrq0j/PzCQVkp24ghuj1A/PzCAWlFJF5d6Cg8D5xQAn" +
+            "O8Gno1EkJTImw+0OACaPxBRSEV/m4pqheWuKw+0OACc7qDmLFQexw0++cRFw/5AACgABAAAAMgAB/5PH5g4I6Mk5IPNez9gc" +
+            "AjQjQiLGS8H2gwAI685pz2uAgICAgID/kAAKAAIAAAB4AAH/k8PwBwiQkEc5M3/D8AkIfjHgioDmpn/P2CQBxJ+PBAuDsB/D" +
+            "7QUAEkwTxb/PzBwRQnuKtDI/z8wYEk1vbIZ7wPnEgCc6o3rL/ynYf8PtCwAmjt+isO0qrIIXxMPtDAAnO559LsEvZ3nAUL//" +
+            "kAAKAAMAAAAvAAH/k8fmDAiFdDqAIc/YGAHYS3GFP8H2goAIjE0yX4CAgICAgP/Z"
+        )
+        const page = yield* draw(place, image("/Width 20 /Height 20 /ColorSpace /DeviceRGB /Filter /JPXDecode", data))
+        assert.deepStrictEqual(page.problems, [])
+        shows(page, [2, 2, red], [47, 97, red], [52, 2, blue], [97, 97, blue])
+      }))
+
+    it.effect("show through where a JPEG 2000 image says so", () =>
+      Effect.gen(function*() {
+        const data = yield* bytes(
+          "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAABPanAyaAAAABZpaGRyAAAAFAAAABQABAcHAAAAAAAPY29scgEA" +
+            "AAAAABAAAAAiY2RlZgAEAAAAAAABAAEAAAACAAIAAAADAAMAAQAAAAABJmpwMmP/T/9RADIAAAAAABQAAAAUAAAAAAAAAAAA" +
+            "AAAUAAAAFAAAAAAAAAAAAAQHAQEHAQEHAQEHAQH/UgAMAAAAAQACBAQAAf9cAApAQEhIUEhIUP9kACUAAUNyZWF0ZWQgYnkg" +
+            "T3BlbkpQRUcgdmVyc2lvbiAyLjUuNP+QAAoAAAAAAKUAAf+T34DIIWgA6I9TfmEGOtgwV36ogwsYIG80Lvrku9+AIBFQU3Df" +
+            "gNgRXtecLiwE26JZQAsiU9euAhRHsWknKyHIlX/PtDQTzf6OrdgKP6bh2jofx9oYABxNuiF8hicAyhg7P4DH2hIAHPm8INLc" +
+            "Ru6/ofUFAAcX9vSwHawefn/PwBQnO8czF4DH2goAJo/CH++j7QQARkqc5//Z"
+        )
+        const dict = "/Width 20 /Height 20 /Filter /JPXDecode"
+        const opaque = yield* draw(place, image(dict, data))
+        shows(opaque, [20, 80, red], [80, 80, blue])
+        const clear = yield* draw(place, image(`${dict} /SMaskInData 1`, data))
+        shows(clear, [20, 20, red], [80, 20, blue], [20, 80, [255, 127, 127]], [80, 80, [127, 127, 255]])
+      }))
+  })
 })
 
 describe("annotations and forms", () => {
