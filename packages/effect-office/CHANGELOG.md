@@ -1,5 +1,98 @@
 # @jpowersdev/effect-office
 
+## 0.6.0
+
+### Minor Changes
+
+- [#26](https://github.com/jpowersdev/effect-office/pull/26) [`8030fa4`](https://github.com/jpowersdev/effect-office/commit/8030fa4ba850a8b10e681c5b3180b862510fdecb) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Charts for slides and worksheets, written and read back through one model.
+  
+  - New `Chart` module: column, bar, line, area, pie, doughnut and scatter charts, stacked as they are or as percentages, with series drawn as another kind, and series measured on a secondary axis. Charts take titles, legends, data labels, axes (titles, scale, number formats, gridlines, log scale, reversed, rotated labels), colors for each series and point, line widths and dashes, markers, smoothing, and how missing values are drawn. A chart that PowerPoint or Excel would refuse to open, such as a label position the chart does not have, throws an `OfficeError` instead.
+  - `Pptx.chart` places a chart on a slide, and `Pptx.placeholderChart` fills a layout's chart or content placeholder. The data is also kept in a workbook inside the presentation, so PowerPoint's Edit Data opens it.
+  - `Xlsx.addChart` adds a chart to a worksheet. With `data`, it writes the chart's data into cells and draws the chart from them, but it does not overwrite cells that hold something else. A workbook without a theme gets one, so series take the theme's colors.
+  - `Pptx.charts` and `Xlsx.charts` read charts back into the same model, including charts made by other applications. Radar, bubble, stock and surface charts are left out.
+  - A slide copied with `Pptx.flatMap` gets its own copy of each chart and its workbook, because two slides cannot share one.
+  - `Opc.addPackage` keeps one package inside another, and zips it when the outer package is written. `Opc.copyRelationships` can copy the parts of some relationship types rather than share them.
+  
+  Breaking: `Pptx.Shape` and `Pptx.PlaceholderContent` now include charts, so code that switches over every case needs a case for them.
+
+- [#27](https://github.com/jpowersdev/effect-office/pull/27) [`028c7af`](https://github.com/jpowersdev/effect-office/commit/028c7afadc12e6277f592ef660c2664d394ab082) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Box layout for PDFs. `Pdf.box` lays blocks out in rows and columns the way CSS flexbox does: `justify`, `align` and `alignSelf`, `gap`, `wrap`, `grow` and `shrink` (no narrower than a word), widths and heights in points or percentages, padding, borders per side (solid, dashed or dotted), rounded corners per corner, and a background. A child box with `position` sits at a set place in its parent, or on the page.
+  
+  In `flow`, boxes split between pages: a column between its children, a row by cutting each child at the same depth, with the border and padding sliced at the break. `keepTogether` moves a box to the next page instead, and `breakBefore` starts a new page. A box with `fixed` repeats on every page, at the top above the content or at its `position`, for headers and footers; `Pdf.pageNumber()` and `Pdf.pageCount()` show page numbers in any text.
+  
+  `FlowOptions.columns` and `columnGap` were accepted but ignored; `flow` now lays content out in that many columns. `Pdf.Block` now includes `Box`, so a `switch` over block tags needs a case for it.
+
+- [#28](https://github.com/jpowersdev/effect-office/pull/28) [`8bf4a1d`](https://github.com/jpowersdev/effect-office/commit/8bf4a1de3ea25f0f81bf09151fe140aea4c6ef6f) Thanks [@jpowersdev](https://github.com/jpowersdev)! - PDF boxes take `minWidth`, `maxWidth`, `minHeight` and `maxHeight`, applied while a row or column shares out its space, as in CSS. Page margins can differ per side: `margin: { top: 44, right: 48, bottom: 60, left: 48 }` on `Pdf.page` and in `FlowOptions`, with 54 for a side left out. `Page.margin` is therefore a number or an object of sides, which code reading it has to handle.
+
+- [#21](https://github.com/jpowersdev/effect-office/pull/21) [`7689e17`](https://github.com/jpowersdev/effect-office/commit/7689e1708a7d6284401d2c24d1faecfcdb3b53cb) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Inspect PDFs: full metadata, images, annotations, signatures, and a typed error for encrypted files.
+  
+  - `Pdf.Metadata` gains `keywords`, `creator`, `producer`, `creationDate` and `modificationDate` (as `DateTime.Utc`). `decode` reads them from `/Info` and fills in what `/Info` lacks from the document's XMP metadata. `encode` writes them all to `/Info`.
+  - `Pdf.images(doc, { pages? })` lists the images each page paints, including inline images and images inside form XObjects. For each it gives the box in page coordinates (the same as `textContent`), the pixel size, bits per component, colour space, whether it is a stencil mask, a `format` (`"jpeg"`, `"jpeg2000"`, `"jbig2"`, `"ccitt"` or `"raw"`), the filters, and the bytes as stored, so a JPEG comes out as a JPEG file. Use it with `textContent` to tell scanned pages from born-digital ones. `Pdf.extractImages` is deprecated in its favour: it lists resources rather than painted images, misses inline images and images in forms, and counts pages from 0.
+  - `Pdf.annotations(doc, { pages? })` lists each page's annotations with their type, box, contents, author and modified date. Links give their `uri`, or the page number they go to (from explicit or named destinations). Widgets give the full name of their form field.
+  - `Pdf.signatures(doc)` lists signature fields, signed or not, with the signer, date, reason, location, contact info and signature format the signature records, and the page of each field. Signatures are not verified.
+  - An encrypted PDF that cannot be opened now fails with the new `Encrypted` reason instead of `Unsupported`. `passwordGiven` says whether a password was given. This covers a missing password, a wrong one, and files locked with a certificate rather than a password. Code that matches `OfficeError["reason"]` exhaustively needs a new case.
+
+- [#25](https://github.com/jpowersdev/effect-office/pull/25) [`1684d32`](https://github.com/jpowersdev/effect-office/commit/1684d328f0b01edad156474f4633c708f060a12a) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Rich text and a full drawing canvas for PDFs.
+  
+  **Rich text.** Paragraphs, list items, table cells and drawn text take `Pdf.Content`: a string, a `Pdf.span`, or several in a row. A span sets its own font (a standard family or a registered font), bold, italic, size, color, underline, strikethrough, highlight, character spacing, text transform (`uppercase`, `lowercase`, `capitalize`), superscript or subscript, and a link. A `RichText.Text` works as a span. Everything lays out through one engine, so text is measured exactly as it is drawn.
+  
+  - Paragraphs can be justified (`align: "justify"`) and indent their first line (`indent`). A justified paragraph that `flow` splits across pages stays justified up to its real last line.
+  - Table cells take the whole text style (`font`, `italic`, `size`, `underline`, and so on) and can be justified.
+  - `TextMetrics.width` and `layout` measure `Content`; `layout` takes an `indent`, and each line reports its height.
+  - Converting Markdown, Word, HTML, ODT and EPUB to PDF now keeps bold, italics, underlines, strikethroughs, superscripts, subscripts, inline code and links instead of flattening them to plain text. Links show blue and underlined, and are clickable over just their text.
+  
+  **Drawing.** `DrawOp` gains `ellipse`, `polygon`, `textBox` (wrapped text in a box, aligned and vertically aligned, with `overflow: "clip"` or `"ellipsis"`), `image` (`fit` `"fill"`, `"contain"` or `"cover"`), `link`, and `group` (transforms applied in order as in SVG, and a clip shape). A `path` takes SVG path data in `d`, every command including arcs, and its segments take quadratic curves. Shapes take gradient fills (linear or radial, any number of stops), `lineCap`, `lineJoin`, `miterLimit`, `fillRule`, `fillOpacity` and `strokeOpacity`. The `text` operation takes `Content`, registered fonts, `align` around its point, and `lineHeight`. A drawing with `origin: "top-left"` measures y down from its top, as SVG and pdfkit do, with text and images still upright. Stamps on existing pages can use all of it, including images, registered fonts, gradients and links.
+  
+  **Breaking changes.**
+  
+  - `Paragraph.text`, `TableCell.text`, `List.items` and the `text` drawing operation's `text` are `Content`, not `string`. Code that reads them as strings needs updating.
+  - Newly rejected: a text size that is not a positive number, SVG path data that can't be read, a path with both `segments` and `d`, and a gradient with no stops.
+  - A Markdown or HTML paragraph that is a single link used to make its whole box clickable; now the link text is clickable and shows as a link.
+  - A header table cell with `bold: false` is no longer bold.
+  - Colors may be written with a leading `#` or as three digits (`"#C00"`).
+
+- [#20](https://github.com/jpowersdev/effect-office/pull/20) [`df84e86`](https://github.com/jpowersdev/effect-office/commit/df84e865b7b0f1adb85ed993581b1d6da31b6f6b) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Read where text sits on a PDF page with `Pdf.textContent`.
+  
+  Each page's text comes back as runs (text in one font and size along one baseline, split at gaps wide enough to separate table cells) and as lines (the runs that share a baseline, read along it). A run has its box, baseline, font name, size, angle and its glyphs with their boxes.
+  
+  Coordinates are in points in the page as a viewer shows it: the crop box with the page's rotation applied, origin at the top left. Pages built in the document and not yet encoded are laid out first. `pages` picks the pages to read, and a page the document does not have fails with `NotFound`.
+
+- [#19](https://github.com/jpowersdev/effect-office/pull/19) [`b1478b3`](https://github.com/jpowersdev/effect-office/commit/b1478b3d9901c6aaccb708fa4f7b844612632f9a) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Measure and lay out PDF text exactly, with all 14 standard fonts and kerning.
+  
+  - `Pdf.standardTextMetrics` and `Pdf.textMetrics(doc)` measure text the way the writer lays it out: `width` gives a line's kerned width, `layout` wraps text to a width and returns each line with its width plus the total height, and `font` gives a face's ascent, descent, line gap, cap height and x-height at a size. `textMetrics` also knows the document's registered fonts.
+  - Widths come from each standard font's Adobe metrics (they were estimated for bold, italic and Courier text), so wrapping and pagination match what is drawn.
+  - Text is kerned: the writer emits `TJ` with the font's kerning pairs, from the standard fonts' metrics or from a registered font's `GPOS` `kern` feature or legacy `kern` table.
+  - `font: "symbol"` and `font: "dingbats"` draw in Symbol and ZapfDingbats. Their text has a ToUnicode map so it extracts correctly, and `Pdf.text` decodes these fonts through their built-in encodings.
+  - Line breaking follows the usual rules: it breaks after spaces, hyphens and dashes (but not before a number), at zero-width spaces and soft hyphens (a soft hyphen shows as "-" only where a line breaks), and between ideographs; it never breaks at no-break spaces; and it splits a word only when the word is too long for the line. Monospaced paragraphs now wrap (they overflowed before).
+  - `ParagraphOptions["font"]` is typed `StandardFamily | (string & {})`, and drawing ops' text `font` is `StandardFamily`. Line breaks can change in existing documents, because widths are now exact.
+
+- [#16](https://github.com/jpowersdev/effect-office/pull/16) [`6f48111`](https://github.com/jpowersdev/effect-office/commit/6f481112a5beb98fcc2eba855d533a17780ce5d6) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Fix PDF writing and form reading bugs.
+  
+  - `Pdf.encode` no longer writes `/Producer (effect-office)` into every file; it writes an `/Info` dictionary only for metadata the document sets.
+  - Paragraph styles pick the matching standard font for every family: serif bold, italic and bold italic use Times-Bold, Times-Italic and Times-BoldItalic (they rendered as Times-Roman), and bold italic uses Helvetica-BoldOblique or Courier-BoldOblique (the italic was dropped).
+  - `Pdf.formFields` reads `/FT /Sig` fields as `type: "signature"`, with `value` telling whether the field is signed. They were read as `"button"`. `FormField["type"]` gains `"signature"`, so an exhaustive match on it needs a new case.
+  - `Pdf.fillForm` never writes a value into a signature field.
+
+- [#23](https://github.com/jpowersdev/effect-office/pull/23) [`09f17b1`](https://github.com/jpowersdev/effect-office/commit/09f17b12fc5b93ff7176fc2aaea55cdb73645271) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Pptx lays out slide text, tables and images the way PowerPoint does, and changes slide size.
+  
+  - Paragraphs: `Pptx.paragraph` sets a paragraph's level, alignment, indents, line spacing, space before and after, and its bullet. `Pptx.bullets` and `Pptx.numbered` build nested lists. Bullets can be a character in a font, color and size; numbers can be `1.`, `1)`, `(1)`, `a.`, `A.`, `i.` or `I.` and start anywhere. Text in placeholders keeps the bullets and indents its layout gives each level, and `bullet: false` lines the text up where the bullet was.
+  - Runs: `Pptx.text` takes character spacing, superscript and subscript, and highlight.
+  - Text boxes: `padding` on each side, `wrap: false`, `align: "justify"`, and `autofit`: `"shrink"` writes the font scale and line spacing reduction that fit the text, and `"resize"` sizes the box to its text. Both are worked out when the slide is written, since PowerPoint only refits text when it is edited, by measuring the text in its own fonts. Arial, Times New Roman, Courier New, Calibri and Cambria are built in. `Pptx.registerFont` adds any other font from its file, and autofit fails with an error naming a font it has neither for, rather than measure it as another. Placeholders whose layout shrinks text that overflows get the same scale, and ones whose layout resizes the shape get its size; ones in a font that cannot be measured are left for PowerPoint to fit.
+  - Tables: borders on each side of a cell with width and dash, or none, a table-wide border, row heights, and cell padding and vertical alignment.
+  - Images: `fit` (`"stretch"`, `"contain"` or `"cover"`) and `crop` on each side, for slide images and placeholder images.
+  - Slide size: `Pptx.slideSize` reads it and `Pptx.setSlideSize` sets a preset (`"widescreen"`, `"16:9"`, `"16:10"`, `"4:3"`, `"a4"`, `"letter"`) or a custom size, scaling the masters, layouts and slides to fit unless told not to.
+
+- [#22](https://github.com/jpowersdev/effect-office/pull/22) [`7e28b64`](https://github.com/jpowersdev/effect-office/commit/7e28b64d60e8b2103a8576d95fe23f703cf2a676) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Xlsx reads formats the way a viewer shows them and sets default formats for whole columns and rows.
+  
+  - `setColumns` and `setRows` take a `style`, the format of the column's or row's cells that have none of their own. Cells that `setCells` adds there take it.
+  - `Xlsx.style(sheet, address)` returns the format a cell shows: its own, else its row's or column's, and the top-left cell's inside a merged range. Theme colours (with tint) and indexed colours read as hex RGB.
+  - `Xlsx.text(sheet, address)` returns a cell's value as Excel shows it, and `Xlsx.formatValue(value, format)` formats any value with an Excel number format: digit placeholders, grouping and scaling, percentages, scientific notation, fractions, sections and conditions, dates and times, elapsed time and text.
+  - `Xlsx.columnOptions(sheet)` and `Xlsx.rowOptions(sheet)` read widths, heights, hidden flags and default formats back.
+  - `decode` now also parses the workbook's theme.
+
+### Patch Changes
+
+- [#24](https://github.com/jpowersdev/effect-office/pull/24) [`3a6998d`](https://github.com/jpowersdev/effect-office/commit/3a6998d879edbe8a9179e25bc139437b08cac33a) Thanks [@jpowersdev](https://github.com/jpowersdev)! - A font file that is cut short or out of shape now fails as an unsupported `OfficeError` when it is read, where it was a defect.
+
 ## 0.5.1
 
 ### Patch Changes

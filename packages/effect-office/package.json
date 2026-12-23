@@ -1,6 +1,6 @@
 {
   "name": "@jpowersdev/effect-office",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "sideEffects": false,
   "description": "Create, read, edit, and convert Office, PDF, Markdown, EPUB, OpenDocument, calendar, and email files with Effect",
