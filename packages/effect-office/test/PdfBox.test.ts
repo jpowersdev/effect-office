@@ -128,6 +128,35 @@ describe("Pdf box layout", () => {
     assert.strictEqual(tight.height, 20)
   })
 
+  it("holds flexed children to their limits and shares the rest again", () => {
+    const flex = { width: 0, grow: 1 } as const
+    const laid = lay(
+      box([box([], { ...flex, maxWidth: 10 }), box([], { ...flex, minWidth: "50%" }), box([], flex)], {
+        direction: "row"
+      }),
+      100
+    )
+    assert.deepStrictEqual(Arr.map(laid.flow, (c) => c.width), [10, 50, 40])
+  })
+
+  it("finishes when a child's size is not a number", () => {
+    const laid = lay(box([solid(Number.NaN, 10), box([], { grow: 1 })], { direction: "row" }), 100)
+    assert.strictEqual(laid.flow.length, 2)
+  })
+
+  it("wraps text at a box's maxWidth in a row and in a column", () => {
+    const capped = box([words([30, 30, 30])], { maxWidth: "70%" })
+    const inRow = lay(box([capped, solid(10, 10)], { direction: "row", justify: "space-between" }), 100)
+    assert.deepStrictEqual(frames(inRow), [[0, 0, 70, 20], [90, 0, 10, 10]])
+    assert.deepStrictEqual(frames(lay(box([capped]), 100)), [[0, 0, 70, 20]])
+  })
+
+  it("places content inside a minHeight, and keeps a box to its maxHeight", () => {
+    const short = lay(box([solid(10, 10)], { minHeight: 50, justify: "center" }), 100)
+    assert.deepStrictEqual([short.height, short.flow[0]!.y], [50, 20])
+    assert.strictEqual(lay(box([solid(10, 80)], { maxHeight: 50 }), 100).height, 50)
+  })
+
   it("wraps a row onto lines, a gap apart, each as tall as its tallest child", () => {
     const laid = lay(box([solid(60, 10), solid(60, 20), solid(60, 5)], { direction: "row", wrap: true, gap: 4 }), 130)
     assert.deepStrictEqual(frames(laid), [[0, 0, 60, 10], [64, 0, 60, 20], [0, 24, 60, 5]])
@@ -297,6 +326,12 @@ describe("Pdf box splitting", () => {
     assert.isUndefined(split(engine(), box(tall, { keepTogether: true }), 50, undefined, 40, false))
     assert.isUndefined(split(engine(), box(tall, { height: 60 }), 50, undefined, 40, false))
     assert.isUndefined(split(engine(), box(tall, { height: 60 }), 50, undefined, 40, true)!.tail)
+  })
+
+  it("moves a box on for its minHeight, and splits it for its content", () => {
+    assert.isUndefined(split(engine(), box([solid(10, 10)], { minHeight: 60 }), 50, undefined, 40, false))
+    const cut = split(engine(), box([solid(10, 30), solid(10, 30)], { minHeight: 50 }), 50, undefined, 40, false)!
+    assert.deepStrictEqual([lay(cut.head as BoxNode, 50).height, lay(cut.tail as BoxNode, 50).height], [30, 30])
   })
 
   it("splits a nested box that keeps together when it can't fit on any page", () => {
@@ -534,6 +569,33 @@ describe("Pdf boxes", () => {
 
   it.effect("rejects fixed on a box inside another box", () =>
     fails(flowed([Pdf.box([Pdf.box([], { fixed: true })])]), /fixed applies only to boxes at the top of a flow/))
+})
+
+describe("Pdf page margins", () => {
+  it.effect("keeps each side's margin on every page", () =>
+    Effect.gen(function*() {
+      const margin = { top: 20, right: 100, bottom: 200, left: 30 }
+      const rule = Pdf.box([Pdf.paragraph("End", { align: "right", spaceAfter: 0 })])
+      const doc = yield* flowed([rule, ...Arr.makeBy(60, (i) => p(`Row ${i}`))], { margin })
+      const pages = yield* Pdf.textContent(doc)
+      const end = pages[0]!.runs[0]!
+      assert.closeTo(end.x + end.width, 612 - 100, 0.1)
+      assert.isAbove(pages.length, 1)
+      Arr.forEach(pages, (page) => {
+        const first = page.lines[0]!
+        const last = page.lines[page.lines.length - 1]!
+        assert.closeTo(first.y, 20, 3)
+        assert.isAtMost(last.y + last.height, 792 - 200 + 0.1)
+      })
+      assert.closeTo(pages[1]!.lines[0]!.x, 30, 0.1)
+    }))
+
+  it.effect("leaves 54 pt on a side left out", () =>
+    Effect.gen(function*() {
+      const doc = Pdf.empty.pipe(Pdf.append([Pdf.page([p("x")], { margin: { top: 10 } })]))
+      const at = yield* lineAt(doc, "x")
+      assert.closeTo(at.x, 54, 0.1)
+    }))
 })
 
 describe("Pdf flow columns", () => {

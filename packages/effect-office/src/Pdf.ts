@@ -31,6 +31,7 @@ import {
   type LaidBox,
   layout,
   layoutAbsolute,
+  limitWidth,
   makeEngine,
   type Measure as BoxMeasure,
   resolveLength,
@@ -584,7 +585,7 @@ export interface BorderSide {
  * In `flow`, a box too tall for the page is split between children, and a row by cutting
  * each of its children at the same depth; the part before the break loses its bottom
  * border and padding, the part after loses its top ones. A box with `keepTogether` moves
- * to the next page instead, if it fits there; one with a `height`, or a wrapping column,
+ * to the next page instead, if it fits there; one with a `height` or `maxHeight`, or a wrapping column,
  * is never split, and one whose content fits but whose bottom padding doesn't stays whole,
  * its padding running into the margin. `breakBefore` starts a new page. A box with `fixed`, at the top of a
  * flow, repeats on every page from the one it appears on: with `position`, at that place
@@ -644,6 +645,14 @@ export interface Box {
   readonly fill?: string | undefined
   readonly width?: Length | undefined
   readonly height?: Length | undefined
+  /** The narrowest the box gets, in points or percent of its parent; wins over `maxWidth`. */
+  readonly minWidth?: Length | undefined
+  /** The widest the box gets, in points or percent of its parent. */
+  readonly maxWidth?: Length | undefined
+  /** The shortest the box gets, in points. */
+  readonly minHeight?: number | undefined
+  /** The tallest the box gets, in points; content past it runs over the edge. */
+  readonly maxHeight?: number | undefined
   /** This box's share of the space left over in its parent's main axis; 0 when left out. */
   readonly grow?: number | undefined
   /** How much this box gives up, against its siblings, when they don't fit; 1 when left out. */
@@ -754,6 +763,23 @@ export interface ExtractedImage {
 export type Block = Paragraph | List | Table | Image | Rule | Drawing | Box
 
 /**
+ * The space between a page's edges and its content, in points: one for every side, or each
+ * side (54 for a side left out).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type Margin =
+  | number
+  | {
+    readonly top?: number | undefined
+    readonly right?: number | undefined
+    readonly bottom?: number | undefined
+    readonly left?: number | undefined
+  }
+
+/**
  * A new PDF page described by blocks. Dimensions and margin are in points
  * (US Letter defaults to `612 x 792`, margin `54`).
  *
@@ -765,7 +791,7 @@ export interface Page {
   readonly _tag: "Page"
   readonly width: number
   readonly height: number
-  readonly margin: number
+  readonly margin: Margin
   readonly blocks: ReadonlyArray<Block>
   readonly footer?: string | undefined
   readonly rotation?: number | undefined
@@ -784,7 +810,7 @@ export interface Page {
 export interface FlowOptions {
   readonly width?: number | undefined
   readonly height?: number | undefined
-  readonly margin?: number | undefined
+  readonly margin?: Margin | undefined
   /** Flows the content down this many columns side by side on each page; 1 when left out. */
   readonly columns?: number | undefined
   /** The space between columns, in points; 18 when left out. */
@@ -897,7 +923,7 @@ export const page = (
   options?: {
     readonly width?: number | undefined
     readonly height?: number | undefined
-    readonly margin?: number | undefined
+    readonly margin?: Margin | undefined
     readonly footer?: string | undefined
     readonly rotation?: number | undefined
     readonly cropBox?: readonly [number, number, number, number] | undefined
@@ -1232,6 +1258,12 @@ interface FlowedPage {
   readonly columnTop: number
 }
 
+/** A page margin as its four sides. */
+const marginEdges = (margin: Margin) =>
+  typeof margin === "number"
+    ? { top: margin, right: margin, bottom: margin, left: margin }
+    : { top: margin.top ?? 54, right: margin.right ?? 54, bottom: margin.bottom ?? 54, left: margin.left ?? 54 }
+
 const flowPass = (
   blocks: ReadonlyArray<Block>,
   options: FlowOptions | undefined,
@@ -1241,6 +1273,7 @@ const flowPass = (
   const width = options?.width ?? 612
   const height = options?.height ?? 792
   const margin = options?.margin ?? 54
+  const edges = marginEdges(margin)
   const columns = options?.columns ?? 1
   if (!Number.isInteger(columns) || columns < 1 || columns > 64) {
     throw textError(`PDF flow columns must be a whole number from 1 to 64, got ${columns}`)
@@ -1249,13 +1282,13 @@ const flowPass = (
   if (!Number.isFinite(columnGap) || columnGap < 0) {
     throw textError(`PDF flow column gap must be a finite number of at least 0, got ${columnGap}`)
   }
-  const pageContentWidth = width - margin * 2
-  const pageContentHeight = height - margin * 2
+  const pageContentWidth = width - edges.left - edges.right
+  const pageContentHeight = height - edges.top - edges.bottom
   const contentWidth = (pageContentWidth - columnGap * (columns - 1)) / columns
   if (!(contentWidth > 0)) {
     throw textError(`PDF flow has no room for ${columns} columns ${columnGap} pt apart in ${pageContentWidth} pt`)
   }
-  const bottomLimit = margin
+  const bottomLimit = edges.bottom
   const registered = (name: string) => parsedFonts.get(name)
   const engine = makeBoxEngine(registered)
 
@@ -1271,7 +1304,7 @@ const flowPass = (
   let current: Array<Block> = []
   let placed = 0
   let columnIndex = 0
-  let columnTop = height - margin
+  let columnTop = height - edges.top
   let y = columnTop
   const tablePaddingBudget = { remaining: 500_000 }
 
@@ -1298,7 +1331,7 @@ const flowPass = (
     current = []
     placed = 0
     columnIndex = 0
-    columnTop = height - margin
+    columnTop = height - edges.top
     y = columnTop
     pageOverlay = Arr.map(fixedOverlay, fill)
     Arr.forEach(fixedTop, placeTop)
@@ -1611,7 +1644,7 @@ const flowPass = (
       ? out.columns[0] ?? []
       : Arr.map(out.columns, (columnBlocks, i) =>
         box(columnBlocks, {
-          position: { top: height - out.columnTop, left: margin + i * (contentWidth + columnGap) },
+          position: { top: height - out.columnTop, left: edges.left + i * (contentWidth + columnGap) },
           width: contentWidth
         }))
     return page([...out.top, ...body, ...out.overlay], {
@@ -4957,7 +4990,12 @@ const makeBoxEngine = (registered: Registered): BoxEngine => makeEngine(makeMeas
 const rootGeometry = (engine: BoxEngine, block: Box, width: number, height: number) => {
   const own = resolveLength(engine.measure, block.width, width, "width")
   const align = block.alignSelf ?? "stretch"
-  const w = own ?? (align === "stretch" ? width : fitContent(engine, block, width))
+  const w = limitWidth(
+    engine.measure,
+    block,
+    own ?? (align === "stretch" ? width : fitContent(engine, block, width)),
+    width
+  )
   return {
     x: align === "center" ? (width - w) / 2 : align === "end" ? width - w : 0,
     width: w,
@@ -5079,8 +5117,9 @@ const renderNewPage = (
     const registered = registeredIn(state)
     const engine = makeBoxEngine(registered)
     res.links.push(...(pageSpec.annotations ?? []))
-    const contentWidth = pageSpec.width - pageSpec.margin * 2
-    let y = pageSpec.height - pageSpec.margin
+    const edges = marginEdges(pageSpec.margin)
+    const contentWidth = pageSpec.width - edges.left - edges.right
+    let y = pageSpec.height - edges.top
 
     /** Writes lines downward from `top`, each started where `startOf` says. */
     const drawLines = (lines: ReadonlyArray<Line<FontRef>>, top: number, startOf: (line: Line<FontRef>) => number) => {
@@ -5260,7 +5299,7 @@ const renderNewPage = (
           engine,
           block,
           { x: 0, y: 0, width: pageSpec.width, height: pageSpec.height },
-          { x: pageSpec.margin, y: pageSpec.margin }
+          { x: edges.left, y: edges.top }
         )
         yield* paintBox(laid, laid.x, pageSpec.height - laid.y)
         continue
@@ -5268,12 +5307,12 @@ const renderNewPage = (
       const space = spacingOf(block)
       y -= space.before
       if (block._tag === "Box") {
-        const root = rootGeometry(engine, block, contentWidth, pageSpec.height - pageSpec.margin * 2)
+        const root = rootGeometry(engine, block, contentWidth, pageSpec.height - edges.top - edges.bottom)
         const laid = layout(engine, block, root.width, root.height)
-        yield* paintBox(laid, pageSpec.margin + root.x, y)
+        yield* paintBox(laid, edges.left + root.x, y)
         y -= laid.height
       } else {
-        y -= yield* paintLeaf(block, pageSpec.margin, y, contentWidth)
+        y -= yield* paintLeaf(block, edges.left, y, contentWidth)
       }
       y -= space.after
     }
@@ -5281,8 +5320,8 @@ const renderNewPage = (
     if (pageSpec.footer !== undefined && pageSpec.footer.length > 0) {
       const footerSize = 8.5
       const footerWidth = measureText(pageSpec.footer, "F1", footerSize)
-      const footerX = pageSpec.margin + (contentWidth - footerWidth) / 2
-      const footerY = Math.max(18, pageSpec.margin * 0.45)
+      const footerX = edges.left + (contentWidth - footerWidth) / 2
+      const footerY = Math.max(18, edges.bottom * 0.45)
       drawTextLine(pageSpec.footer, footerX, footerY, "F1", footerSize, "64748B")
     }
 
