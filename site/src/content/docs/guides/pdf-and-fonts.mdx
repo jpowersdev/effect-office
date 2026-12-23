@@ -43,6 +43,26 @@ const doc = Pdf.empty.pipe(
 const bytesPromise = doc.pipe(Pdf.encode, Effect.runPromise)
 ```
 
+### Table cells over several columns or rows
+
+`Pdf.cell` spans columns with `colSpan` and rows with `rowSpan`. As in HTML, the rows below leave out the cells that are covered. `valign` places text at the top, middle or bottom of its cell:
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+
+const beds = Pdf.table(
+  [
+    [Pdf.cell("Region", { rowSpan: 2, valign: "bottom" }), Pdf.cell("Beds", { colSpan: 2, align: "center" })],
+    ["Open", "Closed"],
+    [Pdf.cell("North", { rowSpan: 2, valign: "middle" }), "12", "3"],
+    ["9", "1"]
+  ],
+  { header: true }
+)
+```
+
+`header` takes `true` or a number of rows, and rows that a header cell spans are headers too. Headers repeat on each page. Rows joined by a cell stay on one page when they fit on one; otherwise the table breaks between them and the cell's text carries on. A row taller than a page is split the same way.
+
 ## Hyphenation
 
 Lines end between words unless you turn hyphenation on, which helps most in justified text, narrow columns and tables. Give `Pdf.flow` a hyphenator to use it for paragraphs, lists and tables:
