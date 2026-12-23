@@ -1,5 +1,30 @@
 # @jpowersdev/effect-office
 
+## 0.8.0
+
+### Minor Changes
+
+- [#38](https://github.com/jpowersdev/effect-office/pull/38) [`c1353bc`](https://github.com/jpowersdev/effect-office/commit/c1353bc04455ba1455eec66b5dee3d8a545bce37) Thanks [@jpowersdev](https://github.com/jpowersdev)! - PDF text can be hyphenated. It is off unless you ask for it:
+  
+  - `Hyphenation.english` divides American English words, and `Hyphenation.fromPatterns` makes a hyphenator for any language that has TeX patterns.
+  - `Pdf.flow` takes `hyphenate` for all of its paragraphs, lists and tables. Titles and headings stay whole.
+  - `hyphenate` is also a text style, for one paragraph, cell or span. `false` turns it off.
+  - The conversions to PDF take `{ hyphenate }`, and `Convert.encodeDocument` takes it as `pdf`.
+  
+  `textTransform: "capitalize"` no longer puts a capital after a soft hyphen inside a word.
+  
+  Several examples in the API documentation were wrong and have been corrected.
+
+- [#36](https://github.com/jpowersdev/effect-office/pull/36) [`88e7040`](https://github.com/jpowersdev/effect-office/commit/88e704036f396bd710b03381f57b6feb371f0617) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Word, Excel and PowerPoint files saved as "Strict Open XML" can be opened. They used to be refused. They are written back in the transitional form that Office saves by default.
+  
+  Merged table cells carry over between formats. `Document.Table` has a new `merged` list, and `Document.cell` creates a cell that spans columns or rows:
+  
+  - Word, HTML, EPUB and OpenDocument text files are read and written with their merged cells. Slides and sheets are read with theirs.
+  - An HTML table with `colspan` or `rowspan` no longer has its later cells in the wrong columns.
+  - A PDF table keeps cells that span columns. One that spans rows is followed by empty cells.
+  - Columns that no cell starts in, which Word leaves behind wide cells, are left out.
+  - `Ods.mergedCells` lists the merged ranges of a sheet, as `Xlsx.mergedCells` does.
+
 ## 0.7.0
 
 ### Minor Changes
