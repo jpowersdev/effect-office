@@ -3,21 +3,22 @@
  * shape (`a:normAutofit`) or to size a shape to its text (`a:spAutoFit`) when writing,
  * since PowerPoint only refits text when it is edited.
  *
- * Text is measured with the widths of the font it names: Arial, Times New Roman and
- * Courier New (and their metric-compatible twins) with the standard PDF fonts' widths,
- * Calibri and Cambria with those of Carlito and Caladea. Other typefaces are measured as
- * Arial. Kerning is left out, and a single line is at least 1.2 times the text's size,
- * so the measure errs on the side of more room.
+ * Text is measured only in the font it is shown in: Arial, Times New Roman, Courier New,
+ * Calibri and Cambria (and the free fonts that share their metrics) from built-in widths,
+ * and any other font from a font file registered for it. A font that is neither is
+ * reported as missing rather than measured as another. Kerning is left out, a single
+ * line is at least 1.2 times the text's size, and shrunk text is measured at the next
+ * whole point up, so the measure errs on the side of more room.
  */
 import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { segmentsOf } from "./lineBreak.ts"
-import { standardFontData } from "./pdfFontData.ts"
-import { officeFonts } from "./pptxFontData.ts"
+import { digits, officeFonts } from "./pptxFontData.ts"
 import type { ParagraphLayout, RunInput } from "./pptxParagraph.ts"
 import { type LevelStyle, resolveTypeface, type Spacing, type TextContext } from "./pptxStyle.ts"
+import type { ParsedFont } from "./ttf.ts"
 
 /** Widths in ems, by character, and a single line's height in ems. */
 export interface Metrics {
@@ -25,27 +26,24 @@ export interface Metrics {
   readonly lineHeight: number
 }
 
-type Style = 0 | 1 | 2 | 3
+/** A font face: its family, lower-cased, and whether it is bold and italic. */
+export const faceKey = (family: string, bold: boolean, italic: boolean): string =>
+  `${Str.toLowerCase(family)}/${bold ? "b" : ""}${italic ? "i" : ""}`
 
-const standardFamilies = {
-  arial: { names: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"], lineHeight: 1.1172 },
-  times: { names: ["Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"], lineHeight: 1.1074 },
-  courier: { names: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"], lineHeight: 1.1328 }
-} as const
+/** The fonts registered for measuring, by `faceKey`. */
+export type Fonts = ReadonlyMap<string, Metrics>
 
-const aliases: { readonly [typeface: string]: "arial" | "times" | "courier" | "Calibri" | "Cambria" } = {
-  arial: "arial",
-  helvetica: "arial",
-  "liberation sans": "arial",
-  arimo: "arial",
-  "times new roman": "times",
-  times: "times",
-  "liberation serif": "times",
-  tinos: "times",
-  "courier new": "courier",
-  courier: "courier",
-  "liberation mono": "courier",
-  cousine: "courier",
+// Free fonts with the metrics of the Office fonts measure as them
+const builtIn: { readonly [family: string]: string } = {
+  arial: "Arial",
+  "liberation sans": "Arial",
+  arimo: "Arial",
+  "times new roman": "Times New Roman",
+  "liberation serif": "Times New Roman",
+  tinos: "Times New Roman",
+  "courier new": "Courier New",
+  "liberation mono": "Courier New",
+  cousine: "Courier New",
   calibri: "Calibri",
   carlito: "Calibri",
   cambria: "Cambria",
@@ -66,47 +64,83 @@ const isWide = (code: number): boolean =>
 
 const invisible = new Set(["\u200b", "\u00ad", "\u2060", "\ufeff"])
 
-/** Builds a measure from characters and their widths in thousandths of an em. */
-const metricsOf = (chars: string, widths: ReadonlyArray<number>, lineHeight: number): Metrics => {
-  const table = new Map<string, number>()
-  Arr.forEach(Array.from(chars), (char, i) => {
-    const width = widths[i]
-    if (width !== undefined && !table.has(char)) table.set(char, width / 1000)
-  })
-  const space = table.get(" ") ?? 0.25
+/**
+ * A measure from widths in ems by code point. A character the font lacks is shown in
+ * another font, so it measures as a typical one: a full em when East Asian, else 0.6.
+ */
+const metricsOf = (widths: ReadonlyMap<number, number>, lineHeight: number): Metrics => {
+  const space = widths.get(0x20) ?? 0.25
   return {
     lineHeight,
     width: (char) => {
       if (invisible.has(char)) return 0
-      const known = table.get(char)
+      const code = codeOf(char)
+      const known = widths.get(code)
       if (known !== undefined) return known
-      if (char === "\u00a0" || char === "\u202f") return space
-      return isWide(codeOf(char)) ? 1 : 0.6
+      if (code === 0xa0 || code === 0x202f) return space
+      return isWide(code) ? 1 : 0.6
     }
   }
 }
 
-const cache = new Map<string, Metrics>()
+const builtInCache = new Map<string, Metrics>()
 
-/** The metrics of a typeface in a style, or Arial's for a typeface it does not know. */
-export const metricsFor = (typeface: string | undefined, bold: boolean, italic: boolean): Metrics => {
-  const family = aliases[Str.toLowerCase(typeface ?? "")] ?? "arial"
-  const style = ((bold ? 1 : 0) + (italic ? 2 : 0)) as Style
-  const key = `${family}/${style}`
-  const cached = cache.get(key)
+const builtInMetrics = (family: string, bold: boolean, italic: boolean): Metrics => {
+  const key = faceKey(family, bold, italic)
+  const cached = builtInCache.get(key)
   if (cached !== undefined) return cached
-  let metrics: Metrics
-  if (family === "Calibri" || family === "Cambria") {
-    const data = officeFonts[family]!
-    const styleData = data.styles[style]
-    metrics = metricsOf(data.chars, styleData.widths, styleData.lineHeight)
-  } else {
-    const { lineHeight, names } = standardFamilies[family]
-    const data = standardFontData[names[style]]
-    metrics = metricsOf(data.chars, data.widths, lineHeight)
+  const data = officeFonts[family]!
+  const style = data.styles[(bold ? 1 : 0) + (italic ? 2 : 0)]!
+  const digitValue = new Map(Arr.map(Array.from(digits), (digit, value) => [digit, value] as const))
+  const decode = (at: number) => digitValue.get(style.widths[at]!)! * 64 + digitValue.get(style.widths[at + 1]!)!
+  const widths = new Map<number, number>()
+  let at = 0
+  for (const [first, last] of data.ranges) {
+    for (let code = first; code <= last; code++, at += 2) {
+      widths.set(code, decode(at) / 1000)
+    }
   }
-  cache.set(key, metrics)
+  const metrics = metricsOf(widths, style.lineHeight)
+  builtInCache.set(key, metrics)
   return metrics
+}
+
+/** Arial, which bullets are measured in. */
+export const arial: Metrics = builtInMetrics("Arial", false, false)
+
+/**
+ * The measure of a font file. A line is as tall as Windows draws it (the OS/2 table's
+ * Windows ascent and descent), or as the horizontal header says without that table.
+ */
+export const fontMetrics = (font: ParsedFont): Metrics => {
+  const widths = new Map<number, number>()
+  for (const [code, glyph] of font.cmap) {
+    const advance = font.advanceWidths[glyph]
+    if (advance !== undefined) widths.set(code, advance / font.unitsPerEm)
+  }
+  const os2 = font.tables.get("OS/2")
+  const view = new DataView(font.bytes.buffer, font.bytes.byteOffset, font.bytes.byteLength)
+  const lineHeight = os2 !== undefined && os2.length >= 78
+    ? (view.getUint16(os2.offset + 74) + view.getUint16(os2.offset + 76)) / font.unitsPerEm
+    : (font.ascent - font.descent + font.lineGap) / font.unitsPerEm
+  return metricsOf(widths, lineHeight)
+}
+
+/**
+ * The measure of a typeface in a style: a registered font file first, then the built-in
+ * widths. Without a typeface, text measures as Arial.
+ */
+export const metricsFor = (
+  fonts: Fonts,
+  typeface: string | undefined,
+  bold: boolean,
+  italic: boolean
+): Metrics | undefined => {
+  if (typeface === undefined) return builtInMetrics("Arial", bold, italic)
+  const registered = fonts.get(faceKey(typeface, bold, italic))
+  if (registered !== undefined) return registered
+  const family = builtIn[Str.toLowerCase(typeface)]
+  return family === undefined ? undefined : builtInMetrics(family, bold, italic)
 }
 
 /** A run of text with what it is measured in. Sizes and spacing are in points. */
@@ -150,11 +184,14 @@ interface Line {
   readonly height: number
 }
 
+/** A size shrunk by `scale`, rounded up to a whole point as shrunk text can be shown at. */
+const scaled = (size: number, scale: number): number => scale === 1 ? size : Math.ceil(size * scale - 1e-9)
+
 const singleLine = (size: number, metrics: Metrics): number => size * Math.max(1.2, metrics.lineHeight)
 
 const glyphsOf = (paragraph: FitParagraph, scale: number): ReadonlyArray<Glyph> =>
   Arr.flatMap(paragraph.runs, (run) => {
-    const size = run.size * scale
+    const size = scaled(run.size, scale)
     const height = singleLine(size, run.metrics)
     return Arr.map(Array.from(run.text), (char) => ({
       char,
@@ -179,7 +216,7 @@ const linesOf = (
   restWidth: number,
   wrap: boolean
 ): ReadonlyArray<Line> => {
-  const emptyHeight = singleLine(paragraph.endSize * scale, paragraph.endMetrics)
+  const emptyHeight = singleLine(scaled(paragraph.endSize, scale), paragraph.endMetrics)
   const glyphs = glyphsOf(paragraph, scale)
   const lines: Array<Line> = []
   let current: Array<Glyph> = []
@@ -301,22 +338,41 @@ export const shrinkToFit = (
 
 const emuPerPoint = 12_700
 
-/** A written paragraph as the measure needs it, with what it inherits filled in. */
+/** A face the text is in that has neither built-in widths nor a registered font file. */
+export interface MissingFont {
+  readonly _tag: "MissingFont"
+  readonly typeface: string
+  readonly bold: boolean
+  readonly italic: boolean
+}
+
+/**
+ * A written paragraph as the measure needs it, with what it inherits filled in, or the
+ * first face in it that cannot be measured.
+ */
 export const fitParagraph = (
   written: {
     readonly layout: ParagraphLayout
     readonly runs: ReadonlyArray<RunInput>
     readonly inherited: LevelStyle
   },
-  context: TextContext | undefined
-): FitParagraph => {
+  context: TextContext | undefined,
+  fonts: Fonts
+): FitParagraph | MissingFont => {
   const { inherited, layout } = written
   const resolve = (typeface: string | undefined) =>
     context === undefined ? typeface : resolveTypeface(context, typeface)
+  let missing: MissingFont | undefined
+  const measureIn = (typeface: string | undefined, bold: boolean, italic: boolean): Metrics => {
+    const metrics = metricsFor(fonts, typeface, bold, italic)
+    if (metrics !== undefined) return metrics
+    missing ??= { _tag: "MissingFont", typeface: typeface!, bold, italic }
+    return arial
+  }
   const runs = Arr.map(written.runs, (run): FitRun => ({
     text: run.text,
     size: run.size ?? inherited.size ?? 18,
-    metrics: metricsFor(
+    metrics: measureIn(
       resolve(run.font ?? inherited.typeface),
       run.bold ?? inherited.bold ?? false,
       run.italic ?? inherited.italic ?? false
@@ -326,17 +382,19 @@ export const fitParagraph = (
   const first = runs[0]
   const last = runs[runs.length - 1]
   const endSize = last?.size ?? inherited.size ?? 18
+  const endMetrics = last?.metrics ??
+    measureIn(resolve(inherited.typeface), inherited.bold ?? false, inherited.italic ?? false)
+  if (missing !== undefined) return missing
   const bulletSize = (first?.size ?? endSize) * layout.bulletScale
-  const bulletMetrics = metricsFor(undefined, false, false)
   return {
     runs,
     endSize,
-    endMetrics: last?.metrics ?? metricsFor(resolve(inherited.typeface), false, false),
+    endMetrics,
     marginLeft: layout.marginLeft / emuPerPoint,
     indent: layout.indent / emuPerPoint,
     bulletWidth: layout.bullet === undefined
       ? 0
-      : Num.sumAll(Arr.map(Array.from(layout.bullet), (char) => bulletMetrics.width(char) * bulletSize)),
+      : Num.sumAll(Arr.map(Array.from(layout.bullet), (char) => arial.width(char) * bulletSize)),
     lineSpacing: layout.lineSpacing,
     spaceBefore: layout.spaceBefore,
     spaceAfter: layout.spaceAfter

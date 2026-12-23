@@ -2,6 +2,7 @@ import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { utf8Encode } from "./text.ts"
@@ -153,103 +154,123 @@ const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): Map<number
   return new Map()
 }
 
+/** Reads a TrueType or OpenType font, throwing an `OfficeError` for a file it cannot read. */
+const readFont = (bytes: Uint8Array): ParsedFont => {
+  if (bytes.length < 12) throw unsupported("Font data is too short")
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const sfnt = view.getUint32(0)
+  const isTrueTypeTag = sfnt === 0x00010000 || sfnt === 0x74727565
+  const isCffTag = sfnt === 0x4f54544f
+  if (!isTrueTypeTag && !isCffTag) {
+    throw unsupported("Unsupported font format: expected TTF or OTF")
+  }
+  const numTables = view.getUint16(4)
+  if (12 + numTables * 16 > bytes.length) {
+    throw unsupported("Truncated SFNT table directory")
+  }
+
+  const tables = new Map<string, TableRecord>()
+  for (let i = 0; i < numTables; i++) {
+    const rec = 12 + i * 16
+    const tag = readTag(bytes, rec)
+    const offset = view.getUint32(rec + 8)
+    const length = view.getUint32(rec + 12)
+    if (offset + length <= bytes.length) {
+      tables.set(tag, { tag, offset, length })
+    }
+  }
+
+  const head = tables.get("head")
+  const hhea = tables.get("hhea")
+  const maxp = tables.get("maxp")
+  const hmtx = tables.get("hmtx")
+  if (head === undefined || hhea === undefined || maxp === undefined || hmtx === undefined) {
+    throw unsupported("Font is missing required head/hhea/maxp/hmtx tables")
+  }
+  const format: "truetype" | "cff" = tables.has("glyf") && tables.has("loca")
+    ? "truetype"
+    : tables.has("CFF ")
+    ? "cff"
+    : noOutlines()
+
+  const unitsPerEm = view.getUint16(head.offset + 18) || 1000
+  const xMin = view.getInt16(head.offset + 36)
+  const yMin = view.getInt16(head.offset + 38)
+  const xMax = view.getInt16(head.offset + 40)
+  const yMax = view.getInt16(head.offset + 42)
+  const indexToLocFormat = view.getInt16(head.offset + 50)
+
+  const ascent = view.getInt16(hhea.offset + 4)
+  const descent = view.getInt16(hhea.offset + 6)
+  const lineGap = view.getInt16(hhea.offset + 8)
+  const numberOfHMetrics = view.getUint16(hhea.offset + 34)
+  const numGlyphs = view.getUint16(maxp.offset + 4)
+
+  const advanceWidths: Array<number> = []
+  let lastAdvance = Math.round(unitsPerEm * 0.5)
+  for (let g = 0; g < numGlyphs; g++) {
+    if (g < numberOfHMetrics && hmtx.offset + g * 4 + 2 <= bytes.length) {
+      lastAdvance = view.getUint16(hmtx.offset + g * 4)
+    }
+    advanceWidths.push(lastAdvance)
+  }
+
+  const os2 = tables.get("OS/2")
+  const capHeight = os2 !== undefined && os2.length >= 90
+    ? view.getInt16(os2.offset + 88)
+    : Math.round(ascent * 0.72)
+  const xHeight = os2 !== undefined && os2.length >= 88 && view.getUint16(os2.offset) >= 2
+    ? view.getInt16(os2.offset + 86)
+    : Math.round(capHeight * 0.7)
+
+  const post = tables.get("post")
+  const italicAngle = post !== undefined && post.length >= 8
+    ? view.getInt32(post.offset + 4) / 65536
+    : 0
+
+  const postScriptName = readPostScriptName(bytes, tables.get("name"))
+  const cmap = readCmap(bytes, tables.get("cmap"))
+
+  return {
+    bytes,
+    format,
+    postScriptName,
+    unitsPerEm,
+    bbox: [xMin, yMin, xMax, yMax],
+    ascent,
+    descent,
+    capHeight,
+    xHeight,
+    lineGap,
+    italicAngle,
+    numGlyphs,
+    indexToLocFormat,
+    advanceWidths,
+    cmap,
+    tables,
+    kerning: readKerning(bytes, tables)
+  }
+}
+
+const noOutlines = (): never => {
+  throw unsupported("Font has neither glyf/loca nor CFF outlines")
+}
+
+const fontError = (error: unknown): OfficeError =>
+  Predicate.isTagged(error, "OfficeError") ? error as OfficeError : unsupported(`Malformed font: ${String(error)}`)
+
+/** Reads a font where an effect cannot be used. A file out of shape throws as unsupported. */
+export const readFontOrThrow = (bytes: Uint8Array): ParsedFont => {
+  try {
+    return readFont(bytes)
+  } catch (error) {
+    throw fontError(error)
+  }
+}
+
+/** Reads a TrueType or OpenType font. A file cut short or out of shape fails as unsupported. */
 export const parseFont = (bytes: Uint8Array): Effect.Effect<ParsedFont, OfficeError> =>
-  Effect.gen(function*() {
-    if (bytes.length < 12) return yield* unsupported("Font data is too short")
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    const sfnt = view.getUint32(0)
-    const isTrueTypeTag = sfnt === 0x00010000 || sfnt === 0x74727565
-    const isCffTag = sfnt === 0x4f54544f
-    if (!isTrueTypeTag && !isCffTag) {
-      return yield* unsupported("Unsupported font format: expected TTF or OTF")
-    }
-    const numTables = view.getUint16(4)
-    if (12 + numTables * 16 > bytes.length) {
-      return yield* unsupported("Truncated SFNT table directory")
-    }
-
-    const tables = new Map<string, TableRecord>()
-    for (let i = 0; i < numTables; i++) {
-      const rec = 12 + i * 16
-      const tag = readTag(bytes, rec)
-      const offset = view.getUint32(rec + 8)
-      const length = view.getUint32(rec + 12)
-      if (offset + length <= bytes.length) {
-        tables.set(tag, { tag, offset, length })
-      }
-    }
-
-    const head = tables.get("head")
-    const hhea = tables.get("hhea")
-    const maxp = tables.get("maxp")
-    const hmtx = tables.get("hmtx")
-    if (head === undefined || hhea === undefined || maxp === undefined || hmtx === undefined) {
-      return yield* unsupported("Font is missing required head/hhea/maxp/hmtx tables")
-    }
-    const format: "truetype" | "cff" = tables.has("glyf") && tables.has("loca")
-      ? "truetype"
-      : tables.has("CFF ")
-      ? "cff"
-      : yield* unsupported("Font has neither glyf/loca nor CFF outlines")
-
-    const unitsPerEm = view.getUint16(head.offset + 18) || 1000
-    const xMin = view.getInt16(head.offset + 36)
-    const yMin = view.getInt16(head.offset + 38)
-    const xMax = view.getInt16(head.offset + 40)
-    const yMax = view.getInt16(head.offset + 42)
-    const indexToLocFormat = view.getInt16(head.offset + 50)
-
-    const ascent = view.getInt16(hhea.offset + 4)
-    const descent = view.getInt16(hhea.offset + 6)
-    const lineGap = view.getInt16(hhea.offset + 8)
-    const numberOfHMetrics = view.getUint16(hhea.offset + 34)
-    const numGlyphs = view.getUint16(maxp.offset + 4)
-
-    const advanceWidths: Array<number> = []
-    let lastAdvance = Math.round(unitsPerEm * 0.5)
-    for (let g = 0; g < numGlyphs; g++) {
-      if (g < numberOfHMetrics && hmtx.offset + g * 4 + 2 <= bytes.length) {
-        lastAdvance = view.getUint16(hmtx.offset + g * 4)
-      }
-      advanceWidths.push(lastAdvance)
-    }
-
-    const os2 = tables.get("OS/2")
-    const capHeight = os2 !== undefined && os2.length >= 90
-      ? view.getInt16(os2.offset + 88)
-      : Math.round(ascent * 0.72)
-    const xHeight = os2 !== undefined && os2.length >= 88 && view.getUint16(os2.offset) >= 2
-      ? view.getInt16(os2.offset + 86)
-      : Math.round(capHeight * 0.7)
-
-    const post = tables.get("post")
-    const italicAngle = post !== undefined && post.length >= 8
-      ? view.getInt32(post.offset + 4) / 65536
-      : 0
-
-    const postScriptName = readPostScriptName(bytes, tables.get("name"))
-    const cmap = readCmap(bytes, tables.get("cmap"))
-
-    return {
-      bytes,
-      format,
-      postScriptName,
-      unitsPerEm,
-      bbox: [xMin, yMin, xMax, yMax],
-      ascent,
-      descent,
-      capHeight,
-      xHeight,
-      lineGap,
-      italicAngle,
-      numGlyphs,
-      indexToLocFormat,
-      advanceWidths,
-      cmap,
-      tables,
-      kerning: readKerning(bytes, tables)
-    }
-  })
+  Effect.try({ try: () => readFont(bytes), catch: fontError })
 
 const hex4 = (n: number): string => Str.toUpperCase(Str.padStart(4, "0")(n.toString(16)))
 
