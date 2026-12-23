@@ -58,7 +58,7 @@ describe("Chart", () => {
         title: { text: "Admissions", size: 16, bold: true },
         legend: "right",
         valueAxis: { title: "Patients", min: 0, max: 30, majorUnit: 5, numberFormat: "0" },
-        categoryAxis: { title: "Month", labelRotation: -45, gridlines: true },
+        categoryAxis: { title: "Month", labelRotation: -45, gridlines: true, line: { color: "333333", width: 1.5 } },
         gapWidth: 80,
         overlap: -10,
         blanks: "zero",
@@ -70,6 +70,7 @@ describe("Chart", () => {
         stacking: "normal",
         series: [{ name: "Filled", values: [5, 7] }, { name: "Open", values: [2, 1] }],
         categoryAxis: { reverse: true },
+        valueAxis: { gridlines: { color: "EEF1F5", width: 0.5, dash: "dot" }, line: false },
         legend: "top"
       }],
       ["percent stacked areas", {
