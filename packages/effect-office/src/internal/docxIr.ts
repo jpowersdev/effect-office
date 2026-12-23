@@ -9,6 +9,7 @@ import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Opc from "../Opc.ts"
 import {
   blocksInlines,
+  cellLine,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -422,7 +423,7 @@ const shownBlocks = (container: Xml.Element): ReadonlyArray<Xml.Element> =>
     (block) => block.name === "w:p" ? [block, ...Arr.flatMap(textBoxes(block), shownBlocks)] : [block]
   )
 
-/** The content of a table cell or note as lines, with a line for each row of a table inside it. */
+/** The content of a note as lines, with a line for each row of a table inside it. */
 const inlineLines = (container: Xml.Element, reader: PartReader): ReadonlyArray<ReadonlyArray<IrInline>> =>
   Arr.filter(
     Arr.flatMap(shownBlocks(container), (block): ReadonlyArray<ReadonlyArray<IrInline>> =>
@@ -551,12 +552,12 @@ const readMerge = (cellProperties: Xml.Element | undefined, name: "w:vMerge" | "
 
 const extractTable = (
   tbl: Xml.Element,
-  reader: PartReader,
-  rectBudget: { remaining: number }
+  body: BodyReader
 ): ReadonlyArray<IrBlock> => {
+  const { rectBudget } = body
   const trs = shownRows(tbl)
   if (trs.length === 0) return []
-  const rows: Array<Array<ReadonlyArray<IrInline>>> = []
+  const rows: Array<Array<ReadonlyArray<IrBlock>>> = []
   const areas: Array<{ readonly row: number; readonly column: number; rowSpan: number; colSpan: number }> = []
   const used = new Set<number>()
   const aligns = new Map<number, IrAlign>()
@@ -571,7 +572,7 @@ const extractTable = (
   for (const [row, tr] of trs.entries()) {
     const gridBefore = parseDocxGridSpan(child(child(tr, "w:trPr"), "w:gridBefore")?.attributes["w:val"], 0)
     expand(gridBefore)
-    const cells: Array<ReadonlyArray<IrInline>> = []
+    const cells: Array<ReadonlyArray<IrBlock>> = []
     for (let g = 0; g < gridBefore; g++) cells.push([])
     const current: typeof above = new Map()
     let previous: typeof areas[number] | undefined
@@ -602,7 +603,7 @@ const extractTable = (
       used.add(column)
       const align = readCellAlign(tc)
       if (colSpan === 1 && !aligns.has(column)) aligns.set(column, align)
-      cells.push(joinInlines(inlineLines(tc, reader), { _tag: "HardBreak" }))
+      cells.push(readBlocks(tc, body))
       for (let s = 0; s < colSpan; s++) {
         if (s > 0) cells.push([])
         if (row === 0) spannedAligns.set(column + s, align)
@@ -619,8 +620,14 @@ const extractTable = (
     rows: [Arr.makeBy(maxCols, (c) => rows[0]![c] ?? []), ...Arr.drop(rows, 1)],
     merged: Arr.filter(areas, (area) => area.rowSpan > 1 || area.colSpan > 1)
   }, used)
-  const unwrapHeader = (cell: ReadonlyArray<IrInline>): ReadonlyArray<IrInline> =>
-    cell.length === 1 && cell[0]!._tag === "Strong" ? cell[0]!.children : cell
+  // The text of a header is bold in every format, so that is not kept as formatting
+  const unwrapHeader = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<IrBlock> =>
+    Arr.map(blocks, (block) =>
+      block._tag === "List"
+        ? { ...block, items: Arr.map(block.items, unwrapHeader) }
+        : block._tag === "Paragraph" && block.children.length === 1 && block.children[0]!._tag === "Strong"
+        ? { _tag: "Paragraph", children: block.children[0]!.children }
+        : block)
   return [{
     _tag: "Table",
     headers: Arr.map(grid.rows[0] ?? [], unwrapHeader),
@@ -634,21 +641,23 @@ const extractTable = (
   }]
 }
 
-export const readDocx = (doc: Docx.Document): IrDocument => {
-  const root = Opc.getXml(doc.package, doc.main)
-  const body = child(root, "w:body")
-  if (body === undefined) return makeDocument([])
+/** What reading a body and the cells of its tables share. */
+interface BodyReader {
+  readonly reader: PartReader
+  readonly styles: ReadonlyMap<string, StyleInfo>
+  readonly numbering: ReadonlyMap<string, ReadonlyMap<number, NumberingLevelInfo>>
+  readonly rectBudget: { remaining: number }
+  /** The next number of each list by level, which goes on from one cell or place to another. */
+  readonly numCounters: Map<string, Map<number, number>>
+}
 
-  const styles = readStyleMap(doc)
-  const numbering = readNumberingMap(doc)
-  const reader = partReader(doc, styles, doc.main, makeNoteReader(doc, styles))
-  const rectBudget = { remaining: 500_000 }
-
+/** The blocks of a body or table cell. */
+const readBlocks = (container: Xml.Element, body: BodyReader): ReadonlyArray<IrBlock> => {
+  const { numCounters, numbering, reader, styles } = body
   const blocks: Array<IrBlock> = []
   let listBuf: Array<RawListItem> = []
   let codeBuf: Array<string> = []
   let quoteBuf: Array<IrBlock> = []
-  const numCounters = new Map<string, Map<number, number>>()
 
   const flushList = () => {
     if (listBuf.length === 0) return
@@ -671,10 +680,10 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
     flushQuote()
   }
 
-  for (const node of shownBlocks(resolveAlternates(body))) {
+  for (const node of shownBlocks(container)) {
     if (node.name === "w:tbl") {
       flushAll()
-      for (const table of extractTable(node, reader, rectBudget)) blocks.push(table)
+      for (const table of extractTable(node, body)) blocks.push(table)
       continue
     }
 
@@ -758,6 +767,22 @@ export const readDocx = (doc: Docx.Document): IrDocument => {
   }
 
   flushAll()
+  return blocks
+}
+
+export const readDocx = (doc: Docx.Document): IrDocument => {
+  const root = Opc.getXml(doc.package, doc.main)
+  const body = child(root, "w:body")
+  if (body === undefined) return makeDocument([])
+
+  const styles = readStyleMap(doc)
+  const blocks = readBlocks(resolveAlternates(body), {
+    reader: partReader(doc, styles, doc.main, makeNoteReader(doc, styles)),
+    styles,
+    numbering: readNumberingMap(doc),
+    rectBudget: { remaining: 500_000 },
+    numCounters: new Map()
+  })
 
   const coreMeta = Docx.metadata(doc)
   const firstHeading = blocks[0]?._tag === "Heading" && blocks[0]!.level === 1
@@ -835,12 +860,16 @@ const toDocxInlines = (
     }
   })
 
+type DocxBlock = Exclude<Docx.Block, Docx.SectionBreak>
+
 const renderDocxBlocks = (
   blocks: ReadonlyArray<IrBlock>,
   state: { usedTitle: boolean },
+  /** The width there is, in points: of the page, or of the table cell the blocks are in. */
+  pageWidth = 468,
   listLevel = 0
-): ReadonlyArray<Docx.Block> =>
-  Arr.flatMap(blocks, (block): ReadonlyArray<Docx.Block> => {
+): ReadonlyArray<DocxBlock> =>
+  Arr.flatMap(blocks, (block): ReadonlyArray<DocxBlock> => {
     switch (block._tag) {
       case "Heading": {
         const content = toDocxInlines(block.children)
@@ -855,7 +884,12 @@ const renderDocxBlocks = (
         if (block.children.length === 1) {
           const single = unwrapFormattingInline(block.children[0]!)
           if (single._tag === "Image" && single.bytes !== undefined && tryInspectImage(single.bytes) !== undefined) {
-            return [Docx.image(single.bytes, { width: 220, ...(single.alt.length > 0 ? { alt: single.alt } : {}) })]
+            return [
+              Docx.image(single.bytes, {
+                width: Math.min(220, pageWidth),
+                ...(single.alt.length > 0 ? { alt: single.alt } : {})
+              })
+            ]
           }
         }
         return [Docx.paragraph(toDocxInlines(block.children))]
@@ -906,7 +940,7 @@ const renderDocxBlocks = (
           )
           return nested.length > 0 ? { content, items: nested } : content
         }
-        const out: Array<Docx.Block> = []
+        const out: Array<DocxBlock> = []
         let pending: Array<Docx.ListItem> = []
         const initialStart =
           block.ordered && block.start !== undefined && Number.isInteger(block.start) && block.start >= 0 &&
@@ -958,7 +992,7 @@ const renderDocxBlocks = (
           flushPending()
           const childLevel = Math.min(8, listLevel + 1)
           for (; idx < itemBlocks.length; idx++) {
-            for (const extra of renderDocxBlocks([itemBlocks[idx]!], state, childLevel)) out.push(extra)
+            for (const extra of renderDocxBlocks([itemBlocks[idx]!], state, pageWidth, childLevel)) out.push(extra)
           }
         }
         flushPending()
@@ -966,16 +1000,21 @@ const renderDocxBlocks = (
       }
       case "Table": {
         const cols = Math.max(1, block.headers.length)
-        const widths = Arr.makeBy(cols, () => Math.floor(468 / cols))
+        const columnWidth = Math.max(1, Math.floor(pageWidth / cols))
+        const widths = Arr.makeBy(cols, () => columnWidth)
+        const toCell = (blocks: ReadonlyArray<IrBlock>, colSpan: number): Docx.CellContent => {
+          const line = cellLine(blocks)
+          return line !== undefined
+            ? toDocxInlines(line)
+            // Headings keep their style, but none in a cell is the title
+            : renderDocxBlocks(blocks, { usedTitle: true }, Math.max(1, columnWidth * colSpan - 12))
+        }
         return [
           Docx.table(
             Arr.map(
               spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []),
               (row) =>
-                Arr.map(row, ({ colSpan, rowSpan, value }) =>
-                  colSpan === 1 && rowSpan === 1
-                    ? toDocxInlines(value)
-                    : Docx.cell(toDocxInlines(value), { colSpan, rowSpan }))
+                Arr.map(row, ({ colSpan, rowSpan, value }) => Docx.cell(toCell(value, colSpan), { colSpan, rowSpan }))
             ),
             {
               header: true,

@@ -3,7 +3,9 @@ import type { Hyphenator } from "../Hyphenation.ts"
 import * as Pdf from "../Pdf.ts"
 import {
   blocksInlines,
+  cellLine,
   flattenListItems,
+  type IrBlock,
   type IrDocument,
   type IrInline,
   type IrTable,
@@ -70,32 +72,30 @@ const spansOf = (
     }
   })
 
-export const writePdf = (
-  ir: IrDocument,
-  options?: { readonly hyphenate?: Hyphenator | undefined }
-): Pdf.Document => {
-  let titleText = ir.metadata?.title
-  let usedTitle = false
+/** A heading of a table's header cell as text, which shows in the color of the header. */
+const headingToText = (block: IrBlock): IrBlock =>
+  block._tag === "Heading" ? { _tag: "Paragraph", children: block.children } : block
 
-  const pdfBlocks = Arr.flatMap(notesAtEnd(ir).blocks, (block, index): ReadonlyArray<Pdf.Block> => {
+const isPicture = (inlines: ReadonlyArray<IrInline>): boolean => pictureBytes(inlines) !== undefined
+
+/** The bytes of a picture that is all there is in a paragraph. */
+const pictureBytes = (inlines: ReadonlyArray<IrInline>): Uint8Array | undefined => {
+  if (inlines.length !== 1) return undefined
+  const single = unwrapFormattingInline(inlines[0]!)
+  return single._tag === "Image" && single.bytes !== undefined && tryInspectImage(single.bytes) !== undefined
+    ? single.bytes
+    : undefined
+}
+
+const renderBlocks = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<Pdf.Block> =>
+  Arr.flatMap(blocks, (block): ReadonlyArray<Pdf.Block> => {
     switch (block._tag) {
       case "Heading": {
-        if (block.level === 1 && !usedTitle) {
-          usedTitle = true
-          // Without the numbers of its notes
-          const original = ir.blocks[index]
-          titleText ??= original?._tag === "Heading" ? plainText(original.children) : undefined
-          return [Pdf.title(spansOf(block.children))]
-        }
         return [Pdf.heading(block.level <= 2 ? 1 : 2, spansOf(block.children))]
       }
       case "Paragraph": {
-        if (block.children.length === 1) {
-          const single = unwrapFormattingInline(block.children[0]!)
-          if (single._tag === "Image" && single.bytes !== undefined && tryInspectImage(single.bytes) !== undefined) {
-            return [Pdf.image(single.bytes, { width: 160 })]
-          }
-        }
+        const picture = pictureBytes(block.children)
+        if (picture !== undefined) return [Pdf.image(picture, { width: 160 })]
         return [Pdf.paragraph(spansOf(block.children))]
       }
       case "CodeBlock":
@@ -133,9 +133,15 @@ export const writePdf = (
           Pdf.table(
             Arr.map(rows, (row, index) =>
               Arr.map(row, ({ colSpan, rowSpan, value }) => {
-                // Header text, links included, shows in the header color on its dark fill
-                const text = index < headers ? spansOf(value, { color: "FFFFFF" }) : spansOf(value)
-                return colSpan === 1 && rowSpan === 1 ? text : Pdf.cell(text, { colSpan, rowSpan })
+                const line = cellLine(value)
+                const isHeader = index < headers
+                const content = line === undefined || isPicture(line)
+                  ? renderBlocks(isHeader ? Arr.map(value, headingToText) : value)
+                  // Header text, links included, shows in the header color on its dark fill
+                  : isHeader
+                  ? spansOf(line, { color: "FFFFFF" })
+                  : spansOf(line)
+                return Pdf.cell(content, { colSpan, rowSpan })
               })),
             { header: headers, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
           )
@@ -145,6 +151,23 @@ export const writePdf = (
         return [Pdf.rule()]
     }
   })
+
+export const writePdf = (
+  ir: IrDocument,
+  options?: { readonly hyphenate?: Hyphenator | undefined }
+): Pdf.Document => {
+  // Without the numbers of its notes
+  const isTitle = (block: IrBlock) => block._tag === "Heading" && block.level === 1
+  const heading = Arr.filter(ir.blocks, isTitle)[0]
+  const titleText = ir.metadata?.title ?? (heading?._tag === "Heading" ? plainText(heading.children) : undefined)
+
+  const { blocks } = notesAtEnd(ir)
+  const title = Arr.filter(blocks, isTitle)[0]
+  const pdfBlocks = Arr.flatMap(
+    blocks,
+    (block) =>
+      block === title && block._tag === "Heading" ? [Pdf.title(spansOf(block.children))] : renderBlocks([block])
+  )
 
   const doc = Pdf.empty.pipe(Pdf.append(Pdf.flow(pdfBlocks, options)))
   const author = ir.metadata?.author

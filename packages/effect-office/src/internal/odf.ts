@@ -333,13 +333,16 @@ export const odfSpans = (cell: Xml.Element): { readonly rowSpan: number; readonl
 export const readOdfTableGrid = (
   table: Xml.Element,
   budget: OdfExpansionBudget = makeOdfBudget(),
-  merged?: Array<MergedArea>
+  merged?: Array<MergedArea>,
+  /** Filled with the element of each cell. */
+  sources?: Array<ReadonlyArray<Xml.Element>>
 ): ReadonlyArray<ReadonlyArray<string>> => {
   const rows: Array<ReadonlyArray<string>> = []
   for (const tr of tableRowElements(table)) {
     const rawRowRepeat = Option.getOrElse(Num.parse(tr.attributes["table:number-rows-repeated"] ?? "1"), () => 1)
     const rowRepeat = Number.isFinite(rawRowRepeat) ? Math.max(1, Math.trunc(rawRowRepeat)) : 1
     const rowCells: Array<string> = []
+    const rowSources: Array<Xml.Element> = []
     let rowChars = 0
     for (const c of elements(tr)) {
       if (c.name !== "table:table-cell" && c.name !== "table:covered-table-cell") continue
@@ -369,7 +372,10 @@ export const readOdfTableGrid = (
       const area = { row: rows.length, column: rowCells.length, ...odfSpans(c) }
       if (area.rowSpan > 1 || area.colSpan > 1) merged?.push(area)
       rowChars += colRepeat * cellStride
-      for (let k = 0; k < colRepeat; k++) rowCells.push(text)
+      for (let k = 0; k < colRepeat; k++) {
+        rowCells.push(text)
+        rowSources.push(c)
+      }
     }
     const extraRows = rowRepeat - 1
     if (extraRows > budget.rows) {
@@ -398,7 +404,10 @@ export const readOdfTableGrid = (
     budget.rows -= extraRows
     budget.cells -= extraRows * rowWidth
     budget.chars -= extraRows * rowStride
-    for (let r = 0; r < rowRepeat; r++) rows.push(rowCells)
+    for (let r = 0; r < rowRepeat; r++) {
+      rows.push(rowCells)
+      sources?.push(rowSources)
+    }
   }
   return rows
 }

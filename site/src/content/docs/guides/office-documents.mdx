@@ -9,7 +9,7 @@ sidebar:
 
 ## Word (`Docx`)
 
-Build documents with page setup, section breaks, headers/footers (including different first-page headers via `setFirstHeader`/`setFirstFooter`), merged table cells (`Docx.cell`), nested lists, footnotes, comments, tracked changes (`inserted`/`deleted`/`acceptTrackedChanges`), and core metadata:
+Build documents with page setup, section breaks, headers/footers (including different first-page headers via `setFirstHeader`/`setFirstFooter`), merged table cells and cells with lists, images or tables in them (`Docx.cell`), nested lists, footnotes, comments, tracked changes (`inserted`/`deleted`/`acceptTrackedChanges`), and core metadata:
 
 ```ts
 import { Docx } from "@jpowersdev/effect-office"
@@ -127,4 +127,4 @@ const deck = Pptx.empty.pipe(
 )
 ```
 
-[`Odt`](/effect-office/api/odt/) supports headers/footers, links, footnotes, images, nested lists, merged tables, and metadata; [`Odp`](/effect-office/api/odp/) supports positioned text boxes, images, tables, speaker notes, and metadata.
+[`Odt`](/effect-office/api/odt/) supports headers/footers, links, footnotes, images, nested lists, merged tables, cells with blocks in them, and metadata; [`Odp`](/effect-office/api/odp/) supports positioned text boxes, images, tables, speaker notes, and metadata.

@@ -174,6 +174,42 @@ describe("Pdf table row spans", () => {
     }))
 })
 
+describe("Pdf table cells with blocks", () => {
+  it.effect("shows lists, tables and paragraphs in cells, in the style of the cell", () =>
+    Effect.gen(function*() {
+      const [runs] = yield* runsOf(Pdf.flow([
+        Pdf.table([
+          [cell([Pdf.paragraph("first"), Pdf.bullets(["item"])], { align: "right" }), "side"],
+          [cell([Pdf.table([["a", "b"]])]), "next"]
+        ], { widths: [200, 100] })
+      ]))
+      const first = runs!.find((run) => run.text === "first")!
+      assert.closeTo(first.x + first.width, 54 + 200 - 6, 0.01)
+      assert.isAbove(at(runs!, "item").y, first.y)
+      assert.isAbove(at(runs!, "next").y, at(runs!, "item").y)
+      // Two columns in the 188 pt between the cell's padding
+      assert.strictEqual(at(runs!, "b").x - at(runs!, "a").x, 94)
+    }))
+
+  it.effect("carries the blocks of a cell on to the next page", () =>
+    Effect.gen(function*() {
+      const rows = Arr.makeBy(50, (i) => [`w${i}`])
+      const pages = yield* runsOf(Pdf.flow([
+        Pdf.table([["Key", "Value"], ["k", cell([Pdf.paragraph("Rows:"), Pdf.table(rows)])]], { header: true })
+      ]))
+      assert.strictEqual(pages.length, 2)
+      assert.strictEqual(Arr.join(Arr.flatMap(pages, words), " "), numbered(50))
+      Arr.forEach(pages, (runs) => assert.strictEqual(runs[0]!.text, "Key"))
+    }))
+
+  it.effect("sizes a table in a row by the blocks in its cells", () =>
+    Effect.gen(function*() {
+      const table = Pdf.table([[cell([Pdf.paragraph("Does not wrap here")]), "x"]])
+      const [runs] = yield* runsOf(Pdf.flow([Pdf.box([table, Pdf.paragraph("Right")], { direction: "row" })]))
+      assert.isTrue(runs!.some((run) => run.text === "Does not wrap here"))
+    }))
+})
+
 describe("Document tables with merged rows as PDF", () => {
   it("keeps cells over several rows, and headings over two", () => {
     const pdf = Convert.documentToPdf(Document.make([
@@ -186,12 +222,10 @@ describe("Document tables with merged rows as PDF", () => {
     const table = page._tag === "Page" ? page.blocks[0]! : undefined
     if (table?._tag !== "Table") throw new Error("no table")
     assert.strictEqual(table.header, 2)
-    assert.deepStrictEqual(
-      Arr.map(
-        table.rows,
-        Arr.map((c) => typeof c === "object" && "_tag" in c && c._tag === "TableCell" ? [c.colSpan, c.rowSpan] : [])
-      ),
-      [[[1, 2], [2, 1]], [[], []], [[1, 2], [], []], [[], []]]
+    const spans = Arr.map(
+      table.rows,
+      Arr.map((c) => typeof c === "object" && "_tag" in c && c._tag === "TableCell" ? `${c.colSpan}x${c.rowSpan}` : "")
     )
+    assert.deepStrictEqual(spans, [["1x2", "2x1"], ["1x1", "1x1"], ["1x2", "1x1", "1x1"], ["1x1", "1x1"]])
   })
 })

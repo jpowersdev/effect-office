@@ -317,6 +317,16 @@ export interface MergedCells {
 }
 
 /**
+ * What a table cell can be made from: a line of text, or blocks such as paragraphs, lists and
+ * other tables.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.10.0
+ */
+export type CellInput = InlineInput | Block | ReadonlyArray<Block>
+
+/**
  * A table cell that can span columns and rows, for {@link table}.
  *
  * @stability experimental
@@ -325,7 +335,7 @@ export interface MergedCells {
  */
 export interface TableCell {
   readonly _tag: "TableCell"
-  readonly content: InlineInput
+  readonly content: CellInput
   readonly colSpan?: number | undefined
   readonly rowSpan?: number | undefined
 }
@@ -338,15 +348,19 @@ export interface TableCell {
  * `headers` and `rows` have a cell for every column, also where cells are merged. Those that
  * an area in `merged` covers, other than its top-left cell, are empty.
  *
+ * A cell holds blocks, as a list item does: one paragraph for a line of text, and none when
+ * it is empty. {@link blocksText} gives its text. Formats whose cells hold only text, such as
+ * Markdown, get the text of the blocks on one line.
+ *
  * @stability experimental
  * @category models
  * @since 0.3.0
  */
 export interface Table {
   readonly _tag: "Table"
-  readonly headers: ReadonlyArray<ReadonlyArray<Inline>>
+  readonly headers: ReadonlyArray<ReadonlyArray<Block>>
   readonly align: ReadonlyArray<Align>
-  readonly rows: ReadonlyArray<ReadonlyArray<ReadonlyArray<Inline>>>
+  readonly rows: ReadonlyArray<ReadonlyArray<ReadonlyArray<Block>>>
   readonly merged?: ReadonlyArray<MergedCells> | undefined
 }
 
@@ -745,12 +759,34 @@ export const orderedList = (items: ReadonlyArray<InlineInput>, start?: number): 
  * @since 0.8.0
  */
 export const cell = (
-  content: InlineInput,
+  content: CellInput,
   options?: { readonly colSpan?: number | undefined; readonly rowSpan?: number | undefined }
 ): TableCell => ({ _tag: "TableCell", content, ...options })
 
-const isTableCell = (input: InlineInput | TableCell): input is TableCell =>
+const isTableCell = (input: CellInput | TableCell): input is TableCell =>
   typeof input !== "string" && "_tag" in input && input._tag === "TableCell"
+
+const blockTags: Readonly<Record<Block["_tag"], true>> = {
+  Heading: true,
+  Paragraph: true,
+  CodeBlock: true,
+  Blockquote: true,
+  List: true,
+  Table: true,
+  Rule: true
+}
+
+const isBlock = (part: string | Inline | Block): part is Block => typeof part !== "string" && part._tag in blockTags
+
+/** The blocks of a cell: those given, or a paragraph of the text. */
+const toCellBlocks = (input: CellInput): ReadonlyArray<Block> => {
+  const parts: ReadonlyArray<string | Inline | Block> = Arr.isArray(input)
+    ? input as ReadonlyArray<string | Inline | Block>
+    : [input as string | Inline | Block]
+  if (parts.length > 0 && Arr.every(parts, isBlock)) return parts
+  const children = toInlines(input as InlineInput)
+  return children.length === 0 ? [] : [{ _tag: "Paragraph", children }]
+}
 
 const spanOf = (span: number | undefined): number =>
   span === undefined || Number.isNaN(span) ? 1 : Math.max(1, Math.trunc(span))
@@ -775,7 +811,18 @@ const spanOf = (span: number | undefined): number =>
  *
  * block.merged?.[0] // => { row: 0, column: 1, rowSpan: 1, colSpan: 2 }
  * block.merged?.[1] // => { row: 1, column: 0, rowSpan: 2, colSpan: 1 }
- * block.rows[1] // => [[], [{ _tag: "Text", text: "Q2" }], [{ _tag: "Text", text: "12" }]]
+ * block.rows[1]?.map(Document.blocksText) // => ["", "Q2", "12"]
+ * ```
+ *
+ * **Example** (A list in a cell)
+ *
+ * ```ts import.meta.vitest
+ * import { Document } from "@jpowersdev/effect-office"
+ *
+ * const checks = Document.list([[Document.paragraph("Doors")], [Document.paragraph("Carts")]])
+ * const block = Document.table(["Shift", "Checks"], [["Night", [Document.paragraph("First:"), checks]]])
+ *
+ * block.rows[0]?.map(Document.blocksText) // => ["Night", "First:\nDoors\nCarts"]
  * ```
  *
  * @stability experimental
@@ -783,16 +830,16 @@ const spanOf = (span: number | undefined): number =>
  * @since 0.3.0
  */
 export const table = (
-  headers: ReadonlyArray<InlineInput | TableCell>,
-  rows: ReadonlyArray<ReadonlyArray<InlineInput | TableCell>>,
+  headers: ReadonlyArray<CellInput | TableCell>,
+  rows: ReadonlyArray<ReadonlyArray<CellInput | TableCell>>,
   align?: ReadonlyArray<Align>
 ): Table => {
-  const grid = placeCells<ReadonlyArray<Inline>>(
+  const grid = placeCells<ReadonlyArray<Block>>(
     Arr.map([headers, ...rows], (cells) =>
       Arr.map(cells, (input) =>
         isTableCell(input)
-          ? { value: toInlines(input.content), colSpan: spanOf(input.colSpan), rowSpan: spanOf(input.rowSpan) }
-          : { value: toInlines(input), colSpan: 1, rowSpan: 1 })),
+          ? { value: toCellBlocks(input.content), colSpan: spanOf(input.colSpan), rowSpan: spanOf(input.rowSpan) }
+          : { value: toCellBlocks(input), colSpan: 1, rowSpan: 1 })),
     []
   )
   const placed = grid.rows[0] ?? []
@@ -1018,8 +1065,8 @@ const normalizeBlock = (block: Block): Block => {
     case "Table":
       return {
         ...block,
-        headers: Arr.map(block.headers, normalizeInlines),
-        rows: Arr.map(block.rows, (row) => Arr.map(row, normalizeInlines))
+        headers: Arr.map(block.headers, Arr.map(normalizeBlock)),
+        rows: Arr.map(block.rows, Arr.map(Arr.map(normalizeBlock)))
       }
     case "CodeBlock":
     case "Rule":
@@ -1053,11 +1100,11 @@ const renderBlockText = (block: Block): string => {
     case "Table": {
       const lines: Array<string> = []
       if (block.headers.length > 0) {
-        const headerLine = Arr.join(Arr.map(block.headers, inlinesText), "\t")
+        const headerLine = Arr.join(Arr.map(block.headers, blocksText), "\t")
         if (Str.isNonEmpty(Str.trim(headerLine))) lines.push(headerLine)
       }
       for (const row of block.rows) {
-        const rowLine = Arr.join(Arr.map(row, inlinesText), "\t")
+        const rowLine = Arr.join(Arr.map(row, blocksText), "\t")
         if (Str.isNonEmpty(Str.trim(rowLine))) lines.push(rowLine)
       }
       return Arr.join(lines, "\n")
@@ -1109,6 +1156,8 @@ export const headings = (doc: Document): ReadonlyArray<HeadingEntry> => {
         visit(block.blocks)
       } else if (block._tag === "List") {
         for (const item of block.items) visit(item)
+      } else if (block._tag === "Table") {
+        for (const row of [block.headers, ...block.rows]) for (const cell of row) visit(cell)
       }
     }
   }
@@ -1153,10 +1202,7 @@ const visitAllInlines = (blocks: ReadonlyArray<Block>, onNode: (node: Inline) =>
         for (const item of block.items) visitAllInlines(item, onNode)
         break
       case "Table":
-        for (const h of block.headers) collectFromInlines(h, onNode)
-        for (const row of block.rows) {
-          for (const cell of row) collectFromInlines(cell, onNode)
-        }
+        for (const row of [block.headers, ...block.rows]) for (const cell of row) visitAllInlines(cell, onNode)
         break
       case "CodeBlock":
       case "Rule":
@@ -1328,8 +1374,8 @@ const mapBlockInlines = (block: Block, f: (node: Inline) => Inline): Block => {
     case "Table":
       return {
         ...block,
-        headers: Arr.map(block.headers, (c) => mapInlineList(c, f)),
-        rows: Arr.map(block.rows, (r) => Arr.map(r, (c) => mapInlineList(c, f)))
+        headers: Arr.map(block.headers, Arr.map((b) => mapBlockInlines(b, f))),
+        rows: Arr.map(block.rows, Arr.map(Arr.map((b) => mapBlockInlines(b, f))))
       }
     case "CodeBlock":
     case "Rule":

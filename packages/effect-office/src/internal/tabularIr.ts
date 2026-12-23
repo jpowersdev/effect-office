@@ -9,7 +9,7 @@ import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as Xlsx from "../Xlsx.ts"
 import { tryParseAddress } from "./cells.ts"
 import { decodeCsvGrid, isNumericText } from "./csv.ts"
-import { type IrAlign, type IrDocument, type IrInline, makeDocument } from "./document.ts"
+import { type IrAlign, type IrBlock, type IrDocument, lineCell, makeDocument } from "./document.ts"
 import type { MergedArea } from "./spans.ts"
 
 const maxRectangularCells = 500_000
@@ -20,7 +20,7 @@ export interface TabularBudget {
 
 export const makeTabularBudget = (): TabularBudget => ({ remaining: maxRectangularCells })
 
-const toInline = (text: string): ReadonlyArray<IrInline> => text.length === 0 ? [] : [{ _tag: "Text", text }]
+const toCell = (text: string): ReadonlyArray<IrBlock> => lineCell(text.length === 0 ? [] : [{ _tag: "Text", text }])
 
 const tableFromStringGrid = (
   grid: ReadonlyArray<ReadonlyArray<string>>,
@@ -54,8 +54,8 @@ const tableFromStringGrid = (
     return total > 0 && numeric === total ? "right" : undefined
   })
 
-  const headers = Arr.makeBy(cols, (c) => toInline(grid[0]![c] ?? ""))
-  const rows = Arr.map(bodyRows, (row) => Arr.makeBy(cols, (c) => toInline(row[c] ?? "")))
+  const headers = Arr.makeBy(cols, (c) => toCell(grid[0]![c] ?? ""))
+  const rows = Arr.map(bodyRows, (row) => Arr.makeBy(cols, (c) => toCell(row[c] ?? "")))
   const merged = Arr.flatMap(ranges, (range): ReadonlyArray<MergedArea> => {
     const [from, to] = Str.split(":")(range)
     const start = tryParseAddress(from)

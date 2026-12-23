@@ -141,7 +141,7 @@ export interface List {
 }
 
 /**
- * A table cell with optional `colSpan` and `rowSpan`.
+ * A table cell with optional `colSpan` and `rowSpan`. `blocks` are shown in place of `text`.
  *
  * @stability experimental
  * @category models
@@ -150,6 +150,7 @@ export interface List {
 export interface TableCell {
   readonly _tag: "TableCell"
   readonly text: string
+  readonly blocks?: ReadonlyArray<Block> | undefined
   readonly colSpan?: number | undefined
   readonly rowSpan?: number | undefined
 }
@@ -315,16 +316,20 @@ export const bullets = (items: ReadonlyArray<ListItem>): List => ({ _tag: "List"
 export const numbered = (items: ReadonlyArray<ListItem>): List => ({ _tag: "List", ordered: true, items })
 
 /**
- * Creates a spanning table cell for `Odt.table`.
+ * Creates a table cell for `Odt.table` that spans columns or rows, or holds blocks such as
+ * paragraphs, lists, images and other tables.
  *
  * @stability experimental
  * @category constructors
  * @since 0.2.0
  */
 export const cell = (
-  text: string,
+  content: string | ReadonlyArray<Block>,
   options?: { readonly colSpan?: number | undefined; readonly rowSpan?: number | undefined }
-): TableCell => ({ _tag: "TableCell", text, ...options })
+): TableCell =>
+  typeof content === "string"
+    ? { _tag: "TableCell", text: content, ...options }
+    : { _tag: "TableCell", text: "", blocks: content, ...options }
 
 /**
  * Creates a table block.
@@ -400,7 +405,10 @@ const parseOdtSpan = (n: number | undefined, max: number): number => {
   return Math.max(1, Math.trunc(n))
 }
 
-const renderTable = (tbl: Table): Xml.Element => {
+const renderTable = (
+  tbl: Table,
+  renderBlocks: (blocks: ReadonlyArray<Block>) => ReadonlyArray<Xml.Element>
+): Xml.Element => {
   const isCell = (c: string | TableCell): c is TableCell => typeof c !== "string"
   const occupied = new Set<string>()
   let cols = 1
@@ -478,7 +486,10 @@ const renderTable = (tbl: Table): Xml.Element => {
         ...(colSpan > 1 ? { "table:number-columns-spanned": String(colSpan) } : {}),
         ...(rowSpan > 1 ? { "table:number-rows-spanned": String(rowSpan) } : {})
       }
-      cells.push(el("table:table-cell", attrs, [el("text:p", {}, [text])]))
+      const blocks = isCell(entry) && entry.blocks !== undefined && entry.blocks.length > 0 ? entry.blocks : undefined
+      cells.push(
+        el("table:table-cell", attrs, blocks === undefined ? [el("text:p", {}, [text])] : renderBlocks(blocks))
+      )
     }
     return el("table:table-row", {}, cells)
   })
@@ -508,8 +519,16 @@ const renderBlockWithPkg = (
       ] as const
     case "List":
       return [pkg, renderList(item.ordered, item.items)] as const
-    case "Table":
-      return [pkg, renderTable(item)] as const
+    case "Table": {
+      let current = pkg
+      const table = renderTable(item, (blocks) =>
+        Arr.map(blocks, (block) => {
+          const [next, element] = renderBlockWithPkg(current, block, footnoteCounter)
+          current = next
+          return element
+        }))
+      return [current, table] as const
+    }
     case "Image": {
       const info = inspectImage(item.bytes)
       const width = item.width ?? 10
