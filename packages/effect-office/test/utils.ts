@@ -4,6 +4,7 @@ import * as FileSystem from "effect/FileSystem"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
+import { Buffer } from "node:buffer"
 import * as Opc from "../src/Opc.ts"
 
 export const fixture = Effect.fnUntraced(function*(name: string) {
@@ -132,3 +133,35 @@ export const buildMinimalTtf = (
   }
   return out
 }
+
+export type Part = string | Uint8Array
+
+/** A PDF of numbered objects, the first of which is the catalog, with page tree 2 and page 3. */
+export const pdfFile = (...objects: ReadonlyArray<ReadonlyArray<Part>>): Uint8Array => {
+  let out = Buffer.from("%PDF-1.7\n")
+  const offsets = objects.map((parts, i) => {
+    const at = out.length
+    out = Buffer.concat([
+      out,
+      Buffer.from(`${i + 1} 0 obj\n`),
+      ...parts.map((part) => Buffer.from(part as string)),
+      Buffer.from("\nendobj\n")
+    ])
+    return at
+  })
+  const rows = offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")
+  const size = objects.length + 1
+  return new Uint8Array(Buffer.concat([
+    out,
+    Buffer.from(
+      `xref\n0 ${size}\n0000000000 65535 f \n${rows}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`
+    )
+  ]))
+}
+
+/** The text of a stream object. */
+export const pdfStreamText = (dict: string, data: Part, length = data.length): ReadonlyArray<Part> => [
+  `<< ${dict} /Length ${length} >>\nstream\n`,
+  data,
+  "\nendstream"
+]

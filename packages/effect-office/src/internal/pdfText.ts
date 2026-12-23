@@ -9,12 +9,15 @@ import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import {
+  calibriGlyphs,
   glyphNameChars,
   glyphNames,
   macRomanEncoding,
   standardEncoding,
   type StandardFontData,
-  standardFontData
+  standardFontData,
+  systemGlyphs,
+  zapfDingbatsNames
 } from "./pdfFontData.ts"
 import { builtinEncoding, type StandardFontName } from "./pdfFonts.ts"
 import {
@@ -30,7 +33,8 @@ import {
   type PdfStream,
   type PdfValue,
   ReadLimits,
-  readPdfLiteralBytes
+  readPdfLiteralBytes,
+  unescapePdfName
 } from "./pdfObjects.ts"
 import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
 
@@ -55,8 +59,15 @@ const toMatrix = (values: ReadonlyArray<number>): Matrix | undefined =>
     ? [values[0]!, values[1]!, values[2]!, values[3]!, values[4]!, values[5]!]
     : undefined
 
-const numbersOf = (value: PdfValue | undefined): ReadonlyArray<number> =>
-  isArray(value) ? Arr.filter(value.items, (item): item is number => typeof item === "number") : []
+const numbersOf = (loader: Pick<Loader, "resolve">, value: PdfValue | undefined): ReadonlyArray<number> => {
+  const list = loader.resolve(value)
+  return isArray(list)
+    ? Arr.flatMap(list.items, (item) => {
+      const number = loader.resolve(item)
+      return typeof number === "number" ? [number] : []
+    })
+    : []
+}
 
 // -- Glyph names and encodings ------------------------------------------------
 
@@ -83,7 +94,7 @@ const hexRun = (hex: string, width: number): string | undefined => {
 }
 
 /** Maps a glyph name to text, following the Adobe Glyph List specification. */
-const glyphNameToText = (name: string): string | undefined => {
+export const glyphNameToText = (name: string): string | undefined => {
   const known = glyphTableOf().get(name)
   if (known !== undefined) return known
   const base = Arr.headNonEmpty(Str.split(".")(name))
@@ -97,6 +108,38 @@ const glyphNameToText = (name: string): string | undefined => {
   if (/^uni[0-9A-Fa-f]+$/.test(base)) return hexRun(Str.slice(3)(base), 4)
   if (/^u[0-9A-Fa-f]{4,6}$/.test(base)) return hexRun(Str.slice(1)(base), base.length - 1)
   return undefined
+}
+
+let dingbatCodes: ReadonlyMap<string, number> | undefined
+
+/** The code of a ZapfDingbats glyph by its name, such as `a20` for a check mark. */
+const dingbatCode = (name: string): number | undefined => {
+  dingbatCodes ??= new Map(Arr.map(Str.split(" ")(zapfDingbatsNames), (n, i) => [n, i + 32] as const))
+  return dingbatCodes.get(name)
+}
+
+const glyphRuns = (text: string): ReadonlyMap<number, string> => {
+  const table = new Map<number, string>()
+  for (const [, id, char, count] of Str.matchAll(/(\d+):([0-9a-f]+)(?:\+(\d+))?/g)(text)) {
+    for (let i = 0; i < Number(count ?? 1); i++) {
+      table.set(Number(id) + i, String.fromCharCode(Number.parseInt(char!, 16) + i))
+    }
+  }
+  return table
+}
+
+let systemTables:
+  | { readonly shared: ReadonlyMap<number, string>; readonly calibri: ReadonlyMap<number, string> }
+  | undefined
+
+/** The characters of a font's glyph ids, for fonts of Windows, whose ids are always the same. */
+const systemGlyphTable = (name: string): ReadonlyMap<number, string> | undefined => {
+  const calibri = /^calibri/i.test(name)
+  if (!calibri && !/^(?:arial|times|courier ?new|verdana|tahoma|georgia|century ?gothic|helvetica)/i.test(name)) {
+    return undefined
+  }
+  systemTables ??= { shared: glyphRuns(systemGlyphs), calibri: glyphRuns(calibriGlyphs) }
+  return calibri ? systemTables.calibri : systemTables.shared
 }
 
 // In WinAnsiEncoding every unused code from 0x7f up is a bullet (ISO 32000-1, D.2, note 3)
@@ -240,6 +283,34 @@ export interface Font {
   /** Ascent above the baseline and descent below it (negative), for a font size of 1. */
   readonly ascent: number
   readonly descent: number
+  /** How the font's codes lead to its glyphs, for drawing them. */
+  readonly glyphs: GlyphLookup
+}
+
+export type GlyphLookup =
+  | {
+    readonly _tag: "Simple"
+    /** The glyph name the file gives a code in its list of differences. */
+    readonly nameOf: (code: number) => string | undefined
+    /** The character of a code in the encoding the file names, when it names one. */
+    readonly charOf: ((code: number) => string | undefined) | undefined
+  }
+  | {
+    readonly _tag: "Composite"
+    readonly cidOf: (code: number) => number
+    /** Whether codes are Unicode values, whose character ids are not known. */
+    readonly unicode: boolean
+    /** The name of a predefined CMap that is not known, so that `cidOf` is a guess. */
+    readonly unknownCMap: string | undefined
+    /** For text written downwards, how far a glyph moves the text and where its own origin is. */
+    readonly vertical: ((code: number) => Vertical) | undefined
+  }
+
+/** For a font size of 1: the advance, and the glyph's origin for downward text from its usual one. */
+export interface Vertical {
+  readonly advance: number
+  readonly x: number
+  readonly y: number
 }
 
 /** A font's name and vertical extent, from its descriptor, else its standard metrics, else a guess. */
@@ -324,7 +395,7 @@ const standardFamily = (baseFont: string): StandardFontName | undefined => {
   return undefined
 }
 
-interface Loader {
+export interface Loader {
   readonly resolve: (value: PdfValue | undefined) => PdfValue | undefined
   readonly decode: (stream: PdfStream) => Effect.Effect<Uint8Array, OfficeError>
 }
@@ -332,10 +403,24 @@ interface Loader {
 const loadToUnicode = (loader: Loader, dict: PdfDict): Effect.Effect<CMap | undefined, OfficeError> =>
   Effect.gen(function*() {
     const stream = loader.resolve(dict.entries.get("ToUnicode"))
+    // Codes that are Unicode values already
+    if (isName(stream) && Str.startsWith("Identity")(stream.value)) {
+      return { codespace: [], single: new Map(), ranges: [{ low: 0, high: 0xffff, start: "\u0000" }] }
+    }
     if (!isStream(stream)) return undefined
     const bytes = yield* loader.decode(stream)
     return parseCMap(bytesToBinaryString(bytes))
   })
+
+let symbolCodes: ReadonlyMap<string, number> | undefined
+
+/** The code that shows a character in the standard Symbol font. */
+const symbolCode = (char: string): number | undefined => {
+  symbolCodes ??= new Map(
+    Arr.map([...builtinEncoding("Symbol")], ([code, known]) => [Str.normalize("NFKC")(known), code] as const)
+  )
+  return symbolCodes.get(Str.normalize("NFKC")(char))
+}
 
 const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, OfficeError> =>
   Effect.gen(function*() {
@@ -372,21 +457,28 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
       }
     }
 
-    const fontMatrix = toMatrix(numbersOf(loader.resolve(dict.entries.get("FontMatrix"))))
+    const fontMatrix = toMatrix(numbersOf(loader, dict.entries.get("FontMatrix")))
     const glyphScale = isName(subtype) && subtype.value === "Type3" ? (fontMatrix?.[0] ?? 0.001) : 0.001
     const firstChar = loader.resolve(dict.entries.get("FirstChar"))
-    const widths = numbersOf(loader.resolve(dict.entries.get("Widths")))
+    const widths = numbersOf(loader, dict.entries.get("Widths"))
     const descriptor = loader.resolve(dict.entries.get("FontDescriptor"))
     const missingValue = isDict(descriptor) ? loader.resolve(descriptor.entries.get("MissingWidth")) : undefined
     const missing = typeof missingValue === "number" && missingValue > 0 ? missingValue : undefined
 
-    const text = (code: number): string => {
-      const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
-      if (typeof mapped === "string") return mapped
+    /** The character the encoding gives a code, whatever the file says it means. */
+    const encoded = (code: number): string => {
       const name = differences.get(code)
-      if (name !== undefined) return glyphNameToText(name) ?? ""
+      if (name !== undefined) {
+        const dingbat = family === "ZapfDingbats" ? dingbatCode(name) : undefined
+        if (dingbat !== undefined) return builtinEncoding("ZapfDingbats").get(dingbat) ?? ""
+        return glyphNameToText(name) ?? ""
+      }
       const char = base[code]
       return char === undefined || char === "\u0000" ? "" : char
+    }
+    const text = (code: number): string => {
+      const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
+      return typeof mapped === "string" ? mapped : encoded(code)
     }
 
     const first = typeof firstChar === "number" ? firstChar : 0
@@ -394,10 +486,21 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
       const fromFile = widths[code - first]
       if (fromFile !== undefined) return fromFile * glyphScale
       if (missing !== undefined) return missing * glyphScale
+      // A code outside the widths a file gives has none
+      if (widths.length > 0) return 0
       if (family === "Symbol" || family === "ZapfDingbats") {
-        return (standardWidths(family).get(String(code)) ?? 500) / 1000
+        const name = differences.get(code)
+        const known = name === undefined
+          ? code
+          : family === "Symbol"
+          ? symbolCode(encoded(code)) ?? code
+          : dingbatCode(name) ?? code
+        return (standardWidths(family).get(String(known)) ?? 500) / 1000
       }
-      if (family !== undefined) return (standardWidths(family).get(text(code)) ?? 500) / 1000
+      if (family !== undefined) {
+        const table = standardWidths(family)
+        return (table.get(encoded(code)) ?? table.get(" ") ?? 500) / 1000
+      }
       return 0.5
     }
 
@@ -406,9 +509,55 @@ const loadSimpleFont = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offi
       text,
       width,
       widthsKnown: widths.length > 0 || family !== undefined,
+      glyphs: {
+        _tag: "Simple",
+        nameOf: (code) => differences.get(code),
+        charOf: baseEncodingChars(baseName) === undefined ? undefined : (code) => {
+          const char = base[code]
+          return char === "\u0000" ? undefined : char
+        }
+      },
       ...fontFace(loader, baseFont, descriptor, family)
     }
   })
+
+/** Visits the glyphs from one number to another, of the 65,536 that a font can have. */
+const cidRanges = () => {
+  // A damaged or hostile file can repeat wide ranges without end
+  let left = 1 << 20
+  return (first: number, last: number, visit: (cid: number) => void): void => {
+    const end = Math.min(last, 0xffff)
+    for (let cid = Math.max(0, Math.ceil(first)); cid <= end && left > 0; cid++, left--) visit(cid)
+  }
+}
+
+/** Reads the metrics a font has for text written downwards. */
+const readVerticals = (loader: Loader, cidFont: PdfDict, widthOf: (cid: number) => number) => {
+  const [originY = 880, defaultAdvance = -1000] = numbersOf(loader, cidFont.entries.get("DW2"))
+  const own = new Map<number, Vertical>()
+  const forEachCid = cidRanges()
+  const list = loader.resolve(cidFont.entries.get("W2"))
+  const items = isArray(list) ? Arr.map(list.items, (item) => loader.resolve(item)) : []
+  const set = (cid: number, [advance = 0, x = 0, y = 0]: ReadonlyArray<number>) =>
+    own.set(cid, { advance: advance / 1000, x: x / 1000, y: y / 1000 })
+  let i = 0
+  while (i < items.length) {
+    const start = items[i]
+    const next = items[i + 1]
+    if (typeof start !== "number") break
+    if (isArray(next)) {
+      const values = numbersOf(loader, next)
+      for (let k = 0; k + 2 < values.length; k += 3) set(start + k / 3, values.slice(k, k + 3))
+      i += 2
+    } else if (typeof next === "number") {
+      const values = Arr.filter(items.slice(i + 2, i + 5), (item): item is number => typeof item === "number")
+      forEachCid(start, next, (cid) => set(cid, values))
+      i += 5
+    } else break
+  }
+  return (cid: number): Vertical =>
+    own.get(cid) ?? { advance: defaultAdvance / 1000, x: widthOf(cid) / 2000, y: originY / 1000 }
+}
 
 const loadType0Font = (loader: Loader, dict: PdfDict): Effect.Effect<Font, OfficeError> =>
   Effect.gen(function*() {
@@ -427,7 +576,8 @@ const loadType0Font = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offic
     const cidOf = (code: number): number => {
       if (embedded === undefined) return code
       const cid = lookupCMap(embedded, code)
-      return typeof cid === "number" ? cid : 0
+      // Some files write their encoding as if it led to Unicode
+      return typeof cid === "number" ? cid : cid === undefined ? 0 : Option.getOrElse(Str.codePointAt(0)(cid), () => 0)
     }
 
     const descendants = loader.resolve(dict.entries.get("DescendantFonts"))
@@ -438,17 +588,18 @@ const loadType0Font = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offic
     const w = isDict(cidFont) ? loader.resolve(cidFont.entries.get("W")) : undefined
     if (isArray(w)) {
       const items = Arr.map(w.items, (item) => loader.resolve(item))
+      const forEachCid = cidRanges()
       let i = 0
       while (i < items.length) {
         const start = items[i]
         const next = items[i + 1]
         if (typeof start !== "number") break
         if (isArray(next)) {
-          for (const [k, value] of numbersOf(next).entries()) widths.set(start + k, value)
+          for (const [k, value] of numbersOf(loader, next).entries()) widths.set(start + k, value)
           i += 2
         } else if (typeof next === "number" && typeof items[i + 2] === "number") {
           const value = items[i + 2] as number
-          for (let cid = start; cid <= next && cid - start < 65536; cid++) widths.set(cid, value)
+          forEachCid(start, next, (cid) => widths.set(cid, value))
           i += 3
         } else {
           break
@@ -458,31 +609,51 @@ const loadType0Font = (loader: Loader, dict: PdfDict): Effect.Effect<Font, Offic
 
     const baseFontValue = loader.resolve(dict.entries.get("BaseFont"))
     const descriptor = isDict(cidFont) ? loader.resolve(cidFont.entries.get("FontDescriptor")) : undefined
+    const face = fontFace(loader, isName(baseFontValue) ? baseFontValue.value : "", descriptor, undefined)
+    const isIdentity = encodingName !== undefined && Str.startsWith("Identity")(encodingName)
+    const isEmbedded = isDict(descriptor) &&
+      Arr.some(["FontFile", "FontFile2", "FontFile3"], (key) => descriptor.entries.has(key))
+    const glyphMap = isDict(cidFont) ? loader.resolve(cidFont.entries.get("CIDToGIDMap")) : undefined
+    const system = isIdentity && !isEmbedded && !isStream(glyphMap) ? systemGlyphTable(face.name) : undefined
+
+    const writingMode = isStream(encoding) ? loader.resolve(encoding.dict.entries.get("WMode")) : undefined
+    const vertical = writingMode === 1 || (encodingName !== undefined && Str.endsWith("V")(encodingName))
+    const verticals = vertical && isDict(cidFont)
+      ? readVerticals(loader, cidFont, (cid) => widths.get(cid) ?? defaultWidth)
+      : undefined
     return {
-      ...fontFace(loader, isName(baseFontValue) ? baseFontValue.value : "", descriptor, undefined),
+      ...face,
       codes,
       text: (code) => {
         const mapped = toUnicode === undefined ? undefined : lookupCMap(toUnicode, code)
         if (typeof mapped === "string") return mapped
         if (unicodeCodes) return String.fromCharCode(code)
-        return ""
+        return system?.get(code) ?? ""
       },
       width: (code) => (widths.get(cidOf(code)) ?? defaultWidth) / 1000,
-      widthsKnown: true
+      widthsKnown: true,
+      glyphs: {
+        _tag: "Composite",
+        cidOf,
+        unicode: unicodeCodes,
+        unknownCMap: encodingName === undefined || /^Identity-[HV]$/.test(encodingName) ? undefined : encodingName,
+        vertical: verticals === undefined ? undefined : (code) => verticals(cidOf(code))
+      }
     }
   })
 
-const fallbackFont: Font = {
+export const fallbackFont: Font = {
   codes: singleByteCodes,
   text: (code) => winAnsiChars[code] ?? "",
   width: () => 0.5,
   widthsKnown: false,
   name: "",
   ascent: 0.8,
-  descent: -0.2
+  descent: -0.2,
+  glyphs: { _tag: "Simple", nameOf: () => undefined, charOf: (code) => winAnsiChars[code] }
 }
 
-const loadFont = (loader: Loader, value: PdfValue | undefined): Effect.Effect<Font, OfficeError> => {
+export const loadFont = (loader: Loader, value: PdfValue | undefined): Effect.Effect<Font, OfficeError> => {
   const dict = loader.resolve(value)
   if (!isDict(dict)) return Effect.succeed(fallbackFont)
   const subtype = loader.resolve(dict.entries.get("Subtype"))
@@ -491,16 +662,17 @@ const loadFont = (loader: Loader, value: PdfValue | undefined): Effect.Effect<Fo
 
 // -- Content streams ------------------------------------------------------------
 
-type StreamToken =
+export type StreamToken =
   | { readonly _tag: "Bytes"; readonly bytes: Uint8Array }
   | { readonly _tag: "Name"; readonly value: string }
   | { readonly _tag: "Number"; readonly value: number }
   | { readonly _tag: "Array"; readonly items: ReadonlyArray<StreamToken> }
+  | { readonly _tag: "Dict"; readonly entries: ReadonlyMap<string, StreamToken> }
   | { readonly _tag: "Op"; readonly name: string; readonly data?: Uint8Array }
 
 const isTokenEnd = (b: number): boolean => isPdfWhitespace(b) || isPdfDelimiter(b)
 
-const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
+export const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
   const tokens: Array<StreamToken> = []
   let pos = 0
 
@@ -569,23 +741,19 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
     if (b === 0x28) return { _tag: "Bytes", bytes: readLiteral() }
     if (b === 0x3c) {
       if (data[pos + 1] === 0x3c) {
-        // Inline dict << ... >>: skip
         pos += 2
-        let depth = 1
-        while (pos + 1 < data.length && depth > 0) {
-          if (data[pos] === 0x3c && data[pos + 1] === 0x3c) {
-            depth++
-            pos += 2
-          } else if (data[pos] === 0x3e && data[pos + 1] === 0x3e) {
-            depth--
-            pos += 2
-          } else if (data[pos] === 0x28) {
-            readLiteral()
-          } else {
-            pos++
+        const items: Array<StreamToken> = []
+        while (pos < data.length) {
+          skipSpace()
+          if (data[pos] === 0x3e) {
+            pos += data[pos + 1] === 0x3e ? 2 : 1
+            break
           }
+          const item = readToken()
+          if (item === undefined) break
+          items.push(item)
         }
-        return readToken()
+        return { _tag: "Dict", entries: inlineEntries(items) }
       }
       return { _tag: "Bytes", bytes: readHex() }
     }
@@ -608,7 +776,7 @@ const tokenizeStream = (data: Uint8Array): ReadonlyArray<StreamToken> => {
       pos++
       let name = ""
       while (pos < data.length && !isTokenEnd(data[pos]!)) name += String.fromCharCode(data[pos++]!)
-      return { _tag: "Name", value: name }
+      return { _tag: "Name", value: unescapePdfName(name) }
     }
     let word = ""
     while (pos < data.length && !isTokenEnd(data[pos]!)) word += String.fromCharCode(data[pos++]!)
@@ -685,7 +853,7 @@ export interface PaintedImage {
   readonly data: Uint8Array
 }
 
-const filterNames: Readonly<Record<string, string>> = {
+export const filterNames: Readonly<Record<string, string>> = {
   AHx: "ASCIIHexDecode",
   A85: "ASCII85Decode",
   LZW: "LZWDecode",
@@ -695,7 +863,7 @@ const filterNames: Readonly<Record<string, string>> = {
   DCT: "DCTDecode"
 }
 
-const colorSpaceNames: Readonly<Record<string, string>> = {
+export const colorSpaceNames: Readonly<Record<string, string>> = {
   G: "DeviceGray",
   RGB: "DeviceRGB",
   CMYK: "DeviceCMYK",
@@ -703,7 +871,7 @@ const colorSpaceNames: Readonly<Record<string, string>> = {
 }
 
 /** An inline image dictionary's entries, from the operands between BI and ID. */
-const inlineEntries = (operands: ReadonlyArray<StreamToken>): ReadonlyMap<string, StreamToken> => {
+export const inlineEntries = (operands: ReadonlyArray<StreamToken>): ReadonlyMap<string, StreamToken> => {
   const entries = new Map<string, StreamToken>()
   for (let i = 0; i + 1 < operands.length; i += 2) {
     const key = operands[i]!
@@ -994,7 +1162,7 @@ export const interpretPage = (
                 break
               }
               if (!isName(subtype) || subtype.value !== "Form" || forms.size >= maxFormDepth || forms.has(form)) break
-              const matrix = toMatrix(numbersOf(resolve(form.dict.entries.get("Matrix")))) ?? identity
+              const matrix = toMatrix(numbersOf(loader, form.dict.entries.get("Matrix"))) ?? identity
               const formResources = form.dict.entries.get("Resources") ?? resources
               formCount++
               const formBytes = yield* decodeStreamData(form)

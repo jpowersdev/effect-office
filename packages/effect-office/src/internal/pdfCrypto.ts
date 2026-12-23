@@ -531,7 +531,8 @@ export const decryptBytes = (
     return Effect.fail(OfficeError.make({ reason: Unsupported.make({ message: "Truncated AES-encrypted PDF data" }) }))
   }
   const iv = data.slice(0, 16)
-  const ciphertext = data.slice(16)
+  // Some files have a few bytes too many
+  const ciphertext = data.slice(16, data.length - data.length % 16)
   if (ciphertext.length === 0) return Effect.succeed(new Uint8Array(0))
   return Effect.tryPromise({
     try: () =>
@@ -545,9 +546,11 @@ export const decryptBytes = (
           )
         )
         .then((plain) => new Uint8Array(plain)),
-    catch: (cause) =>
-      OfficeError.make({ reason: Unsupported.make({ message: `AES PDF decryption failed: ${String(cause)}` }) })
-  })
+    catch: cryptoFail
+  }).pipe(
+    // Data whose padding is wrong is still good, as other readers find
+    Effect.catch(() => aesCbcDecryptNoPad(aesKey, iv, ciphertext))
+  )
 }
 
 export const computeUserEntry = (info: Omit<PdfEncryptionInfo, "u">, key: Uint8Array): Uint8Array => {

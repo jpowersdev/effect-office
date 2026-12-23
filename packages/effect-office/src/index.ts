@@ -6,6 +6,14 @@
  */
 
 /**
+ * Pictures made of pixels, and their PNG and JPEG files.
+ *
+ * @stability experimental
+ * @since 0.9.0
+ */
+export * as Bitmap from "./Bitmap.ts"
+
+/**
  * Charts for slides and worksheets: one model that `Pptx` and `Xlsx` both write
  * and read back.
  *

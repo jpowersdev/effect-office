@@ -94,6 +94,14 @@ export const pageBoxes = (
   return { mediaBox: media ?? [0, 0, 612, 792], cropBox }
 }
 
+/** How many points one unit of a page's space is, for pages too large to measure in points. */
+export const userUnit = (objects: ReadonlyMap<number, PdfValue>, pageId: number): number => {
+  const page = objects.get(pageId)
+  const value = isDict(page) ? page.entries.get("UserUnit") : undefined
+  const unit = isRef(value) ? objects.get(value.id) : value
+  return typeof unit === "number" && unit > 0 && Number.isFinite(unit) ? unit : 1
+}
+
 /** The part of a page's media box that its crop box shows. */
 export const shownBox = (box: Rect, shown: Rect | undefined): Rect => {
   if (shown === undefined) return box
