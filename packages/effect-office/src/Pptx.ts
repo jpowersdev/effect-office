@@ -18,6 +18,8 @@ import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
+import type * as ChartModel from "./Chart.ts"
+import * as ChartXml from "./internal/chartXml.ts"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
@@ -43,6 +45,7 @@ import {
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 import * as Opc from "./Opc.ts"
 import * as RichText from "./RichText.ts"
+import * as Xlsx from "./Xlsx.ts"
 
 // -- models -----------------------------------------------------------------
 
@@ -579,13 +582,36 @@ export interface Table {
 }
 
 /**
- * A shape placed on a slide: a text box, an image, or a table.
+ * A chart placed on a slide, measured in inches from the top left.
+ *
+ * **Details**
+ *
+ * The chart's data is also written into a workbook kept in the presentation, so
+ * PowerPoint's Edit Data opens it in Excel. `name` is the shape's name, shown in
+ * PowerPoint's selection pane (default `"Chart <n>"`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Chart {
+  readonly _tag: "Chart"
+  readonly chart: ChartModel.Chart
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly name?: string | undefined
+}
+
+/**
+ * A shape placed on a slide: a text box, an image, a table, or a chart.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Shape = TextBox | Image | Table
+export type Shape = TextBox | Image | Table | Chart
 
 /**
  * Bounding box of a placeholder in inches from the top-left corner of the slide.
@@ -666,14 +692,26 @@ export interface PlaceholderTable {
 }
 
 /**
+ * A chart placed into a slide layout placeholder, filling the placeholder's box.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface PlaceholderChart {
+  readonly _tag: "PlaceholderChart"
+  readonly chart: ChartModel.Chart
+}
+
+/**
  * Content accepted when filling a layout placeholder via `Slide.placeholders`.
  *
  * **Details**
  *
  * Pass a `string`, `RichText.Text` or `Paragraph` for a single paragraph, an array of
  * `RichText.Content` or `Paragraph` for multiple paragraphs (each element is one
- * paragraph, matching `Slide.body`), or `placeholderImage` / `placeholderTable` for
- * media and tabular placeholders.
+ * paragraph, matching `Slide.body`), or `placeholderImage`, `placeholderTable` or
+ * `placeholderChart` for media, tabular and chart placeholders.
  *
  * @stability experimental
  * @category models
@@ -686,6 +724,7 @@ export type PlaceholderContent =
   | ReadonlyArray<RichText.Content | Paragraph>
   | PlaceholderImage
   | PlaceholderTable
+  | PlaceholderChart
 
 /**
  * A new slide.
@@ -956,6 +995,49 @@ export const table = (
   box: Omit<Table, "_tag" | "rows">,
   rows: ReadonlyArray<ReadonlyArray<RichText.Content | TableCell>>
 ): Table => ({ _tag: "Table", ...box, rows })
+
+/**
+ * Creates a chart shape. Positions and sizes are in inches.
+ *
+ * **Example** (Adding a chart to a slide)
+ *
+ * ```ts import.meta.vitest
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const shape = Pptx.chart({
+ *   type: "column",
+ *   categories: ["Q1", "Q2", "Q3"],
+ *   series: [{ name: "Revenue", values: [120, 134, 151], numberFormat: "$#,##0" }],
+ *   title: "Revenue"
+ * }, { x: 1, y: 1.5, width: 8, height: 4.5 })
+ * const presentation = Pptx.empty.pipe(Pptx.append([Pptx.slide("Blank", { shapes: [shape] })]))
+ *
+ * Pptx.charts(presentation, Pptx.nodes(presentation)[0]!)[0]?.chart.title // => "Revenue"
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const chart = (
+  chart: ChartModel.Chart,
+  box: {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly name?: string | undefined
+  }
+): Chart => ({ _tag: "Chart", chart, ...box })
+
+/**
+ * Creates a chart for a layout placeholder, for `Slide.placeholders`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const placeholderChart = (chart: ChartModel.Chart): PlaceholderChart => ({ _tag: "PlaceholderChart", chart })
 
 // -- empty presentation -----------------------------------------------------
 
@@ -1656,6 +1738,65 @@ export const notes: {
 })
 
 /**
+ * A chart on a slide, with its shape's name and box in inches from the top left.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface SlideChart {
+  readonly name: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly chart: ChartModel.Chart
+}
+
+/**
+ * Reads the charts on a slide, in the order they are drawn.
+ *
+ * **Details**
+ *
+ * The data comes from the copy that the chart keeps of it, which PowerPoint updates
+ * whenever the data is edited. A chart that is in a group is placed within the
+ * group.
+ *
+ * **Gotchas**
+ *
+ * Charts of kinds that `Chart` has no model for (radar, bubble, stock and surface
+ * charts) are left out. So are the parts of a chart it has no field for, such as
+ * trendlines and 3-D effects, and plots it cannot draw together with the chart's
+ * main one, such as a line over horizontal bars. A title that PowerPoint or Excel
+ * fills in by itself reads as the text it shows.
+ *
+ * @stability experimental
+ * @category accessors
+ * @since 0.6.0
+ */
+export const charts: {
+  (slide: Node): (self: Presentation) => ReadonlyArray<SlideChart>
+  (self: Presentation, slide: Node): ReadonlyArray<SlideChart>
+} = dual(2, (self: Presentation, slide: Node): ReadonlyArray<SlideChart> => {
+  const xml = Opc.getXml(self.package, slide.path)
+  if (xml === undefined) return []
+  const rels = Opc.relationships(self.package, slide.path)
+  return Arr.flatMap(descendants(xml, "p:graphicFrame"), (frame): ReadonlyArray<SlideChart> => {
+    const reference = descend(frame, "a:graphic", "a:graphicData", "c:chart")
+    const id = reference === undefined
+      ? undefined
+      : Arr.filter(Record.toEntries(reference.attributes), ([name]) => Str.endsWith(":id")(name))[0]?.[1]
+    const path = Arr.filter(rels, (rel) => rel.id === id)[0]?.path
+    const chartXml = path === undefined ? undefined : Opc.getXml(self.package, path)
+    const read = chartXml === undefined ? undefined : ChartXml.readChart(chartXml)
+    const box = parseXfrmBox(child(frame, "p:xfrm"))
+    if (read === undefined || box === undefined) return []
+    const name = descend(frame, "p:nvGraphicFramePr", "p:cNvPr")?.attributes.name ?? ""
+    return [{ name, ...box, chart: read }]
+  })
+})
+
+/**
  * Sets or replaces the speaker notes on an existing slide.
  *
  * @stability experimental
@@ -2066,8 +2207,10 @@ const addSlidePart = (pkg: Opc.Package, main: string, path: string, xml: Xml.Ele
   Opc.addPart(pkg, main, { path, type: "slide", contentType: slideType("slide"), xml })
 
 const copySlide = (pkg: Opc.Package, main: string, from: string, to: string): Opc.Package =>
-  // Notes and comments point back at their slide, so a copy cannot share them
-  Opc.copyRelationships(addSlidePart(pkg, main, to, Opc.getXml(pkg, from)!), from, to, ["notesSlide", "comments"])
+  // Notes and comments point back at their slide, so a copy cannot share them; nor can two slides share a chart
+  Opc.copyRelationships(addSlidePart(pkg, main, to, Opc.getXml(pkg, from)!), from, to, ["notesSlide", "comments"], {
+    copy: ["chart"]
+  })
 
 const notFound = (message: string) => OfficeError.make({ reason: NotFound.make({ message }) })
 
@@ -2077,6 +2220,7 @@ const titleSlotTypes: ReadonlyArray<string> = ["title", "ctrTitle"]
 const bodySlotTypes: ReadonlyArray<string> = ["body", "subTitle", "obj"]
 const imageSlotTypes: ReadonlyArray<string> = ["pic", "obj"]
 const tableSlotTypes: ReadonlyArray<string> = ["tbl", "obj"]
+const chartSlotTypes: ReadonlyArray<string> = ["chart", "obj"]
 const nonTextSlotTypes: ReadonlyArray<string> = ["pic", "tbl", "chart", "dgm", "media", "clipArt"]
 
 const formatSlot = (slot: InternalSlot): string => {
@@ -2530,6 +2674,74 @@ const buildTableShape = (
     ])
 }
 
+const embeddedWorkbook = (chart: ChartModel.Chart): Xlsx.Workbook =>
+  Xlsx.addSheet(
+    Xlsx.empty,
+    "Sheet1",
+    Arr.map(
+      ChartXml.tableOf(chart),
+      (row) =>
+        Arr.map(row, (cell): Xlsx.Input =>
+          cell.format === undefined || cell.value === null
+            ? cell.value
+            : Xlsx.styled(cell.value, { format: cell.format }))
+    )
+  )
+
+/** Adds a chart's part, and the workbook its data is kept in, returning the slide's relationship to it. */
+const addChartPart = (
+  pkg: Opc.Package,
+  slidePath: string,
+  chart: ChartModel.Chart
+): readonly [Opc.Package, string] => {
+  // Checks the chart before anything is added
+  ChartXml.validate(chart)
+  const chartPath = Opc.freePath(pkg, "ppt/charts/chart")
+  const withChart = Opc.addPart(pkg, slidePath, {
+    path: chartPath,
+    type: "chart",
+    contentType: ChartXml.chartContentType,
+    xml: el("c:chartSpace")
+  })
+  const [withWorkbook, dataId] = Opc.addPackage(withChart, chartPath, {
+    prefix: "ppt/embeddings/Microsoft_Excel_Worksheet",
+    extension: "xlsx",
+    type: "package",
+    contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    package: embeddedWorkbook(chart).package
+  })
+  const xml = ChartXml.chartSpace(chart, {
+    source: { sheet: "Sheet1", column: 1, row: 1 },
+    externalData: dataId
+  })
+  return [Opc.setXml(withWorkbook, chartPath, xml), idOf(withWorkbook, slidePath, chartPath)]
+}
+
+const chartFrame =
+  (
+    relId: string,
+    box: Theme.Box,
+    placeholder: ReadonlyArray<Xml.Element>,
+    exactName: string | undefined
+  ) =>
+  (id: number): Xml.Element =>
+    el("p:graphicFrame", {}, [
+      el("p:nvGraphicFramePr", {}, [
+        el("p:cNvPr", { id: String(id), name: exactName ?? `Chart ${id - 1}` }),
+        el("p:cNvGraphicFramePr", {}, [el("a:graphicFrameLocks", { noGrp: "1" })]),
+        el("p:nvPr", {}, placeholder)
+      ]),
+      el("p:xfrm", {}, [
+        el("a:off", { x: Theme.emu(box.x), y: Theme.emu(box.y) }),
+        el("a:ext", { cx: Theme.emu(box.width), cy: Theme.emu(box.height) })
+      ]),
+      el("a:graphic", {}, [
+        el("a:graphicData", { uri: ChartXml.chartNs }, [
+          el("c:chart", { "xmlns:c": ChartXml.chartNs, "xmlns:r": Theme.relationships, "r:id": relId })
+        ])
+      ])
+    ])
+
 type ResolvedFill =
   | {
     readonly _tag: "TextFill"
@@ -2538,6 +2750,7 @@ type ResolvedFill =
   }
   | { readonly _tag: "ImageFill"; readonly value: PlaceholderImage }
   | { readonly _tag: "TableFill"; readonly value: PlaceholderTable }
+  | { readonly _tag: "ChartFill"; readonly value: PlaceholderChart }
 
 const resolveSlotIndex = (
   layoutName: string,
@@ -2645,6 +2858,11 @@ const resolveLayoutFills = (
           throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold a table`)
         }
         fills.set(slotIndex, { _tag: "TableFill", value })
+      } else if (Predicate.isTagged(value, "PlaceholderChart")) {
+        if (!Arr.contains(chartSlotTypes, slot.type)) {
+          throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold a chart`)
+        }
+        fills.set(slotIndex, { _tag: "ChartFill", value })
       } else {
         if (Arr.contains(nonTextSlotTypes, slot.type)) {
           throw unsupported(`Placeholder ${formatSlot(slot)} cannot hold text`)
@@ -2812,6 +3030,12 @@ const buildPlaceholderShapes = (
       shapeMakers.push(
         buildTableShape({ ...fill.value, ...box, _tag: "Table" }, [reference], slotName, true)
       )
+    } else if (fill._tag === "ChartFill") {
+      const box = slot.box ?? fallbackSlideBox(presentation)
+      const [updated, relId] = addChartPart(nextPkg, path, fill.value.chart)
+      nextPkg = updated
+      emitted.push({ slotIndex, slot, spid, paragraphs: undefined })
+      shapeMakers.push(chartFrame(relId, box, [reference], slotName))
     } else {
       emitted.push({ slotIndex, slot, spid, paragraphs: fill.paragraphs })
       const layoutShape = layoutShapes[slotIndex]
@@ -3363,6 +3587,16 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       )
     } else if (item._tag === "Table") {
       shapeMakers.push(buildTableShape(item, []))
+    } else if (item._tag === "Chart") {
+      if (
+        !Arr.every([item.x, item.y], Number.isFinite) || !Number.isFinite(item.width) ||
+        !Number.isFinite(item.height) || item.width <= 0 || item.height <= 0
+      ) {
+        throw unsupported("A chart's position must be finite, and its width and height positive")
+      }
+      const [updated, relId] = addChartPart(nextPkg, path, item.chart)
+      nextPkg = updated
+      shapeMakers.push(chartFrame(relId, item, [], item.name))
     } else {
       const box = item
       const prst = box.geometry ?? (box.rounded === true ? "roundRect" : "rect")
@@ -3660,6 +3894,16 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeEr
     for (const masterPath of allMasters) {
       if (!pkg.parts.has(masterPath)) continue
       pkg = yield* Opc.parseParts(pkg, [masterPath]).pipe(Effect.orElseSucceed(() => pkg))
+    }
+    // A chart that cannot be read is left as it is, and not listed by `charts`
+    const chartPaths = Arr.flatMap(
+      Opc.related(pkg, presentation.main, "slide"),
+      (slide) => Opc.related(pkg, slide, "chart")
+    )
+    for (const chartPath of chartPaths) {
+      if (!pkg.parts.has(chartPath)) continue
+      const before = pkg
+      pkg = yield* Opc.parseParts(pkg, [chartPath]).pipe(Effect.orElseSucceed(() => before))
     }
     return make(pkg, presentation.main)
   }

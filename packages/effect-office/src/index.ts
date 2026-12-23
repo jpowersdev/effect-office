@@ -6,6 +6,15 @@
  */
 
 /**
+ * Charts for slides and worksheets: one model that `Pptx` and `Xlsx` both write
+ * and read back.
+ *
+ * @stability experimental
+ * @since 0.6.0
+ */
+export * as Chart from "./Chart.ts"
+
+/**
  * Cross-format document conversions (Markdown, HTML, Docx, Pdf).
  *
  * @stability experimental
