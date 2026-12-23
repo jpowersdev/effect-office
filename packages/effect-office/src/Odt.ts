@@ -17,12 +17,16 @@ import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
+import { mathText } from "./internal/math.ts"
+import { texToMathml } from "./internal/mathml.ts"
 import {
+  addOdfFormula,
   addOdfMedia,
   collectOdfText,
   decodeOdf,
   encodeOdf,
   ensureOdfNamespaces,
+  formulasAsText,
   getBody,
   getStylesXml,
   makeOdfBudget,
@@ -78,13 +82,26 @@ export interface Footnote {
 }
 
 /**
+ * An equation, as TeX. With `display` it is on a line of its own, and larger.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.10.0
+ */
+export interface Equation {
+  readonly _tag: "Equation"
+  readonly tex: string
+  readonly display?: boolean | undefined
+}
+
+/**
  * Inline content inside a paragraph.
  *
  * @stability experimental
  * @category models
  * @since 0.2.0
  */
-export type Inline = string | Link | Footnote
+export type Inline = string | Link | Footnote | Equation
 
 /**
  * A heading block (`text:h`).
@@ -282,7 +299,21 @@ export const link = (text: string, url: string): Link => ({ _tag: "Link", text, 
 export const footnote = (citation: string, text: string): Footnote => ({ _tag: "Footnote", citation, text })
 
 /**
- * Creates a paragraph block from plain text or inline segments (`string`, `link`, `footnote`).
+ * Creates an equation from TeX for use inside `Odt.paragraph`. It is written as a formula, which
+ * LibreOffice shows and edits as one of its own.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.10.0
+ */
+export const equation = (tex: string, options?: { readonly display?: boolean | undefined }): Equation => ({
+  _tag: "Equation",
+  tex,
+  ...options
+})
+
+/**
+ * Creates a paragraph block from plain text or inline segments (`string`, `link`, `footnote`, `equation`).
  *
  * @stability experimental
  * @category constructors
@@ -291,7 +322,10 @@ export const footnote = (citation: string, text: string): Footnote => ({ _tag: "
 export const paragraph = (content: string | ReadonlyArray<Inline>): Paragraph => {
   if (typeof content === "string") return { _tag: "Paragraph", text: content }
   const plain = Arr.join(
-    Arr.map(content, (seg) => typeof seg === "string" ? seg : seg._tag === "Link" ? seg.text : seg.citation),
+    Arr.map(content, (seg) => {
+      if (typeof seg === "string") return seg
+      return seg._tag === "Link" ? seg.text : seg._tag === "Equation" ? mathText(seg.tex) : seg.citation
+    }),
     ""
   )
   return { _tag: "Paragraph", text: plain, inlines: content }
@@ -377,19 +411,39 @@ const renderList = (ordered: boolean, items: ReadonlyArray<ListItem>): Xml.Eleme
   )
 
 const renderInlines = (
+  pkg: OdfPackage,
   inlines: ReadonlyArray<Inline>,
   footnoteCounter: { next: number }
-): ReadonlyArray<Xml.Element | string> =>
-  Arr.map(inlines, (seg): Xml.Element | string => {
+): readonly [OdfPackage, ReadonlyArray<Xml.Element | string>] => {
+  let current = pkg
+  const nodes = Arr.map(inlines, (seg): Xml.Element | string => {
     if (typeof seg === "string") return seg
     if (seg._tag === "Link") {
       return el("text:a", { "xlink:type": "simple", "xlink:href": seg.url }, [seg.text])
+    }
+    if (seg._tag === "Equation") {
+      const [next, path] = addOdfFormula(current, texToMathml(seg.tex, seg.display === true))
+      current = next
+      return el("draw:frame", {
+        "text:anchor-type": "as-char",
+        "style:vertical-pos": "middle",
+        "style:vertical-rel": "text"
+      }, [
+        el("draw:object", {
+          "xlink:href": `./${path}`,
+          "xlink:type": "simple",
+          "xlink:show": "embed",
+          "xlink:actuate": "onLoad"
+        })
+      ])
     }
     return el("text:note", { "text:id": `ftn${footnoteCounter.next++}`, "text:note-class": "footnote" }, [
       el("text:note-citation", {}, [seg.citation]),
       el("text:note-body", {}, [el("text:p", {}, [seg.text])])
     ])
   })
+  return [current, nodes] as const
+}
 
 const maxOdtColSpan = 1024
 const maxOdtRowSpan = 100_000
@@ -512,11 +566,11 @@ const renderBlockWithPkg = (
       return [pkg, item.element] as const
     case "Heading":
       return [pkg, el("text:h", { "text:outline-level": String(item.level) }, [item.text])] as const
-    case "Paragraph":
-      return [
-        pkg,
-        el("text:p", {}, item.inlines !== undefined ? renderInlines(item.inlines, footnoteCounter) : [item.text])
-      ] as const
+    case "Paragraph": {
+      if (item.inlines === undefined) return [pkg, el("text:p", {}, [item.text])] as const
+      const [next, children] = renderInlines(pkg, item.inlines, footnoteCounter)
+      return [next, el("text:p", {}, children)] as const
+    }
     case "List":
       return [pkg, renderList(item.ordered, item.items)] as const
     case "Table": {
@@ -596,7 +650,7 @@ export const nodes = (doc: Document): ReadonlyArray<Node> => {
       _tag: "Node",
       kind,
       ...(level === undefined ? {} : { level }),
-      text: nodeText(element, budget),
+      text: nodeText(formulasAsText(doc.pkg, element), budget),
       element
     }]
   })

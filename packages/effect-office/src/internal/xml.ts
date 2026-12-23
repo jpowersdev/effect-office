@@ -126,6 +126,7 @@ const canonicalPrefixes: ReadonlyMap<string, string> = new Map([
   ["http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "wp"],
   ["http://schemas.openxmlformats.org/package/2006/metadata/core-properties", "cp"],
   ["http://schemas.openxmlformats.org/officeDocument/2006/extended-properties", ""],
+  ["http://schemas.openxmlformats.org/officeDocument/2006/math", "m"],
   ["http://purl.org/dc/elements/1.1/", "dc"],
   ["http://purl.org/dc/terms/", "dcterms"],
   ["http://schemas.openxmlformats.org/markup-compatibility/2006", "mc"]

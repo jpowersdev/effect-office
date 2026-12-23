@@ -13,6 +13,7 @@ import {
   makeDocument,
   normalizeInlines
 } from "./document.ts"
+import { parseTex, toTex } from "./math.ts"
 
 /** Finds the note that a reference is to, or what to show for a reference to no note. */
 type NoteLookup = (id: string) => IrInline
@@ -35,7 +36,7 @@ const fromMarkdownInlines = (inlines: ReadonlyArray<Markdown.Inline>, note: Note
       case "Image":
         return { _tag: "Image", url: node.url, alt: node.alt }
       case "Math":
-        return { _tag: "Code", code: node.tex }
+        return { _tag: "Math", tex: node.tex }
       case "FootnoteRef":
         return note(node.id)
     }
@@ -78,7 +79,7 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>, note: NoteLoo
       case "Rule":
         return { _tag: "Rule" }
       case "MathBlock":
-        return { _tag: "CodeBlock", language: "math", code: block.tex }
+        return { _tag: "MathBlock", tex: block.tex }
       case "DefinitionList":
         return {
           _tag: "List",
@@ -203,6 +204,10 @@ const toMarkdownInlines = (
           return [{ _tag: "Link", url: node.url, children: toMarkdownInlines(node.children, notes, inlineOnly) }]
         case "Image":
           return [{ _tag: "Image", url: node.url, alt: node.alt }]
+        case "Math": {
+          const tex = lineTex(node.tex)
+          return tex === "" ? [] : [{ _tag: "Math", tex }]
+        }
         case "HardBreak":
           return [{ _tag: "Text", text: inlineOnly ? " " : "  \n" }]
         case "Footnote": {
@@ -214,6 +219,11 @@ const toMarkdownInlines = (
     }
   )
 }
+
+/** TeX for between `$` signs, which has to be on one line and have no such sign of its own. */
+const lineTex = (tex: string): string => /\n|(?<!\\)\$|\\\s*$/.test(tex) ? toTex(parseTex(tex)) : Str.trim(tex)
+
+const withoutBlankLines = (tex: string): string => Str.replace(/\n\s*(?=\n)/g, "")(Str.trim(tex))
 
 const maxMarkdownTablePaddingCells = 500_000
 
@@ -270,6 +280,11 @@ const toMarkdownBlocks = (
       }
       case "Rule":
         return { _tag: "Rule" }
+      case "MathBlock":
+        return {
+          _tag: "MathBlock",
+          tex: Str.includes("$$")(block.tex) ? lineTex(block.tex) : withoutBlankLines(block.tex)
+        }
     }
   })
 

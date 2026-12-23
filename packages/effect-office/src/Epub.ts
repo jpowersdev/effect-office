@@ -609,7 +609,13 @@ export const encode: (self: Book) => Effect.Effect<Uint8Array, OfficeError> = Ef
     const manifestItems = [
       el("item", { id: "nav", href: "nav.xhtml", "media-type": "application/xhtml+xml", properties: "nav" }),
       el("item", { id: "ncx", href: "toc.ncx", "media-type": "application/x-dtbncx+xml" }),
-      ...Arr.map(chapterSpecs, ({ href, id }) => el("item", { id, href, "media-type": "application/xhtml+xml" })),
+      ...Arr.map(chapterSpecs, ({ chapter, href, id }) =>
+        el("item", {
+          id,
+          href,
+          "media-type": "application/xhtml+xml",
+          ...(/<math[\s>]/.test(chapter.html) ? { properties: "mathml" } : {})
+        })),
       ...assetItems
     ]
 

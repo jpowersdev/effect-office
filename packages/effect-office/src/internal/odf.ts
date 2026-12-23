@@ -8,6 +8,8 @@ import * as Option from "effect/Option"
 import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { MissingPart, OfficeError, Unsupported } from "../OfficeError.ts"
+import { mathText } from "./math.ts"
+import { mathmlToTex } from "./mathml.ts"
 import type { MergedArea } from "./spans.ts"
 import { utf8Decode, utf8Encode } from "./text.ts"
 import { child, childrenNamed, el, elements, mapChildren, ownText, parse, print, withChildren } from "./xml.ts"
@@ -431,6 +433,41 @@ export const addOdfMedia = (
   return [ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, path, mediaType), path] as const
 }
 
+const formulaType = "application/vnd.oasis.opendocument.formula"
+
+/** Adds a formula, which is a document of its own inside the package, and gives its path. */
+export const addOdfFormula = (pkg: OdfPackage, math: Xml.Element): readonly [OdfPackage, string] => {
+  let idx = 1
+  while (pkg.parts.has(`Formula-${idx}/content.xml`)) idx++
+  const path = `Formula-${idx}`
+  const next = new Map(pkg.parts)
+  next.set(`${path}/content.xml`, { xml: math })
+  const withFormula = ensureManifestEntry({ mimeType: pkg.mimeType, parts: next }, `${path}/`, formulaType)
+  return [ensureManifestEntry(withFormula, `${path}/content.xml`, "text/xml"), path] as const
+}
+
+/** The MathML of the formula that a frame shows, or `undefined` for a frame with something else in it. */
+export const odfFormula = (pkg: OdfPackage, frame: Xml.Element): Xml.Element | undefined => {
+  const object = child(frame, "draw:object")
+  if (object === undefined) return undefined
+  const isMath = (element: Xml.Element | undefined): element is Xml.Element =>
+    element !== undefined && /^(?:[^:]+:)?math$/.test(element.name)
+  const inside = elements(object)[0]
+  if (isMath(inside)) return inside
+  const path = Str.replace(/^\.\/|\/$/g, "")(object.attributes["xlink:href"] ?? "")
+  const content = pkg.parts.get(`${path}/content.xml`)?.xml
+  return isMath(content) ? content : undefined
+}
+
+/** Replaces formulas with their text, for reading an element as plain text. */
+export const formulasAsText = (pkg: OdfPackage, element: Xml.Element): Xml.Element =>
+  mapChildren(element, (node) => {
+    const formula = node.name === "draw:frame" ? odfFormula(pkg, node) : undefined
+    return formula === undefined
+      ? formulasAsText(pkg, node)
+      : el("text:span", {}, [mathText(mathmlToTex(formula))])
+  })
+
 export const readOdfMetadata = (pkg: OdfPackage): OdfMetadata => {
   const metaXml = pkg.parts.get("meta.xml")?.xml
   const meta = child(metaXml, "office:meta")
@@ -646,6 +683,15 @@ export const decodeOdf = (
         const parsed = yield* parse(extraPath, extraPart.bytes)
         parts.set(extraPath, { bytes: extraPart.bytes, xml: parsed, source: parsed })
       }
+    }
+    for (const entry of childrenNamed(parts.get("META-INF/manifest.xml")?.xml ?? el(""), "manifest:file-entry")) {
+      if (entry.attributes["manifest:media-type"] !== formulaType) continue
+      const path = `${Str.replace(/\/$/, "")(entry.attributes["manifest:full-path"] ?? "")}/content.xml`
+      const formula = parts.get(path)
+      if (formula?.bytes === undefined) continue
+      // The document can be read without a formula that cannot
+      const parsed = yield* Effect.option(parse(path, formula.bytes))
+      if (Option.isSome(parsed)) parts.set(path, { bytes: formula.bytes, xml: parsed.value, source: parsed.value })
     }
     return { mimeType: expectedMime, parts }
   })

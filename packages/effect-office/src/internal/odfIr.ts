@@ -8,15 +8,26 @@ import { OfficeError, Unsupported } from "../OfficeError.ts"
 import {
   blocksInlines,
   cellLine,
+  displayMath,
   type IrBlock,
   type IrDocument,
   type IrInline,
   lineCell,
   makeDocument,
+  paragraphBlocks,
   plainText,
   withoutNotes
 } from "./document.ts"
-import { collectOdfText, makeOdfBudget, type OdfExpansionBudget, readOdfTableGrid } from "./odf.ts"
+import { isDisplayMath, mathmlToTex } from "./mathml.ts"
+import {
+  collectOdfText,
+  formulasAsText,
+  makeOdfBudget,
+  type OdfExpansionBudget,
+  odfFormula,
+  type OdfPackage,
+  readOdfTableGrid
+} from "./odf.ts"
 import { type MergedArea, spanCells } from "./spans.ts"
 import { child, childrenNamed, descendants, el, elements, mapChildren } from "./xml.ts"
 
@@ -25,21 +36,33 @@ type NoteSplitter = (text: string) => ReadonlyArray<IrInline>
 const plainInlines: NoteSplitter = (text) => text.length === 0 ? [] : [{ _tag: "Text", text }]
 
 /**
- * Takes the notes out of an element, leaving marks that survive reading it as plain text, and
+ * Takes the notes and formulas out of an element, leaving marks that survive reading it as plain text, and
  * gives a function that puts them back.
  */
-const markNotes = (element: Xml.Element, budget: OdfExpansionBudget): readonly [Xml.Element, NoteSplitter] => {
+const markNotes = (
+  element: Xml.Element,
+  pkg: OdfPackage,
+  budget: OdfExpansionBudget
+): readonly [Xml.Element, NoteSplitter] => {
   const notes: Array<IrInline> = []
+  // XML cannot contain U+FFFF, so the text cannot have one of its own
+  const mark = () => el("text:span", {}, [`\uffff${notes.length - 1}\uffff`])
   const visit = (parent: Xml.Element): Xml.Element =>
     mapChildren(parent, (node) => {
+      const formula = node.name === "draw:frame" ? odfFormula(pkg, node) : undefined
+      if (formula !== undefined) {
+        const tex = mathmlToTex(formula)
+        if (tex.length === 0) return node
+        notes.push(isDisplayMath(formula) ? displayMath(tex) : { _tag: "Math", tex })
+        return mark()
+      }
       if (node.name !== "text:note") return visit(node)
       const lines = Arr.map(
-        elements(child(node, "text:note-body") ?? node),
+        elements(formulasAsText(pkg, child(node, "text:note-body") ?? node)),
         (line) => Str.trim(collectOdfText(line, budget))
       )
       notes.push({ _tag: "Footnote", children: plainInlines(Arr.join(Arr.filter(lines, Str.isNonEmpty), "\n")) })
-      // XML cannot contain U+FFFF, so the text cannot have one of its own
-      return el("text:span", {}, [`\uffff${notes.length - 1}\uffff`])
+      return mark()
     })
   const marked = visit(element)
   return notes.length === 0 ? [element, plainInlines] : [
@@ -51,6 +74,13 @@ const markNotes = (element: Xml.Element, budget: OdfExpansionBudget): readonly [
       })
   ]
 }
+
+/**
+ * A paragraph, or the equation that is all there is in it. LibreOffice says that every formula
+ * shows on a line of its own, also those with text around them.
+ */
+const toParagraph = (children: ReadonlyArray<IrInline>): ReadonlyArray<IrBlock> =>
+  children.length === 1 ? paragraphBlocks(children) : lineCell(children)
 
 const readOdtList = (
   listEl: Xml.Element,
@@ -67,7 +97,7 @@ const readOdtList = (
         if (nested !== undefined) itemBlocks.push(nested)
       } else {
         const text = Str.trim(collectOdfText(childEl, budget))
-        if (text.length > 0) itemBlocks.push({ _tag: "Paragraph", children: toInlines(text) })
+        for (const block of toParagraph(toInlines(text))) itemBlocks.push(block)
       }
     }
     return itemBlocks.length > 0 ? itemBlocks : [{ _tag: "Paragraph", children: [] }]
@@ -80,7 +110,7 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   const rectBudget = { remaining: 500_000 }
   const blocks: Array<IrBlock> = []
   for (const node of Odt.nodes(doc)) {
-    const [element, toInlines] = markNotes(node.element, budget)
+    const [element, toInlines] = markNotes(node.element, doc.pkg, budget)
     const text = element === node.element ? node.text : collectOdfText(element, budget)
     switch (node.kind) {
       case "Heading": {
@@ -91,9 +121,7 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
         break
       }
       case "Paragraph": {
-        if (text.length > 0) {
-          blocks.push({ _tag: "Paragraph", children: toInlines(text) })
-        }
+        for (const block of toParagraph(toInlines(text))) blocks.push(block)
         break
       }
       case "List": {
@@ -123,21 +151,24 @@ export const readOdt = (doc: Odt.Document): IrDocument => {
   return makeDocument(blocks, metadata)
 }
 
-/** The text of inline content, with its notes apart when `Odt` can write them. */
+/** The text of inline content, with its notes and equations apart when `Odt` can write them. */
 const odtParagraph = (inlines: ReadonlyArray<IrInline>, notes: { next: number }): Odt.Paragraph => {
   const segments: Array<Odt.Inline> = []
-  let hasNotes = false
+  let isPlain = true
   const visit = (nodes: ReadonlyArray<IrInline>): void => {
     for (const node of nodes) {
       if (node._tag === "Footnote") {
-        hasNotes = true
+        isPlain = false
         segments.push(Odt.footnote(`${notes.next++}`, plainText(withoutNotes(node.children))))
+      } else if (node._tag === "Math") {
+        isPlain = false
+        segments.push(Odt.equation(node.tex))
       } else if ("children" in node) visit(node.children)
       else segments.push(plainText([node]))
     }
   }
   visit(inlines)
-  return Odt.paragraph(hasNotes ? segments : plainText(inlines))
+  return Odt.paragraph(isPlain ? plainText(inlines) : segments)
 }
 
 const isInlineableOdtFirst = (b: IrBlock): boolean =>
@@ -175,6 +206,8 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>, notes: { next: number }
         return [odtParagraph(block.children, notes)]
       case "CodeBlock":
         return [Odt.paragraph(block.code)]
+      case "MathBlock":
+        return [Odt.paragraph([Odt.equation(block.tex, { display: true })])]
       case "Blockquote": {
         const content = blocksInlines(block.blocks)
         return content.length === 0 ? [] : [odtParagraph(content, notes)]
@@ -236,8 +269,9 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>, notes: { next: number }
               (row) =>
                 Arr.map(row, ({ colSpan, rowSpan, value }) => {
                   const line = cellLine(value)
-                  const hasNote = line !== undefined && Arr.some(line, (node) => node._tag === "Footnote")
-                  const content = line === undefined || hasNote
+                  const isPlain = line !== undefined &&
+                    !Arr.some(line, (node) => node._tag === "Footnote" || node._tag === "Math")
+                  const content = !isPlain
                     ? renderOdtBlocks(value, notes)
                     : plainText(withoutNotes(line))
                   return Odt.cell(content, { colSpan, rowSpan })
@@ -295,7 +329,7 @@ const readOdfTable = (
     const parts = elements(source)
     const blocks = parts.length > 1 || (parts.length === 1 && parts[0]!.name !== "text:p")
       ? readCellBlocks(source, budget, rectBudget, toInlines)
-      : lineCell(toInlines(Str.trim(text)))
+      : toParagraph(toInlines(Str.trim(text)))
     known.set(source, blocks)
     return blocks
   }
@@ -337,7 +371,7 @@ const readCellBlocks = (
       case "office:annotation":
         return []
       default:
-        return lineCell(toInlines(Str.trim(collectOdfText(node, budget))))
+        return toParagraph(toInlines(Str.trim(collectOdfText(node, budget))))
     }
   })
 
@@ -367,6 +401,7 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
     }
     const bodyLines: Array<string> = []
     const slideTables: Array<IrBlock> = []
+    const equations: Array<IrBlock> = []
     for (const frame of collectSlideFrames(s.element)) {
       if (frame.attributes["presentation:class"] === "title") continue
       const tbls = childrenNamed(frame, "table:table")
@@ -377,6 +412,9 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
         }
         continue
       }
+      const formula = odfFormula(deck.pkg, frame)
+      const tex = formula === undefined ? "" : mathmlToTex(formula)
+      if (tex.length > 0) equations.push({ _tag: "MathBlock", tex })
       for (const box of childrenNamed(frame, "draw:text-box")) {
         for (const p of descendants(box, "text:p")) {
           const line = collectOdfText(p, budget)
@@ -393,7 +431,7 @@ export const readOdp = (deck: Odp.Presentation): IrDocument => {
         ])
       })
     }
-    for (const tbl of slideTables) blocks.push(tbl)
+    for (const block of [...equations, ...slideTables]) blocks.push(block)
     const speakerNotes = Odp.notes(deck, s)
     if (speakerNotes !== undefined && Str.trim(speakerNotes).length > 0) {
       blocks.push({

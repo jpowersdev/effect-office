@@ -47,7 +47,7 @@ Also exported: `Bitmap` (pixels as PNG and JPEG files), `Opc` (low-level ZIP/OOX
 
 ### `Docx`
 
-Build documents from blocks, set headers and footers with page fields, replace placeholders across runs, and transform existing blocks with `flatMap`.
+Build documents from blocks, set headers and footers with page fields, write equations as TeX, replace placeholders across runs, and transform existing blocks with `flatMap`.
 
 ```ts import.meta.vitest name="Docx README example"
 import { Docx } from "@jpowersdev/effect-office"
@@ -299,7 +299,7 @@ bytes.length > 0 // => true
 
 ### `OpenDocument`
 
-Create, read, and edit OpenDocument `.odt` (headers, footers, footnotes), `.ods` (`Schema` records, named ranges, CSV interop, streaming read/write), and `.odp` (shapes, speaker notes) while preserving untouched package parts.
+Create, read, and edit OpenDocument `.odt` (headers, footers, footnotes, equations), `.ods` (`Schema` records, named ranges, CSV interop, streaming read/write), and `.odp` (shapes, speaker notes) while preserving untouched package parts.
 
 ```ts import.meta.vitest name="OpenDocument README example"
 import { Odp, Ods, Odt } from "@jpowersdev/effect-office"

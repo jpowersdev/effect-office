@@ -5,6 +5,7 @@ import * as Option from "effect/Option"
 import * as Opc from "../Opc.ts"
 import * as Pptx from "../Pptx.ts"
 import {
+  displayMath,
   type IrBlock,
   type IrDocument,
   type IrInline,
@@ -12,8 +13,11 @@ import {
   lineCell,
   makeDocument,
   normalizeInlines,
+  paragraphBlocks,
   trimInlines
 } from "./document.ts"
+import { resolveAlternates } from "./docxText.ts"
+import { ommlToTex } from "./omml.ts"
 import type { MergedArea } from "./spans.ts"
 import { child, childrenNamed, descend, descendants, elements, ownText } from "./xml.ts"
 
@@ -24,7 +28,15 @@ const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
       out.push({ _tag: "HardBreak" })
       continue
     }
-    if (node.name !== "a:r") continue
+    if (node.name !== "a:r") {
+      for (const math of descendants(node, "m:oMath")) {
+        const tex = ommlToTex(math)
+        if (tex.length > 0) {
+          out.push(descendants(node, "m:oMathPara").length > 0 ? displayMath(tex) : { _tag: "Math", tex })
+        }
+      }
+      continue
+    }
     const text = ownText(child(node, "a:t"))
     if (text.length === 0) continue
     const rPr = child(node, "a:rPr")
@@ -86,8 +98,10 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
     const slide = slides[i]!
     const xml = Opc.getXml(presentation.package, slide.path)
     if (xml === undefined) continue
-    const spTree = descend(xml, "p:cSld", "p:spTree")
-    if (spTree === undefined) continue
+    const tree = descend(xml, "p:cSld", "p:spTree")
+    if (tree === undefined) continue
+    // PowerPoint writes a shape with an equation in two versions
+    const spTree = resolveAlternates(tree)
 
     const slideBlocks: Array<IrBlock> = []
     for (const elem of elements(spTree)) {
@@ -123,7 +137,7 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
         })
       } else {
         for (const children of paragraphs) {
-          slideBlocks.push({ _tag: "Paragraph", children })
+          for (const block of paragraphBlocks(children)) slideBlocks.push(block)
         }
       }
     }

@@ -17,6 +17,7 @@ import {
   type Link as IrLink,
   type List as IrList,
   make as makeDocument,
+  type MathBlock as IrMathBlock,
   type Metadata as IrMetadata,
   normalizeInlines,
   type Paragraph as IrParagraph,
@@ -90,6 +91,40 @@ export const trimInlines = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrI
   return normalized
 }
 
+const mathOf = (block: IrMathBlock): IrInline => ({ _tag: "Math", tex: block.tex })
+
+const displayed = new WeakSet<IrInline>()
+
+/** An equation that a reader found in a line of text, though it shows on a line of its own. */
+export const displayMath = (tex: string): IrInline => {
+  const node: IrInline = { _tag: "Math", tex }
+  displayed.add(node)
+  return node
+}
+
+/** The content of a paragraph, with the equations that show on lines of their own as blocks. */
+export const paragraphBlocks = (children: ReadonlyArray<IrInline>): ReadonlyArray<IrBlock> => {
+  const blocks: Array<IrBlock> = []
+  let line: Array<IrInline> = []
+  const flush = () => {
+    const trimmed = trimInlines(line)
+    const isBlank = Arr.every(trimmed, (node) => node._tag === "HardBreak")
+    if (!isBlank) blocks.push({ _tag: "Paragraph", children: trimmed })
+    line = []
+  }
+  for (const node of children) {
+    if (node._tag === "Math" && displayed.has(node)) {
+      flush()
+      blocks.push({ _tag: "MathBlock", tex: node.tex })
+    } else {
+      line.push(node)
+    }
+  }
+  if (blocks.length === 0) return children.length === 0 ? [] : [{ _tag: "Paragraph", children }]
+  flush()
+  return blocks
+}
+
 /** A table cell with one line of content. */
 export const lineCell = (children: ReadonlyArray<IrInline>): ReadonlyArray<IrBlock> =>
   children.length === 0 ? [] : [{ _tag: "Paragraph", children }]
@@ -136,6 +171,9 @@ export const flattenListItems = (
             if (row.length > 0) lines.push(prefix.length > 0 ? [{ _tag: "Text", text: prefix }, ...row] : row)
           }
           break
+        case "MathBlock":
+          lines.push([...(prefix.length > 0 ? [{ _tag: "Text", text: prefix } as const] : []), mathOf(block)])
+          break
         case "Rule":
           break
       }
@@ -158,6 +196,8 @@ export const blocksInlines = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<IrI
         return flattenListItems(block.items)
       case "Table":
         return tableLines(block)
+      case "MathBlock":
+        return [[mathOf(block)]]
       case "Rule":
         return []
     }
@@ -236,6 +276,7 @@ export const notesAtEnd = (doc: IrDocument): IrDocument => {
         }
       case "CodeBlock":
       case "Rule":
+      case "MathBlock":
         return block
     }
   }
