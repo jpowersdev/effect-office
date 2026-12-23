@@ -7,9 +7,11 @@ import * as Odt from "../Odt.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import {
   blocksInlines,
+  cellLine,
   type IrBlock,
   type IrDocument,
   type IrInline,
+  lineCell,
   makeDocument,
   plainText,
   withoutNotes
@@ -233,8 +235,12 @@ const renderOdtBlocks = (blocks: ReadonlyArray<IrBlock>, notes: { next: number }
               spanCells({ rows: [block.headers, ...block.rows], merged: block.merged }, []),
               (row) =>
                 Arr.map(row, ({ colSpan, rowSpan, value }) => {
-                  const text = plainText(withoutNotes(value))
-                  return colSpan === 1 && rowSpan === 1 ? text : Odt.cell(text, { colSpan, rowSpan })
+                  const line = cellLine(value)
+                  const hasNote = line !== undefined && Arr.some(line, (node) => node._tag === "Footnote")
+                  const content = line === undefined || hasNote
+                    ? renderOdtBlocks(value, notes)
+                    : plainText(withoutNotes(line))
+                  return Odt.cell(content, { colSpan, rowSpan })
                 })
             ),
             { header: true }
@@ -265,7 +271,8 @@ const readOdfTable = (
   toInlines: NoteSplitter = plainInlines
 ): IrBlock | undefined => {
   const merged: Array<MergedArea> = []
-  const grid = readOdfTableGrid(tbl, budget, merged)
+  const sources: Array<ReadonlyArray<Xml.Element>> = []
+  const grid = readOdfTableGrid(tbl, budget, merged, sources)
   const first = grid[0]
   if (first === undefined || first.length === 0) return undefined
   const cols = Arr.reduce(grid, 0, (max, r) => Math.max(max, r.length))
@@ -277,15 +284,62 @@ const readOdfTable = (
     })
   }
   rectBudget.remaining -= grid.length * cols
-  const toCell = (raw: string): ReadonlyArray<IrInline> => toInlines(Str.trim(raw))
+  // Repeated rows and cells share an element, which is read once
+  const known = new Map<Xml.Element, ReadonlyArray<IrBlock>>()
+  const toCell = (row: number, column: number): ReadonlyArray<IrBlock> => {
+    const text = grid[row]![column]
+    const source = sources[row]![column]
+    if (text === undefined || source === undefined || source.name === "table:covered-table-cell") return []
+    const existing = known.get(source)
+    if (existing !== undefined) return existing
+    const parts = elements(source)
+    const blocks = parts.length > 1 || (parts.length === 1 && parts[0]!.name !== "text:p")
+      ? readCellBlocks(source, budget, rectBudget, toInlines)
+      : lineCell(toInlines(Str.trim(text)))
+    known.set(source, blocks)
+    return blocks
+  }
   return {
     _tag: "Table",
-    headers: Arr.makeBy(cols, (c) => toCell(first[c] ?? "")),
+    headers: Arr.makeBy(cols, (c) => toCell(0, c)),
     align: Arr.makeBy(cols, () => undefined),
-    rows: Arr.map(Arr.drop(grid, 1), (row) => Arr.makeBy(cols, (c) => toCell(row[c] ?? ""))),
+    rows: Arr.map(Arr.drop(grid, 1), (_, row) => Arr.makeBy(cols, (c) => toCell(row + 1, c))),
     ...(merged.length === 0 ? {} : { merged })
   }
 }
+
+/** The blocks of a table cell. */
+const readCellBlocks = (
+  cell: Xml.Element,
+  budget: OdfExpansionBudget,
+  rectBudget: { remaining: number },
+  toInlines: NoteSplitter
+): ReadonlyArray<IrBlock> =>
+  Arr.flatMap(elements(cell), (node): ReadonlyArray<IrBlock> => {
+    switch (node.name) {
+      case "table:table": {
+        const table = readOdfTable(node, budget, rectBudget, toInlines)
+        return table === undefined ? [] : [table]
+      }
+      case "text:list": {
+        const list = readOdtList(node, budget, toInlines)
+        return list === undefined ? [] : [list]
+      }
+      case "text:section":
+        return readCellBlocks(node, budget, rectBudget, toInlines)
+      case "text:h": {
+        const children = toInlines(Str.trim(collectOdfText(node, budget)))
+        const level = Num.clamp(Number(node.attributes["text:outline-level"] ?? 1) || 1, { minimum: 1, maximum: 6 })
+        return children.length === 0
+          ? []
+          : [{ _tag: "Heading", level: Math.trunc(level) as 1 | 2 | 3 | 4 | 5 | 6, children }]
+      }
+      case "office:annotation":
+        return []
+      default:
+        return lineCell(toInlines(Str.trim(collectOdfText(node, budget))))
+    }
+  })
 
 const collectSlideFrames = (container: Xml.Element): ReadonlyArray<Xml.Element> => {
   const out: Array<Xml.Element> = []

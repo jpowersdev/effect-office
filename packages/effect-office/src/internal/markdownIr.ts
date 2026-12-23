@@ -1,12 +1,15 @@
 import * as Arr from "effect/Array"
+import * as Str from "effect/String"
 import * as Markdown from "../Markdown.ts"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import {
+  blocksInlines,
   flattenListItems,
   type IrBlock,
   type IrDocument,
   type IrFootnote,
   type IrInline,
+  lineCell,
   makeDocument,
   normalizeInlines
 } from "./document.ts"
@@ -68,9 +71,9 @@ const fromMarkdownBlocks = (blocks: ReadonlyArray<Markdown.Block>, note: NoteLoo
       case "Table":
         return {
           _tag: "Table",
-          headers: Arr.map(block.headers, readInlines),
+          headers: Arr.map(block.headers, (cell) => lineCell(readInlines(cell))),
           align: block.align,
-          rows: Arr.map(block.rows, (row) => Arr.map(row, readInlines))
+          rows: Arr.map(block.rows, (row) => Arr.map(row, (cell) => lineCell(readInlines(cell))))
         }
       case "Rule":
         return { _tag: "Rule" }
@@ -175,36 +178,42 @@ const toMarkdownInlines = (
   inlines: ReadonlyArray<IrInline>,
   notes: Map<IrFootnote, string>,
   inlineOnly = false
-): ReadonlyArray<Markdown.Inline> =>
-  Arr.flatMap(normalizeInlines(unwrapUnsupportedForMarkdown(inlines)), (node): ReadonlyArray<Markdown.Inline> => {
-    switch (node._tag) {
-      case "Text":
-        return [{ _tag: "Text", text: node.text }]
-      case "Strong":
-        return [{ _tag: "Strong", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
-      case "Emphasis":
-        return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
-      case "Strike":
-        return [{ _tag: "Strike", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
-      case "Underline":
-      case "Superscript":
-      case "Subscript":
-        return toMarkdownInlines(node.children, notes, inlineOnly)
-      case "Code":
-        return [{ _tag: "Code", code: node.code }]
-      case "Link":
-        return [{ _tag: "Link", url: node.url, children: toMarkdownInlines(node.children, notes, inlineOnly) }]
-      case "Image":
-        return [{ _tag: "Image", url: node.url, alt: node.alt }]
-      case "HardBreak":
-        return [{ _tag: "Text", text: inlineOnly ? " " : "  \n" }]
-      case "Footnote": {
-        const id = notes.get(node) ?? `${notes.size + 1}`
-        notes.set(node, id)
-        return [{ _tag: "FootnoteRef", id }]
+): ReadonlyArray<Markdown.Inline> => {
+  // Table cells, headings and list items end at a newline
+  const line = (text: string) => inlineOnly ? Str.replace(/\s*\n\s*/g, " ")(text) : text
+  return Arr.flatMap(
+    normalizeInlines(unwrapUnsupportedForMarkdown(inlines)),
+    (node): ReadonlyArray<Markdown.Inline> => {
+      switch (node._tag) {
+        case "Text":
+          return [{ _tag: "Text", text: line(node.text) }]
+        case "Strong":
+          return [{ _tag: "Strong", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
+        case "Emphasis":
+          return [{ _tag: "Emphasis", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
+        case "Strike":
+          return [{ _tag: "Strike", children: toMarkdownInlines(node.children, notes, inlineOnly) }]
+        case "Underline":
+        case "Superscript":
+        case "Subscript":
+          return toMarkdownInlines(node.children, notes, inlineOnly)
+        case "Code":
+          return [{ _tag: "Code", code: line(node.code) }]
+        case "Link":
+          return [{ _tag: "Link", url: node.url, children: toMarkdownInlines(node.children, notes, inlineOnly) }]
+        case "Image":
+          return [{ _tag: "Image", url: node.url, alt: node.alt }]
+        case "HardBreak":
+          return [{ _tag: "Text", text: inlineOnly ? " " : "  \n" }]
+        case "Footnote": {
+          const id = notes.get(node) ?? `${notes.size + 1}`
+          notes.set(node, id)
+          return [{ _tag: "FootnoteRef", id }]
+        }
       }
     }
-  })
+  )
+}
 
 const maxMarkdownTablePaddingCells = 500_000
 
@@ -251,9 +260,12 @@ const toMarkdownBlocks = (
         if (addedPadding > 0) paddingBudget.remaining -= addedPadding
         return {
           _tag: "Table",
-          headers: Arr.makeBy(cols, (c) => toMarkdownInlines(block.headers[c] ?? [], notes, true)),
+          headers: Arr.makeBy(cols, (c) => toMarkdownInlines(blocksInlines(block.headers[c] ?? []), notes, true)),
           align: Arr.makeBy(cols, (c) => block.align[c]),
-          rows: Arr.map(block.rows, (row) => Arr.makeBy(cols, (c) => toMarkdownInlines(row[c] ?? [], notes, true)))
+          rows: Arr.map(
+            block.rows,
+            (row) => Arr.makeBy(cols, (c) => toMarkdownInlines(blocksInlines(row[c] ?? []), notes, true))
+          )
         }
       }
       case "Rule":

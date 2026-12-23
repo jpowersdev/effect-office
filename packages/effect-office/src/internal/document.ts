@@ -90,6 +90,21 @@ export const trimInlines = (inlines: ReadonlyArray<IrInline>): ReadonlyArray<IrI
   return normalized
 }
 
+/** A table cell with one line of content. */
+export const lineCell = (children: ReadonlyArray<IrInline>): ReadonlyArray<IrBlock> =>
+  children.length === 0 ? [] : [{ _tag: "Paragraph", children }]
+
+/** The content of a table cell that is one line of text or empty, or `undefined` for one with more in it. */
+export const cellLine = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<IrInline> | undefined =>
+  blocks.length === 0 ? [] : blocks.length === 1 && blocks[0]!._tag === "Paragraph" ? blocks[0]!.children : undefined
+
+/** The rows of a table as lines, for places that cannot hold a table. */
+const tableLines = (table: IrTable): ReadonlyArray<ReadonlyArray<IrInline>> =>
+  Arr.map([table.headers, ...table.rows], (row) => {
+    const cells = Arr.filter(Arr.map(row, blocksInlines), (cell) => cell.length > 0)
+    return Arr.flatMap(cells, (cell, index) => index === 0 ? cell : [{ _tag: "Text", text: " " } as const, ...cell])
+  })
+
 /** Flattens a list item's nested blocks into inline entries for targets with flat lists. */
 export const flattenListItems = (
   items: ReadonlyArray<ReadonlyArray<IrBlock>>,
@@ -117,6 +132,10 @@ export const flattenListItems = (
           for (const nested of flattenListItems(block.items, `${prefix}  `)) lines.push(nested)
           break
         case "Table":
+          for (const row of tableLines(block)) {
+            if (row.length > 0) lines.push(prefix.length > 0 ? [{ _tag: "Text", text: prefix }, ...row] : row)
+          }
+          break
         case "Rule":
           break
       }
@@ -138,6 +157,7 @@ export const blocksInlines = (blocks: ReadonlyArray<IrBlock>): ReadonlyArray<IrI
       case "List":
         return flattenListItems(block.items)
       case "Table":
+        return tableLines(block)
       case "Rule":
         return []
     }
@@ -211,8 +231,8 @@ export const notesAtEnd = (doc: IrDocument): IrDocument => {
       case "Table":
         return {
           ...block,
-          headers: Arr.map(block.headers, number),
-          rows: Arr.map(block.rows, (row) => Arr.map(row, number))
+          headers: Arr.map(block.headers, Arr.map(visit)),
+          rows: Arr.map(block.rows, Arr.map(Arr.map(visit)))
         }
       case "CodeBlock":
       case "Rule":

@@ -9,6 +9,7 @@ import {
   type IrDocument,
   type IrInline,
   isMonospaceFont,
+  lineCell,
   makeDocument,
   normalizeInlines,
   trimInlines
@@ -58,15 +59,7 @@ const extractTableBlock = (tbl: Xml.Element): ReadonlyArray<IrBlock> => {
       if (isOn(tc.attributes.hMerge) || isOn(tc.attributes.vMerge)) return []
       const area = { row, column, rowSpan: readSpan(tc.attributes.rowSpan), colSpan: readSpan(tc.attributes.gridSpan) }
       if (area.rowSpan > 1 || area.colSpan > 1) merged.push(area)
-      const ps = descendants(tc, "a:p")
-      const inlines: Array<IrInline> = []
-      for (const p of ps) {
-        const items = readParagraphInlines(p)
-        if (items.length === 0) continue
-        if (inlines.length > 0) inlines.push({ _tag: "HardBreak" })
-        for (const item of items) inlines.push(item)
-      }
-      return normalizeInlines(inlines)
+      return Arr.flatMap(descendants(tc, "a:p"), (p) => lineCell(readParagraphInlines(p)))
     }))
   const first = rows[0]
   if (first === undefined || first.length === 0) return []

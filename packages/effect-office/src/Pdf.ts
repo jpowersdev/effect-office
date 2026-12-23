@@ -255,6 +255,9 @@ export interface List {
  * table stops there. When a cell needs more height than the rows it spans, those rows grow
  * in proportion. `valign` places the text in a cell taller than it, at the top unless set.
  *
+ * `blocks` are shown in place of `text`: several paragraphs, lists, images, drawings, boxes
+ * or other tables. Their text takes the style of the cell where it has none of its own.
+ *
  * @stability experimental
  * @category models
  * @since 0.2.0
@@ -262,6 +265,7 @@ export interface List {
 export interface TableCell extends TextStyle {
   readonly _tag: "TableCell"
   readonly text: Content
+  readonly blocks?: ReadonlyArray<Block> | undefined
   readonly colSpan?: number | undefined
   readonly rowSpan?: number | undefined
   readonly fill?: string | undefined
@@ -997,16 +1001,36 @@ export const page = (
 
 /**
  * Creates a table cell with its own style (`fill`, `color`, `bold`, `align`, `valign`), or
- * one that spans several columns or rows (`colSpan`, `rowSpan`).
+ * one that spans several columns or rows (`colSpan`, `rowSpan`). It holds text, or blocks.
+ *
+ * **Example** (A list and a table in cells)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const block = Pdf.table([
+ *   ["Checks", Pdf.cell([Pdf.paragraph("Before the shift:"), Pdf.bullets(["Doors", "Carts"])])],
+ *   ["Beds", Pdf.cell([Pdf.table([["Open", "12"], ["Closed", "3"]])])]
+ * ])
+ *
+ * block.rows.length // => 2
+ * ```
  *
  * @stability experimental
  * @category constructors
  * @since 0.2.0
  */
 export const cell = (
-  text: Content,
-  options?: Omit<TableCell, "_tag" | "text">
-): TableCell => ({ _tag: "TableCell", text, ...options })
+  content: Content | ReadonlyArray<Block>,
+  options?: Omit<TableCell, "_tag" | "text" | "blocks">
+): TableCell =>
+  isBlocks(content)
+    ? { _tag: "TableCell", text: "", blocks: content, ...options }
+    : { _tag: "TableCell", text: content, ...options }
+
+const isBlocks = (content: Content | ReadonlyArray<Block>): content is ReadonlyArray<Block> =>
+  Arr.isArray(content) &&
+  Arr.some(content as ReadonlyArray<string | Span | Block>, (part) => typeof part !== "string" && part._tag !== "Text")
 
 /**
  * Creates a vector drawing block rendered at the current flow cursor.
@@ -1252,7 +1276,13 @@ export const textMetrics = (self: Document): Effect.Effect<TextMetrics, OfficeEr
   })
 
 const cellTextOf = (c: Content | TableCell | undefined): string =>
-  c === undefined ? "" : isTableCell(c) ? plainText(c.text, c) : plainText(c)
+  c === undefined
+    ? ""
+    : !isTableCell(c)
+    ? plainText(c)
+    : c.blocks === undefined
+    ? plainText(c.text, c)
+    : Arr.join(Arr.flatMap(c.blocks, blockText), "\n")
 
 const cellColSpan = (c: Content | TableCell | undefined): number => {
   if (c === undefined || !isTableCell(c) || c.colSpan === undefined) return 1
@@ -1381,9 +1411,17 @@ const flowWithFonts = (
   }
 }
 
+/** The blocks of each cell of a table that holds blocks. */
+const cellBlocks = (table: Table): ReadonlyArray<ReadonlyArray<Block>> =>
+  Arr.flatMap(
+    Arr.flatten(table.rows),
+    (cell) => isTableCell(cell) && cell.blocks !== undefined ? [cell.blocks] : []
+  )
+
 /** Rejects `fixed` on a box inside another box: only boxes at the top of a flow repeat. */
 const checkNotFixed = (children: ReadonlyArray<Block>): void =>
   Arr.forEach(children, (child) => {
+    if (child._tag === "Table") Arr.forEach(cellBlocks(child), checkNotFixed)
     if (child._tag !== "Box") return
     if (child.fixed === true) throw textError("PDF box fixed applies only to boxes at the top of a flow")
     checkNotFixed(child.children)
@@ -1429,7 +1467,7 @@ const flowPass = (
   }
   const bottomLimit = edges.bottom
   const registered = (name: string) => parsedFonts.get(name)
-  const engine = makeBoxEngine(registered)
+  const engine = engineOf(registered)
 
   const pagesOut: Array<FlowedPage> = []
   const fixedTop: Array<Box> = []
@@ -1695,6 +1733,7 @@ const flowPass = (
   }
 
   for (const raw of blocks) {
+    if (raw._tag === "Table") Arr.forEach(cellBlocks(raw), checkNotFixed)
     if (raw._tag === "Box") {
       checkNotFixed(raw.children)
       if (raw.fixed === true) {
@@ -4203,7 +4242,15 @@ const mapBlockContent = (block: Block, f: (span: Span) => Span): Block => {
         ...block,
         rows: Arr.map(
           block.rows,
-          (row) => Arr.map(row, (c) => isTableCell(c) ? { ...c, text: mapContent(c.text, f) } : mapContent(c, f))
+          (row) =>
+            Arr.map(row, (c) =>
+              isTableCell(c)
+                ? {
+                  ...c,
+                  text: mapContent(c.text, f),
+                  ...(c.blocks === undefined ? {} : { blocks: Arr.map(c.blocks, (b) => mapBlockContent(b, f)) })
+                }
+                : mapContent(c, f))
         )
       }
     case "Drawing":
@@ -4217,7 +4264,7 @@ const mapBlockContent = (block: Block, f: (span: Span) => Span): Block => {
 }
 
 /** A block whose text is hyphenated unless it says otherwise. */
-const withHyphenation = (block: Block, hyphenate: Hyphenator): Block => {
+const withHyphenation = (block: Block, hyphenate: Hyphenator | false): Block => {
   const spans = (content: Content): Content =>
     Arr.map(spansOf(content), (span) => ({ ...span, hyphenate: span.hyphenate ?? hyphenate }))
   switch (block._tag) {
@@ -4230,7 +4277,17 @@ const withHyphenation = (block: Block, hyphenate: Hyphenator): Block => {
         ...block,
         rows: Arr.map(
           block.rows,
-          (row) => Arr.map(row, (c) => isTableCell(c) ? { ...c, hyphenate: c.hyphenate ?? hyphenate } : spans(c))
+          (row) =>
+            Arr.map(row, (c) =>
+              isTableCell(c)
+                ? {
+                  ...c,
+                  hyphenate: c.hyphenate ?? hyphenate,
+                  ...(c.blocks === undefined
+                    ? {}
+                    : { blocks: Arr.map(c.blocks, (b) => withHyphenation(b, c.hyphenate ?? hyphenate)) })
+                }
+                : spans(c))
         )
       }
     case "Box":
@@ -4257,7 +4314,10 @@ const hasFields = (block: Block): boolean => {
     case "List":
       return Arr.some(block.items, contentHasFields)
     case "Table":
-      return Arr.some(block.rows, (row) => Arr.some(row, (c) => contentHasFields(isTableCell(c) ? c.text : c)))
+      return Arr.some(block.rows, (row) => Arr.some(row, (c) =>
+        isTableCell(c)
+          ? contentHasFields(c.text) || (c.blocks !== undefined && Arr.some(c.blocks, hasFields))
+          : contentHasFields(c)))
     case "Drawing":
       return Arr.some(block.ops, opHasFields)
     case "Box":
@@ -5204,9 +5264,12 @@ interface LaidCell extends GridCell {
   readonly width: number
   readonly isHeader: boolean
   readonly align: "left" | "center" | "right" | "justify"
-  readonly text: ResolvedText
-  readonly lines: ReadonlyArray<Line<FontRef>>
-  readonly textHeight: number
+  readonly content:
+    | { readonly _tag: "Text"; readonly spans: ReadonlyArray<Span>; readonly lines: ReadonlyArray<Line<FontRef>> }
+    /** The blocks of the cell in a box, which the box layout places and splits. */
+    | { readonly _tag: "Blocks"; readonly box: Box }
+  /** The height of the text or blocks, before the cell's padding. */
+  readonly contentHeight: number
 }
 
 interface LaidTable {
@@ -5215,6 +5278,39 @@ interface LaidTable {
   readonly heights: ReadonlyArray<number>
   /** The cells that start in each row, for the rows that fit and the first that doesn't. */
   readonly rows: ReadonlyArray<ReadonlyArray<LaidCell>>
+}
+
+/** The color of the bullets and numbers of a list in a cell, which are not part of its items. */
+const markerColor: unique symbol = Symbol.for("effect-office/Pdf/markerColor")
+
+const markerColorOf = (block: List): string =>
+  Predicate.hasProperty(block, markerColor) && typeof block[markerColor] === "string" ? block[markerColor] : "0F172A"
+
+const cellBox = (children: ReadonlyArray<Block>): Box => ({ _tag: "Box", children })
+
+/** A block in a cell, with the cell's text style and alignment where it has none of its own. */
+const inCell = (block: Block, style: TextStyle, align: LaidCell["align"] | undefined): Block => {
+  switch (block._tag) {
+    case "Paragraph":
+      return { ...block, ...mergeStyle(style, block), align: block.align ?? align }
+    case "List":
+      return {
+        ...block,
+        ...(style.color === undefined ? {} : { [markerColor]: style.color }),
+        items: Arr.map(
+          block.items,
+          (item) => Arr.map(spansOf(item), (span): Span => ({ ...span, ...mergeStyle(style, span) }))
+        )
+      }
+    case "Image":
+    case "Drawing":
+      return align === undefined || align === "justify" ? block : { ...block, align: block.align ?? align }
+    case "Box":
+      return { ...block, children: Arr.map(block.children, (child) => inCell(child, style, align)) }
+    case "Table":
+    case "Rule":
+      return block
+  }
 }
 
 /** Lays out a table's rows as the page draws them: as many as fit in `limit`, and at least `least`. */
@@ -5235,15 +5331,31 @@ const layTable = (
     const x = lefts[cell.column]!
     const width = lefts[cell.column + cell.colSpan]! - x
     const align = tc?.align ?? "left"
-    const text = cellText(cell.raw, isHeader, isHeader ? block.headerColor ?? "FFFFFF" : "1E293B", registered)
+    const color = isHeader ? block.headerColor ?? "FFFFFF" : "1E293B"
+    const inner = Math.max(20, width - tablePadX * 2)
+    if (tc?.blocks !== undefined) {
+      const style = mergeStyle({ size: tableTextSize, color, bold: isHeader }, tc)
+      const box = cellBox(Arr.map(tc.blocks, (child) => inCell(child, style, tc.align)))
+      const contentHeight = layout(engineOf(registered), box, inner, undefined).height
+      return { ...cell, x, width, isHeader, align, content: { _tag: "Blocks", box }, contentHeight }
+    }
+    const text = cellText(cell.raw, isHeader, color, registered)
     const laid = layoutRuns(text.runs, {
-      width: Math.max(20, width - tablePadX * 2),
+      width: inner,
       lineHeight: tableLineHeight,
       align,
       empty: text.empty,
       endsParagraph: tc === undefined || !carriesOn(tc)
     })
-    return { ...cell, x, width, isHeader, align, text, lines: laid.lines, textHeight: laid.height }
+    return {
+      ...cell,
+      x,
+      width,
+      isHeader,
+      align,
+      content: { _tag: "Text", spans: text.spans, lines: laid.lines },
+      contentHeight: laid.height
+    }
   }
   const rows: Array<ReadonlyArray<LaidCell>> = []
   /** The cells over several rows, by the last of them. */
@@ -5256,7 +5368,7 @@ const layTable = (
     let textHeight = tableTextSize * tableLineHeight
     for (const cell of cells) {
       if (cell.rowSpan === 1) {
-        textHeight = Math.max(textHeight, cell.textHeight)
+        textHeight = Math.max(textHeight, cell.contentHeight)
         continue
       }
       const last = row + cell.rowSpan - 1
@@ -5277,7 +5389,7 @@ const layTable = (
     for (const cell of Arr.sortBy(Order.mapInput(Num.Order, (c: LaidCell) => c.rowSpan))(ends)) {
       let spanned = 0
       for (let r = cell.row; r <= row; r++) spanned += grown[r]!
-      const needed = cell.textHeight + tablePadY * 2
+      const needed = cell.contentHeight + tablePadY * 2
       if (needed <= spanned) continue
       for (let r = cell.row; r <= row; r++) grown[r] = grown[r]! * needed / spanned
       total += needed - spanned
@@ -5303,6 +5415,14 @@ const tableIntrinsic = (block: Table, registered: Registered, max: boolean): num
   for (let row = 0; row < block.rows.length; row++) {
     for (const cell of place(row)) {
       if (cell.colSpan > 1) continue
+      if (cell.raw !== undefined && isTableCell(cell.raw) && cell.raw.blocks !== undefined) {
+        const style = mergeStyle({ size: tableTextSize, bold: row < headerRows }, cell.raw)
+        const box = cellBox(Arr.map(cell.raw.blocks, (child) => inCell(child, style, undefined)))
+        const engine = engineOf(registered)
+        const width = max ? engine.maxContent(box) : engine.minContent(box)
+        natural[cell.column] = Math.max(natural[cell.column]!, Math.max(20, width) + tablePadX * 2)
+        continue
+      }
       const text = cellText(cell.raw, row < headerRows, "1E293B", registered)
       const width = max
         ? layoutRuns(text.runs, { lineHeight: tableLineHeight, empty: text.empty }).width
@@ -5439,30 +5559,56 @@ interface TableSplit {
   readonly tail: Table | undefined
 }
 
-/** The text of a cell from line `from` to line `to`, in a cell that keeps its style. */
-const sliceCell = (cell: LaidCell, from: number, to: number, rowSpan: number): TableCell => {
+interface CellCut {
+  readonly head: TableCell
+  readonly tail: TableCell
+  /** Whether all of the content is in `head`. */
+  readonly whole: boolean
+}
+
+/**
+ * Shares out the content of a cell that a page break crosses: what fits in `height` goes in
+ * `head`, and with `force` at least a line does.
+ */
+const cutCell = (cell: LaidCell, height: number, force: boolean, registered: Registered): CellCut => {
+  const { colSpan, content } = cell
   const own: Partial<TableCell> = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw : {}
-  const { colSpan, lines, text } = cell
-  const piece: TableCell = {
+  const available = height - tablePadY * 2
+  if (content._tag === "Blocks") {
+    const piece = (blocks: ReadonlyArray<Block>): TableCell => ({
+      ...own,
+      _tag: "TableCell",
+      text: "",
+      blocks,
+      colSpan
+    })
+    const width = Math.max(20, cell.width - tablePadX * 2)
+    const result = splitBox(engineOf(registered), content.box, width, undefined, available, force)
+    if (result === undefined) return { head: piece([]), tail: piece(content.box.children), whole: false }
+    const rest = result.tail === undefined ? [] : (result.tail as Box).children
+    return { head: piece((result.head as Box).children), tail: piece(rest), whole: rest.length === 0 }
+  }
+  const { lines, spans } = content
+  let count = 0
+  let used = 0
+  while (count < lines.length) {
+    used += lines[count]!.height
+    if (!(force && count === 0) && used > available + 1e-6) break
+    count++
+  }
+  const piece = (from: number, to: number): TableCell => ({
     ...own,
     _tag: "TableCell",
     colSpan,
-    rowSpan,
-    text: from >= to ? "" : sliceSpans(text.spans, lines[from]!.start, lines[to - 1]!.end)
+    text: from >= to ? "" : sliceSpans(spans, lines[from]!.start, lines[to - 1]!.end)
+  })
+  const whole = count === lines.length
+  const head = piece(0, count)
+  return {
+    head: count > 0 && !whole && !lines[count - 1]!.last ? continued(head) : head,
+    tail: piece(count, lines.length),
+    whole
   }
-  return from < to && to < lines.length && !lines[to - 1]!.last ? continued(piece) : piece
-}
-
-/** How many of a cell's lines fit in `height`, of which it has at least `least`. */
-const linesWithin = (cell: LaidCell, height: number, least: number): number => {
-  let count = 0
-  let used = tablePadY * 2
-  while (count < cell.lines.length) {
-    used += cell.lines[count]!.height
-    if (count >= least && used > height + 1e-6) break
-    count++
-  }
-  return count
 }
 
 /**
@@ -5544,10 +5690,10 @@ const splitTable = (
   if (fitting === headerRows + 1 && heightOf(0, fitting) > limit) {
     // Not one row fits on an empty page, so the first is split between its lines
     const cells = rows[headerRows]!
-    const cuts = Arr.map(cells, (cell) => linesWithin(cell, limit - heightOf(0, headerRows), 1))
-    if (Arr.some(cells, (cell, i) => cell.rowSpan === 1 && cuts[i]! < cell.lines.length)) {
-      const head = piece([...header, Arr.map(cells, (cell, i) => sliceCell(cell, 0, cuts[i]!, 1))])
-      const rest = Arr.map(cells, (cell, i) => sliceCell(cell, cuts[i]!, cell.lines.length, cell.rowSpan))
+    const cuts = Arr.map(cells, (cell) => cutCell(cell, limit - heightOf(0, headerRows), true, registered))
+    if (Arr.some(cells, (cell, i) => cell.rowSpan === 1 && !cuts[i]!.whole)) {
+      const head = piece([...header, Arr.map(cuts, (cut) => ({ ...cut.head, rowSpan: 1 }))])
+      const rest = Arr.map(cells, (cell, i) => ({ ...cuts[i]!.tail, rowSpan: cell.rowSpan }))
       return {
         head,
         height: Num.sumAll(layTable(head, widths, registered).heights),
@@ -5591,12 +5737,9 @@ const splitTable = (
     if (!Arr.some(cells, (cell) => row + cell.rowSpan > fitting)) continue
     headRows[row] = Arr.map(cells, (cell) => {
       if (row + cell.rowSpan <= fitting) return contentOf(cell)
-      const lines = linesWithin(cell, heightOf(row, fitting), 0)
-      below.push({
-        column: cell.column,
-        content: sliceCell(cell, lines, cell.lines.length, row + cell.rowSpan - fitting)
-      })
-      return sliceCell(cell, 0, lines, fitting - row)
+      const cut = cutCell(cell, heightOf(row, fitting), false, registered)
+      below.push({ column: cell.column, content: { ...cut.tail, rowSpan: row + cell.rowSpan - fitting } })
+      return { ...cut.head, rowSpan: fitting - row }
     })
   }
   const first = Arr.map(
@@ -5657,7 +5800,16 @@ const makeMeasure = (registered: Registered): BoxMeasure => {
   }
 }
 
-const makeBoxEngine = (registered: Registered): BoxEngine => makeEngine(makeMeasure(registered))
+const engines = new WeakMap<Registered, BoxEngine>()
+
+/** The box layout for a set of fonts. It remembers what it measured, so nested blocks are measured once. */
+const engineOf = (registered: Registered): BoxEngine => {
+  const existing = engines.get(registered)
+  if (existing !== undefined) return existing
+  const engine = makeEngine(makeMeasure(registered))
+  engines.set(registered, engine)
+  return engine
+}
 
 /** Where a box at the top of a page or column sits: how far in, how wide, and its set height. */
 const rootGeometry = (engine: BoxEngine, block: Box, width: number, height: number) => {
@@ -5821,7 +5973,7 @@ const renderNewPage = (
     const ops: Array<string> = []
     const res = makeResources("")
     const registered = registeredIn(state)
-    const engine = makeBoxEngine(registered)
+    const engine = engineOf(registered)
     res.links.push(...(pageSpec.annotations ?? []))
     const edges = marginEdges(pageSpec.margin)
     const contentWidth = pageSpec.width - edges.left - edges.right
@@ -5880,7 +6032,7 @@ const renderNewPage = (
               const laid = layoutListItem(item, width, registered)
               const first = laid.lines[0]!
               if (index > 0) itemTop -= 3
-              drawTextLine(marker, x + 4, itemTop - first.baseline, "F1", listTextSize, "0F172A")
+              drawTextLine(marker, x + 4, itemTop - first.baseline, "F1", listTextSize, markerColorOf(block))
               drawLines(laid.lines, itemTop, (line) => x + listIndent + line.indent)
               itemTop -= laid.height
             }
@@ -5911,12 +6063,16 @@ const renderNewPage = (
               const cellTop = tops[cell.row]!
               const bottom = tops[cell.row + cell.rowSpan]!
               const valign = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw.valign ?? "top" : "top"
-              const spare = cellTop - bottom - tablePadY * 2 - cell.textHeight
-              drawLines(
-                cell.lines,
-                cellTop - tablePadY - (valign === "top" ? 0 : valign === "bottom" ? spare : spare / 2),
-                (line) => x + cell.x + tablePadX + alignOffset(line, cell.width - tablePadX * 2, cell.align)
-              )
+              const spare = cellTop - bottom - tablePadY * 2 - cell.contentHeight
+              const contentTop = cellTop - tablePadY - (valign === "top" ? 0 : valign === "bottom" ? spare : spare / 2)
+              const left = x + cell.x + tablePadX
+              if (cell.content._tag === "Text") {
+                const inner = cell.width - tablePadX * 2
+                drawLines(cell.content.lines, contentTop, (line) => left + alignOffset(line, inner, cell.align))
+              } else {
+                const inner = Math.max(20, cell.width - tablePadX * 2)
+                yield* paintBox(layout(engine, cell.content.box, inner, undefined), left, contentTop)
+              }
               for (let row = cell.row + 1; row < cell.row + cell.rowSpan; row++) {
                 const others = crossing.get(row)
                 if (others === undefined) crossing.set(row, [cell])

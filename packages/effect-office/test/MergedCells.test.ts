@@ -27,7 +27,7 @@ const tableOf = (doc: Document.Document): Document.Table => {
 }
 
 const textOf = (block: Document.Table): ReadonlyArray<ReadonlyArray<string>> =>
-  [block.headers, ...block.rows].map((row) => row.map(Document.inlinesText))
+  [block.headers, ...block.rows].map((row) => row.map(Document.blocksText))
 
 const grid = [["Region", "Sales", ""], ["", "Q1", "Q2"], ["East", "10", "12"], ["", "11", "13"]]
 

@@ -110,7 +110,7 @@ describe("reading Word documents", () => {
       assert.strictEqual(Docx.plainText(doc), "Outer\na\tb\nc\td\nLast")
       assert.strictEqual(
         html(doc),
-        "<table><thead><tr><th>Outer<br>a b<br>c d<br>Last</th></tr></thead></table>"
+        "<table><thead><tr><th><p>Outer</p><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>c</td><td>d</td></tr></tbody></table><p>Last</p></th></tr></thead></table>"
       )
     }))
 

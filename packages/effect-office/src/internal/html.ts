@@ -8,6 +8,7 @@ import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import {
   blocksInlines,
+  cellLine,
   type IrAlign,
   type IrBlock,
   type IrDocument,
@@ -206,6 +207,13 @@ const renderListItem = (
   }\n</li>`
 }
 
+const renderCell = (blocks: ReadonlyArray<IrBlock>, styled: boolean, styles: Rendering): string => {
+  const line = cellLine(blocks)
+  return line !== undefined
+    ? renderInlines(line, styled, styles)
+    : `\n${Arr.join(Arr.map(blocks, (b) => renderBlock(b, styled, styles)), "\n")}\n`
+}
+
 const validCallouts = new Set(["note", "tip", "important", "warning", "caution"])
 
 const renderBlock = (block: IrBlock, styled: boolean, styles: Rendering): string => {
@@ -265,7 +273,7 @@ const renderBlock = (block: IrBlock, styled: boolean, styles: Rendering): string
           Arr.join(
             Arr.map(row, ({ colSpan, column, rowSpan, value }) => {
               const spans = `${colSpan > 1 ? ` colspan="${colSpan}"` : ""}${rowSpan > 1 ? ` rowspan="${rowSpan}"` : ""}`
-              return `<${tag}${spans}${cellStyle(styles[tag], column)}>${renderInlines(value, styled, styles)}</${tag}>`
+              return `<${tag}${spans}${cellStyle(styles[tag], column)}>${renderCell(value, styled, styles)}</${tag}>`
             }),
             ""
           )
@@ -823,13 +831,13 @@ const extractTable = (table: HtmlElement): ReadonlyArray<IrBlock> => {
         Arr.map((cell) => {
           const left = section.length - index
           return {
-            value: { inlines: trimInlines(extractInlines(cell.children)), align: parseCellAlign(cell) },
+            value: { blocks: extractBlocks(cell.children, {}), align: parseCellAlign(cell) },
             colSpan: parseSpan(cell.attrs.colspan, 1000, 1),
             rowSpan: Math.min(parseSpan(cell.attrs.rowspan, 65_534, left), left)
           }
         })
       )))
-  const placed = placeCells<{ readonly inlines: ReadonlyArray<IrInline>; readonly align: IrAlign } | undefined>(
+  const placed = placeCells<{ readonly blocks: ReadonlyArray<IrBlock>; readonly align: IrAlign } | undefined>(
     rowCells,
     undefined
   )
@@ -846,7 +854,7 @@ const extractTable = (table: HtmlElement): ReadonlyArray<IrBlock> => {
     const row = Arr.findFirstIndex(grid.rows, (row, index) => row[column] !== undefined && !isSpanned(index, column))
     return Option.match(row, { onNone: () => cell?.align, onSome: (index) => grid.rows[index]![column]?.align })
   })
-  const rows = Arr.map(grid.rows, Arr.map((cell) => cell?.inlines ?? []))
+  const rows = Arr.map(grid.rows, Arr.map((cell) => cell?.blocks ?? []))
   return [{
     _tag: "Table",
     headers: rows[0]!,

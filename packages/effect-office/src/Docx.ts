@@ -448,7 +448,23 @@ export interface TableOptions extends TableFormat {
 }
 
 /**
+ * What a table cell can hold: the content of one paragraph, or blocks such as paragraphs,
+ * lists, images and other tables.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.10.0
+ */
+export type CellContent = Content | ReadonlyArray<Exclude<Block, SectionBreak>>
+
+/**
  * A table cell with optional span, alignment, shading, and borders.
+ *
+ * **Details**
+ *
+ * Paragraphs in a cell take the table's `cell` options and the cell's `align`, `bold` and
+ * `color` where they have none of their own. A table in a cell is as wide as the cell unless
+ * it has `widths`.
  *
  * @stability experimental
  * @category models
@@ -456,7 +472,7 @@ export interface TableOptions extends TableFormat {
  */
 export interface TableCell {
   readonly _tag: "TableCell"
-  readonly content: Content
+  readonly content: CellContent
   readonly colSpan?: number | undefined
   readonly rowSpan?: number | undefined
   readonly fill?: string | undefined
@@ -613,14 +629,14 @@ export const deleted = (
 })
 
 /**
- * Creates a styled or spanning table cell (`colSpan` / `rowSpan`).
+ * Creates a styled or spanning table cell (`colSpan` / `rowSpan`), or one that holds blocks.
  *
  * @stability experimental
  * @category constructors
  * @since 0.2.0
  */
 export const cell = (
-  content: Content,
+  content: CellContent,
   options?: Omit<TableCell, "_tag" | "content">
 ): TableCell => ({ _tag: "TableCell", content, ...options })
 
@@ -1713,34 +1729,35 @@ const renderListItems = (
   items: ReadonlyArray<ListItem | List>,
   list: number,
   style: string,
-  level: number
+  level: number,
+  base: TextStyle
 ): ReadonlyArray<Xml.Element> =>
   Arr.flatMap(items, (item): ReadonlyArray<Xml.Element> => {
     if (isNestedList(item)) {
       const subLevel = clampListLevel(item.level, Num.clamp(level, { minimum: 0, maximum: 8 }))
       const subList = addList(context, item.kind, item.start, subLevel)
-      return renderListItems(context, item.items, subList, item.style, subLevel)
+      return renderListItems(context, item.items, subList, item.style, subLevel, base)
     }
     const isNested = Predicate.isObject(item) && !Arr.isArray(item) && !("_tag" in item) && "content" in item
     if (!isNested) {
-      return [paragraphElement(context, item as Content, { style, list, listLevel: level })]
+      return [paragraphElement(context, item as Content, { style, list, listLevel: level }, base)]
     }
     const nested = item as { readonly content: Content; readonly items?: ReadonlyArray<ListItem | List> | undefined }
-    const head = paragraphElement(context, nested.content, { style, list, listLevel: level })
+    const head = paragraphElement(context, nested.content, { style, list, listLevel: level }, base)
     if (nested.items === undefined || nested.items.length === 0) return [head]
-    return [head, ...renderListItems(context, nested.items, list, style, Math.min(8, level + 1))]
+    return [head, ...renderListItems(context, nested.items, list, style, Math.min(8, level + 1), base)]
   })
 
-const render = (context: Context, block: Block | Node): ReadonlyArray<Xml.Element> => {
+const render = (context: Context, block: Block | Node, base: TextStyle = {}): ReadonlyArray<Xml.Element> => {
   switch (block._tag) {
     case "Node":
       return [block.element]
     case "Paragraph":
-      return [paragraphElement(context, block.content, block)]
+      return [paragraphElement(context, block.content, block, base)]
     case "List": {
       const baseLevel = clampListLevel(block.level, 0)
       const list = addList(context, block.kind, block.start, baseLevel)
-      return renderListItems(context, block.items, list, block.style, baseLevel)
+      return renderListItems(context, block.items, list, block.style, baseLevel, base)
     }
     case "Table":
       return [tableElement(context, block)]
@@ -1923,6 +1940,27 @@ const isColOccupiedByVSpan = (spans: ReadonlyMap<number, { readonly colSpan: num
   return false
 }
 
+const isCellBlocks = (content: CellContent): content is Exclude<CellContent, Content> =>
+  Arr.isArray(content) && Arr.some(content as ReadonlyArray<Inline | Block>, (part) =>
+    typeof part !== "string" &&
+    (part._tag === "Paragraph" || part._tag === "List" || part._tag === "Table" || part._tag === "Bookmark" ||
+      part._tag === "PageBreak"))
+
+const cellElements = (
+  context: Context,
+  content: CellContent,
+  format: ParagraphFormat & { readonly style?: string | undefined },
+  base: TextStyle
+): ReadonlyArray<Xml.Element> => {
+  if (!isCellBlocks(content)) return [paragraphElement(context, content, format, base)]
+  const written = Arr.flatMap(
+    content,
+    (block) => render(context, block._tag === "Paragraph" ? { ...format, ...block } : block, base)
+  )
+  // Word needs a paragraph at the end of a cell
+  return written[written.length - 1]?.name === "w:p" ? written : [...written, el("w:p")]
+}
+
 const tableElement = (context: Context, table: Table): Xml.Element => {
   const style = styleId(context, "table", table.style ?? "Table Grid")
   // Compute grid column count accounting for non-overlapping colSpan and vertical merge occupancy
@@ -2009,7 +2047,7 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
 
       const raw = row[idx++]
       const tc: TableCell | undefined = raw !== undefined && isTableCell(raw) ? raw : undefined
-      const content: Content = tc !== undefined ? tc.content : (raw !== undefined && !isTableCell(raw) ? raw : "")
+      const content: CellContent = tc !== undefined ? tc.content : (raw !== undefined && !isTableCell(raw) ? raw : "")
       const maxCs = Num.clamp(parseTableSpan(tc?.colSpan, maxTableColSpan), { minimum: 1, maximum: maxCols - col })
       let colSpan = 1
       while (colSpan < maxCs && !isColOccupiedByVSpan(rowVSpans, col + colSpan)) colSpan++
@@ -2041,7 +2079,7 @@ const tableElement = (context: Context, table: Table): Xml.Element => {
             ...optional(fill, (f) => el("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": f })),
             ...optional(tc?.vAlign, (va) => val("w:vAlign", va))
           ]),
-          paragraphElement(context, content, cellParaFormat, cellBase)
+          ...cellElements(context, content, cellParaFormat, cellBase)
         ])
       )
       col += colSpan

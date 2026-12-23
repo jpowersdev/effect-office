@@ -84,8 +84,8 @@ const rewriteBlockAssets = (
       case "Table":
         return {
           ...block,
-          headers: Arr.map(block.headers, (c) => rewriteImageAssets(c, assets, seenBySize)),
-          rows: Arr.map(block.rows, (r) => Arr.map(r, (c) => rewriteImageAssets(c, assets, seenBySize)))
+          headers: Arr.map(block.headers, (c) => rewriteBlockAssets(c, assets, seenBySize)),
+          rows: Arr.map(block.rows, (r) => Arr.map(r, (c) => rewriteBlockAssets(c, assets, seenBySize)))
         }
       default:
         return block
