@@ -27,6 +27,7 @@ import * as Sizes from "./internal/pptxSize.ts"
 import * as TextStyles from "./internal/pptxStyle.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
+import { readFontOrThrow } from "./internal/ttf.ts"
 import {
   child,
   childrenNamed,
@@ -51,7 +52,8 @@ import * as RichText from "./RichText.ts"
  * **Details**
  *
  * `main` is the path of the part that lists the slides, usually
- * `ppt/presentation.xml`.
+ * `ppt/presentation.xml`. `fonts` are the font files registered with `registerFont`
+ * to measure text in; they are not written into the file.
  *
  * @stability experimental
  * @category models
@@ -61,6 +63,22 @@ export interface Presentation extends Pipeable.Pipeable {
   readonly _tag: "Presentation"
   readonly package: Opc.Package
   readonly main: string
+  readonly fonts?: ReadonlyArray<FontFace> | undefined
+}
+
+/**
+ * A font file registered to measure slide text in: the typeface it is, as slides name it,
+ * and its style.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface FontFace {
+  readonly typeface: string
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly bytes: Uint8Array
 }
 
 /**
@@ -382,10 +400,17 @@ export type ListItem =
  *
  * `autofit: "shrink"` scales the text down until it fits the box, and
  * `autofit: "resize"` grows or shrinks the box's height (and, with `wrap: false`,
- * its width) to fit the text. Both are worked out when the slide is written, from
- * font metrics for the standard PDF fonts, Calibri and Cambria (other typefaces
- * are measured as Arial), because PowerPoint only refits text when it is edited.
- * The result is close to PowerPoint's but can differ by a step.
+ * its width) to fit the text. Both are worked out when the slide is written, because
+ * PowerPoint only refits text when it is edited, by measuring the text in the fonts
+ * it is shown in: Arial, Times New Roman, Courier New, Calibri and Cambria need
+ * nothing, and any other font needs its file registered with `registerFont`.
+ *
+ * **Gotchas**
+ *
+ * Autofit throws an `OfficeError` for text in a font it has no widths for, naming
+ * the font, rather than measure it as another. The scale it writes is one PowerPoint
+ * would accept, but PowerPoint can settle on a step larger when the text is next
+ * edited. LibreOffice and other apps fit text their own way when they open the file.
  *
  * @stability experimental
  * @category models
@@ -938,6 +963,12 @@ const slideType = (name: string) => `application/vnd.openxmlformats-officedocume
 
 const make = (pkg: Opc.Package, main: string): Presentation => makeFile("Presentation", pkg, main)
 
+/** The presentation with another package, keeping its registered fonts. */
+const withPackage = (self: Presentation, pkg: Opc.Package): Presentation => {
+  const next = make(pkg, self.main)
+  return self.fonts === undefined ? next : { ...next, fonts: self.fonts }
+}
+
 const idOf = (pkg: Opc.Package, owner: string, path: string): string =>
   Arr.filter(Opc.relationships(pkg, owner), (rel) => rel.path === path)[0]?.id ?? ""
 
@@ -1299,6 +1330,90 @@ export const slideSize = (presentation: Presentation): { readonly width: number;
 }
 
 /**
+ * Registers a TrueType (`.ttf`) or OpenType (`.otf`) font file to measure slide text in
+ * when text is fitted to its box (`autofit`).
+ *
+ * **Details**
+ *
+ * `typeface` is the name slides give the font, such as `"Aptos"`, matched without
+ * regard to case. A file is one face, so register the bold and italic files too for
+ * text in those styles. Arial, Times New Roman, Courier New, Calibri and Cambria need
+ * no file. The fonts measure text only and are not written into the presentation, so
+ * register them again on a presentation read from a file.
+ *
+ * **Gotchas**
+ *
+ * Throws an `OfficeError` when `bytes` is not a font file it can read.
+ *
+ * @stability experimental
+ * @category editing
+ * @since 0.6.0
+ */
+export const registerFont: {
+  (
+    typeface: string,
+    bytes: Uint8Array,
+    options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
+  ): (self: Presentation) => Presentation
+  (
+    self: Presentation,
+    typeface: string,
+    bytes: Uint8Array,
+    options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
+  ): Presentation
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Presentation"),
+  (
+    self: Presentation,
+    typeface: string,
+    bytes: Uint8Array,
+    options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
+  ): Presentation => {
+    if (Str.trim(typeface).length === 0) throw unsupported("A registered font needs the typeface slides name it by")
+    fontMetricsOf(bytes)
+    const face: FontFace = { typeface, bold: options?.bold ?? false, italic: options?.italic ?? false, bytes }
+    const key = Fit.faceKey(face.typeface, face.bold, face.italic)
+    const others = Arr.filter(self.fonts ?? [], (font) => Fit.faceKey(font.typeface, font.bold, font.italic) !== key)
+    return { ...self, fonts: [...others, face] }
+  }
+)
+
+const parsedFonts = new WeakMap<Uint8Array, Fit.Metrics>()
+
+/** The measure of a font file, read once. Throws when the file is not a font it can read. */
+const fontMetricsOf = (bytes: Uint8Array): Fit.Metrics => {
+  const cached = parsedFonts.get(bytes)
+  if (cached !== undefined) return cached
+  const metrics = Fit.fontMetrics(readFontOrThrow(bytes))
+  parsedFonts.set(bytes, metrics)
+  return metrics
+}
+
+/** The registered fonts of a presentation, ready to measure in. */
+const fontsOf = (presentation: Presentation): Fit.Fonts =>
+  new Map(
+    Arr.map(
+      presentation.fonts ?? [],
+      (font) => [Fit.faceKey(font.typeface, font.bold, font.italic), fontMetricsOf(font.bytes)] as const
+    )
+  )
+
+/** The message for text in a face autofit cannot measure. */
+const missingFontMessage = (missing: Fit.MissingFont): string => {
+  const style = missing.bold && missing.italic
+    ? "bold italic"
+    : missing.bold
+    ? "bold"
+    : missing.italic
+    ? "italic"
+    : "regular"
+  const options = missing.bold || missing.italic
+    ? `, { ${Arr.join([...(missing.bold ? ["bold: true"] : []), ...(missing.italic ? ["italic: true"] : [])], ", ")} }`
+    : ""
+  return `Autofit cannot measure text in "${missing.typeface}" (${style}) without its font file; register it with registerFont(presentation, "${missing.typeface}", bytes${options})`
+}
+
+/**
  * Changes the size of the presentation's slides, scaling what is already on them.
  *
  * **Details**
@@ -1382,7 +1497,7 @@ export const setSlideSize: {
         if (xml !== undefined) pkg = Opc.setXml(pkg, path, Sizes.scaleSlidePart(xml, sx, sy))
       }
     }
-    return make(pkg, self.main)
+    return withPackage(self, pkg)
   }
 )
 
@@ -1407,7 +1522,7 @@ export const setMetadata: {
   (self: Presentation, meta: Metadata): Presentation
 } = dual(
   2,
-  (self: Presentation, meta: Metadata): Presentation => make(writeCoreMetadata(self.package, meta), self.main)
+  (self: Presentation, meta: Metadata): Presentation => withPackage(self, writeCoreMetadata(self.package, meta))
 )
 
 const notesBodyShape = (id: string, text: string): Xml.Element =>
@@ -1553,7 +1668,7 @@ export const setNotes: {
 } = dual(
   3,
   (self: Presentation, slide: Node, text: string): Presentation =>
-    make(attachNotesPart(self.package, slide.path, text), self.main)
+    withPackage(self, attachNotesPart(self.package, slide.path, text))
 )
 
 const parseTimingTrigger = (nodeType: string | undefined): AnimationTrigger | undefined =>
@@ -1875,15 +1990,15 @@ export const replaceText: {
   (search: string, replacement: string): (self: Presentation) => Presentation
   (self: Presentation, search: string, replacement: string): Presentation
 } = dual(3, (self: Presentation, search: string, replacement: string): Presentation =>
-  make(
+  withPackage(
+    self,
     self.pipe(
       textParts,
       Arr.reduce(self.package, (pkg, path) => {
         const xml = Opc.getXml(pkg, path)
         return xml === undefined ? pkg : Opc.setXml(pkg, path, Replace.replaceText(xml, markup, search, replacement))
       })
-    ),
-    self.main
+    )
   ))
 
 const textParts = (presentation: Presentation): ReadonlyArray<string> => {
@@ -1931,9 +2046,9 @@ const setSlides = (self: Presentation, slides: ReadonlyArray<Slide | Node>): Pre
     ["p:sldSz", "p:notesSz"],
     (list) => withChildren(list ?? el("p:sldIdLst"), ids)
   )
-  return make(
-    Opc.unlink(Opc.setXml(pkg, self.main, main), self.main, Arr.map(removed, (slide) => slide.path)),
-    self.main
+  return withPackage(
+    self,
+    Opc.unlink(Opc.setXml(pkg, self.main, main), self.main, Arr.map(removed, (slide) => slide.path))
   )
 }
 
@@ -2705,11 +2820,7 @@ const buildPlaceholderShapes = (
         : TextStyles.placeholderContext(presentation.package, presentation.main, masterPath, layoutShape)
       const written = Arr.map(fill.paragraphs, (item) => Paragraphs.writeParagraph(item, context))
       const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
-      const fitted = placeholderFit(
-        context,
-        slot.box,
-        Arr.map(written, (paragraph) => Fit.fitParagraph(paragraph, context))
-      )
+      const fitted = placeholderFit(context, slot.box, written, fontsOf(presentation))
       shapeMakers.push((id) =>
         shape(
           id,
@@ -3287,9 +3398,12 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
       const paragraphs = Arr.map(written, (paragraph) => paragraph.element)
       // A box with no text still holds the empty paragraph it is written with
       const measured = written.length === 0 ? [Paragraphs.writeParagraph("", textContext, defaults)] : written
+      if (box.autofit !== undefined && box.autofit !== "shrink" && box.autofit !== "resize") {
+        throw unsupported(`Unknown text autofit "${String(box.autofit)}"`)
+      }
       const fitted = autofitText(
         box.autofit,
-        Arr.map(measured, (paragraph) => Fit.fitParagraph(paragraph, textContext)),
+        box.autofit === undefined ? [] : fitParagraphs(measured, textContext, fontsOf(presentation)),
         box,
         paddingOf(box.padding, defaultTextPadding),
         box.wrap !== false
@@ -3365,6 +3479,20 @@ interface Box {
   readonly height: number
 }
 
+type WrittenParagraph = ReturnType<typeof Paragraphs.writeParagraph>
+
+/** Paragraphs to measure, or an error naming the first font that cannot be measured. */
+const fitParagraphs = (
+  written: ReadonlyArray<WrittenParagraph>,
+  context: TextStyles.TextContext,
+  fonts: Fit.Fonts
+): ReadonlyArray<Fit.FitParagraph> =>
+  Arr.map(written, (paragraph) => {
+    const fitted = Fit.fitParagraph(paragraph, context, fonts)
+    if (Predicate.isTagged(fitted, "MissingFont")) throw unsupported(missingFontMessage(fitted as Fit.MissingFont))
+    return fitted
+  })
+
 /** The room inside a box's insets, in points. */
 const textArea = (box: Box, insets: Sides, wrap: boolean): Fit.FitBox => ({
   width: Math.max(0, box.width - insets.left - insets.right) * 72,
@@ -3395,7 +3523,6 @@ const autofitText = (
   wrap: boolean
 ): { readonly box: Box; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
   if (mode === undefined) return { box, bodyChildren: [] }
-  if (mode !== "shrink" && mode !== "resize") throw unsupported(`Unknown text autofit "${String(mode)}"`)
   const area = textArea(box, insets, wrap)
   if (mode === "shrink") return { box, bodyChildren: [normAutofit(Fit.shrinkToFit(paragraphs, area))] }
   const measured = Fit.measure(paragraphs, area, 1, 0)
@@ -3417,12 +3544,19 @@ const autofitText = (
 const placeholderFit = (
   context: TextStyles.TextContext | undefined,
   box: PlaceholderBox | undefined,
-  paragraphs: ReadonlyArray<Fit.FitParagraph>
+  written: ReadonlyArray<WrittenParagraph>,
+  fonts: Fit.Fonts
 ): { readonly properties: ReadonlyArray<Xml.Element>; readonly bodyChildren: ReadonlyArray<Xml.Element> } => {
   const mode = context?.body.autofit
   if (context === undefined || box === undefined || (mode !== "shrink" && mode !== "resize")) {
     return { properties: [], bodyChildren: [] }
   }
+  // Text in a font that cannot be measured is left to PowerPoint to fit when it is edited
+  const fitted = Arr.map(written, (paragraph) => Fit.fitParagraph(paragraph, context, fonts))
+  if (Arr.some(fitted, (paragraph) => Predicate.isTagged(paragraph, "MissingFont"))) {
+    return { properties: [], bodyChildren: [] }
+  }
+  const paragraphs = fitted as ReadonlyArray<Fit.FitParagraph>
   const body = context.body
   const insets: Sides = {
     left: (body.insetLeft ?? 91_440) / emuPerInch,
@@ -3493,7 +3627,7 @@ const shape = (
  * @since 0.1.0
  */
 export const asPresentation = (self: Presentation): Presentation =>
-  make(Opc.setContentType(self.package, self.main, slideType("presentation.main")), self.main)
+  withPackage(self, Opc.setContentType(self.package, self.main, slideType("presentation.main")))
 
 /**
  * Reads a PowerPoint presentation.

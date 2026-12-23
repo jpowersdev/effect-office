@@ -9,6 +9,7 @@ import type * as TextStyles from "../src/internal/pptxStyle.ts"
 import { child, descend, descendants, el, elements as elementsOf } from "../src/internal/xml.ts"
 import * as Opc from "../src/Opc.ts"
 import * as Pptx from "../src/Pptx.ts"
+import { buildMinimalTtf } from "./utils.ts"
 
 const lastSlide = (deck: Pptx.Presentation): Xml.Element => {
   const path = Arr.lastNonEmpty(Pptx.nodes(deck) as Arr.NonEmptyReadonlyArray<Pptx.Node>).path
@@ -349,7 +350,7 @@ describe("Pptx slide size", () => {
 })
 
 describe("Pptx text measure", () => {
-  const calibri = Fit.metricsFor("Calibri", false, false)
+  const calibri = Fit.metricsFor(new Map(), "Calibri", false, false)!
   const paragraph = (text: string, options: Partial<Fit.FitParagraph> = {}): Fit.FitParagraph => ({
     runs: [{ text, size: 18, metrics: calibri, characterSpacing: 0 }],
     endSize: 18,
@@ -380,6 +381,17 @@ describe("Pptx text measure", () => {
       height: line,
       width: 2 * word + 0.226 * 18
     })
+  })
+
+  it("measures letters beyond Western European ones in Arial's own widths", () => {
+    // The real Arial's widths, where Helvetica's tables would have guessed 0.6
+    const arial = Fit.metricsFor(new Map(), "Arial", false, false)!
+    assert.deepStrictEqual(Arr.map(["\u0100", "\u0141", "\u0159"], arial.width), [0.667, 0.556, 0.333])
+  })
+
+  it("measures shrunk text at the next whole point", () => {
+    // 90% of 18 pt is 16.2 pt, which can show as 17
+    assert.strictEqual(Fit.measure([paragraph("a")], wide, 0.9).height, 17 * 1.2207)
   })
 
   it("starts a new line at a line break", () => {
@@ -466,6 +478,71 @@ describe("Pptx autofit", () => {
     // "a long line" is 4.558 em wide in Helvetica's metrics
     const shape = textBoxShape(["a long line"], { autofit: "resize", wrap: false })
     assert.deepStrictEqual(extent(shape), { cx: inches(4.558 * 18 + 14.4), cy: inches(21.6 + 7.2) })
+  })
+
+  describe("fonts", () => {
+    // Every character of this font is 0.6 em wide, and a line is 1.2 em
+    const testFont = buildMinimalTtf(Arr.map(Array.from("ab "), (c) => c.codePointAt(0)!))
+    const box = (deck: Pptx.Presentation, style: Pptx.TextStyle) =>
+      descendants(
+        lastSlide(deck.pipe(Pptx.append([
+          Pptx.slide("Blank", {
+            shapes: [
+              Pptx.textBox({ x: 1, y: 1, width: 4, height: 1, autofit: "resize", wrap: false }, [
+                Pptx.paragraph([Pptx.text("aaaa", style)])
+              ])
+            ]
+          })
+        ]))),
+        "p:sp"
+      )[0]!
+
+    it("measures text in a registered font file", () => {
+      const deck = Pptx.registerFont(Pptx.empty, "Test Sans", testFont)
+      assert.deepStrictEqual(extent(box(deck, { font: "test sans", size: 18 })), {
+        cx: inches(4 * 0.6 * 18 + 14.4),
+        cy: inches(1.2 * 18 + 7.2)
+      })
+    })
+
+    it("refuses to guess a font it cannot measure", () => {
+      assert.throws(
+        () => box(Pptx.empty, { font: "Segoe UI" }),
+        /cannot measure text in "Segoe UI" \(regular\) without its font file; register it with registerFont\(presentation, "Segoe UI", bytes\)/
+      )
+    })
+
+    it("needs the file of each style it measures", () => {
+      const deck = Pptx.registerFont(Pptx.empty, "Test Sans", testFont)
+      assert.throws(
+        () => box(deck, { font: "Test Sans", bold: true }),
+        /"Test Sans" \(bold\).*bytes, \{ bold: true \}\)/
+      )
+      const bold = Pptx.registerFont(deck, "Test Sans", testFont, { bold: true })
+      assert.strictEqual(extent(box(bold, { font: "Test Sans", bold: true, size: 18 })).cx, inches(4 * 0.6 * 18 + 14.4))
+    })
+
+    it("keeps one file a face, the last registered", () => {
+      const deck = Pptx.empty.pipe(Pptx.registerFont("Test Sans", testFont), Pptx.registerFont("TEST SANS", testFont))
+      assert.deepStrictEqual(Arr.map(deck.fonts ?? [], (font) => font.typeface), ["TEST SANS"])
+    })
+
+    it("keeps registered fonts as the presentation changes", () => {
+      const deck = Pptx.registerFont(Pptx.empty, "Test Sans", testFont).pipe(
+        Pptx.append([Pptx.slide("Blank", {})]),
+        Pptx.setMetadata({ title: "Fonts" })
+      )
+      assert.strictEqual(deck.fonts?.length, 1)
+    })
+
+    it("rejects a file that is not a font", () => {
+      assert.throws(() => Pptx.registerFont(Pptx.empty, "Test Sans", new Uint8Array(64)), /expected TTF or OTF/)
+    })
+
+    it("leaves a placeholder in a font it cannot measure for PowerPoint to fit", () => {
+      const body = bodyShape(Arr.replicate(Pptx.paragraph([Pptx.text("A line of the body", { font: "Segoe UI" })]), 12))
+      assert.deepStrictEqual(elementsOf(bodyPr(body)), [])
+    })
   })
 
   it("shrinks a placeholder's text when its layout shrinks text that overflows", () => {
