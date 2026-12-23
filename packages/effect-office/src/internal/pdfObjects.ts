@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Hex from "effect/encoding/Hex"
 import * as Num from "effect/Number"
@@ -18,6 +19,16 @@ import {
   verifyUserPassword
 } from "./pdfCrypto.ts"
 import { binaryStringToBytes, bytesToBinaryString, utf16beDecode, utf8Decode, winAnsiDecode } from "./text.ts"
+
+/** How much a file may make the reader do, so a small hostile file cannot exhaust the process. */
+export interface ReadLimits {
+  readonly maxStreamBytes: number
+  readonly maxPageItems: number
+}
+
+export const ReadLimits: Context.Reference<ReadLimits> = Context.Reference("@jpowersdev/effect-office/Pdf/ReadLimits", {
+  defaultValue: () => ({ maxStreamBytes: 256 * 1024 * 1024, maxPageItems: 1_000_000 })
+})
 
 const pdfStringToBytes = (s: PdfString): Uint8Array => {
   if (s.hex === true) {
@@ -444,6 +455,26 @@ const findLastAscii = (bytes: Uint8Array, needle: string): number => {
   return -1
 }
 
+const endstream = latin1Encode("endstream")
+
+const endsStream = (bytes: Uint8Array, offset: number): boolean => {
+  let at = offset
+  while (at < bytes.length && isPdfWhitespace(bytes[at]!)) at++
+  return at < bytes.length && endstream.every((byte, i) => bytes[at + i] === byte)
+}
+
+const scanStreamLength = (bytes: Uint8Array, start: number): number => {
+  let end = start
+  while (
+    end < bytes.length && !(bytes[end] === endstream[0] && endstream.every((byte, i) => bytes[end + i] === byte))
+  ) {
+    end++
+  }
+  if (end > start && bytes[end - 1] === 0x0a) end--
+  if (end > start && bytes[end - 1] === 0x0d) end--
+  return end - start
+}
+
 const parseObjectAt = (bytes: Uint8Array, offset: number, resolveLength?: (ref: PdfRef) => number): PdfValue => {
   const scanner = new Scanner(bytes, offset)
   scanner.readWord()
@@ -458,29 +489,15 @@ const parseObjectAt = (bytes: Uint8Array, offset: number, resolveLength?: (ref: 
     if (bytes[scanner.pos] === 0x0d && bytes[scanner.pos + 1] === 0x0a) scanner.pos += 2
     else if (bytes[scanner.pos] === 0x0a || bytes[scanner.pos] === 0x0d) scanner.pos += 1
     const lenVal = value.entries.get("Length")
-    let length = typeof lenVal === "number"
+    const start = scanner.pos
+    const stated = typeof lenVal === "number"
       ? lenVal
       : isRef(lenVal) && resolveLength !== undefined
       ? resolveLength(lenVal)
       : -1
-    if (length < 0) {
-      // Fallback: scan for endstream
-      let end = scanner.pos
-      while (end + 9 <= bytes.length) {
-        if (
-          bytes[end] === 0x65 && bytes[end + 1] === 0x6e && bytes[end + 2] === 0x64 &&
-          bytes[end + 3] === 0x73 && bytes[end + 4] === 0x74 && bytes[end + 5] === 0x72 &&
-          bytes[end + 6] === 0x65 && bytes[end + 7] === 0x61 && bytes[end + 8] === 0x6d
-        ) {
-          break
-        }
-        end++
-      }
-      if (end > scanner.pos && bytes[end - 1] === 0x0a) end--
-      if (end > scanner.pos && bytes[end - 1] === 0x0d) end--
-      length = end - scanner.pos
-    }
-    const data = bytes.slice(scanner.pos, scanner.pos + length)
+    // Some files state a wrong length, so it counts only when the stream does end there
+    const length = stated >= 0 && endsStream(bytes, start + stated) ? stated : scanStreamLength(bytes, start)
+    const data = bytes.slice(start, start + length)
     return { _tag: "Stream", dict: value, data }
   }
   scanner.pos = saved
@@ -562,7 +579,7 @@ const asciiHexDecode = (bytes: Uint8Array): Uint8Array => {
   return new Uint8Array(out)
 }
 
-const lzwDecode = (bytes: Uint8Array, earlyChange: number): Uint8Array => {
+const lzwDecode = (bytes: Uint8Array, earlyChange: number, limit: number): Uint8Array => {
   const out: Array<number> = []
   let table: Array<ReadonlyArray<number>> = []
   const reset = () => {
@@ -594,6 +611,7 @@ const lzwDecode = (bytes: Uint8Array, earlyChange: number): Uint8Array => {
         ? []
         : [...previous, previous[0]!]
       for (const value of entry) out.push(value)
+      if (out.length > limit) return new Uint8Array(out)
       if (previous !== undefined && entry.length > 0) table.push([...previous, entry[0]!])
       previous = entry
       if (table.length + earlyChange >= 1 << codeLength && codeLength < 12) codeLength++
@@ -618,8 +636,52 @@ const runLengthDecode = (bytes: Uint8Array): Uint8Array => {
   return new Uint8Array(out)
 }
 
+const streamTooLarge = (limit: number) =>
+  unsupported(`A PDF stream decodes to more than ${limit} bytes. Raise Pdf.ReadLimits to read it`)
+
+const inflateUpTo = (
+  bytes: Uint8Array,
+  format: "deflate" | "deflate-raw",
+  limit: number
+): Effect.Effect<{ readonly data: Uint8Array; readonly damaged: boolean }, OfficeError> =>
+  Effect.gen(function*() {
+    const reader = new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new DecompressionStream(format)).getReader()
+    const chunks: Array<Uint8Array> = []
+    let size = 0
+    while (true) {
+      const next = yield* Effect.tryPromise({ try: () => reader.read(), catch: () => "damaged" as const }).pipe(
+        Effect.orElseSucceed(() => undefined)
+      )
+      if (next === undefined || next.value === undefined) {
+        return { data: Bytes.concat(chunks), damaged: next === undefined }
+      }
+      size += next.value.length
+      if (size > limit) {
+        yield* Effect.promise(() => reader.cancel().catch(() => undefined))
+        return yield* streamTooLarge(limit)
+      }
+      chunks.push(next.value)
+    }
+  })
+
+/**
+ * Inflates a stream as other readers do: a line break after the data, a wrong checksum or
+ * a cut end does not lose the data that can be read.
+ */
+const inflateStream = (bytes: Uint8Array, limit: number): Effect.Effect<Uint8Array, OfficeError> =>
+  Effect.gen(function*() {
+    if (bytes.length === 0) return bytes
+    const whole = yield* inflateUpTo(bytes, "deflate", limit)
+    if (!whole.damaged) return whole.data
+    // Without its header and checksum, the data itself says where it ends
+    const raw = yield* inflateUpTo(bytes.subarray(2), "deflate-raw", limit)
+    const best = raw.data.length > whole.data.length ? raw.data : whole.data
+    return best.length > 0 ? best : yield* unsupported("A compressed PDF stream is damaged and cannot be read")
+  })
+
 export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, OfficeError> =>
   Effect.gen(function*() {
+    const { maxStreamBytes } = yield* ReadLimits
     const filter = stream.dict.entries.get("Filter")
     const filters: ReadonlyArray<string> = isName(filter)
       ? [filter.value]
@@ -646,13 +708,15 @@ export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, O
       }
       if (name === "RunLengthDecode" || name === "RL") {
         data = runLengthDecode(data)
+        if (data.length > maxStreamBytes) return yield* streamTooLarge(maxStreamBytes)
         continue
       }
       if (name === "LZWDecode" || name === "LZW") {
         const early = parms?.entries.get("EarlyChange")
-        data = lzwDecode(data, typeof early === "number" ? early : 1)
+        data = lzwDecode(data, typeof early === "number" ? early : 1, maxStreamBytes)
+        if (data.length > maxStreamBytes) return yield* streamTooLarge(maxStreamBytes)
       } else if (name === "FlateDecode" || name === "Fl") {
-        data = yield* inflateZlib(data)
+        data = yield* inflateStream(data, maxStreamBytes)
       } else {
         return yield* unsupported(`Unsupported PDF stream filter /${name}`)
       }
@@ -674,6 +738,30 @@ export const decodeStreamData = (stream: PdfStream): Effect.Effect<Uint8Array, O
     }
     return data
   })
+
+/** Replaces references in a stream's filters, which are read without the file's other objects. */
+const withDirectFilters = (objects: ReadonlyMap<number, PdfValue>, stream: PdfStream): PdfStream => {
+  const direct = (value: PdfValue | undefined, depth: number): PdfValue | undefined => {
+    if (depth > 4) return value
+    if (isRef(value)) return direct(objects.get(value.id), depth + 1)
+    if (isArray(value)) return pdfArray(Arr.map(value.items, (item) => direct(item, depth + 1) ?? null))
+    if (isDict(value)) {
+      return {
+        _tag: "Dict",
+        entries: new Map(Arr.map([...value.entries], ([k, v]) => [k, direct(v, depth + 1) ?? null]))
+      }
+    }
+    return value
+  }
+  const hasRef = (value: PdfValue | undefined): boolean =>
+    isRef(value) || (isArray(value) && Arr.some(value.items, hasRef)) ||
+    (isDict(value) && Arr.some([...value.entries.values()], hasRef))
+  const keys = Arr.filter(["Filter", "DecodeParms"], (key) => hasRef(stream.dict.entries.get(key)))
+  if (keys.length === 0) return stream
+  const entries = new Map(stream.dict.entries)
+  for (const key of keys) entries.set(key, direct(entries.get(key), 0) ?? null)
+  return { ...stream, dict: { _tag: "Dict", entries } }
+}
 
 const parseXrefStreamEntries = (
   stream: PdfStream,
@@ -1077,6 +1165,8 @@ export const parsePdf = (
 
     const objStmIds = new Set<number>()
     for (const [stmId] of compressed.values()) objStmIds.add(stmId)
+    const { maxStreamBytes } = yield* ReadLimits
+    let objectBytes = 0
     for (const stmId of objStmIds) {
       const stm = objects.get(stmId)
       if (!isStream(stm)) continue
@@ -1084,6 +1174,8 @@ export const parsePdf = (
       const firstVal = stm.dict.entries.get("First")
       if (typeof nVal !== "number" || typeof firstVal !== "number") continue
       const decoded = yield* decodeStreamData(stm)
+      objectBytes += decoded.length
+      if (objectBytes > maxStreamBytes) return yield* streamTooLarge(maxStreamBytes)
       const headerScanner = new Scanner(decoded, 0)
       const entries: Array<readonly [number, number]> = []
       for (let i = 0; i < nVal; i++) {
@@ -1097,6 +1189,10 @@ export const parsePdf = (
         const objScanner = new Scanner(decoded, firstVal + relOffset)
         objects.set(objId, objScanner.readValue())
       }
+    }
+
+    for (const [id, value] of objects) {
+      if (isStream(value)) objects.set(id, withDirectFilters(objects, value))
     }
 
     return {
@@ -1217,80 +1313,125 @@ const paeth = (a: number, b: number, c: number): number => {
   return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
 }
 
-/** Decodes an 8-bit non-interlaced PNG (RGB, RGBA, Gray, Gray+Alpha) into raw RGB + optional alpha planes for PDF. */
+/** The start and step of each pass of an interlaced PNG: x, y, x step, y step. */
+const interlacePasses = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2]
+] as const
+
+/** Channels and allowed bit depths of each PNG colour type. */
+const pngColorTypes: {
+  readonly [type: number]: { readonly channels: number; readonly depths: ReadonlyArray<number> }
+} = {
+  0: { channels: 1, depths: [1, 2, 4, 8, 16] },
+  2: { channels: 3, depths: [8, 16] },
+  3: { channels: 1, depths: [1, 2, 4, 8] },
+  4: { channels: 2, depths: [8, 16] },
+  6: { channels: 4, depths: [8, 16] }
+}
+
+/**
+ * Decodes a PNG into 8-bit RGB and an optional alpha plane. Every colour type, bit depth
+ * and interlacing is read, and 16-bit samples are reduced to 8.
+ */
 export const decodePngForPdf = (bytes: Uint8Array): Effect.Effect<DecodedPng, OfficeError> =>
   Effect.gen(function*() {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     let offset = 8
-    let width = 0
-    let height = 0
-    let bitDepth = 0
-    let colorType = 0
-    let interlace = 0
+    let [width, height, depth, colorType, interlace] = [0, 0, 0, 0, 0]
+    let palette: Uint8Array = new Uint8Array()
+    let transparency: Uint8Array | undefined
     const idat: Array<Uint8Array> = []
 
     while (offset + 8 <= bytes.length) {
       const length = view.getUint32(offset)
-      const type = String.fromCharCode(
-        bytes[offset + 4]!,
-        bytes[offset + 5]!,
-        bytes[offset + 6]!,
-        bytes[offset + 7]!
-      )
+      const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8))
       const dataStart = offset + 8
       const dataEnd = dataStart + length
-      if (dataEnd > bytes.length) break
+      if (dataEnd > bytes.length || type === "IEND") break
       if (type === "IHDR") {
         width = view.getUint32(dataStart)
         height = view.getUint32(dataStart + 4)
-        bitDepth = bytes[dataStart + 8]!
+        depth = bytes[dataStart + 8]!
         colorType = bytes[dataStart + 9]!
         interlace = bytes[dataStart + 12]!
-      } else if (type === "IDAT") {
-        idat.push(bytes.subarray(dataStart, dataEnd))
-      } else if (type === "IEND") {
-        break
-      }
+      } else if (type === "PLTE") palette = bytes.subarray(dataStart, dataEnd)
+      else if (type === "tRNS") transparency = bytes.subarray(dataStart, dataEnd)
+      else if (type === "IDAT") idat.push(bytes.subarray(dataStart, dataEnd))
       offset = dataEnd + 4
     }
 
+    const layout = pngColorTypes[colorType]
     if (
-      bitDepth !== 8 || interlace !== 0 || (colorType !== 0 && colorType !== 2 && colorType !== 4 && colorType !== 6)
+      layout === undefined || !layout.depths.includes(depth) || interlace > 1 || (colorType === 3 && palette.length < 3)
     ) {
       return yield* unsupported(
-        `Unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType}, interlace=${interlace})`
+        `Invalid PNG format (bitDepth=${depth}, colorType=${colorType}, interlace=${interlace})`
       )
     }
-    const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4
+    const { channels } = layout
     const raw = yield* inflateZlib(Bytes.concat(idat))
-    const recon = unfilterPngRows(raw, width * channels, channels)
+    const pixelBits = channels * depth
+    const passes: ReadonlyArray<readonly [number, number, number, number]> = interlace === 1
+      ? interlacePasses
+      : [[0, 0, 1, 1]]
 
-    const pixels = width * height
-    const rgb = new Uint8Array(pixels * 3)
-    const hasAlpha = colorType === 4 || colorType === 6
-    const alpha = hasAlpha ? new Uint8Array(pixels) : undefined
+    const rgb = new Uint8Array(width * height * 3)
+    const hasAlpha = colorType === 4 || colorType === 6 || transparency !== undefined
+    const alpha = hasAlpha ? new Uint8Array(width * height).fill(255) : undefined
+    const max = 2 ** depth - 1
+    // The one colour that is see-through, in full samples, for images without a palette
+    const clear = transparency === undefined || colorType === 3
+      ? undefined
+      : Arr.makeBy(channels, (i) => ((transparency![i * 2] ?? 0) << 8) | (transparency![i * 2 + 1] ?? 0))
 
-    for (let i = 0; i < pixels; i++) {
-      if (colorType === 6) {
-        rgb[i * 3] = recon[i * 4]!
-        rgb[i * 3 + 1] = recon[i * 4 + 1]!
-        rgb[i * 3 + 2] = recon[i * 4 + 2]!
-        alpha![i] = recon[i * 4 + 3]!
-      } else if (colorType === 2) {
-        rgb[i * 3] = recon[i * 3]!
-        rgb[i * 3 + 1] = recon[i * 3 + 1]!
-        rgb[i * 3 + 2] = recon[i * 3 + 2]!
-      } else if (colorType === 4) {
-        const g = recon[i * 2]!
-        rgb[i * 3] = g
-        rgb[i * 3 + 1] = g
-        rgb[i * 3 + 2] = g
-        alpha![i] = recon[i * 2 + 1]!
-      } else {
-        const g = recon[i]!
-        rgb[i * 3] = g
-        rgb[i * 3 + 1] = g
-        rgb[i * 3 + 2] = g
+    let start = 0
+    for (const [x0, y0, stepX, stepY] of passes) {
+      const columns = Math.ceil((width - x0) / stepX)
+      const rows = Math.ceil((height - y0) / stepY)
+      if (columns <= 0 || rows <= 0) continue
+      const rowBytes = Math.ceil((columns * pixelBits) / 8)
+      const size = rows * (rowBytes + 1)
+      if (start + size > raw.length) return yield* unsupported("The PNG image ends before its last row")
+      const data = unfilterPngRows(raw.subarray(start, start + size), rowBytes, Math.max(1, pixelBits >> 3))
+      start += size
+      const sample = (row: number, index: number): number => {
+        const at = row * rowBytes
+        if (depth === 8) return data[at + index]!
+        if (depth === 16) return (data[at + index * 2]! << 8) | data[at + index * 2 + 1]!
+        const bit = index * depth
+        return (data[at + (bit >> 3)]! >> (8 - depth - (bit & 7))) & max
+      }
+      const eightBit = (value: number): number =>
+        depth === 8 ? value : depth === 16 ? value >> 8 : Math.round((value * 255) / max)
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+          const to = (y0 + row * stepY) * width + x0 + column * stepX
+          const first = column * channels
+          const a = sample(row, first)
+          if (colorType === 3) {
+            rgb[to * 3] = palette[a * 3] ?? 0
+            rgb[to * 3 + 1] = palette[a * 3 + 1] ?? 0
+            rgb[to * 3 + 2] = palette[a * 3 + 2] ?? 0
+            if (alpha !== undefined) alpha[to] = transparency?.[a] ?? 255
+            continue
+          }
+          const color = colorType === 2 || colorType === 6
+          const b = color ? sample(row, first + 1) : a
+          const c = color ? sample(row, first + 2) : a
+          rgb[to * 3] = eightBit(a)
+          rgb[to * 3 + 1] = eightBit(b)
+          rgb[to * 3 + 2] = eightBit(c)
+          if (alpha === undefined) continue
+          if (clear !== undefined) {
+            if (a === clear[0] && (!color || (b === clear[1] && c === clear[2]))) alpha[to] = 0
+          } else alpha[to] = eightBit(sample(row, first + channels - 1))
+        }
       }
     }
     return { width, height, rgb, ...(alpha === undefined ? {} : { alpha }) }

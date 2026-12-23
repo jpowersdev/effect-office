@@ -12,6 +12,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
+import type * as Context from "effect/Context"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
@@ -72,6 +73,7 @@ import {
   pdfString,
   pdfTextString,
   type PdfValue,
+  ReadLimits as PdfReadLimits,
   remapRefs,
   writePdf
 } from "./internal/pdfObjects.ts"
@@ -93,7 +95,15 @@ import {
   type Writer
 } from "./internal/pdfRichText.ts"
 import { extractExistingPageText, extractPageGlyphs, interpretPage } from "./internal/pdfText.ts"
-import { positionText, visibleBox } from "./internal/pdfTextLayout.ts"
+import {
+  pageBoxes,
+  positionText,
+  type Rect,
+  shownBox,
+  shownToUser,
+  viewTransform,
+  visibleBox
+} from "./internal/pdfTextLayout.ts"
 import { utf8Encode } from "./internal/text.ts"
 import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
@@ -703,7 +713,13 @@ export interface OutlineItem {
 }
 
 /**
- * Overlay stamp/watermark specification for `Pdf.stamp`.
+ * What `Pdf.stamp` draws over a page.
+ *
+ * **Details**
+ *
+ * Coordinates are in points on the page as a viewer shows it, cropped and rotated, from
+ * its bottom left. `text` is one line of bold text, for a watermark across the page, and
+ * `ops` draws anything else.
  *
  * @stability experimental
  * @category models
@@ -818,6 +834,11 @@ export interface FlowOptions {
   readonly footer?: string | ((page: number, total: number) => string) | undefined
 }
 
+/** A stamp and the page as it was shown when it was stamped. */
+interface PlacedStamp extends StampOptions {
+  readonly placement?: { readonly matrix: Matrix; readonly width: number; readonly height: number } | undefined
+}
+
 interface ExistingPageData {
   readonly _tag: "Existing"
   readonly objects: ReadonlyMap<number, PdfValue>
@@ -827,7 +848,7 @@ interface ExistingPageData {
   readonly rotation: number
   readonly cropBox?: readonly [number, number, number, number] | undefined
   readonly inheritedResources?: PdfValue | undefined
-  readonly stamps?: ReadonlyArray<StampOptions> | undefined
+  readonly stamps?: ReadonlyArray<PlacedStamp> | undefined
 }
 
 type PageItem = Page | ExistingPageData
@@ -1852,15 +1873,30 @@ export const pageCount = (style?: TextStyle): Span => ({ _tag: "Text", text: "",
  * @category accessors
  * @since 0.1.0
  */
-export const pages = (self: Document): ReadonlyArray<PageNode> =>
-  Arr.map(self.items, (item, index): PageNode => ({
-    _tag: "PageNode",
-    index,
-    width: item.width,
-    height: item.height,
-    rotation: item._tag === "Existing" ? item.rotation : 0,
-    item
-  }))
+export const pages = (self: Document): ReadonlyArray<PageNode> => Arr.map(self.items, pageNode)
+
+const pageNode = (item: PageItem, index: number): PageNode => {
+  const rotation = item.rotation ?? 0
+  const { height, width } = viewTransform(boxOf(item), rotation)
+  return { _tag: "PageNode", index, width, height, rotation, item }
+}
+
+/** The part of a page a viewer shows, before rotation. */
+const boxOf = (item: PageItem): Rect => {
+  if (item._tag === "Existing") return visibleBox(item.objects, item.pageId, item.cropBox)
+  const crop = item.cropBox
+  return shownBox(
+    [0, 0, item.width, item.height],
+    crop === undefined ? undefined : [crop[0], crop[1], crop[0] + crop[2], crop[1] + crop[3]]
+  )
+}
+
+const placementOf = (item: PageItem) => {
+  const rotation = item.rotation ?? 0
+  const box = boxOf(item)
+  const { height, width } = viewTransform(box, rotation)
+  return { matrix: shownToUser(box, rotation), width, height }
+}
 
 /** The text drawing operations show, in the order they are drawn. */
 const drawnText = (ops: ReadonlyArray<DrawOp>): ReadonlyArray<string> =>
@@ -2454,11 +2490,10 @@ export const setOutline: {
 export const rotate: {
   (degrees: 0 | 90 | 180 | 270): (node: PageNode) => PageNode
   (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode
-} = dual(2, (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode => ({
-  ...node,
-  rotation: degrees,
-  item: { ...node.item, rotation: degrees }
-}))
+} = dual(
+  2,
+  (node: PageNode, degrees: 0 | 90 | 180 | 270): PageNode => pageNode({ ...node.item, rotation: degrees }, node.index)
+)
 
 /**
  * Sets the `/CropBox` (`[x, y, width, height]` in points) on a `PageNode`.
@@ -2470,28 +2505,59 @@ export const rotate: {
 export const setCropBox: {
   (box: readonly [number, number, number, number]): (node: PageNode) => PageNode
   (node: PageNode, box: readonly [number, number, number, number]): PageNode
-} = dual(2, (node: PageNode, box: readonly [number, number, number, number]): PageNode => ({
-  ...node,
-  item: { ...node.item, cropBox: box }
-}))
+} = dual(
+  2,
+  (node: PageNode, box: readonly [number, number, number, number]): PageNode =>
+    pageNode({ ...node.item, cropBox: box }, node.index)
+)
 
 /**
  * Stamps text watermarks or vector drawings onto existing or newly generated pages
  * without rewriting their original content streams.
+ *
+ * **Details**
+ *
+ * Pass a function to give each page its own stamp, or `undefined` for none. It gets the
+ * page's index and its size as a viewer shows it. A page that is rotated or cropped after
+ * it is stamped takes the stamp along.
+ *
+ * **Example** (Numbering the pages of a document)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const numbered = (document: Pdf.Document) =>
+ *   Pdf.stamp(document, (page) => ({
+ *     ops: [{
+ *       op: "text",
+ *       text: `Page ${page.index + 1} of ${document.items.length}`,
+ *       x: page.width / 2,
+ *       y: 18,
+ *       align: "center",
+ *       size: 8
+ *     }]
+ *   }))
+ *
+ * const document = Pdf.empty.pipe(Pdf.append([Pdf.page([Pdf.paragraph("Report")])]), numbered)
+ * document.items.length // => 1
+ * ```
  *
  * @stability experimental
  * @category editing
  * @since 0.2.0
  */
 export const stamp: {
-  (options: StampOptions): (self: Document) => Document
-  (self: Document, options: StampOptions): Document
-} = dual(2, (self: Document, options: StampOptions): Document => {
-  const targetPages = options.pages === undefined ? undefined : new Set(options.pages)
+  (options: StampOptions | ((page: PageNode) => StampOptions | undefined)): (self: Document) => Document
+  (self: Document, options: StampOptions | ((page: PageNode) => StampOptions | undefined)): Document
+} = dual(2, (
+  self: Document,
+  options: StampOptions | ((page: PageNode) => StampOptions | undefined)
+): Document => {
   const items = Arr.map(self.items, (item, index): PageItem => {
-    if (targetPages !== undefined && !targetPages.has(index)) return item
-    const nextStamps = [...(item.stamps ?? []), options]
-    return { ...item, stamps: nextStamps }
+    const own = Predicate.isFunction(options) ? options(pageNode(item, index)) : options
+    if (own === undefined || (own.pages !== undefined && !own.pages.includes(index))) return item
+    const placed: PlacedStamp = { ...own, placement: placementOf(item) }
+    return { ...item, stamps: [...(item.stamps ?? []), placed] }
   })
   return make(
     items,
@@ -3020,7 +3086,13 @@ export const fillForm: {
         return {
           ...item,
           objects,
-          ...(extraOps === undefined ? {} : { stamps: [...(item.stamps ?? []), { ops: extraOps }] })
+          ...(extraOps === undefined ? {} : {
+            // Fields sit where the file puts them, whatever way the page is shown
+            stamps: [...(item.stamps ?? []), {
+              ops: extraOps,
+              placement: { matrix: identity, width: item.width, height: item.height }
+            }]
+          })
         }
       })
       nextCatalogs.push({ objects, rootId: srcRootId })
@@ -3371,14 +3443,38 @@ export const merge = (documents: ReadonlyArray<Document>): Document => {
 
 // -- Decoding existing PDFs -------------------------------------------------
 
-const boxDimensions = (box: PdfValue | undefined): readonly [number, number] | undefined => {
-  if (!isArray(box) || box.items.length < 4) return undefined
-  const [x0, y0, x1, y1] = box.items
-  if (typeof x0 !== "number" || typeof y0 !== "number" || typeof x1 !== "number" || typeof y1 !== "number") {
-    return undefined
-  }
-  return [Math.abs(x1 - x0), Math.abs(y1 - y0)]
-}
+/**
+ * How much a PDF may make the reader do before it fails, so that a small file made to
+ * exhaust memory cannot.
+ *
+ * **Details**
+ *
+ * `maxStreamBytes` (256 MiB) is the most one compressed stream may decode to, and the most
+ * content one page may hold. `maxPageItems` (1,000,000) is the most characters, images and
+ * forms one page may draw. A form drawn twice counts twice, with everything in it.
+ *
+ * **Example** (Reading files from strangers)
+ *
+ * ```ts import.meta.vitest
+ * import { Effect } from "effect"
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const readUpload = (bytes: Uint8Array) =>
+ *   Pdf.decode(bytes).pipe(
+ *     Effect.flatMap(Pdf.text),
+ *     Effect.provideService(Pdf.ReadLimits, { maxStreamBytes: 16 * 1024 * 1024, maxPageItems: 100_000 })
+ *   )
+ * typeof readUpload // => "function"
+ * ```
+ *
+ * @stability experimental
+ * @category decoding
+ * @since 0.7.0
+ */
+export const ReadLimits: Context.Reference<{
+  readonly maxStreamBytes: number
+  readonly maxPageItems: number
+}> = PdfReadLimits
 
 const readOutlines = (
   objects: ReadonlyMap<number, PdfValue>,
@@ -3456,30 +3552,27 @@ export const decode: (
     const visitedPages = new Set<number>()
     const pageStack: Array<{
       readonly id: number
-      readonly inheritedBox: readonly [number, number]
       readonly inheritedRotation: number
       readonly inheritedResources: PdfValue | undefined
-    }> = [{ id: pagesRef.id, inheritedBox: [612, 792], inheritedRotation: 0, inheritedResources: undefined }]
+    }> = [{ id: pagesRef.id, inheritedRotation: 0, inheritedResources: undefined }]
     while (pageStack.length > 0) {
-      const { id, inheritedBox, inheritedResources, inheritedRotation } = pageStack.pop()!
+      const { id, inheritedResources, inheritedRotation } = pageStack.pop()!
       if (visitedPages.has(id)) continue
       visitedPages.add(id)
       const obj = parsed.objects.get(id)
       if (!isDict(obj)) continue
       const type = obj.entries.get("Type")
-      const box = boxDimensions(obj.entries.get("MediaBox")) ?? inheritedBox
-      const rotVal = obj.entries.get("Rotate")
+      const rotVal = resolveObj(parsed.objects, obj.entries.get("Rotate"))
       const rotation = typeof rotVal === "number" ? rotVal : inheritedRotation
       const resources = obj.entries.get("Resources") ?? inheritedResources
       if (isName(type) && type.value === "Pages") {
-        const kids = obj.entries.get("Kids")
+        const kids = resolveObj(parsed.objects, obj.entries.get("Kids"))
         if (isArray(kids)) {
           for (let i = kids.items.length - 1; i >= 0; i--) {
             const kid = kids.items[i]
             if (isRef(kid)) {
               pageStack.push({
                 id: kid.id,
-                inheritedBox: box,
                 inheritedRotation: rotation,
                 inheritedResources: resources
               })
@@ -3489,12 +3582,13 @@ export const decode: (
       } else if (isName(type) && type.value === "Page") {
         pageIdToIndex.set(id, collected.length)
         const ownResources = obj.entries.get("Resources")
+        const { mediaBox } = pageBoxes(parsed.objects, id)
         collected.push({
           _tag: "Existing",
           objects: parsed.objects,
           pageId: id,
-          width: box[0],
-          height: box[1],
+          width: mediaBox[2] - mediaBox[0],
+          height: mediaBox[3] - mediaBox[1],
           rotation,
           ...(ownResources === undefined && inheritedResources !== undefined ? { inheritedResources } : {})
         })
@@ -4348,20 +4442,21 @@ const drawingOps = (
 const renderStamps = (
   state: EncoderState,
   res: Resources,
-  stamps: ReadonlyArray<StampOptions>,
-  pageWidth: number,
-  pageHeight: number
+  stamps: ReadonlyArray<PlacedStamp>,
+  page: PageItem
 ): Effect.Effect<ReadonlyArray<string>, OfficeError> =>
   Effect.gen(function*() {
     const out: Array<string> = []
-    const frame: DrawFrame = { ctm: identity, flipped: false }
     for (const s of stamps) {
+      const { height, matrix, width } = s.placement ?? placementOf(page)
+      const frame: DrawFrame = { ctm: matrix, flipped: false }
+      out.push(`q ${matrixOps(matrix)} cm`)
       if (s.text !== undefined && s.text.length > 0) {
         const watermark = yield* drawOp(state, res, {
           op: "text",
           text: s.text,
-          x: s.x ?? pageWidth * 0.22,
-          y: s.y ?? pageHeight * 0.42,
+          x: s.x ?? width * 0.22,
+          y: s.y ?? height * 0.42,
           size: s.size ?? 42,
           bold: true,
           color: s.color ?? "64748B",
@@ -4374,6 +4469,7 @@ const renderStamps = (
         const drawn = yield* drawOps(state, res, s.ops, frame)
         out.push(...drawn)
       }
+      out.push("Q")
     }
     return out
   })
@@ -4418,6 +4514,7 @@ const ensureImage = (state: EncoderState, bytes: Uint8Array): Effect.Effect<numb
     if (cached !== undefined) return cached.id
     const info = inspectImage(bytes)
     if (info.extension === "jpeg") {
+      const space = info.channels === 1 ? "DeviceGray" : info.channels === 4 ? "DeviceCMYK" : "DeviceRGB"
       const id = alloc(
         state,
         pdfStream(
@@ -4426,8 +4523,11 @@ const ensureImage = (state: EncoderState, bytes: Uint8Array): Effect.Effect<numb
             ["Subtype", pdfName("Image")],
             ["Width", info.width],
             ["Height", info.height],
-            ["ColorSpace", pdfName("DeviceRGB")],
+            ["ColorSpace", pdfName(space)],
             ["BitsPerComponent", 8],
+            ...(info.channels === 4 && info.adobe === true
+              ? [["Decode", pdfArray([1, 0, 1, 0, 1, 0, 1, 0])] as const]
+              : []),
             ["Filter", pdfName("DCTDecode")]
           ],
           bytes
@@ -5359,7 +5459,7 @@ const renderNewPage = (
     }
 
     if (pageSpec.stamps !== undefined && pageSpec.stamps.length > 0) {
-      const stamped = yield* renderStamps(state, res, pageSpec.stamps, pageSpec.width, pageSpec.height)
+      const stamped = yield* renderStamps(state, res, pageSpec.stamps, pageSpec)
       ops.push(...stamped)
     }
 
@@ -5425,9 +5525,9 @@ const importExistingPage = (
     if (isDict(pageObj)) {
       const entries = new Map(pageObj.entries)
       entries.set("Parent", pdfRef(pagesId))
-      if (!entries.has("MediaBox")) {
-        entries.set("MediaBox", pdfArray([0, 0, existing.width, existing.height]))
-      }
+      const boxes = pageBoxes(existing.objects, existing.pageId)
+      if (!entries.has("MediaBox")) entries.set("MediaBox", pdfArray(boxes.mediaBox))
+      if (!entries.has("CropBox") && boxes.cropBox !== undefined) entries.set("CropBox", pdfArray(boxes.cropBox))
       if (!entries.has("Resources") && existing.inheritedResources !== undefined) {
         entries.set("Resources", remapRefs(existing.inheritedResources, idMap))
       }
@@ -5451,7 +5551,7 @@ const importExistingPage = (
         let prefix = "Eo"
         while (Arr.some(ownNames, (n) => Str.startsWith(prefix)(n))) prefix = `_${prefix}`
         const res = makeResources(prefix)
-        const stampOps = yield* renderStamps(state, res, existing.stamps, existing.width, existing.height)
+        const stampOps = yield* renderStamps(state, res, existing.stamps, existing)
         if (stampOps.length > 0) {
           const qId = alloc(state, pdfStream([], utf8Encode("q\n")))
           const QId = alloc(state, pdfStream([], utf8Encode("\nQ\n")))
