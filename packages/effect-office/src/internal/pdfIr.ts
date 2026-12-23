@@ -1,7 +1,46 @@
 import * as Arr from "effect/Array"
 import * as Pdf from "../Pdf.ts"
-import { flattenListItems, type IrDocument, plainBlocksText, plainText, unwrapFormattingInline } from "./document.ts"
+import {
+  flattenListItems,
+  type IrDocument,
+  type IrInline,
+  plainBlocksText,
+  plainText,
+  unwrapFormattingInline
+} from "./document.ts"
 import { tryInspectImage } from "./images.ts"
+
+/** Inline content as PDF spans, keeping bold, italics, underlines, strikes, scripts, code and links. */
+const spansOf = (
+  inlines: ReadonlyArray<IrInline>,
+  style: Pdf.TextStyle & { readonly link?: string | undefined } = {}
+): ReadonlyArray<Pdf.Span> =>
+  Arr.flatMap(inlines, (node): ReadonlyArray<Pdf.Span> => {
+    switch (node._tag) {
+      case "Text":
+        return [Pdf.span(node.text, style)]
+      case "Code":
+        return [Pdf.span(node.code, { ...style, font: "mono" })]
+      case "Image":
+        return node.alt.length === 0 ? [] : [Pdf.span(node.alt, style)]
+      case "HardBreak":
+        return [Pdf.span("\n", style)]
+      case "Strong":
+        return spansOf(node.children, { ...style, bold: true })
+      case "Emphasis":
+        return spansOf(node.children, { ...style, italic: true })
+      case "Underline":
+        return spansOf(node.children, { ...style, underline: true })
+      case "Strike":
+        return spansOf(node.children, { ...style, strike: true })
+      case "Superscript":
+        return spansOf(node.children, { ...style, vertAlign: "superscript" })
+      case "Subscript":
+        return spansOf(node.children, { ...style, vertAlign: "subscript" })
+      case "Link":
+        return spansOf(node.children, { ...style, link: node.url, color: style.color ?? "1D4ED8", underline: true })
+    }
+  })
 
 export const writePdf = (ir: IrDocument): Pdf.Document => {
   let titleText = ir.metadata?.title
@@ -14,9 +53,9 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
         if (block.level === 1 && !usedTitle) {
           usedTitle = true
           titleText ??= text
-          return [Pdf.title(text)]
+          return [Pdf.title(spansOf(block.children))]
         }
-        return [Pdf.heading(block.level <= 2 ? 1 : 2, text)]
+        return [Pdf.heading(block.level <= 2 ? 1 : 2, spansOf(block.children))]
       }
       case "Paragraph": {
         if (block.children.length === 1) {
@@ -24,11 +63,8 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
           if (single._tag === "Image" && single.bytes !== undefined && tryInspectImage(single.bytes) !== undefined) {
             return [Pdf.image(single.bytes, { width: 160 })]
           }
-          if (single._tag === "Link") {
-            return [Pdf.paragraph(plainText(single.children), { link: single.url })]
-          }
         }
-        return [Pdf.paragraph(plainText(block.children))]
+        return [Pdf.paragraph(spansOf(block.children))]
       }
       case "CodeBlock":
         return [
@@ -43,15 +79,16 @@ export const writePdf = (ir: IrDocument): Pdf.Document => {
           ]
       }
       case "List": {
-        const items = Arr.map(flattenListItems(block.items), plainText)
+        const items = Arr.map(flattenListItems(block.items), (item) => spansOf(item))
         return items.length === 0 ? [] : [block.ordered ? Pdf.numbered(items) : Pdf.bullets(items)]
       }
       case "Table":
         return [
           Pdf.table(
             [
-              Arr.map(block.headers, plainText),
-              ...Arr.map(block.rows, (row) => Arr.map(row, plainText))
+              // Header text, links included, shows in the header color on its dark fill
+              Arr.map(block.headers, (cell) => spansOf(cell, { color: "FFFFFF" })),
+              ...Arr.map(block.rows, (row) => Arr.map(row, (cell) => spansOf(cell)))
             ],
             { header: true, headerFill: "0F172A", headerColor: "FFFFFF", stripeFill: "F8FAFC" }
           )

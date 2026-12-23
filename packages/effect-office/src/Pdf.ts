@@ -14,18 +14,16 @@ import * as Arr from "effect/Array"
 import * as Bytes from "effect/Bytes"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
-import * as Hex from "effect/encoding/Hex"
 import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
+import * as Order from "effect/Order"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
-import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import { inspectImage } from "./internal/images.ts"
-import { breakLines } from "./internal/lineBreak.ts"
 import {
   builtinEncoding,
   type Face,
@@ -63,6 +61,22 @@ import {
   remapRefs,
   writePdf
 } from "./internal/pdfObjects.ts"
+import { parseSvgPath, quadratic } from "./internal/pdfPath.ts"
+import {
+  alignOffset,
+  apply,
+  fitLines,
+  layoutRuns,
+  type Line,
+  type Matrix,
+  multiply,
+  rgb,
+  type Run,
+  type RunStyle,
+  transformText,
+  writeLine,
+  type Writer
+} from "./internal/pdfRichText.ts"
 import { extractExistingPageText, extractPageGlyphs, interpretPage } from "./internal/pdfText.ts"
 import { positionText, visibleBox } from "./internal/pdfTextLayout.ts"
 import { utf8Encode } from "./internal/text.ts"
@@ -105,18 +119,11 @@ export interface Metadata {
  * @category models
  * @since 0.1.0
  */
-export interface ParagraphOptions {
-  /**
-   * A standard font family (`"sans"` is Helvetica, `"serif"` Times, `"mono"` Courier,
-   * `"symbol"` Symbol and `"dingbats"` ZapfDingbats), or the name of a font added with
-   * `registerFont`.
-   */
-  readonly font?: StandardFamily | (string & {}) | undefined
-  readonly bold?: boolean | undefined
-  readonly italic?: boolean | undefined
-  readonly size?: number | undefined
-  readonly color?: string | undefined
-  readonly align?: "left" | "center" | "right" | undefined
+export interface ParagraphOptions extends TextStyle {
+  /** `"justify"` stretches the spaces of each wrapped line to fill the width; the last line stays left. */
+  readonly align?: "left" | "center" | "right" | "justify" | undefined
+  /** Indent of the first line, in points. */
+  readonly indent?: number | undefined
   readonly spaceBefore?: number | undefined
   readonly spaceAfter?: number | undefined
   readonly lineHeight?: number | undefined
@@ -151,8 +158,39 @@ export type StandardFamily = "sans" | "serif" | "mono" | "symbol" | "dingbats"
  */
 export interface Paragraph extends ParagraphOptions {
   readonly _tag: "Paragraph"
-  readonly text: string
+  readonly text: Content
 }
+
+/**
+ * A run of text with its own formatting, inside a paragraph, list item, table cell or
+ * drawn text.
+ *
+ * **Details**
+ *
+ * The run's style overrides the style of the block around it, field by field. `link` makes
+ * the run clickable: a URL, or `"#page:N"` for a page of the document, counted from 1.
+ * A `RichText.Text` is a span too, so formatted text written for Word or PowerPoint can be
+ * reused here.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface Span extends TextStyle {
+  readonly _tag: "Text"
+  readonly text: string
+  readonly link?: string | undefined
+}
+
+/**
+ * The text of a paragraph, list item, table cell or drawn text: plain text, a span, or
+ * several of them in a row.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type Content = string | Span | ReadonlyArray<string | Span>
 
 /**
  * A bulleted or numbered list block.
@@ -164,7 +202,7 @@ export interface Paragraph extends ParagraphOptions {
 export interface List {
   readonly _tag: "List"
   readonly kind: "bullet" | "number"
-  readonly items: ReadonlyArray<string>
+  readonly items: ReadonlyArray<Content>
   readonly start?: number | undefined
 }
 
@@ -175,14 +213,12 @@ export interface List {
  * @category models
  * @since 0.2.0
  */
-export interface TableCell {
+export interface TableCell extends TextStyle {
   readonly _tag: "TableCell"
-  readonly text: string
+  readonly text: Content
   readonly colSpan?: number | undefined
   readonly fill?: string | undefined
-  readonly color?: string | undefined
-  readonly bold?: boolean | undefined
-  readonly align?: "left" | "center" | "right" | undefined
+  readonly align?: "left" | "center" | "right" | "justify" | undefined
 }
 
 /**
@@ -194,7 +230,7 @@ export interface TableCell {
  */
 export interface Table {
   readonly _tag: "Table"
-  readonly rows: ReadonlyArray<ReadonlyArray<string | TableCell>>
+  readonly rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>
   readonly header?: boolean | undefined
   readonly headerFill?: string | undefined
   readonly headerColor?: string | undefined
@@ -235,38 +271,166 @@ export interface Rule {
 }
 
 /**
+ * A gradient fill: linear between two points, or radial between two circles.
+ *
+ * **Details**
+ *
+ * Coordinates are in the space of the shape it fills. Each stop places a hex RGB color at
+ * an offset from 0 (the start point or inner circle) to 1 (the end point or outer circle).
+ * Past the ends, the end colors carry on. A radial gradient's inner circle is at `fx`,
+ * `fy` with radius `fr` (the center and 0 when left out).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type Gradient =
+  | {
+    readonly type: "linear"
+    readonly x1: number
+    readonly y1: number
+    readonly x2: number
+    readonly y2: number
+    readonly stops: ReadonlyArray<{ readonly offset: number; readonly color: string }>
+  }
+  | {
+    readonly type: "radial"
+    readonly cx: number
+    readonly cy: number
+    readonly r: number
+    readonly fx?: number | undefined
+    readonly fy?: number | undefined
+    readonly fr?: number | undefined
+    readonly stops: ReadonlyArray<{ readonly offset: number; readonly color: string }>
+  }
+
+/**
+ * How a drawn shape is filled and outlined.
+ *
+ * **Details**
+ *
+ * `fill` is a hex RGB color or a `Gradient`; `stroke` is a hex RGB color. A shape with
+ * neither is not drawn. `lineWidth` (1 when left out), `dash` (lengths of dashes and gaps),
+ * `lineCap`, `lineJoin` and `miterLimit` shape the outline. `fillRule` decides which parts
+ * of a path that crosses itself are inside, as in SVG. `opacity` applies to both fill and
+ * outline; `fillOpacity` and `strokeOpacity` set them apart.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface ShapeStyle {
+  readonly fill?: string | Gradient | undefined
+  readonly stroke?: string | undefined
+  readonly lineWidth?: number | undefined
+  readonly dash?: ReadonlyArray<number> | undefined
+  readonly lineCap?: "butt" | "round" | "square" | undefined
+  readonly lineJoin?: "miter" | "round" | "bevel" | undefined
+  readonly miterLimit?: number | undefined
+  readonly fillRule?: "nonzero" | "evenodd" | undefined
+  readonly opacity?: number | undefined
+  readonly fillOpacity?: number | undefined
+  readonly strokeOpacity?: number | undefined
+}
+
+/**
+ * One segment of a `path` drawing operation: move, line, cubic or quadratic curve, or close.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type PathSegment =
+  | { readonly cmd: "M" | "L"; readonly x: number; readonly y: number }
+  | {
+    readonly cmd: "C"
+    readonly x1: number
+    readonly y1: number
+    readonly x2: number
+    readonly y2: number
+    readonly x: number
+    readonly y: number
+  }
+  | { readonly cmd: "Q"; readonly x1: number; readonly y1: number; readonly x: number; readonly y: number }
+  | { readonly cmd: "Z" }
+
+/**
+ * One step of a `group` transform: move, turn (in degrees, about `origin`), scale (about
+ * `origin`), or an affine matrix `[a, b, c, d, e, f]` as PDF and SVG write it.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type Transform =
+  | { readonly translate: readonly [number, number] }
+  | { readonly rotate: number; readonly origin?: readonly [number, number] | undefined }
+  | { readonly scale: number | readonly [number, number]; readonly origin?: readonly [number, number] | undefined }
+  | { readonly matrix: readonly [number, number, number, number, number, number] }
+
+/**
+ * A shape that a `group` clips its drawing to.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export type ClipShape = Extract<DrawOp, { readonly op: "rect" | "circle" | "ellipse" | "polygon" | "path" }>
+
+/**
  * A single vector drawing primitive inside a `Drawing` block or `Stamp`.
- * Coordinates are local to the drawing box (origin at bottom-left, in points).
+ *
+ * **Details**
+ *
+ * Coordinates are in points, local to the drawing box, with the origin at its bottom left
+ * and y growing up, unless the drawing's `origin` is `"top-left"`. In a stamp they are
+ * page coordinates, from the bottom left.
+ *
+ * - `rect` (with corner `radius`), `circle`, `ellipse`, `polygon` (closed) and `path` are
+ *   shapes, styled with `ShapeStyle`. A path is `segments`, or SVG path data in `d` (all
+ *   SVG commands, including arcs).
+ * - `line` is a straight stroke.
+ * - `text` draws one line of text whose baseline starts at `x`, `y` (or ends there, or is
+ *   centered on it, with `align`), turned by `rotate` degrees.
+ * - `textBox` wraps text inside the box at `x`, `y`, `width`, `height`. Text that does not
+ *   fit shows past the box unless `overflow` is `"clip"` (lines that don't fit are left
+ *   out) or `"ellipsis"` (as `"clip"`, ending the last line with "…").
+ * - `image` draws a PNG or JPEG in a box: stretched to it (`"fill"`), inside it keeping its
+ *   shape (`"contain"`, the default), or covering it and cropped (`"cover"`).
+ * - `link` makes an area clickable: a URL, or `"#page:N"` for a page of the document.
+ * - `group` draws its operations transformed by `transform` (applied in order, as SVG's
+ *   `transform` attribute) and clipped to `clip`.
+ *
+ * Angles turn from the x axis toward the y axis: counterclockwise from the bottom-left
+ * origin, clockwise from the top-left one, as in SVG.
  *
  * @stability experimental
  * @category models
  * @since 0.2.0
  */
 export type DrawOp =
-  | {
+  | ({
     readonly op: "rect"
     readonly x: number
     readonly y: number
     readonly width: number
     readonly height: number
     readonly radius?: number | undefined
-    readonly fill?: string | undefined
-    readonly stroke?: string | undefined
-    readonly lineWidth?: number | undefined
-    readonly dash?: ReadonlyArray<number> | undefined
-    readonly opacity?: number | undefined
-  }
-  | {
-    readonly op: "circle"
+  } & ShapeStyle)
+  | ({ readonly op: "circle"; readonly cx: number; readonly cy: number; readonly r: number } & ShapeStyle)
+  | ({
+    readonly op: "ellipse"
     readonly cx: number
     readonly cy: number
-    readonly r: number
-    readonly fill?: string | undefined
-    readonly stroke?: string | undefined
-    readonly lineWidth?: number | undefined
-    readonly dash?: ReadonlyArray<number> | undefined
-    readonly opacity?: number | undefined
-  }
+    readonly rx: number
+    readonly ry: number
+  } & ShapeStyle)
+  | ({ readonly op: "polygon"; readonly points: ReadonlyArray<readonly [number, number]> } & ShapeStyle)
+  | ({
+    readonly op: "path"
+    readonly segments?: ReadonlyArray<PathSegment> | undefined
+    readonly d?: string | undefined
+  } & ShapeStyle)
   | {
     readonly op: "line"
     readonly x1: number
@@ -276,45 +440,68 @@ export type DrawOp =
     readonly stroke: string
     readonly lineWidth?: number | undefined
     readonly dash?: ReadonlyArray<number> | undefined
+    readonly lineCap?: "butt" | "round" | "square" | undefined
     readonly opacity?: number | undefined
   }
-  | {
-    readonly op: "path"
-    readonly segments: ReadonlyArray<
-      | { readonly cmd: "M" | "L"; readonly x: number; readonly y: number }
-      | {
-        readonly cmd: "C"
-        readonly x1: number
-        readonly y1: number
-        readonly x2: number
-        readonly y2: number
-        readonly x: number
-        readonly y: number
-      }
-      | { readonly cmd: "Z" }
-    >
-    readonly fill?: string | undefined
-    readonly stroke?: string | undefined
-    readonly lineWidth?: number | undefined
-    readonly dash?: ReadonlyArray<number> | undefined
-    readonly opacity?: number | undefined
-  }
-  | {
+  | ({
     readonly op: "text"
-    readonly text: string
+    readonly text: Content
     readonly x: number
     readonly y: number
-    readonly size?: number | undefined
-    readonly font?: StandardFamily | undefined
-    readonly bold?: boolean | undefined
-    readonly italic?: boolean | undefined
-    readonly color?: string | undefined
+    readonly align?: "left" | "center" | "right" | undefined
     readonly rotate?: number | undefined
+    /** The line height as a multiple of the size, for text with newlines; 1.35 when left out. */
+    readonly lineHeight?: number | undefined
     readonly opacity?: number | undefined
+  } & TextStyle)
+  | ({
+    readonly op: "textBox"
+    readonly text: Content
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly align?: "left" | "center" | "right" | "justify" | undefined
+    readonly valign?: "top" | "middle" | "bottom" | undefined
+    /** The line height as a multiple of the size; 1.35 when left out. */
+    readonly lineHeight?: number | undefined
+    readonly overflow?: "visible" | "clip" | "ellipsis" | undefined
+    readonly opacity?: number | undefined
+  } & TextStyle)
+  | {
+    readonly op: "image"
+    readonly bytes: Uint8Array
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly fit?: "fill" | "contain" | "cover" | undefined
+    readonly align?: "left" | "center" | "right" | undefined
+    readonly valign?: "top" | "middle" | "bottom" | undefined
+    readonly opacity?: number | undefined
+  }
+  | {
+    readonly op: "link"
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly url: string
+  }
+  | {
+    readonly op: "group"
+    readonly ops: ReadonlyArray<DrawOp>
+    readonly transform?: ReadonlyArray<Transform> | undefined
+    readonly clip?: ClipShape | undefined
   }
 
 /**
  * A vector canvas block rendered at the current flow cursor.
+ *
+ * **Details**
+ *
+ * With `origin: "top-left"`, operations measure y down from the top of the box, as SVG
+ * and pdfkit do; text and images still draw upright.
  *
  * @stability experimental
  * @category models
@@ -325,6 +512,7 @@ export interface Drawing {
   readonly width: number
   readonly height: number
   readonly ops: ReadonlyArray<DrawOp>
+  readonly origin?: "bottom-left" | "top-left" | undefined
   readonly align?: "left" | "center" | "right" | undefined
   readonly spaceAfter?: number | undefined
 }
@@ -583,7 +771,7 @@ export const page = (
  * @since 0.2.0
  */
 export const cell = (
-  text: string,
+  text: Content,
   options?: Omit<TableCell, "_tag" | "text">
 ): TableCell => ({ _tag: "TableCell", text, ...options })
 
@@ -598,12 +786,17 @@ export const drawing = (
   width: number,
   height: number,
   ops: ReadonlyArray<DrawOp>,
-  options?: { readonly align?: "left" | "center" | "right" | undefined; readonly spaceAfter?: number | undefined }
+  options?: {
+    readonly origin?: "bottom-left" | "top-left" | undefined
+    readonly align?: "left" | "center" | "right" | undefined
+    readonly spaceAfter?: number | undefined
+  }
 ): Drawing => ({
   _tag: "Drawing",
   width,
   height,
   ops,
+  ...(options?.origin === undefined ? {} : { origin: options.origin }),
   ...(options?.align === undefined ? {} : { align: options.align }),
   ...(options?.spaceAfter === undefined ? {} : { spaceAfter: options.spaceAfter })
 })
@@ -620,19 +813,37 @@ export const flow = (blocks: ReadonlyArray<Block>, options?: FlowOptions): Reado
   flowWithFonts(blocks, options, new Map())
 
 /**
- * A font selection for measuring text: a standard family or a registered font name,
- * the face, and the size in points.
+ * How text looks: its font (a standard family or a registered font name), face, size,
+ * color, decoration and spacing. Paragraphs, table cells and drawn text take it as their
+ * style, spans override it piece by piece, and text metrics measure with it.
  *
  * @stability experimental
  * @category models
  * @since 0.6.0
  */
 export interface TextStyle {
+  /**
+   * A standard font family (`"sans"` is Helvetica, `"serif"` Times, `"mono"` Courier,
+   * `"symbol"` Symbol and `"dingbats"` ZapfDingbats), or the name of a font added with
+   * `registerFont`.
+   */
   readonly font?: StandardFamily | (string & {}) | undefined
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
   /** The size in points; 10 when left out. */
   readonly size?: number | undefined
+  /** Hex RGB, such as `"C00000"`. */
+  readonly color?: string | undefined
+  readonly underline?: boolean | undefined
+  readonly strike?: boolean | undefined
+  /** A hex RGB color behind the text. */
+  readonly highlight?: string | undefined
+  /** Space added after each character, in points; negative tightens the text. */
+  readonly characterSpacing?: number | undefined
+  /** Changes the case of the text before it is laid out, as CSS's `text-transform` does. */
+  readonly textTransform?: "uppercase" | "lowercase" | "capitalize" | "none" | undefined
+  /** Draws the text smaller, raised or lowered. */
+  readonly vertAlign?: "superscript" | "subscript" | undefined
 }
 
 /**
@@ -648,6 +859,8 @@ export interface TextLayoutOptions extends TextStyle {
   readonly width?: number | undefined
   /** The line height as a multiple of the size; 1.35 when left out. */
   readonly lineHeight?: number | undefined
+  /** Indent of the first line, in points. */
+  readonly indent?: number | undefined
 }
 
 /**
@@ -659,9 +872,14 @@ export interface TextLayoutOptions extends TextStyle {
  * @since 0.6.0
  */
 export interface TextLayout {
-  readonly lines: ReadonlyArray<{ readonly text: string; readonly width: number }>
+  /**
+   * Each line as it shows, its width, and its height: the line height times the largest
+   * size on the line.
+   */
+  readonly lines: ReadonlyArray<{ readonly text: string; readonly width: number; readonly height: number }>
   readonly width: number
   readonly height: number
+  /** The line height for the style's size. */
   readonly lineHeight: number
 }
 
@@ -690,40 +908,43 @@ export interface FontMetrics {
  * @since 0.6.0
  */
 export interface TextMetrics {
-  /** Returns the width of one line of text in points, kerned. */
-  readonly width: (text: string, style?: TextStyle) => number
+  /** Returns the width of one line of text in points, kerned; the widest line when it has newlines. */
+  readonly width: (text: Content, style?: TextStyle) => number
   /** Breaks text into lines the way a paragraph does and measures them. */
-  readonly layout: (text: string, options?: TextLayoutOptions) => TextLayout
+  readonly layout: (text: Content, options?: TextLayoutOptions) => TextLayout
   /** Returns a font's vertical metrics at the style's size. */
   readonly font: (style?: TextStyle) => FontMetrics
 }
 
 const makeTextMetrics = (parsedFonts: ReadonlyMap<string, ParsedFont>): TextMetrics => {
-  const faceFor = (style: TextStyle | undefined): Face => {
-    const custom = style?.font === undefined ? undefined : parsedFonts.get(style.font)
-    return custom === undefined ? faceOf(pickFont(style)) : parsedFace(custom)
+  const registered = (name: string) => parsedFonts.get(name)
+  const laidOut = (content: Content, options: TextLayoutOptions | undefined) => {
+    const text = resolveText(content, options ?? {}, { size: 10, color: "000000" }, registered)
+    return layoutRuns(text.runs, {
+      width: options?.width,
+      indent: options?.indent,
+      lineHeight: options?.lineHeight ?? 1.35,
+      empty: text.empty
+    })
   }
-  const width = (text: string, style?: TextStyle): number => measureLine(faceFor(style), text, style?.size ?? 10)
   return {
-    width,
+    width: (text, style) => laidOut(text, style).width,
     layout: (text, options) => {
-      const size = options?.size ?? 10
-      const lineHeight = size * (options?.lineHeight ?? 1.35)
-      const face = faceFor(options)
-      const measure = (line: string) => measureLine(face, line, size)
-      const lines = Arr.map(
-        breakLines(text, measure, options?.width ?? Number.POSITIVE_INFINITY),
-        (line) => ({ text: line, width: measure(line) })
-      )
+      const laid = laidOut(text, options)
       return {
-        lines,
-        width: Arr.reduce(lines, 0, (widest, line) => Math.max(widest, line.width)),
-        height: lines.length * lineHeight,
-        lineHeight
+        lines: Arr.map(laid.lines, (line) => ({
+          text: Arr.join(Arr.map(line.pieces, (piece) => piece.text), ""),
+          width: line.width,
+          height: line.height
+        })),
+        width: laid.width,
+        height: laid.height,
+        lineHeight: (options?.size ?? 10) * (options?.lineHeight ?? 1.35)
       }
     },
     font: (style) => {
-      const face = faceFor(style)
+      const custom = style?.font === undefined ? undefined : parsedFonts.get(style.font)
+      const face = custom === undefined ? faceOf(pickFont(style)) : parsedFace(custom)
       const scale = (style?.size ?? 10) / face.unitsPerEm
       return {
         ascent: face.ascent * scale,
@@ -784,11 +1005,11 @@ export const textMetrics = (self: Document): Effect.Effect<TextMetrics, OfficeEr
     return makeTextMetrics(parsedFonts)
   })
 
-const cellTextOf = (c: string | TableCell | undefined): string =>
-  c === undefined ? "" : typeof c === "string" ? c : c.text
+const cellTextOf = (c: Content | TableCell | undefined): string =>
+  c === undefined ? "" : isTableCell(c) ? plainText(c.text, c) : plainText(c)
 
-const cellColSpan = (c: string | TableCell | undefined): number => {
-  if (c === undefined || typeof c === "string" || c.colSpan === undefined) return 1
+const cellColSpan = (c: Content | TableCell | undefined): number => {
+  if (c === undefined || !isTableCell(c) || c.colSpan === undefined) return 1
   if (!Number.isFinite(c.colSpan) || c.colSpan > 1024) {
     throw OfficeError.make({
       reason: Unsupported.make({ message: `Table colSpan must be a finite number <= 1024, got ${c.colSpan}` })
@@ -834,6 +1055,7 @@ const flowWithFonts = (
   const contentWidth = width - margin * 2
   const bottomLimit = margin
   const usableHeight = height - margin * 2
+  const registered = (name: string) => parsedFonts.get(name)
 
   const pagesOut: Array<Array<Block>> = []
   let current: Array<Block> = []
@@ -849,18 +1071,11 @@ const flowWithFonts = (
   for (const block of blocks) {
     switch (block._tag) {
       case "Paragraph": {
-        const custom = block.font === undefined ? undefined : parsedFonts.get(block.font)
-        const font = pickFont(block)
-        const size = block.size ?? 10
-        const lineHeight = size * (block.lineHeight ?? 1.35)
-        const padX = block.fill !== undefined || block.leftBorder !== undefined ? 10 : 0
-        const padY = block.fill !== undefined || block.leftBorder !== undefined ? 6 : 0
+        const pad = paragraphPadding(block)
         const spaceBefore = current.length === 0 ? 0 : (block.spaceBefore ?? 0)
         const spaceAfter = block.spaceAfter ?? 7
-        const lines = custom !== undefined
-          ? wrapCustomText(block.text, custom, size, contentWidth - padX * 2)
-          : wrapText(block.text, font, size, contentWidth - padX * 2)
-        const boxHeight = lines.length * lineHeight + padY * 2
+        const { text, laid } = layoutParagraph(block, contentWidth, registered)
+        const boxHeight = laid.height + pad.y * 2
 
         if (y - spaceBefore - boxHeight >= bottomLimit) {
           current.push(current.length === 0 ? { ...block, spaceBefore: 0 } : block)
@@ -873,52 +1088,47 @@ const flowWithFonts = (
           y -= boxHeight + spaceAfter
           break
         }
-        // Split multi-line paragraph across pages
-        let remaining = lines
-        let firstChunk = true
-        while (remaining.length > 0) {
-          const lead = firstChunk && current.length > 0 ? spaceBefore : 0
-          const available = y - lead - bottomLimit - padY * 2
-          const fit = Math.floor(available / lineHeight)
-          if (fit < 1) {
+        // Split the paragraph between its lines, across pages
+        const lines = laid.lines
+        let index = 0
+        while (index < lines.length) {
+          const lead = index === 0 && current.length > 0 ? spaceBefore : 0
+          const available = y - lead - bottomLimit - pad.y * 2
+          let count = 0
+          let height = 0
+          while (index + count < lines.length && height + lines[index + count]!.height <= available + 1e-9) {
+            height += lines[index + count]!.height
+            count++
+          }
+          if (count === 0) {
             if (current.length > 0) {
               flushPage()
               continue
             }
-            const chunk = Arr.take(remaining, 1)
-            remaining = Arr.drop(remaining, 1)
-            current.push({
-              ...block,
-              text: Arr.join(chunk, "\n"),
-              spaceBefore: 0,
-              spaceAfter: remaining.length === 0 ? spaceAfter : 0
-            })
-            y -= chunk.length * lineHeight + padY * 2 + (remaining.length === 0 ? spaceAfter : 0)
-            firstChunk = false
-            continue
+            // Not even one line fits on an empty page: it goes on the page anyway
+            height = lines[index]!.height
+            count = 1
           }
-          const chunk = Arr.take(remaining, fit)
-          remaining = Arr.drop(remaining, fit)
-          const isLast = remaining.length === 0
-          current.push({
+          const isLast = index + count === lines.length
+          const piece: Paragraph = {
             ...block,
-            text: Arr.join(chunk, "\n"),
+            text: sliceSpans(text.spans, lines[index]!.start, lines[index + count - 1]!.end),
+            ...(index === 0 ? {} : { indent: 0 }),
             spaceBefore: lead,
             spaceAfter: isLast ? spaceAfter : 0
-          })
-          y -= lead + chunk.length * lineHeight + padY * 2 + (isLast ? spaceAfter : 0)
-          firstChunk = false
+          }
+          // A piece whose last line wrapped carries on; one that ends at a newline ends a paragraph
+          const wraps = !isLast && block.align === "justify" && !lines[index + count - 1]!.last
+          current.push(wraps ? continued(piece) : piece)
+          y -= lead + height + pad.y * 2 + (isLast ? spaceAfter : 0)
+          index += count
           if (!isLast) flushPage()
         }
         break
       }
       case "List": {
-        const font: FontKey = "F1"
-        const size = 10
-        const lineHeight = size * 1.35
-        const indent = 16
         const baseStart = block.start ?? 1
-        let chunk: Array<string> = []
+        let chunk: Array<Content> = []
         let chunkStart = baseStart
 
         const flushListChunk = () => {
@@ -934,8 +1144,7 @@ const flowWithFonts = (
 
         for (let i = 0; i < block.items.length; i++) {
           const item = block.items[i]!
-          const itemLines = wrapText(item, font, size, contentWidth - indent)
-          const itemHeight = itemLines.length * lineHeight + 3
+          const itemHeight = layoutListItem(item, contentWidth, registered).height + 3
           if (y - itemHeight < bottomLimit && (current.length > 0 || chunk.length > 0)) {
             flushListChunk()
             flushPage()
@@ -951,24 +1160,23 @@ const flowWithFonts = (
       case "Table": {
         const cols = tableColumnCount(block, tablePaddingBudget)
         const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
-        const size = 9.2
-        const lineHeight = size * 1.3
-        const padX = 6
-        const padY = 5
-        const rowHeight = (row: ReadonlyArray<string | TableCell>, isHeader: boolean): number => {
+        const rowHeight = (row: ReadonlyArray<Content | TableCell>, isHeader: boolean): number => {
           let col = 0
-          let maxLines = 1
+          let contentHeight = tableTextSize * tableLineHeight
           for (const raw of row) {
             if (col >= cols) break
             const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
             const w = Num.sumAll(widths.slice(col, col + span))
-            const bold = isHeader || (typeof raw !== "string" && raw.bold === true)
-            const font: FontKey = bold ? "F2" : "F1"
-            const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
-            maxLines = Math.max(maxLines, lines.length)
+            const text = cellText(raw, isHeader, "1E293B", registered)
+            const laid = layoutRuns(text.runs, {
+              width: Math.max(20, w - tablePadX * 2),
+              lineHeight: tableLineHeight,
+              empty: text.empty
+            })
+            contentHeight = Math.max(contentHeight, laid.height)
             col += span
           }
-          return maxLines * lineHeight + padY * 2
+          return contentHeight + tablePadY * 2
         }
 
         const hasHeader = block.header === true && block.rows.length > 0
@@ -985,7 +1193,7 @@ const flowWithFonts = (
           break
         }
 
-        let chunkRows: Array<ReadonlyArray<string | TableCell>> = []
+        let chunkRows: Array<ReadonlyArray<Content | TableCell>> = []
         const startChunk = () => {
           chunkRows = headerRow === undefined ? [] : [headerRow]
           if (headerRow !== undefined) y -= headerH
@@ -1064,10 +1272,39 @@ const flowWithFonts = (
  * @category constructors
  * @since 0.1.0
  */
-export const paragraph = (text: string, options?: ParagraphOptions): Paragraph => ({
+export const paragraph = (text: Content, options?: ParagraphOptions): Paragraph => ({
   _tag: "Paragraph",
   text,
   ...options
+})
+
+/**
+ * Creates a span: text with its own formatting inside a paragraph, list item, table cell
+ * or drawn text.
+ *
+ * **Example** (A paragraph with a bold word and a link)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const note = Pdf.paragraph([
+ *   "Census is ",
+ *   Pdf.span("over", { bold: true, color: "C00000" }),
+ *   " target. See ",
+ *   Pdf.span("the dashboard", { link: "https://example.com", underline: true }),
+ *   "."
+ * ])
+ * Pdf.standardTextMetrics.layout(note.text, { width: 120 }).lines.length // => 2
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.6.0
+ */
+export const span = (text: string, style?: TextStyle & { readonly link?: string | undefined }): Span => ({
+  _tag: "Text",
+  text,
+  ...style
 })
 
 /**
@@ -1077,7 +1314,7 @@ export const paragraph = (text: string, options?: ParagraphOptions): Paragraph =
  * @category constructors
  * @since 0.1.0
  */
-export const title = (text: string): Paragraph =>
+export const title = (text: Content): Paragraph =>
   paragraph(text, { bold: true, size: 22, color: "0F172A", spaceAfter: 6 })
 
 /**
@@ -1087,7 +1324,7 @@ export const title = (text: string): Paragraph =>
  * @category constructors
  * @since 0.1.0
  */
-export const heading = (level: 1 | 2, text: string): Paragraph =>
+export const heading = (level: 1 | 2, text: Content): Paragraph =>
   paragraph(text, {
     bold: true,
     size: level === 1 ? 14 : 11.5,
@@ -1103,7 +1340,7 @@ export const heading = (level: 1 | 2, text: string): Paragraph =>
  * @category constructors
  * @since 0.1.0
  */
-export const bullets = (items: ReadonlyArray<string>): List => ({ _tag: "List", kind: "bullet", items })
+export const bullets = (items: ReadonlyArray<Content>): List => ({ _tag: "List", kind: "bullet", items })
 
 /**
  * Creates a numbered list block.
@@ -1112,7 +1349,7 @@ export const bullets = (items: ReadonlyArray<string>): List => ({ _tag: "List", 
  * @category constructors
  * @since 0.1.0
  */
-export const numbered = (items: ReadonlyArray<string>): List => ({ _tag: "List", kind: "number", items })
+export const numbered = (items: ReadonlyArray<Content>): List => ({ _tag: "List", kind: "number", items })
 
 /**
  * Creates a table block.
@@ -1122,7 +1359,7 @@ export const numbered = (items: ReadonlyArray<string>): List => ({ _tag: "List",
  * @since 0.1.0
  */
 export const table = (
-  rows: ReadonlyArray<ReadonlyArray<string | TableCell>>,
+  rows: ReadonlyArray<ReadonlyArray<Content | TableCell>>,
   options?: Omit<Table, "_tag" | "rows">
 ): Table => ({ _tag: "Table", rows, ...options })
 
@@ -1164,27 +1401,37 @@ export const pages = (self: Document): ReadonlyArray<PageNode> =>
     item
   }))
 
+/** The text drawing operations show, in the order they are drawn. */
+const drawnText = (ops: ReadonlyArray<DrawOp>): ReadonlyArray<string> =>
+  Arr.flatMap(ops, (op) => {
+    if (op.op === "group") return drawnText(op.ops)
+    if (op.op !== "text" && op.op !== "textBox") return []
+    const text = plainText(op.text, op)
+    return text.length > 0 ? [text] : []
+  })
+
 const extractBlockPageText = (pageSpec: Page): string => {
   const lines: Array<string> = []
   for (const block of pageSpec.blocks) {
     switch (block._tag) {
-      case "Paragraph":
-        if (block.text.length > 0) lines.push(block.text)
+      case "Paragraph": {
+        const text = plainText(block.text, block)
+        if (text.length > 0) lines.push(text)
         break
+      }
       case "List": {
         const start = block.start ?? 1
-        for (let i = 0; i < block.items.length; i++) {
-          lines.push(block.kind === "bullet" ? `• ${block.items[i]!}` : `${start + i}. ${block.items[i]!}`)
-        }
+        Arr.forEach(block.items, (item, i) => {
+          const text = plainText(item)
+          lines.push(block.kind === "bullet" ? `• ${text}` : `${start + i}. ${text}`)
+        })
         break
       }
       case "Table":
         for (const row of block.rows) lines.push(Arr.join(Arr.map(row, cellTextOf), "\t"))
         break
       case "Drawing":
-        for (const op of block.ops) {
-          if (op.op === "text" && op.text.length > 0) lines.push(op.text)
-        }
+        lines.push(...drawnText(block.ops))
         break
       case "Image":
       case "Rule":
@@ -2864,18 +3111,10 @@ const pickFont = (
 
 const measureText = (text: string, font: FontKey, size: number): number => measureLine(faceOf(font), text, size)
 
-const wrapText = (text: string, font: FontKey, size: number, maxWidth: number): ReadonlyArray<string> =>
-  breakLines(text, (line) => measureText(line, font, size), maxWidth)
-
 /** A `TJ` operation that shows a line in a standard font, kerned. */
 const showText = (text: string, font: FontKey): string => `${showOperand(faceOf(font), text)} TJ`
 
-const hexToRgb = (hex: string): string => {
-  const decoded = Hex.decode(hex)
-  if (Result.isFailure(decoded) || decoded.success.length < 3) return "0.000 0.000 0.000"
-  const [r, g, b] = decoded.success
-  return `${(r! / 255).toFixed(3)} ${(g! / 255).toFixed(3)} ${(b! / 255).toFixed(3)}`
-}
+const hexToRgb = rgb
 
 const num = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2)
 
@@ -2897,213 +3136,709 @@ interface EncoderState {
   readonly tablePaddingBudget: { remaining: number }
 }
 
-const ensureOpacity = (
-  state: EncoderState,
-  opacity: number,
-  usedGs: Map<string, number>,
-  gsPrefix = "GS"
-): string => {
-  const clamped = Num.clamp(opacity, { minimum: 0, maximum: 1 })
-  const key = `${gsPrefix}:${clamped.toFixed(3)}`
+// -- Rich text ----------------------------------------------------------------
+
+type FontRef = { readonly _tag: "Standard"; readonly key: FontKey } | { readonly _tag: "Custom"; readonly name: string }
+
+const spansOf = (content: Content): ReadonlyArray<Span> => {
+  const parts: ReadonlyArray<string | Span> = typeof content === "string" || "_tag" in content ? [content] : content
+  return Arr.map(parts, (part): Span => typeof part === "string" ? { _tag: "Text", text: part } : part)
+}
+
+const styleKeys = [
+  "font",
+  "bold",
+  "italic",
+  "size",
+  "color",
+  "underline",
+  "strike",
+  "highlight",
+  "characterSpacing",
+  "textTransform",
+  "vertAlign"
+] as const
+
+/** The style of `over`, with what it leaves out taken from `base`. */
+const mergeStyle = (base: TextStyle, over: TextStyle): TextStyle => {
+  const merged: Partial<Record<(typeof styleKeys)[number], unknown>> = {}
+  for (const key of styleKeys) {
+    const value = over[key] ?? base[key]
+    if (value !== undefined) merged[key] = value
+  }
+  return merged as TextStyle
+}
+
+const textError = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
+
+// Word's highlight colors, which formatted text written for Word names rather than gives in hex
+const highlightNames: Readonly<Record<string, string>> = {
+  black: "000000",
+  blue: "0000FF",
+  cyan: "00FFFF",
+  green: "00FF00",
+  magenta: "FF00FF",
+  red: "FF0000",
+  yellow: "FFFF00",
+  white: "FFFFFF",
+  darkblue: "000080",
+  darkcyan: "008080",
+  darkgreen: "008000",
+  darkmagenta: "800080",
+  darkred: "800000",
+  darkyellow: "808000",
+  darkgray: "808080",
+  lightgray: "C0C0C0"
+}
+
+/** A highlight as hex RGB: hex as given, or one of Word's named colors; none for `"none"` or a name it doesn't know. */
+const highlightColor = (value: string | undefined): string | undefined => {
+  if (value === undefined) return undefined
+  if (/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value)) return value
+  return highlightNames[Str.toLowerCase(value)]
+}
+
+interface ResolvedText {
+  readonly runs: ReadonlyArray<Run<FontRef>>
+  /** Each run as a span, with its whole style and its text already transformed. */
+  readonly spans: ReadonlyArray<Span>
+  /** The style of a line with no text. */
+  readonly empty: RunStyle<FontRef>
+}
+
+/**
+ * Resolves content against the style of the block around it: chooses each run's font (a
+ * registered font by name, otherwise a standard face) and applies text transforms.
+ */
+const resolveText = (
+  content: Content,
+  base: TextStyle,
+  defaults: { readonly size: number; readonly color: string },
+  registered: (name: string) => ParsedFont | undefined
+): ResolvedText => {
+  const styleOf = (style: TextStyle, link: string | undefined): RunStyle<FontRef> => {
+    const size = style.size ?? defaults.size
+    if (!Number.isFinite(size) || size <= 0) throw textError(`PDF text size must be a positive number, got ${size}`)
+    const spacing = style.characterSpacing ?? 0
+    if (!Number.isFinite(spacing)) throw textError(`PDF character spacing must be a finite number, got ${spacing}`)
+    const parsed = style.font === undefined ? undefined : registered(style.font)
+    const font: FontRef = parsed === undefined || style.font === undefined
+      ? { _tag: "Standard", key: pickFont(style) }
+      : { _tag: "Custom", name: style.font }
+    const shifted = style.vertAlign === "superscript" || style.vertAlign === "subscript"
+    return {
+      font,
+      face: parsed === undefined || font._tag === "Standard" ? faceOf(pickFont(style)) : parsedFace(parsed),
+      size: shifted ? size * 0.6 : size,
+      lineSize: size,
+      rise: style.vertAlign === "superscript" ? size * 0.35 : style.vertAlign === "subscript" ? -size * 0.15 : 0,
+      color: style.color ?? defaults.color,
+      underline: style.underline === true,
+      strike: style.strike === true,
+      highlight: highlightColor(style.highlight),
+      characterSpacing: spacing,
+      link
+    }
+  }
+  let previous: string | undefined
+  const runs: Array<Run<FontRef>> = []
+  const spans: Array<Span> = []
+  for (const span of spansOf(content)) {
+    const style = mergeStyle(base, span)
+    const text = transformText(Str.replace(/\r\n?/g, "\n")(span.text), style.textTransform, previous)
+    const chars = Array.from(text)
+    if (chars.length > 0) previous = chars[chars.length - 1]
+    runs.push({ text, style: styleOf(style, span.link) })
+    spans.push({
+      _tag: "Text",
+      ...style,
+      text,
+      textTransform: "none",
+      ...(span.link === undefined ? {} : { link: span.link })
+    })
+  }
+  return { runs, spans, empty: styleOf(mergeStyle(base, {}), undefined) }
+}
+
+/** The text content shows, transformed as it is drawn. */
+const plainText = (content: Content, base: TextStyle = {}): string => {
+  let previous: string | undefined
+  return Arr.join(
+    Arr.map(spansOf(content), (span) => {
+      const text = transformText(span.text, span.textTransform ?? base.textTransform, previous)
+      const chars = Array.from(text)
+      if (chars.length > 0) previous = chars[chars.length - 1]
+      return text
+    }),
+    ""
+  )
+}
+
+/** The spans of the characters from `start` to `end` of resolved text. */
+const sliceSpans = (spans: ReadonlyArray<Span>, start: number, end: number): ReadonlyArray<Span> => {
+  const out: Array<Span> = []
+  let at = 0
+  for (const span of spans) {
+    const chars = Array.from(span.text)
+    const from = Math.max(start, at)
+    const to = Math.min(end, at + chars.length)
+    if (to > from) out.push({ ...span, text: Arr.join(chars.slice(from - at, to - at), "") })
+    at += chars.length
+  }
+  return out
+}
+
+/** A paragraph piece that `flow` split off and that carries on past its last line. */
+const continues: unique symbol = Symbol.for("effect-office/Pdf/continues")
+
+const carriesOn = (block: Paragraph): boolean => Predicate.hasProperty(block, continues)
+
+const continued = (block: Paragraph): Paragraph => Object.assign({ ...block }, { [continues]: true })
+
+// -- Page resources -------------------------------------------------------------
+
+/** The resources one content stream uses, named with `prefix` so they don't clash with a page's own. */
+interface Resources {
+  readonly prefix: string
+  readonly fonts: Map<string, FontRef>
+  readonly images: Map<string, number>
+  readonly gs: Map<string, number>
+  readonly shadings: Map<string, number>
+  readonly links: Array<LinkAnnotation>
+}
+
+const makeResources = (prefix: string): Resources => ({
+  prefix,
+  fonts: new Map(),
+  images: new Map(),
+  gs: new Map(),
+  shadings: new Map(),
+  links: []
+})
+
+const fontResource = (state: EncoderState, res: Resources, font: FontRef, text: string): string => {
+  if (font._tag === "Standard") {
+    const name = `${res.prefix}${font.key}`
+    res.fonts.set(name, font)
+    return name
+  }
+  const custom = state.customFonts.get(font.name)!
+  for (const glyph of glyphsOf(parsedFace(custom.parsed), text)) {
+    if (!custom.usedGlyphs.has(glyph.id)) custom.usedGlyphs.set(glyph.id, glyph.char)
+  }
+  const name = `${res.prefix}${custom.key}`
+  res.fonts.set(name, font)
+  return name
+}
+
+const textWriter = (state: EncoderState, res: Resources): Writer<FontRef> => ({
+  fontName: (font, text) => fontResource(state, res, font, text)
+})
+
+const fontObject = (state: EncoderState, font: FontRef): number =>
+  font._tag === "Standard" ? ensureFont(state, font.key) : state.customFonts.get(font.name)!.type0Id
+
+/** The graphics state for an opacity, or none when fully opaque. */
+const opacityResource = (state: EncoderState, res: Resources, fill: number, stroke: number): string | undefined => {
+  const ca = Num.clamp(fill, { minimum: 0, maximum: 1 })
+  const CA = Num.clamp(stroke, { minimum: 0, maximum: 1 })
+  if (ca >= 1 && CA >= 1) return undefined
+  const key = `${res.prefix}:${ca.toFixed(3)}:${CA.toFixed(3)}`
   let entry = state.extGStates.get(key)
   if (entry === undefined) {
-    const name = `${gsPrefix}${state.extGStates.size + 1}`
+    const name = `${res.prefix}GS${state.extGStates.size + 1}`
     const id = alloc(
       state,
       pdfDict([
         ["Type", pdfName("ExtGState")],
-        ["ca", Number(clamped.toFixed(3))],
-        ["CA", Number(clamped.toFixed(3))]
+        ["ca", Number(ca.toFixed(3))],
+        ["CA", Number(CA.toFixed(3))]
       ])
     )
     entry = { name, id }
     state.extGStates.set(key, entry)
   }
-  usedGs.set(entry.name, entry.id)
+  res.gs.set(entry.name, entry.id)
   return entry.name
 }
 
-const renderDrawOp = (
-  state: EncoderState,
-  drawOp: DrawOp,
-  originX: number,
-  originY: number,
-  usedFonts: Set<FontKey>,
-  usedGs: Map<string, number>,
-  fontNameFor?: (fk: FontKey) => string,
-  gsPrefix?: string
-): string => {
-  const parts: Array<string> = ["q"]
-  if (drawOp.opacity !== undefined && drawOp.opacity < 1) {
-    parts.push(`/${ensureOpacity(state, drawOp.opacity, usedGs, gsPrefix)} gs`)
+const imageResource = (state: EncoderState, res: Resources, bytes: Uint8Array) =>
+  Effect.map(ensureImage(state, bytes), (id) => {
+    for (const [name, existing] of res.images) if (existing === id) return name
+    const name = `${res.prefix}Im${res.images.size + 1}`
+    res.images.set(name, id)
+    return name
+  })
+
+const colorComponents = (hex: string): ReadonlyArray<number> => Arr.map(Str.split(" ")(hexToRgb(hex)), (c) => Number(c))
+
+/** A shading for a gradient, painted with `sh` in the space the gradient's coordinates are in. */
+const shadingResource = (state: EncoderState, res: Resources, gradient: Gradient): string => {
+  if (gradient.stops.length === 0) throw textError("A PDF gradient needs at least one color stop")
+  const sorted = Arr.sort(
+    Arr.map(gradient.stops, (stop) => ({
+      offset: Num.clamp(Number.isFinite(stop.offset) ? stop.offset : 0, { minimum: 0, maximum: 1 }),
+      color: colorComponents(stop.color)
+    })),
+    Order.mapInput(Num.Order, (stop: { readonly offset: number }) => stop.offset)
+  )
+  const first = sorted[0]!
+  const last = sorted[sorted.length - 1]!
+  const stops = [
+    ...(first.offset > 0 ? [{ offset: 0, color: first.color }] : []),
+    ...sorted,
+    ...(last.offset < 1 ? [{ offset: 1, color: last.color }] : [])
+  ]
+  const interpolate = (from: ReadonlyArray<number>, to: ReadonlyArray<number>) =>
+    pdfDict([
+      ["FunctionType", 2],
+      ["Domain", pdfArray([0, 1])],
+      ["C0", pdfArray([...from])],
+      ["C1", pdfArray([...to])],
+      ["N", 1]
+    ])
+  // One piece between each pair of stops (there are stops at 0 and 1, so at least one);
+  // stops at the same offset change color there at once
+  const pieces = Arr.filter(
+    Arr.makeBy(stops.length - 1, (i) => ({ from: stops[i]!, to: stops[i + 1]! })),
+    (piece) => piece.to.offset > piece.from.offset
+  )
+  const fn = pieces.length === 1 ? interpolate(pieces[0]!.from.color, pieces[0]!.to.color) : pdfDict([
+    ["FunctionType", 3],
+    ["Domain", pdfArray([0, 1])],
+    ["Functions", pdfArray(Arr.map(pieces, (piece) => interpolate(piece.from.color, piece.to.color)))],
+    ["Bounds", pdfArray(Arr.map(pieces.slice(1), (piece) => piece.from.offset))],
+    ["Encode", pdfArray(Arr.flatMap(pieces, () => [0, 1]))]
+  ])
+  const coords = gradient.type === "linear"
+    ? [gradient.x1, gradient.y1, gradient.x2, gradient.y2]
+    : [gradient.fx ?? gradient.cx, gradient.fy ?? gradient.cy, gradient.fr ?? 0, gradient.cx, gradient.cy, gradient.r]
+  if (!Arr.every(coords, Number.isFinite)) throw textError("PDF gradient coordinates must be finite numbers")
+  const id = alloc(
+    state,
+    pdfDict([
+      ["ShadingType", gradient.type === "linear" ? 2 : 3],
+      ["ColorSpace", pdfName("DeviceRGB")],
+      ["Coords", pdfArray(coords)],
+      ["Function", fn],
+      ["Extend", pdfArray([true, true])]
+    ])
+  )
+  const name = `${res.prefix}Sh${res.shadings.size + 1}`
+  res.shadings.set(name, id)
+  return name
+}
+
+/** The `Resources` entries for what a content stream used. */
+const resourceEntries = (state: EncoderState, res: Resources): Array<readonly [string, PdfValue]> => {
+  const entries: Array<readonly [string, PdfValue]> = []
+  const named = (map: ReadonlyMap<string, number>) =>
+    pdfDict(
+      Arr.map(
+        Arr.sort(Arr.fromIterable(map), Order.mapInput(Str.Order, (entry: readonly [string, number]) => entry[0])),
+        ([n, id]) => [n, pdfRef(id)] as const
+      )
+    )
+  if (res.fonts.size > 0) {
+    const fonts = new Map(Arr.map([...res.fonts], ([n, font]) => [n, fontObject(state, font)] as const))
+    entries.push(["Font", named(fonts)])
   }
-  const paintOp = (fill: string | undefined, stroke: string | undefined): string =>
-    fill !== undefined && stroke !== undefined ? "B" : fill !== undefined ? "f" : stroke !== undefined ? "S" : "n"
-  switch (drawOp.op) {
-    case "rect": {
-      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
-      if (drawOp.stroke !== undefined) {
-        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
-        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
-          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
-        }
+  if (res.images.size > 0) entries.push(["XObject", named(res.images)])
+  if (res.gs.size > 0) entries.push(["ExtGState", named(res.gs)])
+  if (res.shadings.size > 0) entries.push(["Shading", named(res.shadings)])
+  return entries
+}
+
+// -- Drawing ----------------------------------------------------------------------
+
+/** Where drawing operations run: the matrix to page space, and whether y grows down. */
+interface DrawFrame {
+  readonly ctm: Matrix
+  readonly flipped: boolean
+}
+
+const identity: Matrix = [1, 0, 0, 1, 0, 0]
+
+const matrixOps = (m: Matrix): string =>
+  Arr.join(Arr.map(m, (v, i) => i < 4 ? (Number.isInteger(v) ? String(v) : v.toFixed(4)) : num(v)), " ")
+
+/** The page-space box around a rectangle in operation space. */
+const pageRect = (
+  ctm: Matrix,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): readonly [number, number, number, number] => {
+  const corners = [
+    apply(ctm, x, y),
+    apply(ctm, x + width, y),
+    apply(ctm, x, y + height),
+    apply(ctm, x + width, y + height)
+  ]
+  const xs = Arr.map(corners, ([cx]) => cx)
+  const ys = Arr.map(corners, ([, cy]) => cy)
+  const round = (n: number) => Num.round(n, 2)
+  const least = (values: ReadonlyArray<number>) =>
+    Arr.reduce(values, Number.POSITIVE_INFINITY, (a, b) => Math.min(a, b))
+  const most = (values: ReadonlyArray<number>) => Arr.reduce(values, Number.NEGATIVE_INFINITY, (a, b) => Math.max(a, b))
+  return [round(least(xs)), round(least(ys)), round(most(xs)), round(most(ys))]
+}
+
+const transformMatrix = (step: Transform): Matrix => {
+  const about = (m: Matrix, origin: readonly [number, number] | undefined): Matrix =>
+    origin === undefined
+      ? m
+      : multiply(multiply([1, 0, 0, 1, -origin[0], -origin[1]], m), [1, 0, 0, 1, origin[0], origin[1]])
+  if ("translate" in step) return [1, 0, 0, 1, step.translate[0], step.translate[1]]
+  if ("rotate" in step) {
+    const radians = (step.rotate * Math.PI) / 180
+    return about([Math.cos(radians), Math.sin(radians), -Math.sin(radians), Math.cos(radians), 0, 0], step.origin)
+  }
+  if ("scale" in step) {
+    const [sx, sy] = typeof step.scale === "number" ? [step.scale, step.scale] : step.scale
+    return about([sx, 0, 0, sy, 0, 0], step.origin)
+  }
+  return step.matrix
+}
+
+const kappa = 0.55228475
+
+const ellipsePath = (cx: number, cy: number, rx: number, ry: number): string => {
+  const kx = rx * kappa
+  const ky = ry * kappa
+  return Arr.join([
+    `${num(cx + rx)} ${num(cy)} m`,
+    `${num(cx + rx)} ${num(cy + ky)} ${num(cx + kx)} ${num(cy + ry)} ${num(cx)} ${num(cy + ry)} c`,
+    `${num(cx - kx)} ${num(cy + ry)} ${num(cx - rx)} ${num(cy + ky)} ${num(cx - rx)} ${num(cy)} c`,
+    `${num(cx - rx)} ${num(cy - ky)} ${num(cx - kx)} ${num(cy - ry)} ${num(cx)} ${num(cy - ry)} c`,
+    `${num(cx + kx)} ${num(cy - ry)} ${num(cx + rx)} ${num(cy - ky)} ${num(cx + rx)} ${num(cy)} c`,
+    "h"
+  ], " ")
+}
+
+const rectPath = (x: number, y: number, w: number, h: number, radius: number | undefined): string => {
+  const rad = radius === undefined ? 0 : Num.clamp(radius, { minimum: 0, maximum: Math.min(w, h) / 2 })
+  if (!(rad > 0)) return `${num(x)} ${num(y)} ${num(w)} ${num(h)} re`
+  const k = rad * kappa
+  return Arr.join([
+    `${num(x + rad)} ${num(y)} m`,
+    `${num(x + w - rad)} ${num(y)} l`,
+    `${num(x + w - rad + k)} ${num(y)} ${num(x + w)} ${num(y + rad - k)} ${num(x + w)} ${num(y + rad)} c`,
+    `${num(x + w)} ${num(y + h - rad)} l`,
+    `${num(x + w)} ${num(y + h - rad + k)} ${num(x + w - rad + k)} ${num(y + h)} ${num(x + w - rad)} ${num(y + h)} c`,
+    `${num(x + rad)} ${num(y + h)} l`,
+    `${num(x + rad - k)} ${num(y + h)} ${num(x)} ${num(y + h - rad + k)} ${num(x)} ${num(y + h - rad)} c`,
+    `${num(x)} ${num(y + rad)} l`,
+    `${num(x)} ${num(y + rad - k)} ${num(x + rad - k)} ${num(y)} ${num(x + rad)} ${num(y)} c`,
+    "h"
+  ], " ")
+}
+
+const segmentsPath = (segments: ReadonlyArray<PathSegment>): string => {
+  const parts: Array<string> = []
+  let x = 0
+  let y = 0
+  let startX = 0
+  let startY = 0
+  for (const seg of segments) {
+    switch (seg.cmd) {
+      case "M":
+        parts.push(`${num(seg.x)} ${num(seg.y)} m`)
+        x = startX = seg.x
+        y = startY = seg.y
+        break
+      case "L":
+        parts.push(`${num(seg.x)} ${num(seg.y)} l`)
+        x = seg.x
+        y = seg.y
+        break
+      case "C":
+        parts.push(`${num(seg.x1)} ${num(seg.y1)} ${num(seg.x2)} ${num(seg.y2)} ${num(seg.x)} ${num(seg.y)} c`)
+        x = seg.x
+        y = seg.y
+        break
+      case "Q": {
+        const c = quadratic(x, y, seg.x1, seg.y1, seg.x, seg.y)
+        if (c.cmd === "C") parts.push(`${num(c.x1)} ${num(c.y1)} ${num(c.x2)} ${num(c.y2)} ${num(c.x)} ${num(c.y)} c`)
+        x = seg.x
+        y = seg.y
+        break
       }
-      const x = originX + drawOp.x
-      const y = originY + drawOp.y
-      const w = drawOp.width
-      const h = drawOp.height
-      const rad = drawOp.radius === undefined
-        ? 0
-        : Num.clamp(drawOp.radius, { minimum: 0, maximum: Math.min(w, h) / 2 })
-      if (rad <= 0) {
-        parts.push(`${num(x)} ${num(y)} ${num(w)} ${num(h)} re ${paintOp(drawOp.fill, drawOp.stroke)}`)
-      } else {
-        const k = rad * 0.55228475
-        parts.push(
-          `${num(x + rad)} ${num(y)} m`,
-          `${num(x + w - rad)} ${num(y)} l`,
-          `${num(x + w - rad + k)} ${num(y)} ${num(x + w)} ${num(y + rad - k)} ${num(x + w)} ${num(y + rad)} c`,
-          `${num(x + w)} ${num(y + h - rad)} l`,
-          `${num(x + w)} ${num(y + h - rad + k)} ${num(x + w - rad + k)} ${num(y + h)} ${num(x + w - rad)} ${
-            num(y + h)
-          } c`,
-          `${num(x + rad)} ${num(y + h)} l`,
-          `${num(x + rad - k)} ${num(y + h)} ${num(x)} ${num(y + h - rad + k)} ${num(x)} ${num(y + h - rad)} c`,
-          `${num(x)} ${num(y + rad)} l`,
-          `${num(x)} ${num(y + rad - k)} ${num(x + rad - k)} ${num(y)} ${num(x + rad)} ${num(y)} c`,
-          `h ${paintOp(drawOp.fill, drawOp.stroke)}`
-        )
-      }
-      break
+      case "Z":
+        parts.push("h")
+        x = startX
+        y = startY
+        break
     }
-    case "circle": {
-      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
-      if (drawOp.stroke !== undefined) {
-        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
-        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
-          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
-        }
-      }
-      const cx = originX + drawOp.cx
-      const cy = originY + drawOp.cy
-      const r = drawOp.r
-      const k = r * 0.55228475
-      parts.push(
-        `${num(cx + r)} ${num(cy)} m`,
-        `${num(cx + r)} ${num(cy + k)} ${num(cx + k)} ${num(cy + r)} ${num(cx)} ${num(cy + r)} c`,
-        `${num(cx - k)} ${num(cy + r)} ${num(cx - r)} ${num(cy + k)} ${num(cx - r)} ${num(cy)} c`,
-        `${num(cx - r)} ${num(cy - k)} ${num(cx - k)} ${num(cy - r)} ${num(cx)} ${num(cy - r)} c`,
-        `${num(cx + k)} ${num(cy - r)} ${num(cx + r)} ${num(cy - k)} ${num(cx + r)} ${num(cy)} c`,
-        `h ${paintOp(drawOp.fill, drawOp.stroke)}`
-      )
-      break
-    }
-    case "line": {
-      parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
-      if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
-        parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
-      }
-      parts.push(
-        `${num(originX + drawOp.x1)} ${num(originY + drawOp.y1)} m ${num(originX + drawOp.x2)} ${
-          num(originY + drawOp.y2)
-        } l S`
-      )
-      break
-    }
+  }
+  return Arr.join(parts, " ")
+}
+
+/** The path operators that trace a shape. */
+const shapePath = (shape: ClipShape): string => {
+  switch (shape.op) {
+    case "rect":
+      return rectPath(shape.x, shape.y, shape.width, shape.height, shape.radius)
+    case "circle":
+      return ellipsePath(shape.cx, shape.cy, shape.r, shape.r)
+    case "ellipse":
+      return ellipsePath(shape.cx, shape.cy, shape.rx, shape.ry)
+    case "polygon":
+      return shape.points.length === 0 ? "" : Arr.join([
+        ...Arr.map(shape.points, ([px, py], i) => `${num(px)} ${num(py)} ${i === 0 ? "m" : "l"}`),
+        "h"
+      ], " ")
     case "path": {
-      if (drawOp.fill !== undefined) parts.push(`${hexToRgb(drawOp.fill)} rg`)
-      if (drawOp.stroke !== undefined) {
-        parts.push(`${hexToRgb(drawOp.stroke)} RG ${num(drawOp.lineWidth ?? 1)} w`)
-        if (drawOp.dash !== undefined && drawOp.dash.length > 0) {
-          parts.push(`[${Arr.join(Arr.map(drawOp.dash, num), " ")}] 0 d`)
-        }
+      if (shape.d !== undefined && shape.segments !== undefined) {
+        throw textError("A PDF path takes segments or d, not both")
       }
-      for (const seg of drawOp.segments) {
-        if (seg.cmd === "M") parts.push(`${num(originX + seg.x)} ${num(originY + seg.y)} m`)
-        else if (seg.cmd === "L") parts.push(`${num(originX + seg.x)} ${num(originY + seg.y)} l`)
-        else if (seg.cmd === "C") {
-          parts.push(
-            `${num(originX + seg.x1)} ${num(originY + seg.y1)} ${num(originX + seg.x2)} ${num(originY + seg.y2)} ${
-              num(originX + seg.x)
-            } ${num(originY + seg.y)} c`
-          )
-        } else {
-          parts.push("h")
-        }
-      }
-      parts.push(paintOp(drawOp.fill, drawOp.stroke))
-      break
+      if (shape.d === undefined) return segmentsPath(shape.segments ?? [])
+      return segmentsPath(parseSvgPath(shape.d))
     }
-    case "text": {
-      const font = pickFont({ font: drawOp.font, bold: drawOp.bold, italic: drawOp.italic })
-      usedFonts.add(font)
-      const fontResName = fontNameFor === undefined ? font : fontNameFor(font)
-      const size = drawOp.size ?? 10
-      const color = drawOp.color ?? "0F172A"
-      const x = originX + drawOp.x
-      const y = originY + drawOp.y
-      const rad = ((drawOp.rotate ?? 0) * Math.PI) / 180
-      const cos = Math.cos(rad)
-      const sin = Math.sin(rad)
-      parts.push(
-        `BT /${fontResName} ${num(size)} Tf ${hexToRgb(color)} rg ${cos.toFixed(4)} ${sin.toFixed(4)} ${
-          (-sin).toFixed(4)
-        } ${cos.toFixed(4)} ${num(x)} ${num(y)} Tm ${showText(drawOp.text, font)} ET`
-      )
-      break
-    }
+  }
+}
+
+const strokeOps = (style: {
+  readonly stroke?: string | undefined
+  readonly lineWidth?: number | undefined
+  readonly dash?: ReadonlyArray<number> | undefined
+  readonly lineCap?: "butt" | "round" | "square" | undefined
+  readonly lineJoin?: "miter" | "round" | "bevel" | undefined
+  readonly miterLimit?: number | undefined
+}): ReadonlyArray<string> => {
+  if (style.stroke === undefined) return []
+  const parts = [`${hexToRgb(style.stroke)} RG ${num(style.lineWidth ?? 1)} w`]
+  if (style.dash !== undefined && style.dash.length > 0) parts.push(`[${Arr.join(Arr.map(style.dash, num), " ")}] 0 d`)
+  if (style.lineCap !== undefined) parts.push(`${style.lineCap === "butt" ? 0 : style.lineCap === "round" ? 1 : 2} J`)
+  if (style.lineJoin !== undefined) {
+    parts.push(`${style.lineJoin === "miter" ? 0 : style.lineJoin === "round" ? 1 : 2} j`)
+  }
+  if (style.miterLimit !== undefined) parts.push(`${num(style.miterLimit)} M`)
+  return parts
+}
+
+const paintShape = (state: EncoderState, res: Resources, path: string, style: ShapeStyle): string => {
+  // A shape with no path draws nothing
+  if (path.length === 0) return ""
+  const parts: Array<string> = ["q"]
+  const gs = opacityResource(
+    state,
+    res,
+    style.fillOpacity ?? style.opacity ?? 1,
+    style.strokeOpacity ?? style.opacity ?? 1
+  )
+  if (gs !== undefined) parts.push(`/${gs} gs`)
+  const evenOdd = style.fillRule === "evenodd"
+  const { fill, stroke } = style
+  if (fill !== undefined && typeof fill !== "string") {
+    const shading = shadingResource(state, res, fill)
+    parts.push(`q ${path} ${evenOdd ? "W*" : "W"} n /${shading} sh Q`)
+    if (stroke !== undefined) parts.push(...strokeOps(style), `${path} S`)
+  } else {
+    if (fill !== undefined) parts.push(`${hexToRgb(fill)} rg`)
+    parts.push(...strokeOps(style))
+    const paint = fill !== undefined && stroke !== undefined
+      ? (evenOdd ? "B*" : "B")
+      : fill !== undefined
+      ? (evenOdd ? "f*" : "f")
+      : stroke !== undefined
+      ? "S"
+      : "n"
+    parts.push(`${path} ${paint}`)
   }
   parts.push("Q")
   return Arr.join(parts, " ")
 }
 
-const renderStamps = (
+/** Writes laid-out lines, each at the frame `lineFrame` gives it, and records their links. */
+const writeLines = (
   state: EncoderState,
-  stamps: ReadonlyArray<StampOptions>,
-  pageWidth: number,
-  pageHeight: number,
-  usedFonts: Set<FontKey>,
-  usedGs: Map<string, number>,
-  fontNameFor?: (fk: FontKey) => string,
-  gsPrefix?: string
+  res: Resources,
+  ctm: Matrix,
+  lines: ReadonlyArray<Line<FontRef>>,
+  lineFrame: (line: Line<FontRef>, index: number) => Matrix
 ): ReadonlyArray<string> => {
-  const out: Array<string> = []
-  for (const s of stamps) {
-    if (s.text !== undefined && s.text.length > 0) {
-      const size = s.size ?? 42
-      const x = s.x ?? pageWidth * 0.22
-      const y = s.y ?? pageHeight * 0.42
-      out.push(
-        renderDrawOp(
-          state,
-          {
-            op: "text",
-            text: s.text,
-            x,
-            y,
-            size,
-            bold: true,
-            color: s.color ?? "64748B",
-            rotate: s.rotate ?? 0,
-            opacity: s.opacity ?? 0.3
-          },
-          0,
-          0,
-          usedFonts,
-          usedGs,
-          fontNameFor,
-          gsPrefix
-        )
-      )
+  const writer = textWriter(state, res)
+  return Arr.flatMap(lines, (line, i) => {
+    const frame = lineFrame(line, i)
+    const written = writeLine(line, frame, writer)
+    for (const link of written.links) {
+      res.links.push({ rect: pageRect(multiply(frame, ctm), link.x, link.y, link.width, link.height), url: link.url })
     }
-    if (s.ops !== undefined) {
-      for (const op of s.ops) {
-        out.push(renderDrawOp(state, op, 0, 0, usedFonts, usedGs, fontNameFor, gsPrefix))
+    return written.ops
+  })
+}
+
+const registeredIn = (state: EncoderState) => (name: string): ParsedFont | undefined =>
+  state.customFonts.get(name)?.parsed
+
+const drawOps = (
+  state: EncoderState,
+  res: Resources,
+  ops: ReadonlyArray<DrawOp>,
+  frame: DrawFrame
+): Effect.Effect<ReadonlyArray<string>, OfficeError> =>
+  Effect.forEach(ops, (op) => drawOp(state, res, op, frame), { concurrency: 1 })
+
+const drawOp = (
+  state: EncoderState,
+  res: Resources,
+  op: DrawOp,
+  frame: DrawFrame
+): Effect.Effect<string, OfficeError> =>
+  Effect.gen(function*() {
+    switch (op.op) {
+      case "rect":
+      case "circle":
+      case "ellipse":
+      case "polygon":
+      case "path":
+        return paintShape(state, res, shapePath(op), op)
+      case "line": {
+        const parts: Array<string> = ["q"]
+        const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
+        if (gs !== undefined) parts.push(`/${gs} gs`)
+        parts.push(...strokeOps(op), `${num(op.x1)} ${num(op.y1)} m ${num(op.x2)} ${num(op.y2)} l S`, "Q")
+        return Arr.join(parts, " ")
+      }
+      case "text": {
+        const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, registeredIn(state))
+        const laid = layoutRuns(text.runs, { lineHeight: op.lineHeight ?? 1.35, empty: text.empty })
+        const radians = ((op.rotate ?? 0) * Math.PI) / 180
+        const cos = Math.cos(radians)
+        const sin = Math.sin(radians)
+        const origin: Matrix = frame.flipped ? [cos, sin, sin, -cos, op.x, op.y] : [cos, sin, -sin, cos, op.x, op.y]
+        // The first baseline sits at x, y; later lines go down from it
+        const first = laid.lines[0]!
+        let top = 0
+        const lines = writeLines(state, res, frame.ctm, laid.lines, (line) => {
+          const down = top + line.baseline - first.baseline
+          top += line.height
+          const dx = op.align === "right" ? -line.width : op.align === "center" ? -line.width / 2 : 0
+          return multiply([1, 0, 0, 1, dx, -down], origin)
+        })
+        const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
+        return Arr.join(["q", ...(gs === undefined ? [] : [`/${gs} gs`]), ...lines, "Q"], " ")
+      }
+      case "textBox": {
+        const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, registeredIn(state))
+        const options = {
+          width: op.width,
+          lineHeight: op.lineHeight ?? 1.35,
+          align: op.align,
+          empty: text.empty
+        }
+        const all = layoutRuns(text.runs, options)
+        const laid = op.overflow === "clip" || op.overflow === "ellipsis"
+          ? fitLines(text.runs, all, options, op.height, op.overflow === "ellipsis")
+          : all
+        const share = op.valign === "middle" ? 0.5 : op.valign === "bottom" ? 1 : 0
+        let down = (op.height - laid.height) * share
+        const lines = writeLines(state, res, frame.ctm, laid.lines, (line) => {
+          const baseline = down + line.baseline
+          down += line.height
+          const x = op.x + alignOffset(line, op.width, op.align)
+          return frame.flipped ? [1, 0, 0, -1, x, op.y + baseline] : [1, 0, 0, 1, x, op.y + op.height - baseline]
+        })
+        const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
+        return Arr.join(["q", ...(gs === undefined ? [] : [`/${gs} gs`]), ...lines, "Q"], " ")
+      }
+      case "image": {
+        const info = inspectImage(op.bytes)
+        const name = yield* imageResource(state, res, op.bytes)
+        const fit = op.fit ?? "contain"
+        const scale = fit === "contain"
+          ? Math.min(op.width / info.width, op.height / info.height)
+          : Math.max(op.width / info.width, op.height / info.height)
+        const width = fit === "fill" ? op.width : info.width * scale
+        const height = fit === "fill" ? op.height : info.height * scale
+        const across = op.align === "left" ? 0 : op.align === "right" ? 1 : 0.5
+        const down = op.valign === "top" ? 0 : op.valign === "bottom" ? 1 : 0.5
+        const x = op.x + (op.width - width) * across
+        const placement: Matrix = frame.flipped
+          ? [width, 0, 0, -height, x, op.y + (op.height - height) * down + height]
+          : [width, 0, 0, height, x, op.y + (op.height - height) * (1 - down)]
+        const parts: Array<string> = ["q"]
+        const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
+        if (gs !== undefined) parts.push(`/${gs} gs`)
+        if (fit === "cover") parts.push(`${rectPath(op.x, op.y, op.width, op.height, undefined)} W n`)
+        parts.push(`${matrixOps(placement)} cm /${name} Do`, "Q")
+        return Arr.join(parts, " ")
+      }
+      case "link": {
+        res.links.push({ rect: pageRect(frame.ctm, op.x, op.y, op.width, op.height), url: op.url })
+        return ""
+      }
+      case "group": {
+        const parts: Array<string> = ["q"]
+        let ctm = frame.ctm
+        for (const step of op.transform ?? []) {
+          const m = transformMatrix(step)
+          if (!Arr.every(m, Number.isFinite)) throw textError("A PDF drawing transform must be made of finite numbers")
+          parts.push(`${matrixOps(m)} cm`)
+          ctm = multiply(m, ctm)
+        }
+        if (op.clip !== undefined) {
+          // Clipping to a shape with no path leaves nothing to see
+          const clip = shapePath(op.clip)
+          parts.push(clip.length === 0 ? "0 0 0 0 re W n" : `${clip} ${op.clip.fillRule === "evenodd" ? "W*" : "W"} n`)
+        }
+        const children = yield* drawOps(state, res, op.ops, { ctm, flipped: frame.flipped })
+        parts.push(...children, "Q")
+        return Arr.join(parts, " ")
       }
     }
-  }
-  return out
+  })
+
+/** Draws a drawing block whose box has its bottom left at `x`, `bottom` on the page. */
+const drawingOps = (
+  state: EncoderState,
+  res: Resources,
+  block: Drawing,
+  x: number,
+  bottom: number
+): Effect.Effect<string, OfficeError> => {
+  const flipped = block.origin === "top-left"
+  const ctm: Matrix = flipped ? [1, 0, 0, -1, x, bottom + block.height] : [1, 0, 0, 1, x, bottom]
+  return Effect.map(
+    drawOps(state, res, block.ops, { ctm, flipped }),
+    (ops) => Arr.join([`q ${matrixOps(ctm)} cm`, ...ops, "Q"], "\n")
+  )
 }
+
+const renderStamps = (
+  state: EncoderState,
+  res: Resources,
+  stamps: ReadonlyArray<StampOptions>,
+  pageWidth: number,
+  pageHeight: number
+): Effect.Effect<ReadonlyArray<string>, OfficeError> =>
+  Effect.gen(function*() {
+    const out: Array<string> = []
+    const frame: DrawFrame = { ctm: identity, flipped: false }
+    for (const s of stamps) {
+      if (s.text !== undefined && s.text.length > 0) {
+        const watermark = yield* drawOp(state, res, {
+          op: "text",
+          text: s.text,
+          x: s.x ?? pageWidth * 0.22,
+          y: s.y ?? pageHeight * 0.42,
+          size: s.size ?? 42,
+          bold: true,
+          color: s.color ?? "64748B",
+          rotate: s.rotate ?? 0,
+          opacity: s.opacity ?? 0.3
+        }, frame)
+        out.push(watermark)
+      }
+      if (s.ops !== undefined) {
+        const drawn = yield* drawOps(state, res, s.ops, frame)
+        out.push(...drawn)
+      }
+    }
+    return out
+  })
 
 const alloc = (state: EncoderState, value: PdfValue): number => {
   const id = state.nextId++
@@ -3197,9 +3932,6 @@ const ensureImage = (state: EncoderState, bytes: Uint8Array): Effect.Effect<numb
     state.imageCache.push({ bytes, id })
     return id
   })
-
-const wrapCustomText = (text: string, font: ParsedFont, size: number, maxWidth: number): ReadonlyArray<string> =>
-  breakLines(text, (line) => measureLine(parsedFace(font), line, size), maxWidth)
 
 const finalizeCustomFont = (
   state: EncoderState,
@@ -3345,6 +4077,95 @@ const cropBoxToPdfRect = ([x, y, width, height]: readonly [number, number, numbe
   y + height
 ]
 
+/** A link annotation object for a link: a URL, or `#page:N` resolved once every page has an id. */
+const linkAnnotation = (state: EncoderState, annot: LinkAnnotation): number => {
+  const pageMatch = /^#page:(\d+)$/.exec(annot.url)
+  if (pageMatch !== null) {
+    const annotId = alloc(
+      state,
+      pdfDict([
+        ["Type", pdfName("Annot")],
+        ["Subtype", pdfName("Link")],
+        ["Rect", pdfArray([...annot.rect])],
+        ["Border", pdfArray([0, 0, 0])]
+      ])
+    )
+    state.pendingInternalLinks.push({ annotId, targetPage: Math.max(0, Number(pageMatch[1]) - 1) })
+    return annotId
+  }
+  return alloc(
+    state,
+    pdfDict([
+      ["Type", pdfName("Annot")],
+      ["Subtype", pdfName("Link")],
+      ["Rect", pdfArray([...annot.rect])],
+      ["Border", pdfArray([0, 0, 0])],
+      [
+        "A",
+        pdfDict([
+          ["Type", pdfName("Action")],
+          ["S", pdfName("URI")],
+          ["URI", pdfString(encodePdfUri(annot.url))]
+        ])
+      ]
+    ])
+  )
+}
+
+const tableTextSize = 9.2
+const tableLineHeight = 1.3
+const tablePadX = 6
+const tablePadY = 5
+
+/** A table cell's text, resolved in the style of its row. */
+const cellText = (
+  raw: Content | TableCell | undefined,
+  isHeader: boolean,
+  defaultColor: string,
+  registered: (name: string) => ParsedFont | undefined
+): ResolvedText => {
+  const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
+  const content: Content = raw === undefined ? "" : tc === undefined ? raw as Content : tc.text
+  const base: TextStyle = tc === undefined ? { bold: isHeader } : { ...tc, bold: tc.bold ?? isHeader }
+  return resolveText(content, base, { size: tableTextSize, color: defaultColor }, registered)
+}
+
+const isTableCell = (cell: Content | TableCell): cell is TableCell =>
+  typeof cell !== "string" && "_tag" in cell && cell._tag === "TableCell"
+
+const paragraphPadding = (block: Paragraph) =>
+  block.fill !== undefined || block.leftBorder !== undefined ? { x: 10, y: 6 } : { x: 0, y: 0 }
+
+/** A paragraph's text laid out across `width` (the content width, before its padding). */
+const layoutParagraph = (
+  block: Paragraph,
+  width: number,
+  registered: (name: string) => ParsedFont | undefined
+) => {
+  const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, registered)
+  const laid = layoutRuns(text.runs, {
+    width: width - paragraphPadding(block).x * 2,
+    indent: block.indent,
+    lineHeight: block.lineHeight ?? 1.35,
+    align: block.align,
+    empty: text.empty,
+    endsParagraph: !carriesOn(block)
+  })
+  return { text, laid }
+}
+
+const listTextSize = 10
+const listIndent = 16
+
+const layoutListItem = (
+  item: Content,
+  width: number,
+  registered: (name: string) => ParsedFont | undefined
+) => {
+  const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, registered)
+  return layoutRuns(text.runs, { width: width - listIndent, lineHeight: 1.35, empty: text.empty })
+}
+
 const renderNewPage = (
   state: EncoderState,
   pageSpec: Page,
@@ -3352,40 +4173,28 @@ const renderNewPage = (
 ): Effect.Effect<number, OfficeError> =>
   Effect.gen(function*() {
     const ops: Array<string> = []
-    const usedFonts = new Set<FontKey>()
-    const usedCustomFonts = new Set<string>()
-    const usedImages: Array<readonly [string, number]> = []
-    const usedGs = new Map<string, number>()
-    const linkAnnots: Array<LinkAnnotation> = [...(pageSpec.annotations ?? [])]
+    const res = makeResources("")
+    const registered = registeredIn(state)
+    res.links.push(...(pageSpec.annotations ?? []))
     const contentWidth = pageSpec.width - pageSpec.margin * 2
     let y = pageSpec.height - pageSpec.margin
 
-    const drawTextLine = (text: string, x: number, baselineY: number, font: FontKey, size: number, color: string) => {
-      usedFonts.add(font)
-      ops.push(
-        `BT /${font} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
-          showText(text, font)
-        } ET`
-      )
+    /** Writes lines downward from `top`, each started where `startOf` says. */
+    const drawLines = (lines: ReadonlyArray<Line<FontRef>>, top: number, startOf: (line: Line<FontRef>) => number) => {
+      let lineTop = top
+      ops.push(...writeLines(state, res, identity, lines, (line) => {
+        const baseline = lineTop - line.baseline
+        lineTop -= line.height
+        return [1, 0, 0, 1, startOf(line), baseline]
+      }))
     }
 
-    const drawCustomTextLine = (
-      text: string,
-      x: number,
-      baselineY: number,
-      custom: CustomFontState,
-      size: number,
-      color: string
-    ) => {
-      usedCustomFonts.add(custom.key)
-      const face = parsedFace(custom.parsed)
-      for (const glyph of glyphsOf(face, text)) {
-        if (!custom.usedGlyphs.has(glyph.id)) custom.usedGlyphs.set(glyph.id, glyph.char)
-      }
+    const drawTextLine = (text: string, x: number, baselineY: number, font: FontKey, size: number, color: string) => {
+      const name = fontResource(state, res, { _tag: "Standard", key: font }, text)
       ops.push(
-        `BT /${custom.key} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
-          showOperand(face, text)
-        } TJ ET`
+        `BT /${name} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
+          showText(text, font)
+        } ET`
       )
     }
 
@@ -3400,21 +4209,13 @@ const renderNewPage = (
     for (const block of pageSpec.blocks) {
       switch (block._tag) {
         case "Paragraph": {
-          const custom = block.font === undefined ? undefined : state.customFonts.get(block.font)
-          const font = pickFont(block)
-          const size = block.size ?? 10
-          const color = block.color ?? "1E293B"
-          const lineHeight = size * (block.lineHeight ?? 1.35)
-          const padX = block.fill !== undefined || block.leftBorder !== undefined ? 10 : 0
-          const padY = block.fill !== undefined || block.leftBorder !== undefined ? 6 : 0
+          const pad = paragraphPadding(block)
           y -= block.spaceBefore ?? 0
-          const lines = custom !== undefined
-            ? wrapCustomText(block.text, custom.parsed, size, contentWidth - padX * 2)
-            : wrapText(block.text, font, size, contentWidth - padX * 2)
-          const boxHeight = lines.length * lineHeight + padY * 2
+          const { laid } = layoutParagraph(block, contentWidth, registered)
+          const boxHeight = laid.height + pad.y * 2
           const boxBottom = y - boxHeight
           if (block.link !== undefined) {
-            linkAnnots.push({
+            res.links.push({
               rect: [pageSpec.margin, boxBottom, pageSpec.margin + contentWidth, y],
               url: block.link
             })
@@ -3425,42 +4226,24 @@ const renderNewPage = (
           if (block.leftBorder !== undefined) {
             drawRect(pageSpec.margin, boxBottom, 2.5, boxHeight, block.leftBorder)
           }
-          let cursorY = y - padY - size * 0.85
-          for (const lineText of lines) {
-            const width = custom !== undefined
-              ? measureLine(parsedFace(custom.parsed), lineText, size)
-              : measureText(lineText, font, size)
-            const x = block.align === "center"
-              ? pageSpec.margin + (contentWidth - width) / 2
-              : block.align === "right"
-              ? pageSpec.margin + contentWidth - padX - width
-              : pageSpec.margin + padX
-            if (custom !== undefined) {
-              drawCustomTextLine(lineText, x, cursorY, custom, size, color)
-            } else {
-              drawTextLine(lineText, x, cursorY, font, size, color)
-            }
-            cursorY -= lineHeight
-          }
+          const textWidth = contentWidth - pad.x * 2
+          drawLines(
+            laid.lines,
+            y - pad.y,
+            (line) => pageSpec.margin + pad.x + alignOffset(line, textWidth, block.align)
+          )
           y = boxBottom - (block.spaceAfter ?? 7)
           break
         }
         case "List": {
-          const font: FontKey = "F1"
-          const size = 10
-          const lineHeight = size * 1.35
-          const indent = 16
           const start = block.start ?? 1
           for (const [index, item] of block.items.entries()) {
             const marker = block.kind === "bullet" ? "•" : `${start + index}.`
-            const lines = wrapText(item, font, size, contentWidth - indent)
-            drawTextLine(marker, pageSpec.margin + 4, y - size * 0.85, font, size, "0F172A")
-            let cursorY = y - size * 0.85
-            for (const lineText of lines) {
-              drawTextLine(lineText, pageSpec.margin + indent, cursorY, font, size, "1E293B")
-              cursorY -= lineHeight
-            }
-            y -= lines.length * lineHeight + 3
+            const laid = layoutListItem(item, contentWidth, registered)
+            const first = laid.lines[0]!
+            drawTextLine(marker, pageSpec.margin + 4, y - first.baseline, "F1", listTextSize, "0F172A")
+            drawLines(laid.lines, y, (line) => pageSpec.margin + listIndent + line.indent)
+            y -= laid.height + 3
           }
           y -= 5
           break
@@ -3470,13 +4253,8 @@ const renderNewPage = (
           const widths = Arr.makeBy(cols, (c) => block.widths?.[c] ?? contentWidth / cols)
           const totalWidth = Num.sumAll(widths)
           const borderColor = block.borderColor ?? "CBD5E1"
-          const size = 9.2
-          const lineHeight = size * 1.3
-          const padX = 6
-          const padY = 5
           for (const [rowIndex, row] of block.rows.entries()) {
             const isHeader = block.header === true && rowIndex === 0
-            const defaultFont: FontKey = isHeader ? "F2" : "F1"
             const defaultColor = isHeader ? (block.headerColor ?? "FFFFFF") : "1E293B"
             const rowFill = isHeader
               ? block.headerFill ?? "0F172A"
@@ -3487,51 +4265,40 @@ const renderNewPage = (
             const cellInfos: Array<{
               readonly x: number
               readonly w: number
-              readonly lines: ReadonlyArray<string>
-              readonly font: FontKey
-              readonly color: string
+              readonly lines: ReadonlyArray<Line<FontRef>>
               readonly fill: string | undefined
-              readonly align: "left" | "center" | "right"
+              readonly align: "left" | "center" | "right" | "justify"
             }> = []
             let col = 0
             let cx = pageSpec.margin
-            let maxLines = 1
+            let contentHeight = 0
             for (let idx = 0; col < cols; idx++) {
               const raw = row[idx]
-              const tc = raw !== undefined && typeof raw !== "string" ? raw : undefined
+              const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
               const span = Num.clamp(cellColSpan(raw), { minimum: 1, maximum: cols - col })
               const w = Num.sumAll(widths.slice(col, col + span))
-              const font: FontKey = tc?.bold === true ? "F2" : defaultFont
-              const color = tc?.color ?? defaultColor
-              const lines = wrapText(cellTextOf(raw), font, size, Math.max(20, w - padX * 2))
-              if (lines.length > maxLines) maxLines = lines.length
-              cellInfos.push({
-                x: cx,
-                w,
-                lines,
-                font,
-                color,
-                fill: tc?.fill ?? rowFill,
-                align: tc?.align ?? "left"
+              const text = cellText(raw, isHeader, defaultColor, registered)
+              const align = tc?.align ?? "left"
+              const laid = layoutRuns(text.runs, {
+                width: Math.max(20, w - tablePadX * 2),
+                lineHeight: tableLineHeight,
+                align,
+                empty: text.empty
               })
+              contentHeight = Math.max(contentHeight, laid.height)
+              cellInfos.push({ x: cx, w, lines: laid.lines, fill: tc?.fill ?? rowFill, align })
               cx += w
               col += span
             }
-            const rowHeight = maxLines * lineHeight + padY * 2
+            const rowHeight = Math.max(contentHeight, tableTextSize * tableLineHeight) + tablePadY * 2
             const rowBottom = y - rowHeight
             for (const ci of cellInfos) {
               if (ci.fill !== undefined) drawRect(ci.x, rowBottom, ci.w, rowHeight, ci.fill)
-              let lineY = y - padY - size * 0.85
-              for (const cellLine of ci.lines) {
-                const lw = measureText(cellLine, ci.font, size)
-                const tx = ci.align === "center"
-                  ? ci.x + (ci.w - lw) / 2
-                  : ci.align === "right"
-                  ? ci.x + ci.w - padX - lw
-                  : ci.x + padX
-                drawTextLine(cellLine, tx, lineY, ci.font, size, ci.color)
-                lineY -= lineHeight
-              }
+              drawLines(
+                ci.lines,
+                y - tablePadY,
+                (line) => ci.x + tablePadX + alignOffset(line, ci.w - tablePadX * 2, ci.align)
+              )
               drawLine(ci.x, y, ci.x, rowBottom, borderColor)
             }
             drawLine(pageSpec.margin + totalWidth, y, pageSpec.margin + totalWidth, rowBottom, borderColor)
@@ -3548,9 +4315,7 @@ const renderNewPage = (
             ? Math.min(contentWidth, info.width * 0.75)
             : block.height * (info.width / info.height))
           const height = block.height ?? width * (info.height / info.width)
-          const imgId = yield* ensureImage(state, block.bytes)
-          const imgName = `Im${usedImages.length + 1}`
-          usedImages.push([imgName, imgId])
+          const imgName = yield* imageResource(state, res, block.bytes)
           const x = block.align === "center"
             ? pageSpec.margin + (contentWidth - width) / 2
             : block.align === "right"
@@ -3574,9 +4339,8 @@ const renderNewPage = (
             ? pageSpec.margin + contentWidth - block.width
             : pageSpec.margin
           const bottomY = y - block.height
-          for (const op of block.ops) {
-            ops.push(renderDrawOp(state, op, x, bottomY, usedFonts, usedGs))
-          }
+          const drawn = yield* drawingOps(state, res, block, x, bottomY)
+          ops.push(drawn)
           y = bottomY - (block.spaceAfter ?? 10)
           break
         }
@@ -3592,70 +4356,15 @@ const renderNewPage = (
     }
 
     if (pageSpec.stamps !== undefined && pageSpec.stamps.length > 0) {
-      for (const sOp of renderStamps(state, pageSpec.stamps, pageSpec.width, pageSpec.height, usedFonts, usedGs)) {
-        ops.push(sOp)
-      }
+      const stamped = yield* renderStamps(state, res, pageSpec.stamps, pageSpec.width, pageSpec.height)
+      ops.push(...stamped)
     }
 
     const contentRaw = utf8Encode(Arr.join(ops, "\n"))
     const contentCompressed = yield* deflateZlib(contentRaw)
     const contentId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], contentCompressed))
 
-    const annotIds: Array<number> = []
-    for (const annot of linkAnnots) {
-      const pageMatch = /^#page:(\d+)$/.exec(annot.url)
-      if (pageMatch !== null) {
-        const annotId = alloc(
-          state,
-          pdfDict([
-            ["Type", pdfName("Annot")],
-            ["Subtype", pdfName("Link")],
-            ["Rect", pdfArray([...annot.rect])],
-            ["Border", pdfArray([0, 0, 0])]
-          ])
-        )
-        state.pendingInternalLinks.push({ annotId, targetPage: Math.max(0, Number(pageMatch[1]) - 1) })
-        annotIds.push(annotId)
-      } else {
-        annotIds.push(
-          alloc(
-            state,
-            pdfDict([
-              ["Type", pdfName("Annot")],
-              ["Subtype", pdfName("Link")],
-              ["Rect", pdfArray([...annot.rect])],
-              ["Border", pdfArray([0, 0, 0])],
-              [
-                "A",
-                pdfDict([
-                  ["Type", pdfName("Action")],
-                  ["S", pdfName("URI")],
-                  ["URI", pdfString(encodePdfUri(annot.url))]
-                ])
-              ]
-            ])
-          )
-        )
-      }
-    }
-
-    const fontDictEntries: Array<readonly [string, PdfValue]> = Arr.map(
-      Arr.sort(Arr.fromIterable(usedFonts), Str.Order),
-      (k): readonly [string, PdfValue] => [k, pdfRef(ensureFont(state, k))]
-    )
-    for (const custom of state.customFonts.values()) {
-      if (usedCustomFonts.has(custom.key)) {
-        fontDictEntries.push([custom.key, pdfRef(custom.type0Id)])
-      }
-    }
-    const resourceEntries: Array<readonly [string, PdfValue]> = []
-    if (fontDictEntries.length > 0) resourceEntries.push(["Font", pdfDict(fontDictEntries)])
-    if (usedImages.length > 0) {
-      resourceEntries.push(["XObject", pdfDict(Arr.map(usedImages, ([n, id]) => [n, pdfRef(id)] as const))])
-    }
-    if (usedGs.size > 0) {
-      resourceEntries.push(["ExtGState", pdfDict(Arr.map([...usedGs], ([n, id]) => [n, pdfRef(id)] as const))])
-    }
+    const annotIds = Arr.map(res.links, (annot) => linkAnnotation(state, annot))
 
     const pageEntries: Array<readonly [string, PdfValue]> = [
       ["Type", pdfName("Page")],
@@ -3663,7 +4372,7 @@ const renderNewPage = (
       ["MediaBox", pdfArray([0, 0, pageSpec.width, pageSpec.height])],
       ...(pageSpec.cropBox === undefined ? [] : [["CropBox", pdfArray(cropBoxToPdfRect(pageSpec.cropBox))] as const]),
       ...(pageSpec.rotation === undefined || pageSpec.rotation === 0 ? [] : [["Rotate", pageSpec.rotation] as const]),
-      ["Resources", pdfDict(resourceEntries)],
+      ["Resources", pdfDict(resourceEntries(state, res))],
       ["Contents", pdfRef(contentId)],
       ...(annotIds.length === 0 ? [] : [["Annots", pdfArray(Arr.map(annotIds, (id) => pdfRef(id)))] as const])
     ]
@@ -3730,32 +4439,16 @@ const importExistingPage = (
       if (existing.stamps !== undefined && existing.stamps.length > 0) {
         const existingRes = resolveObj(state.objects, entries.get("Resources"))
         const resEntries = new Map<string, PdfValue>(isDict(existingRes) ? existingRes.entries : [])
-        const existingFont = resolveObj(state.objects, resEntries.get("Font"))
-        const fontMap = new Map<string, PdfValue>(isDict(existingFont) ? existingFont.entries : [])
-        const existingGs = resolveObj(state.objects, resEntries.get("ExtGState"))
-        const gsMap = new Map<string, PdfValue>(isDict(existingGs) ? existingGs.entries : [])
-
-        let fontPrefix = "EoF_"
-        while (Arr.some(standardFonts, ([k]) => fontMap.has(`${fontPrefix}${k}`))) {
-          fontPrefix = `_${fontPrefix}`
-        }
-        let gsPrefix = "EoGS"
-        while (Arr.some([...gsMap.keys()], (k) => Str.startsWith(gsPrefix)(k))) {
-          gsPrefix = `_${gsPrefix}`
-        }
-
-        const stampFonts = new Set<FontKey>()
-        const stampGs = new Map<string, number>()
-        const stampOps = renderStamps(
-          state,
-          existing.stamps,
-          existing.width,
-          existing.height,
-          stampFonts,
-          stampGs,
-          (fk) => `${fontPrefix}${fk}`,
-          gsPrefix
-        )
+        const categories = ["Font", "XObject", "ExtGState", "Shading"] as const
+        const ownNames = Arr.flatMap(categories, (category) => {
+          const dict = resolveObj(state.objects, resEntries.get(category))
+          return isDict(dict) ? [...dict.entries.keys()] : []
+        })
+        // A prefix none of the page's own resource names start with
+        let prefix = "Eo"
+        while (Arr.some(ownNames, (n) => Str.startsWith(prefix)(n))) prefix = `_${prefix}`
+        const res = makeResources(prefix)
+        const stampOps = yield* renderStamps(state, res, existing.stamps, existing.width, existing.height)
         if (stampOps.length > 0) {
           const qId = alloc(state, pdfStream([], utf8Encode("q\n")))
           const QId = alloc(state, pdfStream([], utf8Encode("\nQ\n")))
@@ -3769,18 +4462,23 @@ const importExistingPage = (
             ? [...resolvedContents.items]
             : [prevContents]
           entries.set("Contents", pdfArray([pdfRef(qId), ...prevList, pdfRef(QId), pdfRef(overlayId)]))
-
-          if (stampFonts.size > 0) {
-            for (const fk of stampFonts) {
-              fontMap.set(`${fontPrefix}${fk}`, pdfRef(ensureFont(state, fk)))
-            }
-            resEntries.set("Font", { _tag: "Dict", entries: fontMap })
-          }
-          if (stampGs.size > 0) {
-            for (const [n, id] of stampGs) gsMap.set(n, pdfRef(id))
-            resEntries.set("ExtGState", { _tag: "Dict", entries: gsMap })
+          for (const [category, added] of resourceEntries(state, res)) {
+            const own = resolveObj(state.objects, resEntries.get(category))
+            const merged = new Map<string, PdfValue>(isDict(own) ? own.entries : [])
+            if (isDict(added)) { for (const [n, v] of added.entries) merged.set(n, v) }
+            resEntries.set(category, { _tag: "Dict", entries: merged })
           }
           entries.set("Resources", { _tag: "Dict", entries: resEntries })
+          if (res.links.length > 0) {
+            const ownAnnots = resolveObj(state.objects, entries.get("Annots"))
+            entries.set(
+              "Annots",
+              pdfArray([
+                ...(isArray(ownAnnots) ? ownAnnots.items : []),
+                ...Arr.map(res.links, (annot) => pdfRef(linkAnnotation(state, annot)))
+              ])
+            )
+          }
         }
       }
       state.objects.set(newPageId, { _tag: "Dict", entries })
