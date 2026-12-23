@@ -1,5 +1,45 @@
 # @jpowersdev/effect-office
 
+## 0.7.0
+
+### Minor Changes
+
+- [#31](https://github.com/jpowersdev/effect-office/pull/31) [`6a653aa`](https://github.com/jpowersdev/effect-office/commit/6a653aa15102f99c409d564b65c5b8c56e43785c) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Charts can style their axes and gridlines: an axis's `gridlines` takes a color, width and dash as well as `true` or `false`, and the new `line` does the same for the axis itself, with `false` hiding the line but not the labels. Both are read back from existing files.
+  
+  Fix empty text on slides, such as an empty table cell, standing 18 points tall whatever its size, which made its table row too tall.
+
+- [#35](https://github.com/jpowersdev/effect-office/pull/35) [`1c10534`](https://github.com/jpowersdev/effect-office/commit/1c10534b98fb4f9aa3992f59c42e007284a46f64) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Reading a Word document no longer loses or repeats parts of it:
+  
+  - Conversions keep text in content controls, smart tags, simple fields and tracked moves, tables inside table cells, text boxes, underlines, older pictures, and links written as fields. They used to leave these out.
+  - Text boxes are read once, after the paragraph they are anchored in. `Docx.nodes` and `Docx.header` used to repeat their text in the middle of a line, and moved text was read twice.
+  - Non-breaking hyphens, symbol font characters and form checkboxes are read as characters.
+  - `Docx.plainText` reads the text of the whole body, and `Docx.endnotes` lists endnotes.
+  
+  Footnotes and endnotes carry over between formats. `Document.footnote` puts a note in a document, `Document.footnotes` lists them, and Word, Markdown, HTML, EPUB and OpenDocument text files are read and written with their notes in place. A PDF has them numbered at the end, and OpenDocument headings, lists and tables have them in brackets. `Document.Inline` has the new member `Footnote`, so code that handles every kind of inline content needs a case for it. `Document.plainText` leaves notes out, including Markdown's, which it used to include as paragraphs.
+  
+  Fix images and links in a Word header, footer or footnote, which were linked to the main document and so did not work.
+
+- [#34](https://github.com/jpowersdev/effect-office/pull/34) [`960f433`](https://github.com/jpowersdev/effect-office/commit/960f4338a59fd25c50c52e2e0c992a17152113aa) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Editing and reading existing PDFs is more dependable:
+  
+  - `Pdf.stamp` places a stamp on the page as a viewer shows it. A footer on a rotated or cropped page used to land on its side or outside the page. It also takes a function, to give each page its own stamp, such as a page number.
+  - `Pdf.pages` gives each page's `width` and `height` as a viewer shows them, after cropping and rotation, as `Pdf.textContent` already did.
+  - Encoding a page again keeps the crop box and the origin that it inherits from the page tree.
+  - `Pdf.ReadLimits` limits how much a file may make the reader do. By default, a stream may decode to 256 MiB, and a page may draw 1,000,000 characters, images and forms. Small files made to use up memory or never finish now fail instead.
+  - Files with a line break after compressed data, a wrong checksum, a wrong stream length or indirect filters are read, where they used to fail or lose text.
+  - PNG images with a palette, 1, 2, 4 or 16 bits per channel, transparent colors or interlacing can be drawn, and gray and CMYK JPEG images are drawn in their own colors.
+
+- [#33](https://github.com/jpowersdev/effect-office/pull/33) [`6021756`](https://github.com/jpowersdev/effect-office/commit/6021756e8c8e368f14bcd959a319da3b833c7e33) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Spreadsheet cells can use the rest of Excel's text formatting:
+  
+  - `Xlsx.setDefaultFont` changes the font of cells that do not set one, `Xlsx.defaultFont` reads it, and `encodeStream` takes a `defaultFont`.
+  - A cell can hold text with several formats, written with `RichText.text` and read with `Xlsx.richText`.
+  - Borders take a line style, such as `{ color: "1F3864", style: "double" }`. `Xlsx.style` now returns that form for lines that are not thin, where it used to return only their color.
+  - Cells can set `indent`, `rotation` and `shrinkToFit`, and `align` and `vAlign` take `"justify"` and `"distributed"`, with `"fill"` for `align`.
+  - `false` turns off formatting that a cell already has, such as `bold: false`, or `border: { top: false }`.
+  
+  Setting `align` or `wrapText` no longer centers a cell vertically. Set `vAlign: "center"` to keep that.
+  
+  Fix the border of a merged range being drawn around its top-left cell only, diagonal borders being lost when another side was set, and a changed font keeping the theme's font.
+
 ## 0.6.1
 
 ### Patch Changes
