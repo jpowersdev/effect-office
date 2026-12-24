@@ -928,7 +928,7 @@ const standFor = (glyphs: ReadonlyArray<Glyph>, actual: string): ReadonlyArray<G
   const text = typedText(actual)
   const first = glyphs[0]
   // Chrome says what a space is only here, not in the font
-  const isUnknown = Arr.every(withText, (glyph) => /^[\u0001-\u001f]+$/.test(glyph.text))
+  const isUnknown = Arr.every(withText, (glyph) => /^\p{Cc}+$/u.test(glyph.text))
   if (first !== undefined && isUnknown && /^\s+$/.test(text)) return [{ ...first, text: " " }]
   // A hyphen at the end of a line stands for a soft one: keep what the page shows
   if (first === undefined || withoutSpace(Str.replaceAll("\u00ad", "")(text)).length === 0) return withText
