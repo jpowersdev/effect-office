@@ -16,6 +16,7 @@ const read = (name: string) => Font.decode(file(name))
 interface Shaped {
   readonly names: ReadonlyArray<string>
   readonly cases: ReadonlyArray<{
+    readonly font: string
     readonly text: string
     readonly features: Readonly<Record<string, boolean | number>>
     readonly language: string
@@ -95,14 +96,17 @@ describe("reading fonts", () => {
 })
 
 describe("shaping", () => {
-  it.effect.each(shaped.cases)("lays out $text ($language) as HarfBuzz does", (expected) =>
-    Effect.gen(function*() {
-      const font = yield* read("boxes.ttf")
-      const { features, language, text } = expected
-      const glyphs = Font.shape(font, text, { features, language })
-      assert.deepStrictEqual(placed(glyphs), Arr.map(expected.glyphs, ([name, x, y]) => [name, x, y] as const))
-      assert.strictEqual(Num.sumAll(Arr.map(glyphs, (glyph) => glyph.xAdvance)), expected.width)
-    }))
+  it.effect.each(shaped.cases)(
+    "lays out $text in $font ($language) as HarfBuzz does",
+    (expected) =>
+      Effect.gen(function*() {
+        const font = yield* read(expected.font)
+        const { features, language, text } = expected
+        const glyphs = Font.shape(font, text, { features, language })
+        assert.deepStrictEqual(placed(glyphs), Arr.map(expected.glyphs, ([name, x, y]) => [name, x, y] as const))
+        assert.strictEqual(Num.sumAll(Arr.map(glyphs, (glyph) => glyph.xAdvance)), expected.width)
+      })
+  )
 
   it.effect("says which characters each glyph stands for", () =>
     Effect.gen(function*() {
