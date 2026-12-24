@@ -33,6 +33,10 @@ export interface Subtable {
   readonly apply: (context: LookupContext, index: number) => boolean
   /** Whether the subtable would replace exactly these glyphs. */
   readonly wouldApply: (glyphs: ReadonlyArray<number>, alone: boolean) => boolean
+  /** What a glyph, at `index` of the coverage, can turn into in a text of the glyphs of `has`. */
+  readonly results?:
+    | ((glyph: number, index: number, has: (glyph: number) => boolean) => ReadonlyArray<number>)
+    | undefined
 }
 
 export interface Lookup {

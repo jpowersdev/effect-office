@@ -24,12 +24,13 @@ import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { writeWoff, writeWoff2 } from "./internal/fontFile.ts"
-import { type ShapedGlyph, shapeText } from "./internal/fontShape.ts"
+import { featuresOf, type ShapedGlyph, shapeText } from "./internal/fontShape.ts"
 import { fontBytes, link, loadFont, loadFonts, parsedOf, subsetFont, tablesOf } from "./internal/fontSource.ts"
 import { breakLines as breakText } from "./internal/lineBreak.ts"
 import { applyX, applyY, cubicTo, lineTo, type Matrix, moveTo } from "./internal/render/geometry.ts"
 import { type Outlines, readSfnt } from "./internal/render/outlines.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
+import { charactersFor, glyphsFor } from "./internal/shaping/closure.ts"
 import { type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
@@ -149,7 +150,7 @@ const fromParsed = (parsed: ParsedFont): Font =>
     capHeight: parsed.capHeight,
     xHeight: parsed.xHeight,
     glyphCount: parsed.numGlyphs,
-    features: parsed.layout.features
+    features: featuresOf(parsed)
   }, parsed)
 
 /**
@@ -296,7 +297,14 @@ export const shape: {
   (self: Font, text: string, options?: ShapeOptions): ReadonlyArray<Glyph>
 } = dual(
   (args) => isFont(args[0]),
-  (self: Font, text: string, options?: ShapeOptions): ReadonlyArray<Glyph> => shapeText(parsedOf(self), text, options)
+  (self: Font, text: string, options?: ShapeOptions): ReadonlyArray<Glyph> =>
+    Arr.map(shapeText(parsedOf(self), text, options), ({ id, text, xAdvance, xOffset, yOffset }) => ({
+      id,
+      text,
+      xAdvance,
+      xOffset,
+      yOffset
+    }))
 )
 
 const laidOut = (self: Font, text: string, options: TextOptions): ReadonlyArray<ShapedGlyph> =>
@@ -331,7 +339,7 @@ export const measure: {
 } = dual(3, (self: Font, text: string, options: TextOptions): number => {
   const glyphs = laidOut(self, text, options)
   return Num.sumAll(Arr.map(glyphs, (glyph) => glyph.xAdvance)) * options.size / self.unitsPerEm +
-    glyphs.length * (options.characterSpacing ?? 0)
+    Arr.filter(glyphs, (glyph) => glyph.endsLetter).length * (options.characterSpacing ?? 0)
 })
 
 /**
@@ -464,7 +472,7 @@ export const path: {
       else if (command === cubicTo) out.push(`C${next()} ${next()} ${next()}`)
       else out.push("Z")
     }
-    x += glyph.xAdvance * scale + (options.characterSpacing ?? 0)
+    x += glyph.xAdvance * scale + (glyph.endsLetter ? options.characterSpacing ?? 0 : 0)
   }
   return Arr.join(out, "")
 })
@@ -506,27 +514,22 @@ export const subset: {
   Effect.try({
     try: () => {
       const parsed = parsedOf(self)
+      const { face } = parsed.shaping
       const characters = new Map<number, number>()
       const glyphs = new Set<number>([0])
       const variants = new Map<number, Map<number, number>>()
-      // Text may come with its accents joined to letters or apart
-      const forms = Arr.map(["NFC", "NFD"] as const, (form) => Str.normalize(form)(text))
-      let previous = 0
-      for (const char of Arr.join([text, ...forms], "")) {
-        const code = Option.getOrElse(Str.codePointAt(0)(char), () => 0)
-        const variant = parsed.variants.get(code)?.get(previous)
-        if (variant !== undefined) {
-          const own = variants.get(code) ?? new Map<number, number>()
-          variants.set(code, own.set(previous, variant))
-          glyphs.add(variant)
-        }
-        previous = code
-        const glyph = parsed.cmap.get(code)
-        if (glyph === undefined) continue
-        characters.set(code, glyph)
-        glyphs.add(glyph)
+      const add = (glyph: number): boolean => glyph !== 0 && glyph < parsed.numGlyphs && glyphs.add(glyph) !== undefined
+      const codes = Arr.map(Array.from(text), (char) => Option.getOrElse(Str.codePointAt(0)(char), () => 0))
+      for (let i = 1; i < codes.length; i++) {
+        const [code, selector] = [codes[i - 1]!, codes[i]!]
+        const variant = face.characters.variant(code, selector)
+        if (add(variant)) variants.set(selector, (variants.get(selector) ?? new Map<number, number>()).set(code, variant))
       }
-      return fromParsed(readFontOrThrow(subsetFont(parsed, parsed.layout.closure(glyphs), characters, true, variants)))
+      for (const code of charactersFor(face, codes)) {
+        const glyph = face.characters.glyph(code)
+        if (add(glyph)) characters.set(code, glyph)
+      }
+      return fromParsed(readFontOrThrow(subsetFont(parsed, glyphsFor(face, glyphs), characters, true, variants)))
     },
     catch: (cause) =>
       Predicate.isTagged(cause, "OfficeError")

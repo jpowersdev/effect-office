@@ -382,6 +382,55 @@ const readPart = (part: Part, isOld: boolean): MorphPart | undefined => {
   return undefined
 }
 
+// What glyphs can turn into
+
+/** The glyphs of a list that goes on to the end of its table. */
+const listAt = (bytes: Bytes, start: number): ReadonlyArray<number> => {
+  const glyphs: Array<number> = []
+  for (let at = start; at + 2 <= bytes.length; at += 2) glyphs.push(u16(bytes, at))
+  return glyphs
+}
+
+/**
+ * The glyphs that those of a text can turn into by one rule, and maybe some more, or `undefined`
+ * when that is not known.
+ */
+export const morphResults = (face: Face, glyphs: Iterable<number>): ReadonlyArray<number> | undefined => {
+  const { morph: table } = appleTables(face)
+  if (table === undefined) return []
+  if (table.isOld) return undefined
+  const found: Array<number> = []
+  const add = (valueOf: ValueOf | undefined): void => {
+    if (valueOf === undefined) return
+    for (const glyph of glyphs) found.push(valueOf(glyph) ?? glyph)
+  }
+  for (const { bytes, coverage } of table.chains.flatMap(({ parts }) => parts)) {
+    switch (coverage & 0xff) {
+      case 1: {
+        const start = u32(bytes, 16)
+        // The tables that offsets point to come after the last offset
+        let end = bytes.length
+        for (let at = start; at + 4 <= end; at += 4) {
+          const offset = u32(bytes, at)
+          if (offset === 0) continue
+          end = Math.min(end, start + offset)
+          add(readLookup(bytes, start + offset))
+        }
+        break
+      }
+      case 2:
+        found.push(...listAt(bytes, u32(bytes, 24)))
+        break
+      case 4:
+        add(readLookup(bytes, 0))
+        break
+      case 5:
+        found.push(...listAt(bytes, u32(bytes, 16)))
+    }
+  }
+  return found
+}
+
 const known = new WeakMap<MorphTable, ReadonlyArray<ReadonlyArray<MorphPart>>>()
 
 const partsOf = (morph: MorphTable): ReadonlyArray<ReadonlyArray<MorphPart>> => {

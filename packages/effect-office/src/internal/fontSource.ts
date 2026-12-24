@@ -169,7 +169,19 @@ const writeCharacters = (characters: ReadonlyMap<number, number>, variants: Vari
 
 /** Tables that a font works without once it is cut down, beside those written anew. */
 const kept: ReadonlyArray<string> = ["OS/2", "cvt ", "fpgm", "gasp", "hhea", "hmtx", "maxp", "name", "prep"]
-const layoutTables: ReadonlyArray<string> = ["GDEF", "GPOS", "GSUB", "kern"]
+const layoutTables: ReadonlyArray<string> = [
+  "GDEF",
+  "GPOS",
+  "GSUB",
+  "ankr",
+  "feat",
+  "kern",
+  "kerx",
+  "ltag",
+  "mort",
+  "morx",
+  "trak"
+]
 
 /** The version of a layout table before it said how the font varies. */
 const fixedVersion: Readonly<Record<string, number>> = { GDEF: 2, GPOS: 0, GSUB: 0 }

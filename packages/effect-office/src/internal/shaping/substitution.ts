@@ -20,6 +20,16 @@ const onlyOne = (coverage: Coverage | undefined) => (glyphs: ReadonlyArray<numbe
 const coverageOf = (bytes: Bytes, at: number, wide: boolean): Coverage | undefined =>
   coverageFrom(bytes, at, wide ? u32(bytes, at + 2) : u16(bytes, at + 2))
 
+const glyphOf = (values: Values, index: number): number =>
+  uint(values.bytes, values.at + index * values.width, values.width)
+
+/** Every value of a list, such as the glyphs that a glyph is replaced with. */
+const glyphsOf = (values: Values | undefined): ReadonlyArray<number> => {
+  const glyphs: Array<number> = []
+  if (values !== undefined) for (let i = 0; i < values.count; i++) glyphs.push(glyphOf(values, i))
+  return glyphs
+}
+
 const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const format = u16(bytes, at)
   if (format < 1 || format > 4) return undefined
@@ -37,7 +47,8 @@ const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         apply: (context) => {
           context.replace((context.buffer.info[context.buffer.index]!.id + delta) & mask)
           return true
-        }
+        },
+        results: (glyph) => [(glyph + delta) & mask]
       }
     }
   }
@@ -53,7 +64,8 @@ const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         if (index >= count) return false
         context.replace(uint(bytes, glyphs + index * width, width))
         return true
-      }
+      },
+      results: (_, index) => index < count ? [uint(bytes, glyphs + index * width, width)] : []
     }
   }
 }
@@ -76,8 +88,6 @@ const glyphLists = (bytes: Bytes, at: number, wide: boolean): (index: number) =>
       : { bytes, at: list + 2, count: length, width }
   }
 }
-const glyphOf = (values: Values, index: number): number =>
-  uint(values.bytes, values.at + index * values.width, values.width)
 
 const readMultiple = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const format = u16(bytes, at)
@@ -106,7 +116,8 @@ const readMultiple = (bytes: Bytes, at: number): ReadSubtable | undefined => {
           buffer.index++
         }
         return true
-      }
+      },
+      results: (_, index) => glyphsOf(sequences(index))
     }
   }
 }
@@ -153,7 +164,8 @@ const readAlternate = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         if (alternate === 0 || alternate > set.count) return false
         context.replace(glyphOf(set, alternate - 1))
         return true
-      }
+      },
+      results: (_, index) => glyphsOf(sets(index))
     }
   }
 }
@@ -289,7 +301,9 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         }
         if (passed) buffer.unsafeToConcat(buffer.index, unsafe)
         return applied
-      }
+      },
+      results: (_, index, has) =>
+        (setAt(index) ?? []).flatMap(({ components, glyph }) => glyphsOf(components).every(has) ? [glyph] : [])
     }
   }
 }
@@ -328,7 +342,8 @@ const readReversed = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         }
         buffer.unsafeToConcatWritten(context.aroundStart, context.aroundEnd)
         return false
-      }
+      },
+      results: (_, index) => index < count ? [uint(bytes, glyphs + index * width, width)] : []
     }
   }
 }

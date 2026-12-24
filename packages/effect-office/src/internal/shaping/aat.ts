@@ -11,7 +11,7 @@ import type { ShapingFont } from "./font.ts"
 import type { FeatureSetting, ShapePlan } from "./shaper.ts"
 
 export { positionKern, positionKerx } from "./apple/kerning.ts"
-export { removeDeleted } from "./apple/morph.ts"
+export { morphResults, removeDeleted } from "./apple/morph.ts"
 export { track } from "./apple/tracking.ts"
 export { type AatPlan, planAat }
 

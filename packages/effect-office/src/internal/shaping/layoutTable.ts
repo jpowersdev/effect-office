@@ -69,7 +69,8 @@ export class LayoutTable {
   private readonly lookupList: number
   private readonly variations: number
   private readonly lookups = new Map<number, Lookup | undefined>()
-  private readonly featureTags: ReadonlyArray<string>
+  /** The tags of the features of all scripts, one for each script that has it. */
+  readonly featureTags: ReadonlyArray<string>
 
   constructor(bytes: Bytes, positioning: boolean) {
     this.bytes = bytes

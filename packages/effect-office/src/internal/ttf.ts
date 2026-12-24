@@ -4,7 +4,7 @@ import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { type Layout, readLayout } from "./fontLayout.ts"
+import { Face, ShapingFont } from "./shaping/font.ts"
 import { bytesToBinaryString, utf16beDecode, utf8Encode } from "./text.ts"
 
 interface TableRecord {
@@ -13,6 +13,7 @@ interface TableRecord {
   readonly length: number
 }
 
+/** Glyphs for characters followed by a variation selector, by selector and character. */
 export type Variants = ReadonlyMap<number, ReadonlyMap<number, number>>
 
 export interface ParsedFont {
@@ -31,10 +32,9 @@ export interface ParsedFont {
   readonly indexToLocFormat: number
   readonly advanceWidths: ReadonlyArray<number>
   readonly cmap: ReadonlyMap<number, number>
-  /** Glyphs for characters followed by a variation selector, by selector and character. */
-  readonly variants: Variants
   readonly tables: ReadonlyMap<string, TableRecord>
-  readonly layout: Layout
+  /** The font as shaping sees it. */
+  readonly shaping: ShapingFont
   /** Where the font starts in a file of several fonts. */
   readonly directory: number
   readonly names: FontNames
@@ -199,39 +199,6 @@ const parseCmapFormat10 = (view: DataView, offset: number): Map<number, number> 
   return map
 }
 
-const maxVariants = 400_000
-
-const readVariants = (bytes: Uint8Array, table: TableRecord | undefined): Variants => {
-  const variants = new Map<number, Map<number, number>>()
-  if (table === undefined || table.offset + 4 > bytes.length) return variants
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const inside = (at: number, size: number) => at + size <= bytes.length
-  const u24 = (at: number) => view.getUint8(at) * 65_536 + view.getUint16(at + 1)
-  let left = maxVariants
-  for (let i = 0; i < view.getUint16(table.offset + 2) && inside(table.offset + 4 + i * 8, 8); i++) {
-    const rec = table.offset + 4 + i * 8
-    const at = table.offset + view.getUint32(rec + 4)
-    if (view.getUint16(rec) !== 0 || view.getUint16(rec + 2) !== 5 || !inside(at, 10) || view.getUint16(at) !== 14) {
-      continue
-    }
-    const count = view.getUint32(at + 6)
-    for (let k = 0; k < count && inside(at + 10 + k * 11, 11) && left > 0; k++) {
-      const selector = at + 10 + k * 11
-      const offset = view.getUint32(selector + 7)
-      const own = at + offset
-      left--
-      if (offset === 0 || !inside(own, 4)) continue
-      const size = view.getUint32(own)
-      const glyphs = new Map<number, number>()
-      for (let g = 0; g < size && inside(own + 4 + g * 5, 5) && left-- > 0; g++) {
-        glyphs.set(u24(own + 4 + g * 5), view.getUint16(own + 7 + g * 5))
-      }
-      variants.set(u24(selector), glyphs)
-    }
-  }
-  return variants
-}
-
 // The upper half of the Macintosh encoding
 const macintoshCharacters = Array.from(
   "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0" +
@@ -270,12 +237,12 @@ const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMa
       : fmt === 0
       ? parseCmapFormat0
       : undefined
-    // The most complete table there is: every character, then the first 65,536 as Windows sees
-    // them, then a symbol font's own codes, then those of an old Macintosh font
+    // A symbol font's own codes, then the most complete table there is: every character, then the
+    // first 65,536 as Windows sees them, then those of an old Macintosh font
     const rank = macintosh
       ? 1
       : symbol
-      ? 2
+      ? 8
       : fmt === 12
       ? 7
       : fmt === 10 || fmt === 13
@@ -410,7 +377,6 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
     ? (view.getUint16(os2.offset + 62) & 0x201) !== 0
     : (macStyle & 2) !== 0
   const cmap = readCmap(bytes, tables.get("cmap"))
-  const variants = readVariants(bytes, tables.get("cmap"))
 
   return {
     bytes,
@@ -428,9 +394,10 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
     indexToLocFormat,
     advanceWidths,
     cmap,
-    variants,
     tables,
-    layout: readLayout(bytes, tables),
+    shaping: new ShapingFont(
+      new Face(new Map(Arr.map([...tables], ([tag, { length, offset }]) => [tag, bytes.subarray(offset, offset + length)])))
+    ),
     directory,
     names,
     weight,
