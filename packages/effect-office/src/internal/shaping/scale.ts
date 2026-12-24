@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import { saturate } from "./buffer.ts"
 
 const half = 32768
 
@@ -38,10 +39,10 @@ export class Scale {
   }
   /** As `x`, for a value that is not whole, such as one with a variation applied. */
   xFrom(value: number): number {
-    return roundUp(Math.fround(Math.fround(value) * this.xReal))
+    return saturate(roundUp(Math.fround(Math.fround(value) * this.xReal)))
   }
   yFrom(value: number): number {
-    return roundUp(Math.fround(Math.fround(value) * this.yReal))
+    return saturate(roundUp(Math.fround(Math.fround(value) * this.yReal)))
   }
   /** Keeps an advance from turning around. */
   clampX(advance: number): number {

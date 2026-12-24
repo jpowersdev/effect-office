@@ -8,6 +8,7 @@ import * as Str from "effect/String"
 import { mirrored } from "../bidi.ts"
 import { readCharacterRuns } from "../characterRuns.ts"
 import { combiningClassRuns } from "../combiningClassData.ts"
+import { newCharacterRuns, newMirrors, newScripts } from "./newCharacterData.ts"
 import { category, type Glyph, type GlyphBuffer, isMarkCategory, scratch, unicodeBits } from "./buffer.ts"
 
 // More characters than any text but a dictionary has
@@ -35,12 +36,18 @@ const categories = Arr.map(
   (name) => ({ matches: new RegExp(`^\\p{${name}}$`, "u"), value: Str.split(" ")(categoryOrder).indexOf(name) })
 )
 
+let added: ((code: number) => number) | undefined
+/** What is known of a character that the runtime does not know yet. */
+const newCharacter = (code: number): number => (added ??= readCharacterRuns(newCharacterRuns))(code)
+
 /** The general category, as one of the numbers of `category`. */
 export const categoryOf = remember((code): number => {
   if (code > 0x10ffff) return category.unassigned
   const char = charOf(code)
-  for (const { matches, value } of categories) if (matches.test(char)) return value
-  return category.unassigned
+  for (const { matches, value } of categories) {
+    if (value !== category.unassigned && matches.test(char)) return value
+  }
+  return newCharacter(code) & 0x1f || category.unassigned
 })
 
 // Orders Hebrew points as fonts expect them, Arabic shadda before vowels, and the like
@@ -147,9 +154,14 @@ export const setContinuation = (buffer: GlyphBuffer, glyph: Glyph): void => {
 const pictographic = /^\p{Extended_Pictographic}$/u
 export const isPictographic = remember((code) => isCharacter(code) && pictographic.test(charOf(code)))
 
+const newPairs = codesOf(newMirrors)
+
 /** The character that is the mirror image of another, or the character itself. */
 export const mirrorOf = remember((code): number =>
-  isCharacter(code) ? mirrored(charOf(code)).codePointAt(0)! : code
+  newPairs.includes(code)
+    ? newPairs[newPairs.indexOf(code) ^ 1]!
+    : isCharacter(code)
+    ? mirrored(charOf(code)).codePointAt(0)! : code
 )
 
 const uprightFrom = "\u2013\u2014\u2025\u2026\u3001\u3002\u3008\u3009\u300a\u300b\u300c\u300d\u300e\u300f\u3010\u3011" +
@@ -249,6 +261,7 @@ const scriptTests = (): ReadonlyArray<{ readonly matches: RegExp; readonly scrip
       return []
     }
   })
+const newScriptNames = Str.split(" ")(newScripts)
 let scripts: ReturnType<typeof scriptTests> | undefined
 const shared = /^[\p{Script=Zyyy}\p{Script=Zinh}\p{Script=Zzzz}]$/u
 
@@ -262,7 +275,7 @@ const scriptsByCode = remember((code): string => {
   if (code < 0x80) return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) ? "Latn" : ""
   if (!isCharacter(code)) return ""
   const char = charOf(code)
-  if (shared.test(char)) return ""
+  if (shared.test(char)) return newScriptNames[(newCharacter(code) >> 5) - 1] ?? ""
   scripts ??= scriptTests()
   for (const { matches, script } of scripts) if (matches.test(char)) return script
   return ""

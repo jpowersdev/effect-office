@@ -4,6 +4,7 @@
  *
  * @internal
  */
+import { saturate } from "./buffer.ts"
 import { type CharacterMap, readCharacterMap } from "./characterMap.ts"
 import { type Definitions, readDefinitions } from "./definitions.ts"
 import { LayoutTable, type Varied } from "./layoutTable.ts"
@@ -259,7 +260,7 @@ export class ShapingFont {
   /** How far a glyph goes in vertical text, which is down and so below 0. */
   vAdvance(glyph: number): number {
     const metrics = this.verticalMetrics()
-    if (metrics === undefined) return this.scale.yFrom(this.descender) - this.scale.yFrom(this.ascender)
+    if (metrics === undefined) return saturate(this.scale.yFrom(this.descender) - this.scale.yFrom(this.ascender))
     const advance = u16(metrics.bytes, Math.min(glyph, metrics.count - 1) * 4)
     return 0 - this.scale.clampY(
       this.place === undefined
@@ -304,7 +305,7 @@ export class ShapingFont {
     const extents = this.extents(glyph)
     const ascender = scale.yFrom(this.ascender)
     if (extents === undefined) return ascender
-    return extents.y + ((ascender - scale.yFrom(this.descender) + extents.height) >> 1)
+    return extents.y + (saturate(saturate(ascender - scale.yFrom(this.descender)) + extents.height) >> 1)
   }
   /** How a variation moves the point above a glyph. */
   private topDelta(glyph: number, glyf: Bytes, [start, end]: readonly [number, number]): number {
