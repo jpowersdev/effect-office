@@ -4,6 +4,7 @@ The letters are made-up boxes, so there is nothing to license.
 
     uv run --with fonttools --with brotli --with uharfbuzz python fonts.py ../produced/fonts
 """
+
 import json
 import sys
 
@@ -86,6 +87,41 @@ table GDEF {
 } GDEF;
 """
 
+# Letters that join on from each other. `right_to_left` keeps the end of a word on the line, not its start.
+joined = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+@above = [acutecomb];
+markClass acutecomb <anchor 100 500> @top;
+lookup up {
+  pos cursive a <anchor 40 10> <anchor 460 60>;
+  pos cursive e <anchor 30 -20> <anchor 470 90>;
+  pos cursive o <anchor 20 15> <anchor 500 -45>;
+} up;
+lookup down {
+  lookupflag RightToLeft IgnoreMarks;
+  pos cursive c <anchor 25 70> <anchor 430 -10>;
+  pos cursive x <anchor 35 -30> <anchor 440 20>;
+} down;
+lookup across {
+  lookupflag RightToLeft;
+  pos cursive x <anchor 35 5> <anchor 440 25>;
+  pos cursive a <anchor 45 -15> <anchor 455 35>;
+} across;
+feature curs { lookup up; lookup down; } curs;
+feature ss01 { lookup across; } ss01;
+feature mark { pos base [e x a c] <anchor 250 520> mark @top; } mark;
+table GDEF {
+  GlyphClassDef [space A V T a e f i l o c x hyphen one two slash ve eacute dotlessi], , [acutecomb dotbelowcomb], ;
+} GDEF;
+"""
+
+# Ligatures and kerning, but no word on where marks go
+unplaced = """
+languagesystem DFLT dflt;
+feature liga { sub f i by f_i; } liga;
+"""
+
 
 def draw(pen, name):
     _, width, height = glyphs[name]
@@ -106,7 +142,7 @@ def draw(pen, name):
     pen.closePath()
 
 
-def build(truetype):
+def build(truetype, features=features, suffix=""):
     builder = FontBuilder(1000, isTTF=truetype)
     builder.setupGlyphOrder(names)
     builder.setupCharacterMap(cmap)
@@ -119,11 +155,11 @@ def build(truetype):
         else:
             draw(pen, name)
         drawn[name] = pen.glyph() if truetype else pen.getCharString()
-    name = "Boxes" if truetype else "Boxes Cubic"
+    name = ("Boxes" if truetype else "Boxes Cubic") + suffix
     if truetype:
         builder.setupGlyf(drawn)
     else:
-        builder.setupCFF("BoxesCubic-Medium", {"FullName": "Boxes Cubic Medium"}, drawn, {})
+        builder.setupCFF(f"{name.replace(' ', '')}-Medium", {"FullName": f"{name} Medium"}, drawn, {})
     left = {glyph: 40 if height else 0 for glyph, (_, _, height) in glyphs.items()}
     builder.setupHorizontalMetrics({glyph: (width, left[glyph]) for glyph, (_, width, _) in glyphs.items()})
     builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=90)
@@ -145,6 +181,9 @@ def build(truetype):
 
 build(True).save(f"{out}/boxes.ttf")
 build(False).save(f"{out}/boxes.otf")
+build(True, joined, " Joined").save(f"{out}/boxes-joined.ttf")
+build(True, unplaced, " Unplaced").save(f"{out}/boxes-unplaced.ttf")
+build(False, unplaced, " Unplaced").save(f"{out}/boxes-unplaced.otf")
 for source, flavor in (("ttf", "woff"), ("ttf", "woff2"), ("otf", "woff2")):
     font = TTFont(f"{out}/boxes.{source}", recalcTimestamp=False)
     font.flavor = flavor
@@ -152,30 +191,48 @@ for source, flavor in (("ttf", "woff"), ("ttf", "woff2"), ("otf", "woff2")):
         font.flavorData = WOFF2FlavorData(transformedTables={"glyf", "loca", "hmtx"})
     font.save(f"{out}/boxes{'-cubic' if source == 'otf' else ''}.{flavor}")
 collection = TTCollection()
-collection.fonts = [TTFont(f"{out}/boxes.ttf"), TTFont(f"{out}/boxes.otf")]
+collection.fonts = [TTFont(f"{out}/boxes.ttf", recalcTimestamp=False), TTFont(f"{out}/boxes.otf", recalcTimestamp=False)]
 collection.save(f"{out}/boxes.ttc")
 
-cases = [
-    ["AVATA", {}, "en"],
-    ["AVA", {"kern": False}, "en"],
-    ["office affa fl", {}, "en"],
-    ["office", {"liga": False}, "en"],
-    ["f\u200cfi", {}, "en"],
-    ["coe coex", {}, "en"],
-    ["a1 a2", {"smcp": True, "tnum": True}, "en"],
-    ["xx", {"salt": 2}, "en"],
-    ["fi", {}, "tr"],
-    ["\u0432", {}, "ru"],
-    ["\u0432", {}, "sr"],
-    ["e\u0301 x\u0301", {}, "en"],
-    ["x\u0301\u0301 x\u0323\u0301", {}, "en"],
-    ["i\u0301", {}, "en"],
-    ["fi\u0301 f\u0301i", {"ccmp": False}, "en"],
-    ["Ta fo", {}, "en"],
+unplaced_cases = [
+    ["x\u0301 A\u0301 l\u0301", {}, "en"],
+    ["x\u0301\u0301 x\u0323\u0323\u0301 x\u0323\u0301\u0323", {}, "en"],
+    # Both parts of a ligature, and a mark at the start
+    ["fi\u0301 f\u0301i", {}, "en"],
+    ["\u0301x", {}, "en"],
 ]
-font = hb.Font(hb.Face(hb.Blob.from_file_path(f"{out}/boxes.ttf")))
+cases = {
+    "boxes.ttf": [
+        ["AVATA", {}, "en"],
+        ["AVA", {"kern": False}, "en"],
+        ["office affa fl", {}, "en"],
+        ["office", {"liga": False}, "en"],
+        ["f\u200cfi", {}, "en"],
+        ["coe coex", {}, "en"],
+        ["a1 a2", {"smcp": True, "tnum": True}, "en"],
+        ["xx", {"salt": 2}, "en"],
+        ["fi", {}, "tr"],
+        ["\u0432", {}, "ru"],
+        ["\u0432", {}, "sr"],
+        ["e\u0301 x\u0301", {}, "en"],
+        ["x\u0301\u0301 x\u0323\u0301", {}, "en"],
+        ["i\u0301", {}, "en"],
+        ["fi\u0301 f\u0301i", {"ccmp": False}, "en"],
+        ["Ta fo", {}, "en"],
+    ],
+    "boxes-joined.ttf": [
+        ["aeo oea", {}, "en"],
+        ["cxxc", {}, "en"],
+        ["ae\u0301 x\u0301xc\u0301x", {}, "en"],
+        ["oaxa", {"ss01": True}, "en"],
+        ["aeo", {"curs": False}, "en"],
+    ],
+    "boxes-unplaced.ttf": unplaced_cases,
+    "boxes-unplaced.otf": unplaced_cases,
+}
 expected = []
-for text, wanted, language in cases:
+for file, text, wanted, language in [(file, *case) for file, own in cases.items() for case in own]:
+    font = hb.Font(hb.Face(hb.Blob.from_file_path(f"{out}/{file}")))
     buffer = hb.Buffer()
     buffer.add_str(text)
     buffer.guess_segment_properties()
@@ -188,7 +245,9 @@ for text, wanted, language in cases:
         if not (names[info.codepoint] == "space" and position.x_advance == 0):
             shaped.append([names[info.codepoint], x + position.x_offset, position.y_offset])
         x += position.x_advance
-    expected.append({"text": text, "features": wanted, "language": language, "glyphs": shaped, "width": x})
+    expected.append(
+        {"font": file, "text": text, "features": wanted, "language": language, "glyphs": shaped, "width": x}
+    )
 with open(f"{out}/shaped.json", "w") as file:
     json.dump({"names": names, "cases": expected}, file, indent=1, ensure_ascii=True)
     file.write("\n")

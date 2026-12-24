@@ -13,6 +13,7 @@ import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { type LayoutGlyph, makeGlyph } from "./fontLayout.ts"
+import { combiningClass, placeMarks } from "./fontMarks.ts"
 import type { ParsedFont } from "./ttf.ts"
 
 /** A glyph where text puts it. Lengths are in font units. */
@@ -43,6 +44,7 @@ const defaultFeatures: ReadonlyArray<string> = [
   "calt",
   "ccmp",
   "clig",
+  "curs",
   "dist",
   "kern",
   "liga",
@@ -200,6 +202,9 @@ const isMark = (char: string): boolean => char >= "\u0300" && combining.test(cha
 const nonspacing = /^\p{Mn}$/u
 const takesNoRoom = (char: string): boolean => char >= "\u0300" && nonspacing.test(char)
 
+const glyphOf = (id: number, char: string): LayoutGlyph =>
+  makeGlyph(id, char, takesNoRoom(char), isMark(char) ? combiningClass(char) : undefined)
+
 const joinBreak = "\u200c"
 
 /** The width of the spaces a font may leave out, as a part of the em. */
@@ -254,7 +259,7 @@ const pick = (font: ParsedFont, chars: ReadonlyArray<string>): ReadonlyArray<Pic
   const push = (char: string, script: ReadonlyArray<string> | undefined) => {
     const id = cmap.get(codeOf(char))
     if (id !== undefined) {
-      out.push({ glyph: makeGlyph(id, char, takesNoRoom(char)), advance: undefined, script })
+      out.push({ glyph: glyphOf(id, char), advance: undefined, script })
       return
     }
     const space = cmap.get(0x20)
@@ -274,12 +279,16 @@ const pick = (font: ParsedFont, chars: ReadonlyArray<string>): ReadonlyArray<Pic
       : char === "\u202f"
       ? Math.trunc((font.advanceWidths[like] ?? 0) / 2)
       : undefined
-    out.push({ glyph: makeGlyph(like ?? 0, char, takesNoRoom(char)), advance, script })
+    out.push({ glyph: glyphOf(like ?? 0, char), advance, script })
   }
   for (let i = 0; i < chars.length; i++) {
     const char = chars[i]!
     if (char === joinBreak) {
-      out.push({ glyph: makeGlyph(cmap.get(0x200c) ?? 0, "", false, true), advance: undefined, script: undefined })
+      out.push({
+        glyph: makeGlyph(cmap.get(0x200c) ?? 0, "", false, undefined, true),
+        advance: undefined,
+        script: undefined
+      })
       continue
     }
     if (isIgnorable(char)) continue
@@ -327,6 +336,7 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
       glyph.xAdvance = spaces.get(glyph) ?? font.advanceWidths[glyph.id] ?? 0
     }
     font.layout.position(glyphs, run)
+    if (!font.layout.placesMarks) placeMarks(font, glyphs)
     for (const { id, text, xAdvance, xOffset, yOffset } of glyphs) out.push({ id, text, xAdvance, xOffset, yOffset })
     start = end
   }

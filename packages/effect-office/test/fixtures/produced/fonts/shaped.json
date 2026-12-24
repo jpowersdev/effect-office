@@ -35,6 +35,7 @@
   ],
   "cases": [
     {
+      "font": "boxes.ttf",
       "text": "AVATA",
       "features": {},
       "language": "en",
@@ -68,6 +69,7 @@
       "width": 3275
     },
     {
+      "font": "boxes.ttf",
       "text": "AVA",
       "features": {
         "kern": false
@@ -93,6 +95,7 @@
       "width": 2080
     },
     {
+      "font": "boxes.ttf",
       "text": "office affa fl",
       "features": {},
       "language": "en",
@@ -156,6 +159,7 @@
       "width": 4911
     },
     {
+      "font": "boxes.ttf",
       "text": "office",
       "features": {
         "liga": false
@@ -196,6 +200,7 @@
       "width": 2341
     },
     {
+      "font": "boxes.ttf",
       "text": "f\u200cfi",
       "features": {},
       "language": "en",
@@ -214,6 +219,7 @@
       "width": 820
     },
     {
+      "font": "boxes.ttf",
       "text": "coe coex",
       "features": {},
       "language": "en",
@@ -262,6 +268,7 @@
       "width": 3731
     },
     {
+      "font": "boxes.ttf",
       "text": "a1 a2",
       "features": {
         "smcp": true,
@@ -298,6 +305,7 @@
       "width": 2450
     },
     {
+      "font": "boxes.ttf",
       "text": "xx",
       "features": {
         "salt": 2
@@ -318,6 +326,7 @@
       "width": 964
     },
     {
+      "font": "boxes.ttf",
       "text": "fi",
       "features": {},
       "language": "tr",
@@ -336,6 +345,7 @@
       "width": 541
     },
     {
+      "font": "boxes.ttf",
       "text": "\u0432",
       "features": {},
       "language": "ru",
@@ -349,6 +359,7 @@
       "width": 495
     },
     {
+      "font": "boxes.ttf",
       "text": "\u0432",
       "features": {},
       "language": "sr",
@@ -362,6 +373,7 @@
       "width": 496
     },
     {
+      "font": "boxes.ttf",
       "text": "e\u0301 x\u0301",
       "features": {},
       "language": "en",
@@ -390,6 +402,7 @@
       "width": 1240
     },
     {
+      "font": "boxes.ttf",
       "text": "x\u0301\u0301 x\u0323\u0301",
       "features": {},
       "language": "en",
@@ -433,6 +446,7 @@
       "width": 1210
     },
     {
+      "font": "boxes.ttf",
       "text": "i\u0301",
       "features": {},
       "language": "en",
@@ -451,6 +465,7 @@
       "width": 235
     },
     {
+      "font": "boxes.ttf",
       "text": "fi\u0301 f\u0301i",
       "features": {
         "ccmp": false
@@ -491,6 +506,7 @@
       "width": 1310
     },
     {
+      "font": "boxes.ttf",
       "text": "Ta fo",
       "features": {},
       "language": "en",
@@ -522,6 +538,552 @@
         ]
       ],
       "width": 2108
+    },
+    {
+      "font": "boxes-joined.ttf",
+      "text": "aeo oea",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "a",
+          0,
+          0
+        ],
+        [
+          "e",
+          430,
+          80
+        ],
+        [
+          "o",
+          880,
+          155
+        ],
+        [
+          "space",
+          1400,
+          0
+        ],
+        [
+          "o",
+          1650,
+          0
+        ],
+        [
+          "e",
+          2120,
+          -25
+        ],
+        [
+          "a",
+          2550,
+          55
+        ]
+      ],
+      "width": 3050
+    },
+    {
+      "font": "boxes-joined.ttf",
+      "text": "cxxc",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "c",
+          0,
+          -20
+        ],
+        [
+          "x",
+          395,
+          0
+        ],
+        [
+          "x",
+          800,
+          50
+        ],
+        [
+          "c",
+          1215,
+          0
+        ]
+      ],
+      "width": 1685
+    },
+    {
+      "font": "boxes-joined.ttf",
+      "text": "ae\u0301 x\u0301xc\u0301x",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "a",
+          0,
+          0
+        ],
+        [
+          "eacute",
+          500,
+          0
+        ],
+        [
+          "space",
+          1010,
+          0
+        ],
+        [
+          "x",
+          1260,
+          -20
+        ],
+        [
+          "acutecomb",
+          1410,
+          0
+        ],
+        [
+          "x",
+          1665,
+          30
+        ],
+        [
+          "c",
+          2080,
+          -20
+        ],
+        [
+          "acutecomb",
+          2230,
+          0
+        ],
+        [
+          "x",
+          2475,
+          0
+        ]
+      ],
+      "width": 2955
+    },
+    {
+      "font": "boxes-joined.ttf",
+      "text": "oaxa",
+      "features": {
+        "ss01": true
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "o",
+          0,
+          -15
+        ],
+        [
+          "a",
+          460,
+          -70
+        ],
+        [
+          "x",
+          880,
+          -40
+        ],
+        [
+          "a",
+          1275,
+          0
+        ]
+      ],
+      "width": 1775
+    },
+    {
+      "font": "boxes-joined.ttf",
+      "text": "aeo",
+      "features": {
+        "curs": false
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "a",
+          0,
+          0
+        ],
+        [
+          "e",
+          500,
+          0
+        ],
+        [
+          "o",
+          1010,
+          0
+        ]
+      ],
+      "width": 1530
+    },
+    {
+      "font": "boxes-unplaced.ttf",
+      "text": "x\u0301 A\u0301 l\u0301",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "x",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          140,
+          532
+        ],
+        [
+          "space",
+          480,
+          0
+        ],
+        [
+          "A",
+          730,
+          0
+        ],
+        [
+          "acutecomb",
+          980,
+          762
+        ],
+        [
+          "space",
+          1430,
+          0
+        ],
+        [
+          "l",
+          1680,
+          0
+        ],
+        [
+          "acutecomb",
+          1695,
+          772
+        ]
+      ],
+      "width": 1910
+    },
+    {
+      "font": "boxes-unplaced.ttf",
+      "text": "x\u0301\u0301 x\u0323\u0323\u0301 x\u0323\u0301\u0323",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "x",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          140,
+          532
+        ],
+        [
+          "acutecomb",
+          140,
+          1394
+        ],
+        [
+          "space",
+          480,
+          0
+        ],
+        [
+          "x",
+          730,
+          0
+        ],
+        [
+          "dotbelowcomb",
+          880,
+          -152
+        ],
+        [
+          "dotbelowcomb",
+          880,
+          -304
+        ],
+        [
+          "acutecomb",
+          870,
+          532
+        ],
+        [
+          "space",
+          1210,
+          0
+        ],
+        [
+          "x",
+          1460,
+          0
+        ],
+        [
+          "dotbelowcomb",
+          1610,
+          -152
+        ],
+        [
+          "dotbelowcomb",
+          1610,
+          -304
+        ],
+        [
+          "acutecomb",
+          1600,
+          532
+        ]
+      ],
+      "width": 1940
+    },
+    {
+      "font": "boxes-unplaced.ttf",
+      "text": "fi\u0301 f\u0301i",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "f_i",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          290,
+          792
+        ],
+        [
+          "space",
+          520,
+          0
+        ],
+        [
+          "f",
+          770,
+          0
+        ],
+        [
+          "acutecomb",
+          820,
+          782
+        ],
+        [
+          "i",
+          1070,
+          0
+        ]
+      ],
+      "width": 1310
+    },
+    {
+      "font": "boxes-unplaced.ttf",
+      "text": "\u0301x",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "acutecomb",
+          -200,
+          0
+        ],
+        [
+          "x",
+          0,
+          0
+        ]
+      ],
+      "width": 480
+    },
+    {
+      "font": "boxes-unplaced.otf",
+      "text": "x\u0301 A\u0301 l\u0301",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "x",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          140,
+          532
+        ],
+        [
+          "space",
+          480,
+          0
+        ],
+        [
+          "A",
+          730,
+          0
+        ],
+        [
+          "acutecomb",
+          980,
+          762
+        ],
+        [
+          "space",
+          1430,
+          0
+        ],
+        [
+          "l",
+          1680,
+          0
+        ],
+        [
+          "acutecomb",
+          1695,
+          772
+        ]
+      ],
+      "width": 1910
+    },
+    {
+      "font": "boxes-unplaced.otf",
+      "text": "x\u0301\u0301 x\u0323\u0323\u0301 x\u0323\u0301\u0323",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "x",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          140,
+          532
+        ],
+        [
+          "acutecomb",
+          140,
+          1384
+        ],
+        [
+          "space",
+          480,
+          0
+        ],
+        [
+          "x",
+          730,
+          0
+        ],
+        [
+          "dotbelowcomb",
+          880,
+          -152
+        ],
+        [
+          "dotbelowcomb",
+          880,
+          -304
+        ],
+        [
+          "acutecomb",
+          870,
+          532
+        ],
+        [
+          "space",
+          1210,
+          0
+        ],
+        [
+          "x",
+          1460,
+          0
+        ],
+        [
+          "dotbelowcomb",
+          1610,
+          -152
+        ],
+        [
+          "dotbelowcomb",
+          1610,
+          -304
+        ],
+        [
+          "acutecomb",
+          1600,
+          532
+        ]
+      ],
+      "width": 1940
+    },
+    {
+      "font": "boxes-unplaced.otf",
+      "text": "fi\u0301 f\u0301i",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "f_i",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          290,
+          792
+        ],
+        [
+          "space",
+          520,
+          0
+        ],
+        [
+          "f",
+          770,
+          0
+        ],
+        [
+          "acutecomb",
+          820,
+          782
+        ],
+        [
+          "i",
+          1070,
+          0
+        ]
+      ],
+      "width": 1310
+    },
+    {
+      "font": "boxes-unplaced.otf",
+      "text": "\u0301x",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "acutecomb",
+          -200,
+          0
+        ],
+        [
+          "x",
+          0,
+          0
+        ]
+      ],
+      "width": 480
     }
   ]
 }

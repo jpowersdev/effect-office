@@ -23,6 +23,8 @@ export interface LayoutGlyph {
   text: string
   /** Whether the glyph's character is a combining mark. */
   mark: boolean
+  /** The canonical combining class of a mark, or `undefined` for other characters. */
+  readonly combining: number | undefined
   /** Whether the glyph stands for a zero-width non-joiner, which only keeps glyphs apart. */
   joinBreak: boolean
   /** The class the font gives the glyph, found when first asked for. */
@@ -38,13 +40,23 @@ export interface LayoutGlyph {
   xAdvance: number
   xOffset: number
   yOffset: number
+  /** The glyph a mark sits on. */
   attachedTo: LayoutGlyph | undefined
+  /** The glyph whose height on the line this one follows, as in connected writing. */
+  follows: LayoutGlyph | undefined
 }
 
-export const makeGlyph = (id: number, text: string, mark: boolean, joinBreak = false): LayoutGlyph => ({
+export const makeGlyph = (
+  id: number,
+  text: string,
+  mark: boolean,
+  combining: number | undefined,
+  joinBreak = false
+): LayoutGlyph => ({
   id,
   text,
   mark,
+  combining,
   joinBreak,
   glyphClass: -1,
   ligature: 0,
@@ -54,7 +66,8 @@ export const makeGlyph = (id: number, text: string, mark: boolean, joinBreak = f
   xAdvance: 0,
   xOffset: 0,
   yOffset: 0,
-  attachedTo: undefined
+  attachedTo: undefined,
+  follows: undefined
 })
 
 /** Feature values by tag: 0 turns a feature off, 1 on, and more picks an alternate. */
@@ -66,6 +79,8 @@ export interface Layout {
   readonly substitute: (glyphs: Array<LayoutGlyph>, run: RunOptions) => void
   /** Adjusts the glyphs' offsets and advances, which start as the font's own. */
   readonly position: (glyphs: Array<LayoutGlyph>, run: RunOptions) => void
+  /** Whether the font can say where marks go. */
+  readonly placesMarks: boolean
   /** Every glyph that substitutions can make of these glyphs. */
   readonly closure: (glyphs: Iterable<number>) => ReadonlySet<number>
 }
@@ -763,6 +778,7 @@ const positioner = (table: LayoutTable, definitions: Definitions, glyphs: Array<
     mark.xOffset = r.i16(bases + anchor + 2) - r.i16(from + 2)
     mark.yOffset = r.i16(bases + anchor + 4) - r.i16(from + 4)
     mark.attachedTo = base
+    mark.follows = undefined
     return true
   }
 
@@ -831,6 +847,25 @@ const positioner = (table: LayoutTable, definitions: Definitions, glyphs: Array<
           const count2 = r.u16(subtable + 14)
           if (class1 >= r.u16(subtable + 12) || class2 >= count2) return -1
           return adjust(subtable + 16 + (class1 * count2 + class2) * size)
+        }
+        case 3: {
+          const anchorOf = (index: number, exit: number): number =>
+            index < 0 || index >= r.u16(subtable + 4) ? 0 : r.u16(subtable + 6 + index * 4 + exit * 2)
+          const entry = anchorOf(covered, 0)
+          const before = format === 1 && entry !== 0 ? matcher.step(lookup, at, -1, false) : -1
+          if (before < 0) return -1
+          const previous = glyphs[before]!
+          const exit = anchorOf(coverageIndex(r, subtable + r.u16(subtable + 2), previous.id), 1)
+          if (exit === 0) return -1
+          previous.xAdvance = r.i16(subtable + exit + 2) + previous.xOffset
+          const back = r.i16(subtable + entry + 2) + glyph.xOffset
+          glyph.xAdvance -= back
+          glyph.xOffset -= back
+          const up = r.i16(subtable + exit + 4) - r.i16(subtable + entry + 4)
+          // The flag says which end of a connected word stays on the line
+          if ((lookup.flags & 1) !== 0) follow(previous, glyph, -up)
+          else follow(glyph, previous, up)
+          return at + 1
         }
         case 4: {
           const coverage = subtable + r.u16(subtable + 4)
@@ -907,6 +942,46 @@ const positioner = (table: LayoutTable, definitions: Definitions, glyphs: Array<
   )
 }
 
+/** Keeps a glyph at a height from another. What it followed before turns around to follow it. */
+const follow = (glyph: LayoutGlyph, other: LayoutGlyph, height: number): void => {
+  let follower = glyph
+  let up = glyph.yOffset
+  let next = glyph.follows
+  glyph.follows = undefined
+  while (next !== undefined && next !== other) {
+    const after = next.follows
+    const own = next.yOffset
+    next.yOffset = -up
+    next.follows = follower
+    follower = next
+    up = own
+    next = after
+  }
+  glyph.follows = other
+  glyph.attachedTo = undefined
+  glyph.yOffset = height
+  if (other.follows === glyph) {
+    other.follows = undefined
+    other.yOffset = 0
+  }
+}
+
+/** Adds the heights of the glyphs that each glyph follows or sits on. */
+const settleHeights = (glyphs: ReadonlyArray<LayoutGlyph>): void => {
+  const settled = new Set<LayoutGlyph>()
+  for (const glyph of glyphs) {
+    const chain: Array<LayoutGlyph> = []
+    let next: LayoutGlyph | undefined = glyph
+    while (next !== undefined && !settled.has(next)) {
+      settled.add(next)
+      chain.push(next)
+      next = next.attachedTo ?? next.follows
+    }
+    let up = next?.yOffset ?? 0
+    for (let i = chain.length - 1; i >= 0; i--) up = chain[i]!.yOffset += up
+  }
+}
+
 /** The pairs of the older `kern` table, or `undefined` without any. */
 const readLegacyKerning = (
   bytes: Uint8Array,
@@ -957,6 +1032,7 @@ export const readLayout = (bytes: Uint8Array, tables: ReadonlyMap<string, TableR
   const kernsByPosition = new Map<string, boolean>()
 
   return {
+    placesMarks: gpos !== undefined,
     features: Arr.dedupe([
       ...(gsub?.features() ?? []),
       ...(gpos?.features() ?? []),
@@ -987,6 +1063,7 @@ export const readLayout = (bytes: Uint8Array, tables: ReadonlyMap<string, TableR
           }
         }
       }
+      settleHeights(glyphs)
       // Marks take no room of their own, and go where the glyph they sit on goes
       let x = 0
       const starts = new Map<LayoutGlyph, number>()
@@ -998,10 +1075,7 @@ export const readLayout = (bytes: Uint8Array, tables: ReadonlyMap<string, TableR
         }
         starts.set(glyph, x)
         const base = glyph.attachedTo
-        if (base !== undefined) {
-          glyph.xOffset += base.xOffset + (starts.get(base) ?? x) - x
-          glyph.yOffset += base.yOffset
-        }
+        if (base !== undefined) glyph.xOffset += base.xOffset + (starts.get(base) ?? x) - x
         x += glyph.xAdvance
       }
     },
