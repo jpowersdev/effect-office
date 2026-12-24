@@ -167,6 +167,8 @@ export class ShapingFont {
   readonly place: Place | undefined
   readonly definitions: GlyphDefinitions
   readonly varied: Varied
+  /** The box around a glyph with colors of its own, which its outline says nothing about. */
+  colorBox: ((glyph: number) => Box | undefined) | undefined
   private readonly ascender: number
   private readonly descender: number
 
@@ -300,7 +302,8 @@ export class ShapingFont {
       const { bytes, count } = metrics
       const at = glyph < count ? glyph * 4 + 2 : count * 4 + (glyph - count) * 2
       if (at + 2 <= bytes.length) {
-        const top = outline[0] === outline[1] ? 0 : i16(glyf, outline[0] + 8)
+        // HarfBuzz hangs a glyph without an outline from the baseline, also one that has a picture above it
+        const top = outline[0] === outline[1] ? this.colorBox?.(glyph)?.yMax ?? 0 : i16(glyf, outline[0] + 8)
         return scale.yFrom(top + i16(bytes, at) + this.topDelta(glyph, glyf, outline))
       }
     }
@@ -323,7 +326,7 @@ export class ShapingFont {
 
   /** The box around the ink of a glyph. */
   extents(glyph: number): Extents | undefined {
-    const box = this.box(glyph)
+    const box = this.colorBox?.(glyph) ?? this.outlineBox(glyph)
     if (box === undefined) return undefined
     const { xMax, xMin, yMax, yMin } = box
     return this.scale.extents({ x: xMin, y: yMax, width: xMax - xMin, height: yMin - yMax })
@@ -337,7 +340,8 @@ export class ShapingFont {
     return at + 2 <= hmtx.length ? i16(hmtx, at) : 0
   }
   private charstrings: ((glyph: number) => Box | undefined) | undefined
-  private box(glyph: number): Box | undefined {
+  /** The box around the outline of a glyph. */
+  outlineBox(glyph: number): Box | undefined {
     const { tables } = this.face
     const outline = this.face.outlineOf(glyph)
     const glyf = tables.get("glyf")

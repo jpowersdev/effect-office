@@ -15,7 +15,8 @@ import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { mirrored } from "./bidi.ts"
 import type { ColorFont } from "./colorGlyphs/colorFont.ts"
-import { middleOf, shapeText, type TextOrientation, type TextRun } from "./fontShape.ts"
+import type { Coverage } from "./fontList.ts"
+import { hasText, middleOf, shapeText, type TextOrientation, type TextRun } from "./fontShape.ts"
 import { type StandardFontData, standardFontData, winAnsiEncoding } from "./pdfFontData.ts"
 import { orientationOf } from "./shaping/orientation.ts"
 import type { ParsedFont } from "./ttf.ts"
@@ -56,7 +57,7 @@ export interface Ink {
 }
 
 /** A font the writer can measure and show text in. Metrics are in font units. */
-export interface Face {
+export interface Face extends Coverage {
   readonly unitsPerEm: number
   readonly ascent: number
   readonly descent: number
@@ -83,8 +84,8 @@ export interface Face {
   readonly encodeColored: (glyph: Glyph, ink: Ink) => readonly [font: number, code: string]
 }
 
-// Characters that only guide line breaking, joining and direction; they never show.
-const invisible = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g
+// Characters that only guide line breaking, joining, direction and the form of a sign; they never show.
+const invisible = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]|\p{Variation_Selector}/gu
 
 /** Removes what only guides layout (break hints, joiners, direction marks) from text that will be shown. */
 export const visibleText = (text: string): string => Str.replace(invisible, "")(text)
@@ -132,12 +133,14 @@ const makeStandardFace = (name: StandardFontName): Face => {
   // Shown in place of a character the font cannot show
   const fallback = indexOf.get(ownEncoding ? " " : "?") ?? 0
   const pairs = decodeKerning(data)
+  const mappedOf = (char: string): string => char === "\u00a0" || char === "\u202f" ? " " : char
+  const indexFor = (char: string): number | undefined =>
+    ownEncoding || winAnsiCode(char) !== undefined ? indexOf.get(char) : undefined
   const glyphOf = (char: string) => {
-    const mapped = char === "\u00a0" || char === "\u202f" ? " " : char
-    const index = indexOf.get(mapped)
-    const encodable = index !== undefined && (ownEncoding || winAnsiCode(mapped) !== undefined)
-    const id = encodable ? index : fallback
-    return { char: encodable ? mapped : chars[fallback]!, id, width: data.widths[id] ?? 0 }
+    const mapped = mappedOf(char)
+    const index = indexFor(mapped)
+    const id = index ?? fallback
+    return { char: index === undefined ? chars[fallback]! : mapped, id, width: data.widths[id] ?? 0 }
   }
   const ascent = data.ascender === 0 ? data.bbox[3] : data.ascender
   const descent = data.descender === 0 ? data.bbox[1] : data.descender
@@ -148,6 +151,8 @@ const makeStandardFace = (name: StandardFontName): Face => {
     lineGap: Math.max(0, data.bbox[3] - data.bbox[1] - (data.ascender - data.descender)),
     capHeight: data.capHeight === 0 ? data.bbox[3] : data.capHeight,
     xHeight: data.xHeight,
+    has: (text) => Arr.every(Array.from(visibleText(text)), (char) => indexFor(mappedOf(char)) !== undefined),
+    isColored: () => false,
     glyphs: (text, features, run, vertical) => {
       const shown = Array.from(visibleText(text))
       const isUpright = (char: string): boolean =>
@@ -246,8 +251,18 @@ export const embeddedFace = (font: ParsedFont, colors: ColorFont | undefined): E
   const { shaping } = font
   const middle = middleOf(font)
   let next = font.numGlyphs
+  const had = new Map<string, boolean>()
   return {
     font,
+    has: (text) => {
+      const known = had.get(text)
+      if (known !== undefined) return known
+      const has = hasText(font, text)
+      if (had.size >= maxKept) had.clear()
+      had.set(text, has)
+      return has
+    },
+    isColored: (text) => Arr.some(shapeText(font, text), (glyph) => isColored(glyph.id)),
     used,
     usedUpright,
     usedColors,

@@ -6,6 +6,7 @@
  * @internal
  */
 import * as Arr from "effect/Array"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
@@ -97,6 +98,13 @@ export const contextLength = 5
 const continues = (code: number): boolean =>
   code >= 0x300 && (code === 0x200c || code === 0x200d || isMarkCategory(categoryOf(code)))
 
+const pictographic = /\p{Extended_Pictographic}/u
+
+/** Whether a character is a later part of an emoji: a skin tone, or what a joiner joins to it. */
+const continuesEmoji = (codes: ReadonlyArray<number>, i: number): boolean =>
+  Num.between(codes[i]!, { minimum: 0x1f3fb, maximum: 0x1f3ff }) ||
+  (codes[i - 1] === 0x200d && pictographic.test(String.fromCodePoint(codes[i]!)))
+
 interface Run {
   readonly start: number
   readonly end: number
@@ -137,7 +145,7 @@ const uprightIn = (
     !Option.exists(first, (code) => verticalScripts.has(scriptOf(code)!))
   return Arr.map(codes, (code, i) => {
     // Marks stand as their letter does
-    if (orientation === "sideways" || (i > 0 && continues(code))) return isUpright
+    if (orientation === "sideways" || (i > 0 && (continues(code) || continuesEmoji(codes, i)))) return isUpright
     if (orientation === "upright") {
       const script = scriptOf(code)
       if (script !== undefined) isUpright = !verticalScripts.has(script)
@@ -193,6 +201,12 @@ const settingsOf = (features: ShapeOptions["features"]): ReadonlyArray<FeatureSe
     tag: Str.padEnd(4, " ")(tag),
     value: value === true ? 1 : value !== false && value > 0 ? Math.trunc(value) : 0
   }))
+
+/** Whether a font has glyphs for all characters of a text. */
+export const hasText = (font: ParsedFont, text: string): boolean =>
+  Arr.every(Array.from(text), (char) => (font.cmap.get(codeOf(char)) ?? 0) !== 0) ||
+  // It may have them in another form, such as a letter and its mark as one, or a space of another width
+  Arr.every(shapeText(font, text), (glyph) => glyph.id !== 0)
 
 /** The glyphs that show one line of text, from left to right, or from the top down. */
 export const shapeText = (

@@ -32,6 +32,7 @@ import { subsetCff } from "./internal/cffSubset.ts"
 import { hasColors } from "./internal/colorGlyphs/colorFont.ts"
 import { boundsOf, scaled } from "./internal/colorGlyphs/paint.ts"
 import { paintWriter } from "./internal/colorGlyphs/pdfPaint.ts"
+import { type Coverage, divideByFont } from "./internal/fontList.ts"
 import { middleOf } from "./internal/fontShape.ts"
 import { colorsOf, drawableFont, loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
@@ -1183,9 +1184,14 @@ export interface TextStyle {
   /**
    * A standard font family (`"sans"` is Helvetica, `"serif"` Times, `"mono"` Courier,
    * `"symbol"` Symbol and `"dingbats"` ZapfDingbats), or the name of a font added with
-   * `registerFont`.
+   * `registerFont`. In a list, such as `["Inter", "Emoji"]`, each letter comes from the first
+   * font that has it, and emoji from the first that has them in color.
    */
-  readonly font?: StandardFamily | (string & {}) | undefined
+  readonly font?:
+    | StandardFamily
+    | (string & {})
+    | ReadonlyArray<StandardFamily | (string & {})>
+    | undefined
   readonly bold?: boolean | undefined
   readonly italic?: boolean | undefined
   /** The size in points; 10 when left out. */
@@ -1303,7 +1309,7 @@ export interface TextMetrics {
   readonly width: (text: Content, style?: TextStyle) => number
   /** Breaks text into lines the way a paragraph does and measures them. */
   readonly layout: (text: Content, options?: TextLayoutOptions) => TextLayout
-  /** Returns a font's vertical metrics at the style's size. */
+  /** Returns a font's vertical metrics at the style's size; those of the first font of a list. */
   readonly font: (style?: TextStyle) => FontMetrics
 }
 
@@ -1336,8 +1342,7 @@ const makeTextMetrics = (parsedFonts: ReadonlyMap<string, EmbeddedFace>): TextMe
       }
     },
     font: (style) => {
-      const custom = style?.font === undefined ? undefined : parsedFonts.get(style.font)
-      const face = custom ?? faceOf(pickFont(style))
+      const [{ face }] = facesOf(style ?? {}, (name) => parsedFonts.get(name))
       const scale = (style?.size ?? 10) / face.unitsPerEm
       return {
         ascent: face.ascent * scale,
@@ -2942,7 +2947,8 @@ export const setMetadata: {
  *   a font fails.
  * - A variable font is used in its default style. `Font.instance` gives its other weights and
  *   widths, each to be registered under a name of its own.
- * - Text takes its glyphs from one font. Emoji keep their colors, in a span with the emoji font.
+ * - Characters the font does not have show as empty boxes. A list of fonts in the style of the text,
+ *   such as `font: ["Body", "Emoji"]`, takes them from the next font that has them.
  *
  * @stability experimental
  * @category editing
@@ -4165,18 +4171,12 @@ const fontFaces: Readonly<Record<"sans" | "mono" | "serif", readonly [FontKey, F
   serif: ["F6", "F10", "F11", "F12"]
 }
 
-const pickFont = (
-  options?: {
-    readonly font?: string | undefined
-    readonly bold?: boolean | undefined
-    readonly italic?: boolean | undefined
-  }
-): FontKey => {
-  if (options?.font === "symbol") return "F13"
-  if (options?.font === "dingbats") return "F14"
-  const [regular, bold, italic, boldItalic] = options?.font === "mono"
+const pickFont = (font: string | undefined, options?: Pick<TextStyle, "bold" | "italic">): FontKey => {
+  if (font === "symbol") return "F13"
+  if (font === "dingbats") return "F14"
+  const [regular, bold, italic, boldItalic] = font === "mono"
     ? fontFaces.mono
-    : options?.font === "serif"
+    : font === "serif"
     ? fontFaces.serif
     : fontFaces.sans
   if (options?.bold === true) return options.italic === true ? boldItalic : bold
@@ -4221,6 +4221,27 @@ type FontRef =
     /** Which of the fonts for glyphs in color. */
     readonly colored?: number | undefined
   }
+
+/** A font of a style's list, as text is measured and written in it. */
+interface ChosenFont extends Coverage {
+  readonly font: FontRef
+  readonly face: Face
+}
+
+/** The fonts of a style: registered ones by name, otherwise a standard face. */
+const facesOf = (style: TextStyle, registered: Setting["face"]): Arr.NonEmptyReadonlyArray<ChosenFont> => {
+  const chosen = (name: string | undefined): ChosenFont => {
+    const face = name === undefined ? undefined : registered(name)
+    if (name !== undefined && face !== undefined) {
+      return { font: { _tag: "Custom", name }, face, has: face.has, isColored: face.isColored }
+    }
+    const key = pickFont(name, style)
+    const standard = faceOf(key)
+    return { font: { _tag: "Standard", key }, face: standard, has: standard.has, isColored: standard.isColored }
+  }
+  const names = Arr.ensure(style.font ?? [])
+  return Arr.isReadonlyArrayNonEmpty(names) ? Arr.map(names, chosen) : [chosen(undefined)]
+}
 
 const spansOf = (content: Content): ReadonlyArray<Span> => {
   const parts: ReadonlyArray<string | Span> = typeof content === "string" || "_tag" in content ? [content] : content
@@ -4348,15 +4369,15 @@ const turnBlock = (block: Block, mode: WritingMode, back: boolean): Block => {
 
 interface ResolvedText {
   readonly runs: ReadonlyArray<Run<FontRef>>
-  /** Each run as a span, with its whole style and its text already transformed and hyphenated. */
+  /** Each span of the content with its whole style and its text already transformed and hyphenated. */
   readonly spans: ReadonlyArray<Span>
   /** The style of a line with no text. */
   readonly empty: RunStyle<FontRef>
 }
 
 /**
- * Resolves content against the style of the block around it: chooses each run's font (a
- * registered font by name, otherwise a standard face) and applies text transforms.
+ * Resolves content against the style of the block around it: chooses the font of each letter
+ * and applies text transforms.
  */
 const resolveText = (
   content: Content,
@@ -4364,22 +4385,23 @@ const resolveText = (
   defaults: { readonly size: number; readonly color: string },
   setting: Setting
 ): ResolvedText => {
-  const styleOf = (style: TextStyle, link: string | undefined): RunStyle<FontRef> => {
+  const styleOf = (
+    style: TextStyle,
+    link: string | undefined,
+    { face, font }: ChosenFont,
+    mainFace: Face
+  ): RunStyle<FontRef> => {
     const size = style.size ?? defaults.size
     if (!Number.isFinite(size) || size <= 0) throw textError(`PDF text size must be a positive number, got ${size}`)
     const spacing = style.characterSpacing ?? 0
     if (!Number.isFinite(spacing)) throw textError(`PDF character spacing must be a finite number, got ${spacing}`)
-    const registeredFace = style.font === undefined ? undefined : setting.face(style.font)
-    const font: FontRef = registeredFace === undefined || style.font === undefined
-      ? { _tag: "Standard", key: pickFont(style) }
-      : { _tag: "Custom", name: style.font }
     const shifted = style.vertAlign === "superscript" || style.vertAlign === "subscript"
-    const face = registeredFace ?? faceOf(pickFont(style))
     // Vertical lines keep the middles of letters together, and these stay on the baseline of the rest
     const middle = shifted && isVertical(setting.mode) ? middleOf(face) / face.unitsPerEm * size * 0.4 : 0
     return {
       font,
       face,
+      mainFace,
       size: shifted ? size * 0.6 : size,
       lineSize: size,
       rise: (style.vertAlign === "superscript" ? size * 0.35 : style.vertAlign === "subscript" ? -size * 0.15 : 0) -
@@ -4395,6 +4417,34 @@ const resolveText = (
       combined: isVertical(setting.mode) && style.combineUpright === true
     }
   }
+  /** The styles of a text's letters, each in a font of its list. */
+  const divided = (style: TextStyle, link: string | undefined) => {
+    const fonts = facesOf(style, setting.face)
+    const [main] = fonts
+    const known = new Map<ChosenFont, RunStyle<FontRef>>()
+    const inFont = (font: ChosenFont): RunStyle<FontRef> => {
+      const found = known.get(font)
+      if (found !== undefined) return found
+      const plain = styleOf(style, link, font, main.face)
+      const made = fonts.length === 1 ? plain : { ...plain, inFontFor }
+      known.set(font, made)
+      return made
+    }
+    const inFontFor = (text: string) => inFont(divideByFont(fonts, text)[0]?.font ?? main)
+    const runsOf = (text: string): ReadonlyArray<Run<FontRef>> => {
+      const first = inFont(main)
+      // Text in the space of one letter stays in one piece
+      if (first.combined) {
+        const able = Arr.findFirst(fonts, (font) => font.has(text)).pipe(Option.getOrElse(() => main))
+        return [{ text, style: inFont(able) }]
+      }
+      const runs = divideByFont(fonts, text)
+      return runs.length === 0
+        ? [{ text, style: first }]
+        : Arr.map(runs, (run) => ({ text: run.text, style: inFont(run.font) }))
+    }
+    return { first: () => inFont(main), runsOf }
+  }
   let previous: string | undefined
   const runs: Array<Run<FontRef>> = []
   const spans: Array<Span> = []
@@ -4409,7 +4459,7 @@ const resolveText = (
     const text = transformText(texts[index]!, style.textTransform, previous)
     const chars = Array.from(text)
     if (chars.length > 0) previous = chars[chars.length - 1]
-    runs.push({ text, style: styleOf(style, span.link) })
+    runs.push(...divided(style, span.link).runsOf(text))
     spans.push({
       _tag: "Text",
       ...style,
@@ -4419,7 +4469,7 @@ const resolveText = (
       ...(span.link === undefined ? {} : { link: span.link })
     })
   }
-  return { runs, spans, empty: styleOf(mergeStyle(base, {}), undefined) }
+  return { runs, spans, empty: divided(mergeStyle(base, {}), undefined).first() }
 }
 
 /** The text content shows, transformed as it is drawn. */
