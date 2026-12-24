@@ -104,7 +104,7 @@ export const scratch = {
 
 export const maxContextLength = 64
 export const maxNesting = 64
-const maxSyllableLength = 64
+export const maxSyllableLength = 64
 const maxInt = 0x7fffffff
 
 /** Adds in 32 bits, stopping at the ends of the range. */
@@ -605,6 +605,14 @@ export class GlyphBuffer {
       this.info[j] = glyph
     }
   }
+  /** Takes a glyph from its place to another, and those between one closer to where it was. */
+  move(from: number, to: number): void {
+    const { info } = this
+    const glyph = info[from]!
+    for (; from < to; from++) info[from] = info[from + 1]!
+    for (; from > to; from--) info[from] = info[from - 1]!
+    info[to] = glyph
+  }
   nextSyllable(start: number): number {
     if (start >= this.length) return start
     const stop = Math.min(this.length, start + maxSyllableLength)
@@ -657,9 +665,7 @@ export class GlyphBuffer {
   mergeOutGraphemes(start: number, end: number): void {
     if (end - start < 2) return
     if (this.graphemes) this.mergeOut(start, end)
-    else {
-      this.flagOthers(this.out, start, end, this.leastCluster(this.out, start, end, Infinity), 3)
-    }
+    else this.unsafeToBreakOut(start, end)
   }
   private mergeOut(start: number, end: number): void {
     if (!this.charge(end - start)) return
@@ -724,6 +730,11 @@ export class GlyphBuffer {
     )
     this.flagOthers(this.out, start, this.outLength, cluster, 3)
     this.flagOthers(this.info, this.index, end, cluster, 3)
+  }
+  /** As `unsafeToBreak`, for glyphs that were written. */
+  unsafeToBreakOut(start: number, end: number): void {
+    if (end - start < 2) return
+    this.flagOthers(this.out, start, end, this.leastCluster(this.out, start, end, Infinity), 3)
   }
   unsafeToConcatWritten(start: number, end: number): void {
     if (!this.flags.unsafeToConcat || end - start > 255 || end < start) return
