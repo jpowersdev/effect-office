@@ -40,8 +40,10 @@ export const fontTables = (bytes: Bytes, index = 0): ReadonlyMap<string, Bytes> 
   return tables
 }
 
-interface Outline {
+export interface Outline {
   readonly ends: ReadonlyArray<number>
+  /** The flags of each point, of which the first bit says that it is on the curve. */
+  readonly flags: ReadonlyArray<number>
   readonly x: ReadonlyArray<number>
   readonly y: ReadonlyArray<number>
 }
@@ -84,7 +86,7 @@ export class Face {
   }
 }
 
-const compositeFlags = { words: 1, scale: 8, more: 0x20, scales: 0x40, matrix: 0x80 } as const
+export const compositeFlags = { words: 1, scale: 8, more: 0x20, scales: 0x40, matrix: 0x80 } as const
 
 /** How many points `gvar` counts for a glyph, without those it adds for the metrics. */
 const countPoints = (glyf: Bytes, start: number, end: number): number => {
@@ -105,7 +107,7 @@ const countPoints = (glyf: Bytes, start: number, end: number): number => {
   return parts
 }
 
-const readOutline = (glyf: Bytes, start: number, end: number): Outline | undefined => {
+export const readOutline = (glyf: Bytes, start: number, end: number): Outline | undefined => {
   const contours = i16(glyf, start)
   if (contours <= 0) return undefined
   const ends: Array<number> = []
@@ -135,7 +137,7 @@ const readOutline = (glyf: Bytes, start: number, end: number): Outline | undefin
   }
   const x = read(2, 0x10)
   const y = read(4, 0x20)
-  return { ends, x, y }
+  return { ends, flags, x, y }
 }
 
 type Line = readonly [ascender: number, descender: number]

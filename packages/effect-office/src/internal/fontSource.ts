@@ -11,6 +11,8 @@ import * as Predicate from "effect/Predicate"
 import type { OfficeError } from "../OfficeError.ts"
 import { subsetCff } from "./cffSubset.ts"
 import { unpackFont, writeSfnt } from "./fontFile.ts"
+import { placeFont } from "./fontInstance.ts"
+import { placeLayout } from "./layoutInstance.ts"
 import { fontDirectories, type ParsedFont, readFontOrThrow, subsetOutlines, tableOf, type Variants } from "./ttf.ts"
 
 const isWebFont = (bytes: Uint8Array): boolean =>
@@ -67,6 +69,25 @@ export const fontBytes = (font: ParsedFont): Uint8Array => {
 /** What `registerFont` takes: the bytes of a font file, or a font that was read before. */
 export const sourceBytes = (source: Uint8Array | object): Uint8Array =>
   Predicate.isUint8Array(source) ? source : fontBytes(parsedOf(source))
+
+const drawable = new WeakMap<ParsedFont, ParsedFont>()
+
+/**
+ * The same font with outlines that every program reads: the newer kind (`CFF2`) comes out in the
+ * default style, as the older one.
+ */
+export const drawableFont = (font: ParsedFont): ParsedFont => {
+  if (font.format === "truetype" || font.tables.has("CFF ")) return font
+  const known = drawable.get(font)
+  if (known !== undefined) return known
+  const drawn = readFontOrThrow(writeSfnt(placeFont(font, {})))
+  drawable.set(font, drawn)
+  return drawn
+}
+
+/** The font at a place in its design space, as a plain one. */
+export const instanceOf = (font: ParsedFont, values: Readonly<Record<string, number>>): ParsedFont =>
+  readFontOrThrow(writeSfnt(placeFont(font, values)))
 
 const values = new WeakMap<object, ParsedFont>()
 
@@ -187,35 +208,25 @@ const layoutTables: ReadonlyArray<string> = [
   "VORG"
 ]
 
-/** The version of a layout table before it said how the font varies. */
-const fixedVersion: Readonly<Record<string, number>> = { GDEF: 2, GPOS: 0, GSUB: 0 }
-
-/** A layout table without the parts for other weights and widths, once a font has only its default. */
-const withoutVariations = (tag: string, data: Uint8Array): Uint8Array => {
-  const version = fixedVersion[tag]
-  if (version === undefined || data.length < 4 || data[3]! <= version) return data
-  const copy = new Uint8Array(data)
-  copy[3] = version
-  return copy
-}
-
 /**
  * A font with only some of its glyphs, which keep their numbers. The tables that say how the
  * font lays out text stay when `layout` is true.
  */
 export const subsetFont = (
-  font: ParsedFont,
+  source: ParsedFont,
   glyphs: ReadonlySet<number>,
   characters: ReadonlyMap<number, number>,
   layout: boolean,
   variants: Variants = new Map()
 ): Uint8Array => {
+  const font = drawableFont(source)
+  const settled = layout ? placeLayout(font.shaping) : new Map<string, Uint8Array>()
   const tables = new Map<string, Uint8Array>()
   // Spacing by size only counts in fonts that also have a table of their styles
   const styles = font.tables.has("trak") ? ["STAT"] : []
   for (const tag of layout ? [...kept, ...styles, ...layoutTables] : kept) {
     const data = tableOf(font, tag)
-    if (data !== undefined) tables.set(tag, withoutVariations(tag, data))
+    if (data !== undefined) tables.set(tag, settled.get(tag) ?? data)
   }
   if (font.format === "truetype") { for (const [tag, data] of subsetOutlines(font, glyphs)) tables.set(tag, data) }
   else {

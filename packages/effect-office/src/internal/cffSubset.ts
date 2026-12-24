@@ -13,7 +13,7 @@ import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { drawType2, type Subroutines } from "./render/charstrings.ts"
-import { cubicTo, lineTo, moveTo, type Path } from "./render/geometry.ts"
+import { cubicTo, lineTo, type Matrix, moveTo, type Path } from "./render/geometry.ts"
 import { type CffDict, type CffFont, parseCff, readCff } from "./render/outlines.ts"
 
 const empty = new Uint8Array(0)
@@ -134,6 +134,87 @@ const writeOutline = (path: Path, width: number | undefined): Uint8Array => {
 
 const top16 = (value: number): readonly [number, number] => [value >> 8, value & 255]
 
+interface CffParts {
+  readonly name: Uint8Array
+  readonly top: ReadonlyArray<Entry>
+  readonly global: ReadonlyArray<Uint8Array>
+  readonly programs: ReadonlyArray<Uint8Array>
+  /** Which of `parts` each glyph uses. */
+  readonly selected: ReadonlyArray<number>
+  readonly parts: ReadonlyArray<{
+    readonly dict: ReadonlyArray<Entry>
+    readonly entries: ReadonlyArray<Entry>
+    readonly local: ReadonlyArray<Uint8Array>
+  }>
+}
+
+/** Writes a `CFF` table whose glyphs go by number. */
+const assemble = ({ global, name, parts, programs, selected, top }: CffParts): Uint8Array => {
+  const count = programs.length
+  const strings = Arr.map(
+    ["Adobe", "Identity"],
+    (text) => Uint8Array.from(Array.from(text), (char) => Option.getOrElse(Str.charCodeAt(0)(char), () => 0))
+  )
+  const names = writeIndex([name.length === 0 ? new Uint8Array([0x46]) : name])
+  const globals = writeIndex(global)
+  const charset = count > 1 ? new Uint8Array([2, 0, 1, ...top16(count - 2)]) : new Uint8Array([0])
+  // Runs of glyphs that share a part of the font
+  const ranges: Array<number> = []
+  for (let glyph = 0; glyph < count; glyph++) {
+    const part = selected[glyph]!
+    if (glyph === 0 || part !== selected[glyph - 1]!) ranges.push(...top16(glyph), part)
+  }
+  const select = new Uint8Array([3, ...top16(ranges.length / 3), ...ranges, ...top16(count)])
+  const programsIndex = writeIndex(programs)
+  const layout = (offsets: ReadonlyArray<number>, places: ReadonlyArray<readonly [size: number, at: number]>) => {
+    const [charsetAt = 0, selectAt = 0, programsAt = 0, partsAt = 0] = offsets
+    const topDict = writeDict([
+      // First in the dictionary, it says that glyphs go by number
+      [1230, [391, 392, 0]],
+      ...top,
+      [1234, [count]],
+      [15, [charsetAt], true],
+      [1237, [selectAt], true],
+      [17, [programsAt], true],
+      [1236, [partsAt], true]
+    ])
+    const partDicts = Arr.map(parts, (own, i) =>
+      writeDict([
+        ...own.dict,
+        [18, places[i] ?? [0, 0], true]
+      ]))
+    return [
+      new Uint8Array([1, 0, 4, 4]),
+      names,
+      writeIndex([topDict]),
+      writeIndex(strings),
+      globals,
+      charset,
+      select,
+      programsIndex,
+      writeIndex(partDicts)
+    ]
+  }
+  const privateParts = Arr.map(parts, ({ entries, local }) => {
+    if (local.length === 0) return { dict: writeDict(entries), local: empty }
+    const size = writeDict([...entries, [19, [0], true]]).length
+    return { dict: writeDict([...entries, [19, [size], true]]), local: writeIndex(local) }
+  })
+  // Offsets take the same room whatever they are, so a first pass says where all goes
+  const measured = Arr.map(layout([], []), (part) => part.length)
+  const startOf = (index: number) => Num.sumAll(measured.slice(0, index))
+  const places: Array<readonly [number, number]> = []
+  let at = startOf(measured.length)
+  for (const part of privateParts) {
+    places.push([part.dict.length, at])
+    at += part.dict.length + part.local.length
+  }
+  return Bytes.concat([
+    ...layout([startOf(5), startOf(6), startOf(7), startOf(8)], places),
+    ...Arr.flatMap(privateParts, (part) => [part.dict, part.local])
+  ])
+}
+
 const write = (
   font: CffFont,
   size: number,
@@ -141,7 +222,6 @@ const write = (
   extra: ReadonlyArray<number>
 ): Uint8Array => {
   const { global, isCid, privates, programs, top } = font
-  const count = size + extra.length
   const usedGlobal = new Set<number>()
   const usedLocal = Arr.map(privates, () => new Set<number>())
   const watchedGlobal = watched(global, usedGlobal)
@@ -167,70 +247,18 @@ const write = (
   for (const glyph of extra) kept.push(keep(glyph))
   const selected = [...Array.from({ length: size }, (_, glyph) => partOf(glyph)), ...Arr.map(extra, partOf)]
 
-  const strings = Arr.map(
-    ["Adobe", "Identity"],
-    (text) => Uint8Array.from(Array.from(text), (char) => Option.getOrElse(Str.charCodeAt(0)(char), () => 0))
-  )
-  const names = writeIndex([font.name.length === 0 ? new Uint8Array([0x46]) : font.name])
-  const globals = writeIndex(thinned(global, usedGlobal))
-  const charset = count > 1 ? new Uint8Array([2, 0, 1, ...top16(count - 2)]) : new Uint8Array([0])
-  // Runs of glyphs that share a part of the font
-  const ranges: Array<number> = []
-  for (let glyph = 0; glyph < count; glyph++) {
-    const part = selected[glyph]!
-    if (glyph === 0 || part !== selected[glyph - 1]!) ranges.push(...top16(glyph), part)
-  }
-  const select = new Uint8Array([3, ...top16(ranges.length / 3), ...ranges, ...top16(count)])
-  const programsIndex = writeIndex(kept)
-  const layout = (offsets: ReadonlyArray<number>, parts: ReadonlyArray<readonly [size: number, at: number]>) => {
-    const [charsetAt = 0, selectAt = 0, programsAt = 0, partsAt = 0] = offsets
-    const topDict = writeDict([
-      // First in the dictionary, it says that glyphs go by number
-      [1230, [391, 392, 0]],
-      ...keepEntries(top, [1201, 1202, 1203, 1204, 1205, 1207, 5, 1208]),
-      [1234, [count]],
-      [15, [charsetAt], true],
-      [1237, [selectAt], true],
-      [17, [programsAt], true],
-      [1236, [partsAt], true]
-    ])
-    const partDicts = Arr.map(privates, (own, i) =>
-      writeDict([
-        ...(isCid ? keepEntries(own.dict, [1207]) : []),
-        [18, parts[i] ?? [0, 0], true]
-      ]))
-    return [
-      new Uint8Array([1, 0, 4, 4]),
-      names,
-      writeIndex([topDict]),
-      writeIndex(strings),
-      globals,
-      charset,
-      select,
-      programsIndex,
-      writeIndex(partDicts)
-    ]
-  }
-  const privateParts = Arr.map(privates, (own, i) => {
-    const local = thinned(own.local, usedLocal[i]!)
-    const entries = Arr.filter([...own.entries], ([operator]) => operator !== 19) as ReadonlyArray<Entry>
-    if (local.length === 0) return { dict: writeDict(entries), local: empty }
-    const size = writeDict([...entries, [19, [0], true]]).length
-    return { dict: writeDict([...entries, [19, [size], true]]), local: writeIndex(local) }
+  return assemble({
+    name: font.name,
+    top: keepEntries(top, [1201, 1202, 1203, 1204, 1205, 1207, 5, 1208]),
+    global: thinned(global, usedGlobal),
+    programs: kept,
+    selected,
+    parts: Arr.map(privates, (own, i) => ({
+      dict: isCid ? keepEntries(own.dict, [1207]) : [],
+      entries: Arr.filter([...own.entries], ([operator]) => operator !== 19) as ReadonlyArray<Entry>,
+      local: thinned(own.local, usedLocal[i]!)
+    }))
   })
-  // Offsets take the same room whatever they are, so a first pass says where all goes
-  const measured = Arr.map(layout([], []), (part) => part.length)
-  const startOf = (index: number) => Num.sumAll(measured.slice(0, index))
-  const parts: Array<readonly [number, number]> = []
-  let at = startOf(measured.length)
-  for (const part of privateParts) {
-    parts.push([part.dict.length, at])
-    at += part.dict.length + part.local.length
-  }
-  return Bytes.concat([
-    ...layout([startOf(5), startOf(6), startOf(7), startOf(8)], parts),
-    ...Arr.flatMap(privateParts, (part) => [part.dict, part.local])
-  ])
 }
 
 /**
@@ -253,3 +281,23 @@ export const subsetCff = (
     return undefined
   }
 }
+
+/** Writes drawn glyphs as a `CFF` table, for `matrix` from their units to those of the text. */
+export const writeCff = (
+  name: string,
+  matrix: Matrix,
+  count: number,
+  outline: (glyph: number) => Path | undefined,
+  advance: (glyph: number) => number
+): Uint8Array =>
+  assemble({
+    name: Uint8Array.from(Array.from(name), (char) => Option.getOrElse(Str.charCodeAt(0)(char), () => 0)),
+    top: [[1207, matrix]],
+    global: [],
+    programs: Arr.makeBy(count, (glyph) => {
+      const path = outline(glyph)
+      return path === undefined ? endGlyph : writeOutline(path, advance(glyph))
+    }),
+    selected: Arr.makeBy(count, () => 0),
+    parts: [{ dict: [], entries: [[20, [0]], [21, [0]]], local: [] }]
+  })
