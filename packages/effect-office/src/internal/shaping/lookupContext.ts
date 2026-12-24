@@ -13,6 +13,7 @@ import {
   maxContextLength,
   maxNesting
 } from "./buffer.ts"
+import type { LookupIndex } from "./lookupIndex.ts"
 import type { Scale } from "./scale.ts"
 import { type Bytes, u16, uint } from "./tables.ts"
 
@@ -187,6 +188,8 @@ export class LookupContext {
   /** Whether the lookups are those of `GPOS`, which move glyphs and never replace them. */
   readonly positioning: boolean
   private readonly lookupAt: (index: number) => Lookup | undefined
+  /** The lookups that apply to the run, by the glyphs they start at. */
+  readonly index: LookupIndex
   readonly skipper: Skipper
   mask = 1
   /** The first bit of the value of each feature, of all features. */
@@ -211,6 +214,8 @@ export class LookupContext {
   aroundEnd = 0
   /** The second glyph of a pair, found once for all subtables of a lookup. -1 for none. */
   second: number | undefined = undefined
+  /** Where the glyph of `follower` is: -1 for none, and `undefined` before it was looked for. */
+  private followerAt: number | undefined = undefined
 
   constructor(options: {
     readonly buffer: GlyphBuffer
@@ -219,6 +224,7 @@ export class LookupContext {
     readonly positioning: boolean
     readonly featureStarts: number
     readonly lookupAt: (index: number) => Lookup | undefined
+    readonly index: LookupIndex
   }) {
     this.buffer = options.buffer
     this.definitions = options.definitions
@@ -227,6 +233,7 @@ export class LookupContext {
     this.positioning = options.positioning
     this.featureStarts = options.featureStarts
     this.lookupAt = options.lookupAt
+    this.index = options.index
     this.skipper = new Skipper(this)
   }
 
@@ -237,6 +244,7 @@ export class LookupContext {
   apply(lookup: Lookup): boolean {
     const { buffer } = this
     this.second = undefined
+    this.followerAt = undefined
     const starts = lookup.startsAt(buffer.info[buffer.index]!.id)
     for (let i = 0; i < starts.length; i++) {
       const start = starts[i]!
@@ -244,6 +252,31 @@ export class LookupContext {
       if (!buffer.successful) return false
     }
     return false
+  }
+
+  /**
+   * The glyph after the current one that any rule has to match next, found once for all subtables,
+   * as it rules out most of them. `undefined` if there is none, or if rules may pass over it.
+   */
+  follower(): Glyph | undefined {
+    this.followerAt ??= this.findFollower()
+    return this.followerAt < 0 ? undefined : this.buffer.info[this.followerAt]
+  }
+  /** The place after the follower, if there is one. */
+  get followerEnd(): number {
+    return (this.followerAt ?? -1) + 1
+  }
+  private findFollower(): number {
+    if (this.perSyllable && !this.positioning) return -1
+    const { buffer, definitions, props } = this
+    const { index, info, length } = buffer
+    for (let at = index + 1; at < length; at++) {
+      const glyph = info[at]!
+      if (!isSeen(definitions, glyph, props)) continue
+      if (at - index > 32) buffer.charge((at - index) >> 5)
+      return glyph.isIgnorable ? -1 : at
+    }
+    return -1
   }
 
   /** Applies another lookup at the current glyph. */
@@ -389,8 +422,10 @@ export class LookupContext {
   // Replacing glyphs
 
   private classify(id: number, guess: number, ligature: boolean, component: boolean): void {
-    const { buffer, definitions } = this
+    const { buffer, definitions, index } = this
     buffer.digest.add(id)
+    if (ligature || component || buffer.backtrackLength !== buffer.index) index.changed = true
+    else if (!index.changed) index.replace(buffer.index, id)
     const glyph = buffer.info[buffer.index]!
     let props = glyph.props | glyphBits.substituted
     if (ligature) props = (props | glyphBits.ligated) & ~glyphBits.multiplied

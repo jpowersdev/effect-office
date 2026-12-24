@@ -142,6 +142,10 @@ const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
 const secondOf = (context: LookupContext): number => {
   const { buffer, skipper } = context
   if (context.second === undefined) {
+    const follower = context.follower()
+    if (follower !== undefined && (follower.mask & context.mask) !== 0) {
+      return context.second = context.followerEnd - 1
+    }
     skipper.reset(false, buffer.index)
     if (skipper.next()) context.second = skipper.at
     else {

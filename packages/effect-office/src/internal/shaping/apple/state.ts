@@ -5,7 +5,8 @@
  * @internal
  */
 import type { GlyphBuffer } from "../buffer.ts"
-import { type Bytes, fits, rememberByGlyph, u16, u32, u8 } from "../tables.ts"
+import { rememberNumber } from "../memo.ts"
+import { type Bytes, fits, u16, u32, u8 } from "../tables.ts"
 
 /** The value of each glyph, or `undefined` for a glyph the lookup leaves out. */
 export type ValueOf = (glyph: number) => number | undefined
@@ -156,7 +157,7 @@ const makeMachine = (
   }
   const last = completing()
   return {
-    classOf: rememberByGlyph((glyph) => glyph === deletedGlyph ? deletedClass : rawClassOf(glyph) ?? outOfBounds),
+    classOf: rememberNumber((glyph) => glyph === deletedGlyph ? deletedClass : rawClassOf(glyph) ?? outOfBounds),
     entry,
     starts: isAmong(starting),
     completes: last === undefined ? undefined : isAmong(last)

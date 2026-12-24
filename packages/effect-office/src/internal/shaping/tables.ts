@@ -7,6 +7,7 @@
  * @internal
  */
 import { Digest } from "./buffer.ts"
+import { rememberNumber } from "./memo.ts"
 import { isWithin } from "./numbers.ts"
 
 export type Bytes = Uint8Array
@@ -120,18 +121,6 @@ const coverageAt = (bytes: Bytes, at: number): Coverage | undefined => {
 /** The class of each glyph, 0 for those that have none. */
 export type ClassOf = (glyph: number) => number
 
-/** Remembers what was worked out for a glyph, as most text uses few of them. */
-export const rememberByGlyph = (find: (glyph: number) => number): (glyph: number) => number => {
-  const found = new Map<number, number>()
-  return (glyph) => {
-    const known = found.get(glyph)
-    if (known !== undefined) return known
-    const value = find(glyph)
-    found.set(glyph, value)
-    return value
-  }
-}
-
 const classesAt = (bytes: Bytes, at: number): ClassOf | undefined => {
   if (at + 4 > bytes.length) return undefined
   const format = u16(bytes, at)
@@ -148,7 +137,7 @@ const classesAt = (bytes: Bytes, at: number): ClassOf | undefined => {
   const records = at + 2 + width
   const size = 2 * width + 2
   if (!fits(bytes, records, count, size)) return () => 0
-  return rememberByGlyph((glyph) => {
+  return rememberNumber((glyph) => {
     const range = findRange(bytes, records, count, width, size, glyph)
     return range < 0 ? 0 : u16(bytes, range + 2 * width)
   })

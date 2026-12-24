@@ -7,6 +7,7 @@ import * as Arr from "effect/Array"
 import { type Glyph, type GlyphBuffer, isBackward, isHorizontal, saturate, scratch } from "../buffer.ts"
 import type { ShapingFont } from "../font.ts"
 import { LookupContext, lookupFlags } from "../lookupContext.ts"
+import { LookupIndex } from "../lookupIndex.ts"
 import { isWithin } from "../numbers.ts"
 import { attachments, crossOffset } from "../positioning.ts"
 import type { ShapePlan } from "../shaper.ts"
@@ -61,6 +62,8 @@ const movePair = ({ buffer, font, isCross }: Kerning, first: Glyph, second: Glyp
   }
 }
 
+const noLookups = new LookupIndex([], 0)
+
 /** Kerns each glyph with the next one, passing over marks. */
 const kernPairs = (kerning: Kerning, valueOf: PairValue): void => {
   const { buffer, font, plan } = kerning
@@ -70,7 +73,8 @@ const kernPairs = (kerning: Kerning, valueOf: PairValue): void => {
     scale: font.scale,
     positioning: true,
     featureStarts: 0,
-    lookupAt: () => undefined
+    lookupAt: () => undefined,
+    index: noLookups
   })
   context.mask = plan.kernMask
   context.props = lookupFlags.ignoreMarks

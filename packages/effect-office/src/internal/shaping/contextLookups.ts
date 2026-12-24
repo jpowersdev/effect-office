@@ -4,7 +4,7 @@
  * @internal
  */
 import * as Arr from "effect/Array"
-import type { Glyph } from "./buffer.ts"
+import { type Glyph, maxContextLength } from "./buffer.ts"
 import {
   isAny,
   isGlyph,
@@ -14,6 +14,7 @@ import {
   type Test,
   type Values
 } from "./lookupContext.ts"
+import { rememberWhether } from "./memo.ts"
 import {
   type Bytes,
   classesFrom,
@@ -169,8 +170,10 @@ const applyRules = (
 ): boolean => {
   const { buffer, skipper } = context
   const { index } = buffer
+  const follower = context.follower()
   skipper.reset(true, index, isAny)
-  if (!skipper.next()) {
+  if (follower !== undefined) skipper.at = context.followerEnd - 1
+  else if (!skipper.next()) {
     const { unsafe } = skipper
     let flagged = false
     let applied = false
@@ -331,10 +334,9 @@ export const coveragesAt = (
     const offset = uint(bytes, at + i * width, width)
     coverages.push(coverageFrom(bytes, subtable, offset))
   }
-  const covers = (index: number, glyph: number) => {
-    const coverage = coverages[index]
-    return coverage !== undefined && coverage.digest.has(glyph) && coverage.get(glyph) >= 0
-  }
+  const covered = Arr.map(coverages, (coverage) => rememberWhether((glyph) => (coverage?.get(glyph) ?? -1) >= 0))
+  const covers = (index: number, glyph: number): boolean =>
+    coverages[index]?.digest.has(glyph) === true && covered[index]!(glyph)
   return {
     values: { bytes, at: 0, count: usable, width: 0 },
     covers,
@@ -373,12 +375,21 @@ const byCoverages = (bytes: Bytes, at: number, wide: boolean, chained: boolean):
   }
   if (!fits(bytes, records, recordCount, 4)) recordCount = 0
   const count = input.values.count + 1
+  const hasInput = count > 1
+  const rulesOutFirst = count <= maxContextLength && (hasInput || after.values.count > 0)
   return {
     coverage: coverageFrom(bytes, at, first),
     subtable: {
       apply: (context) => {
         const { buffer } = context
         const { index } = buffer
+        if (rulesOutFirst) {
+          const follower = context.follower()
+          if (follower !== undefined && !(hasInput ? input : after).covers(0, follower.id)) {
+            if (!hasInput || !chained) buffer.unsafeToConcat(index, context.followerEnd)
+            return false
+          }
+        }
         const matched = context.matchInput(input.values, input.test)
         const { matchEnd } = context
         if (!chained) {

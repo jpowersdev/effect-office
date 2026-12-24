@@ -10,6 +10,7 @@ import { type Box, charstringBoxes, emptyBox } from "./charstringBoxes.ts"
 import { type Definitions, readDefinitions } from "./definitions.ts"
 import { LayoutTable, type Varied } from "./layoutTable.ts"
 import type { GlyphDefinitions } from "./lookupContext.ts"
+import { rememberNumber } from "./memo.ts"
 import { type Extents, Scale } from "./scale.ts"
 import { type Bytes, fits, i16, tagAt, u16, u32, u8 } from "./tables.ts"
 import {
@@ -164,7 +165,6 @@ export class ShapingFont {
   readonly place: Place | undefined
   readonly definitions: GlyphDefinitions
   readonly varied: Varied
-  private readonly advances = new Map<number, number>()
   private readonly ascender: number
   private readonly descender: number
 
@@ -213,13 +213,7 @@ export class ShapingFont {
     return this.face.characters.glyph(code) !== 0
   }
 
-  hAdvance(glyph: number): number {
-    const known = this.advances.get(glyph)
-    if (known !== undefined) return known
-    const advance = this.scale.clampX(this.readAdvance(glyph))
-    this.advances.set(glyph, advance)
-    return advance
-  }
+  readonly hAdvance = rememberNumber((glyph) => this.scale.clampX(this.readAdvance(glyph)))
   private readAdvance(glyph: number): number {
     const { glyphCount, tables, unitsPerEm } = this.face
     if (glyphCount > 0 && glyph >= glyphCount) return 0

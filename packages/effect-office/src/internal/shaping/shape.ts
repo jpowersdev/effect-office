@@ -250,22 +250,22 @@ const startSubstitution = (plan: ShapePlan, font: ShapingFont, buffer: GlyphBuff
 const applyStages = (plan: ShapePlan, font: ShapingFont, buffer: GlyphBuffer, positioning: boolean): void => {
   const table = positioning ? font.face.gpos : font.face.gsub
   const stages: ReadonlyArray<Stage> = plan.map.stages[positioning ? positions : substitutions]
+  const index = plan.map.lookupIndex(positioning ? positions : substitutions)
   const context = table === undefined ? undefined : new LookupContext({
     buffer,
     definitions: font.definitions,
     scale: font.scale,
     positioning,
     featureStarts: plan.map.starts,
-    lookupAt: table.lookup
+    lookupAt: table.lookup,
+    index
   })
+  index.changed = true
   for (const { lookups, pause } of stages) {
-    if (context !== undefined) {
-      for (const use of lookups) {
-        const lookup = table!.lookup(use.index)
-        if (lookup !== undefined) useLookup(context, lookup, use)
-      }
-    }
-    if (pause?.(plan, font, buffer) === true) buffer.updateDigest()
+    if (context !== undefined) for (const use of lookups) useLookup(context, use)
+    if (pause === undefined) continue
+    if (pause(plan, font, buffer)) buffer.updateDigest()
+    index.changed = true
   }
 }
 
