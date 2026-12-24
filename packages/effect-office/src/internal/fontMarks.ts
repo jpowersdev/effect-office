@@ -4,33 +4,9 @@
  *
  * @internal
  */
-import * as Option from "effect/Option"
-import * as Str from "effect/String"
-import { combiningClassRuns } from "./combiningClassData.ts"
 import type { LayoutGlyph } from "./fontLayout.ts"
 import { type Outlines, readSfnt } from "./render/outlines.ts"
 import type { ParsedFont } from "./ttf.ts"
-
-let classes: ReadonlyMap<number, number> | undefined
-
-const readClasses = (): ReadonlyMap<number, number> => {
-  const read = new Map<number, number>()
-  let code = 0
-  for (const [, skip, more, kind] of Str.matchAll(/([0-9a-f]+)(?:-([0-9a-f]+))?:([0-9a-f]+)/g)(combiningClassRuns)) {
-    code += Number.parseInt(skip!, 16)
-    const last = code + (more === undefined ? 0 : Number.parseInt(more, 16))
-    for (; code <= last; code++) read.set(code, Number.parseInt(kind!, 16))
-    code = last
-  }
-  return read
-}
-
-/** The canonical combining class of a character: where a mark goes, or 0. */
-export const combiningClass = (char: string): number => {
-  if (char < "\u0300") return 0
-  classes ??= readClasses()
-  return classes.get(Option.getOrElse(Str.codePointAt(0)(char), () => 0)) ?? 0
-}
 
 /** The box around a glyph's shape. `top` is its upper edge, and `height` goes down from it. */
 interface Box {
@@ -103,22 +79,22 @@ const boxOf = (font: ParsedFont, glyph: number): Box => {
 const doubled: ReadonlySet<number> = new Set([233, 234])
 const atLeft: ReadonlySet<number> = new Set([200, 218, 228])
 const atRight: ReadonlySet<number> = new Set([216, 222, 232])
-const centered: ReadonlySet<number> = new Set([202, 214, 220, 230])
 const below: ReadonlySet<number> = new Set([200, 202, 218, 220, 222, 233])
 const above: ReadonlySet<number> = new Set([214, 216, 228, 230, 232, 234])
 /** Marks that touch the letter; the others keep a gap. */
 const touching: ReadonlySet<number> = new Set([200, 202, 214, 216])
 
 /** Puts a mark on a box; answers the box around both, for the next mark of its kind. */
-const placeMark = (font: ParsedFont, around: Box, mark: LayoutGlyph): Box => {
+const placeMark = (font: ParsedFont, around: Box, mark: LayoutGlyph, rightToLeft: boolean): Box => {
   const box = boxOf(font, mark.id)
   const kind = mark.combining ?? 0
   mark.xOffset = 0
   mark.yOffset = 0
-  if (doubled.has(kind)) mark.xOffset = around.left + around.width - Math.trunc(box.width / 2) - box.left
-  else if (atLeft.has(kind)) mark.xOffset = around.left - box.left
+  if (doubled.has(kind)) {
+    mark.xOffset = around.left + (rightToLeft ? 0 : around.width) - Math.trunc(box.width / 2) - box.left
+  } else if (atLeft.has(kind)) mark.xOffset = around.left - box.left
   else if (atRight.has(kind)) mark.xOffset = around.left + around.width - box.width - box.left
-  else if (centered.has(kind)) mark.xOffset = around.left + Math.trunc((around.width - box.width) / 2) - box.left
+  else mark.xOffset = around.left + Math.trunc((around.width - box.width) / 2) - box.left
 
   const gap = touching.has(kind) ? 0 : Math.trunc(font.unitsPerEm / 16)
   let { height, top } = around
@@ -148,12 +124,18 @@ const placeMark = (font: ParsedFont, around: Box, mark: LayoutGlyph): Box => {
   return { ...around, top, height }
 }
 
-const placeAround = (font: ParsedFont, glyphs: ReadonlyArray<LayoutGlyph>, at: number, end: number): void => {
+const placeAround = (
+  font: ParsedFont,
+  glyphs: ReadonlyArray<LayoutGlyph>,
+  at: number,
+  end: number,
+  rightToLeft: boolean
+): void => {
   const base = glyphs[at]!
   const own = boxOf(font, base.id)
   const letter: Box = { ...own, left: 0, top: own.top + base.yOffset, width: font.advanceWidths[base.id] ?? 0 }
   const parts = Math.max(1, base.components)
-  let x = -base.xAdvance
+  let x = rightToLeft ? 0 : -base.xAdvance
   let part = letter
   let around = letter
   let lastPart = -1
@@ -162,7 +144,7 @@ const placeAround = (font: ParsedFont, glyphs: ReadonlyArray<LayoutGlyph>, at: n
     const mark = glyphs[i]!
     const kind = mark.combining ?? 0
     if (kind === 0) {
-      x -= mark.xAdvance
+      x += rightToLeft ? mark.xAdvance : -mark.xAdvance
       continue
     }
     if (parts > 1) {
@@ -174,7 +156,7 @@ const placeAround = (font: ParsedFont, glyphs: ReadonlyArray<LayoutGlyph>, at: n
         lastKind = -1
         part = {
           ...letter,
-          left: Math.trunc((onPart * letter.width) / parts),
+          left: Math.trunc(((rightToLeft ? parts - 1 - onPart : onPart) * letter.width) / parts),
           width: Math.trunc(letter.width / parts)
         }
       }
@@ -183,18 +165,18 @@ const placeAround = (font: ParsedFont, glyphs: ReadonlyArray<LayoutGlyph>, at: n
       lastKind = kind
       around = part
     }
-    around = placeMark(font, around, mark)
+    around = placeMark(font, around, mark, rightToLeft)
     mark.xAdvance = 0
     mark.xOffset += x
   }
 }
 
 /** Puts the marks of a run on the letters before them. Glyphs have their advances already. */
-export const placeMarks = (font: ParsedFont, glyphs: ReadonlyArray<LayoutGlyph>): void => {
+export const placeMarks = (font: ParsedFont, glyphs: ReadonlyArray<LayoutGlyph>, rightToLeft: boolean): void => {
   for (let at = 0; at < glyphs.length;) {
     let end = at + 1
     while (end < glyphs.length && glyphs[end]!.combining !== undefined) end++
-    if (glyphs[at]!.combining === undefined && end > at + 1) placeAround(font, glyphs, at, end)
+    if (glyphs[at]!.combining === undefined && end > at + 1) placeAround(font, glyphs, at, end, rightToLeft)
     at = end
   }
 }
