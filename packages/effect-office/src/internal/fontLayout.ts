@@ -90,8 +90,6 @@ export interface FeatureUse {
 
 /** Features that apply together, by tag. */
 export interface Stage {
-  /** Tells stages with different features apart. */
-  readonly key: string
   readonly features: ReadonlyMap<string, FeatureUse>
 }
 
@@ -105,12 +103,13 @@ export interface Layout {
   readonly placesMarks: (run: RunOptions) => boolean
   /** Whether the font has forms for connected letters in the run's script. */
   readonly hasForms: (run: RunOptions) => boolean
-  /** Whether positioning has a feature for the run's script. */
-  readonly positions: (run: RunOptions, tag: string) => boolean
+  /** Whether the font has places for the marks of the run's script. */
+  readonly hasMarks: (run: RunOptions) => boolean
   /** Every glyph that substitutions can make of these glyphs. */
   readonly closure: (glyphs: Iterable<number>) => ReadonlySet<number>
 }
 
+/** How to lay out a run. Fonts remember what these mean to them, so runs alike share one object. */
 export interface RunOptions {
   /** OpenType script tags, the preferred first. */
   readonly scripts: ReadonlyArray<string>
@@ -213,6 +212,102 @@ const classOf = (r: Reader, at: number, glyph: number): number => {
   return 0
 }
 
+/** What a coverage or class table says of glyphs. */
+interface GlyphValues {
+  readonly at: number
+  /** What an entry of 0 in `flat` stands for: 1 less in coverage tables, where it means "not listed". */
+  readonly less: 0 | 1
+  /** The table as an array, from the glyph `first`, once it has been read often. */
+  flat: Uint16Array | undefined
+  first: number
+  /** How many reads are left until the table is worth flattening; 0 when it stays as it is. */
+  left: number
+}
+
+const noValues = new Uint16Array(0)
+
+/** Reads coverage and class tables, and keeps the busy ones as flat arrays. */
+const makeGlyphTables = (r: Reader) => {
+  const known: ReadonlyArray<Map<number, GlyphValues>> = [new Map(), new Map()]
+  // How much a font may keep flat; most need a hundredth of it
+  let room = 2_000_000
+  const table = (from: number, offset: number, less: 0 | 1): GlyphValues => {
+    // Without an offset there is no table: nothing is covered, and everything is of class 0
+    if (offset === 0) return { at: 0, less, flat: noValues, first: 0, left: 0 }
+    const at = from + offset
+    const own = known[less]!.get(at)
+    if (own !== undefined) return own
+    const made: GlyphValues = { at, less, flat: undefined, first: 0, left: 32 }
+    known[less]!.set(at, made)
+    return made
+  }
+
+  /** Fills `flat`, unless the table is out of order, or mostly holes. */
+  const flatten = (values: GlyphValues): void => {
+    const { at, less } = values
+    const format = r.u16(at)
+    const isList = format === 1 && less === 0
+    const count = r.u16(at + (isList ? 4 : 2))
+    if (count === 0 || (format !== 1 && format !== 2)) return
+    const size = format === 1 ? 2 : 6
+    const from = at + (isList ? 6 : 4)
+    const first = r.u16(isList ? at + 2 : from)
+    const last = isList ? Math.min(first + count - 1, 65_535) : r.u16(from + (count - 1) * size + (format === 1 ? 0 : 2))
+    const span = last - first + 1
+    if (span <= 0 || span > room || (span > 4096 && span > count * 64)) return
+    const flat = new Uint16Array(span)
+    if (isList) {
+      for (let i = 0; i < span; i++) flat[i] = r.u16(from + i * 2)
+    } else {
+      let next = first
+      for (let i = 0; i < count; i++) {
+        const record = from + i * size
+        const start = r.u16(record)
+        const end = format === 1 ? start : r.u16(record + 2)
+        if (start < next || end < start || end > last) return
+        const value = format === 1 ? i : r.u16(record + 4)
+        for (let glyph = start; glyph <= end; glyph++) {
+          flat[glyph - first] = less === 1 ? value + glyph - start + 1 : value
+        }
+        next = end + 1
+      }
+    }
+    room -= span
+    values.first = first
+    values.flat = flat
+  }
+
+  return {
+    coverage: (from: number, offset: number): GlyphValues => table(from, offset, 1),
+    classes: (from: number, offset: number): GlyphValues => table(from, offset, 0),
+    /** The coverage index of a glyph, or -1; for class tables, its class. */
+    valueOf: (values: GlyphValues, glyph: number): number => {
+      const { flat, less } = values
+      if (flat !== undefined) {
+        const i = glyph - values.first
+        return (i < 0 ? 0 : flat[i] ?? 0) - less
+      }
+      if (values.left > 0 && --values.left === 0) flatten(values)
+      return less === 1 ? coverageIndex(r, values.at, glyph) : classOf(r, values.at, glyph)
+    }
+  }
+}
+
+/**
+ * A summary of a set of glyphs in three words. When the summaries of two sets share no bit in
+ * one of the words, the sets share no glyph.
+ */
+type Digest = [number, number, number]
+
+const addToDigest = (digest: Digest, glyph: number): void => {
+  digest[0] |= 1 << (glyph & 31)
+  digest[1] |= 1 << ((glyph >> 4) & 31)
+  digest[2] |= 1 << ((glyph >> 9) & 31)
+}
+
+const mayShare = (one: Digest, other: Digest): boolean =>
+  (one[0] & other[0]) !== 0 && (one[1] & other[1]) !== 0 && (one[2] & other[2]) !== 0
+
 const baseClass = 1
 const ligatureClass = 2
 const markClass = 3
@@ -225,41 +320,108 @@ interface Definitions {
 }
 
 const readDefinitions = (bytes: Uint8Array, table: TableRecord | undefined): Definitions => {
-  const r = table === undefined ? undefined : makeReader(bytes, table)
-  const at = table?.offset ?? 0
-  const classes = r === undefined ? 0 : r.u16(at + 4)
-  const attach = r === undefined ? 0 : r.u16(at + 10)
-  const sets = r === undefined || r.u32(at) < 0x00010002 ? 0 : r.u16(at + 12)
+  if (table === undefined) {
+    return {
+      hasClasses: false,
+      classOf: (glyph) => glyph.glyphClass < 0 ? (glyph.glyphClass = glyph.mark ? markClass : baseClass) : glyph.glyphClass,
+      markAttachClass: () => 0,
+      inMarkSet: () => false
+    }
+  }
+  const r = makeReader(bytes, table)
+  const at = table.offset
+  const { classes, coverage, valueOf } = makeGlyphTables(r)
+  const kinds = classes(at, r.u16(at + 4))
+  const hasClasses = kinds.at !== 0
+  const attach = classes(at, r.u16(at + 10))
+  const sets = r.u32(at) < 0x00010002 ? 0 : r.u16(at + 12)
+  const setCount = sets === 0 ? 0 : r.u16(at + sets + 2)
+  const markSets = new Map<number, GlyphValues>()
   return {
-    hasClasses: classes !== 0,
+    hasClasses,
     classOf: (glyph) => {
       if (glyph.glyphClass < 0) {
-        const own = r !== undefined && classes !== 0 ? classOf(r, at + classes, glyph.id) : undefined
+        const own = hasClasses ? valueOf(kinds, glyph.id) : undefined
         // Some versions of Times New Roman call the straight quote a mark, which would take its width
         glyph.glyphClass = own !== undefined
-          ? own === markClass && glyph.text.length === 1 && glyph.text < "\u0080" ? baseClass : own
+          ? own === markClass && glyph.text === "\"" ? baseClass : own
           : glyph.mark
           ? markClass
           : baseClass
       }
       return glyph.glyphClass
     },
-    markAttachClass: (glyph) => r === undefined || attach === 0 ? 0 : classOf(r, at + attach, glyph),
+    markAttachClass: (glyph) => valueOf(attach, glyph),
     inMarkSet: (set, glyph) => {
-      if (r === undefined || sets === 0 || set >= r.u16(at + sets + 2)) return false
-      return coverageIndex(r, at + sets + r.u32(at + sets + 4 + set * 4), glyph) >= 0
+      if (set >= setCount) return false
+      let marks = markSets.get(set)
+      if (marks === undefined) {
+        marks = coverage(at + sets, r.u32(at + sets + 4 + set * 4))
+        markSets.set(set, marks)
+      }
+      return valueOf(marks, glyph) >= 0
     }
   }
+}
+
+interface Subtable {
+  readonly at: number
+  readonly format: number
+  /** The glyphs that marks go on, in positioning. */
+  readonly bases: GlyphValues
+  /** For pairs of glyphs: which numbers change either glyph, and how many bytes they take. */
+  readonly first: number
+  readonly second: number
+  readonly firstSize: number
+  readonly size: number
+  /** The classes of the second glyph of a pair, and how many there are. */
+  readonly classes: GlyphValues
+  readonly classCount: number
+}
+
+/** The glyphs that a contextual rule asks for on one side: by number, by class or by coverage. */
+interface Side {
+  readonly count: number
+  readonly values: ReadonlyArray<number>
+  readonly classes: GlyphValues | undefined
+  readonly coverages: ReadonlyArray<GlyphValues> | undefined
+}
+
+interface Rule {
+  readonly before: Side
+  /** The glyphs after the first one, which is known to match. */
+  readonly input: Side
+  readonly after: Side
+  /** The lookups to apply to a match. */
+  readonly records: number
+  readonly recordCount: number
+}
+
+/** What a subtable does with a glyph that it covers. */
+interface Start {
+  readonly subtable: Subtable
+  readonly covered: number
+  /** The contextual rules that start with the glyph. */
+  readonly rules: ReadonlyArray<Rule>
+  /** Where the pairs that start with the glyph are. */
+  readonly pairs: number
 }
 
 interface Lookup {
   readonly type: number
   readonly flags: number
   readonly markSet: number
-  readonly subtables: ReadonlyArray<number>
-  /** Whether a glyph can start a match. */
-  readonly mayStart: (glyph: number) => boolean
+  readonly subtables: ReadonlyArray<Subtable>
+  readonly digest: Digest
+  /** The same lookup when it looks for the mark below another. */
+  readonly marksOnly: Lookup | undefined
+  /** A bit for each glyph, on when it can start a match. */
+  readonly bits: Uint8Array
+  /** What the subtables do with a glyph, once it is known. */
+  readonly starts: Map<number, ReadonlyArray<Start>>
 }
+
+const mayStart = ({ bits }: Lookup, glyph: number): boolean => (bits[glyph >> 3]! & (1 << (glyph & 7))) !== 0
 
 /** A lookup with the features that use it. */
 interface PlannedLookup {
@@ -283,7 +445,12 @@ const maxContext = 64
 /** Reads the parts that `GSUB` and `GPOS` share. */
 const readTable = (bytes: Uint8Array, table: TableRecord, extension: number) => {
   const r = makeReader(bytes, table)
+  const tables = makeGlyphTables(r)
   const at = table.offset
+  const isPositioning = extension === 9
+  // Contextual lookups, whose rules can come with the glyphs around them
+  const contextType = extension - 2
+  const chainType = extension - 1
   const scriptList = at + r.u16(at + 4)
   const featureList = at + r.u16(at + 6)
   const lookupList = at + r.u16(at + 8)
@@ -301,42 +468,210 @@ const readTable = (bytes: Uint8Array, table: TableRecord, extension: number) => 
     const flags = r.u16(lookup + 2)
     const count = Math.min(r.u16(lookup + 4), subtablesLeft)
     subtablesLeft -= count
-    const subtables: Array<number> = []
+    const places: Array<number> = []
     for (let i = 0; i < count; i++) {
       const subtable = lookup + r.u16(lookup + 6 + i * 2)
-      if (r.u16(lookup) !== extension) subtables.push(subtable)
+      if (r.u16(lookup) !== extension) places.push(subtable)
       else {
         type = r.u16(subtable + 2)
-        subtables.push(subtable + r.u32(subtable + 4))
+        places.push(subtable + r.u32(subtable + 4))
       }
     }
-    const starts = new Uint8Array(8192)
+    const bits = new Uint8Array(8192)
+    const digest: Digest = [0, 0, 0]
     let all = false
     const mark = (glyph: number): boolean => {
-      starts[glyph >> 3]! |= 1 << (glyph & 7)
+      bits[glyph >> 3]! |= 1 << (glyph & 7)
+      addToDigest(digest, glyph)
       if (--marking < 0) all = true
       return !all
     }
-    // Contextual lookups keep the coverage of their third format elsewhere
-    const chain = extension === 7 ? 6 : 8
-    for (const subtable of subtables) {
+    for (const place of places) {
       if (all) break
-      const third = r.u16(subtable) === 3
-      const coverage = third && type === chain - 1
-        ? r.u16(subtable + 6)
-        : third && type === chain
-        ? r.u16(subtable + 6 + r.u16(subtable + 2) * 2)
-        : r.u16(subtable + 2)
-      eachCovered(r, subtable + coverage, mark)
+      eachCovered(r, coverageOf(type, place), mark)
     }
-    return {
+    if (all) {
+      digest.fill(-1)
+      bits.fill(255)
+    }
+    const isPair = isPositioning && type === 2
+    const hasBases = isPositioning && type >= 4 && type <= 6
+    const subtables = Arr.map(places, (at): Subtable => {
+      const first = isPair ? r.u16(at + 4) : 0
+      const second = isPair ? r.u16(at + 6) : 0
+      const firstSize = bitCount(first) * 2
+      return {
+        at,
+        format: r.u16(at),
+        bases: tables.coverage(at, hasBases ? r.u16(at + 4) : 0),
+        first,
+        second,
+        firstSize,
+        size: firstSize + bitCount(second) * 2,
+        classes: tables.classes(at, isPair && r.u16(at) === 2 ? r.u16(at + 10) : 0),
+        classCount: isPair ? r.u16(at + 14) : 0
+      }
+    })
+    const made: Lookup = {
       type,
       flags,
-      markSet: (flags & 0x10) === 0 ? 0 : r.u16(lookup + 6 + count * 2),
+      markSet: (flags & 0x10) === 0 ? 0 : r.u16(lookup + 6 + r.u16(lookup + 4) * 2),
       subtables,
-      mayStart: (glyph) => all || (starts[glyph >> 3]! & (1 << (glyph & 7))) !== 0
+      digest,
+      marksOnly: undefined,
+      bits,
+      starts: new Map()
+    }
+    return isPositioning && type === 6 ? { ...made, marksOnly: { ...made, flags: flags & ~0xe } } : made
+  }
+
+  /** Where a subtable lists the glyphs it starts with; contextual ones can keep the list elsewhere. */
+  const coverageOf = (type: number, at: number): number => {
+    const third = r.u16(at) === 3
+    return at + (third && type === contextType
+      ? r.u16(at + 6)
+      : third && type === chainType
+      ? r.u16(at + 6 + r.u16(at + 2) * 2)
+      : r.u16(at + 2))
+  }
+
+  // Rules are kept once read; a font that repeats them absurdly often loses the rest
+  let ruleRoom = 4_000_000
+  const noSide: Side = { count: 0, values: [], classes: undefined, coverages: undefined }
+  const sideOf = (at: number, count: number, classes: GlyphValues | undefined, from: number): Side => {
+    if (count === 0) return noSide
+    const values = Arr.makeBy(count, (i) => r.u16(at + i * 2))
+    return {
+      count,
+      values,
+      classes,
+      coverages: from < 0 ? undefined : Arr.map(values, (offset) => tables.coverage(from, offset))
     }
   }
+
+  const rulesBySet = new Map<number, ReadonlyArray<Rule>>()
+  /**
+   * The rules at an offset in a subtable: a list of them, or a single one when `coverages` says
+   * where its coverage tables are. Subtables can share rules but not classes.
+   */
+  const readRules = (
+    subtable: number,
+    offset: number,
+    chained: boolean,
+    classes: readonly [before: GlyphValues, input: GlyphValues, after: GlyphValues] | undefined,
+    coverages: number
+  ): ReadonlyArray<Rule> => {
+    const key = subtable * 65_536 + offset
+    const known = rulesBySet.get(key)
+    if (known !== undefined) return known
+    const set = subtable + offset
+    const rules: Array<Rule> = []
+    const single = coverages >= 0
+    // A rule leaves out its first glyph, unless its glyphs are listed by coverage
+    const left = single ? 0 : 1
+    const count = single ? 1 : r.u16(set)
+    for (let i = 0; i < count; i++) {
+      const at = single ? set : set + r.u16(set + 2 + i * 2)
+      const beforeCount = chained ? r.u16(at) : 0
+      const inputs = chained ? at + 2 + beforeCount * 2 : at
+      const inputCount = r.u16(inputs)
+      const first = inputs + (chained ? 2 : 4)
+      const after = first + Math.max(0, inputCount - left) * 2
+      const afterCount = chained ? r.u16(after) : 0
+      const records = chained ? after + 2 + afterCount * 2 : after - 2
+      ruleRoom -= beforeCount + inputCount + afterCount + 8
+      if (ruleRoom < 0) break
+      if (inputCount === 0 || inputCount > maxContext) continue
+      rules.push({
+        before: sideOf(at + 2, beforeCount, classes?.[0], coverages),
+        input: sideOf(first + (1 - left) * 2, inputCount - 1, classes?.[1], coverages),
+        after: sideOf(after + 2, afterCount, classes?.[2], coverages),
+        recordCount: r.u16(chained ? records : inputs + 2),
+        records: chained ? records + 2 : after
+      })
+    }
+    rulesBySet.set(key, rules)
+    return rules
+  }
+
+  /** Ligatures are rules too, with a glyph in place of records. */
+  const readLigatures = (set: number): ReadonlyArray<Rule> => {
+    const rules: Array<Rule> = []
+    const count = r.u16(set)
+    for (let i = 0; i < count; i++) {
+      const at = set + r.u16(set + 2 + i * 2)
+      const parts = r.u16(at + 2)
+      ruleRoom -= parts + 8
+      if (ruleRoom < 0) break
+      if (parts === 0 || parts > maxContext) continue
+      const input = sideOf(at + 4, parts - 1, undefined, -1)
+      rules.push({ before: noSide, input, after: noSide, records: r.u16(at), recordCount: 0 })
+    }
+    return rules
+  }
+
+  const rulesOf = (type: number, { at, format }: Subtable, covered: number, glyph: number): ReadonlyArray<Rule> => {
+    const chained = type === chainType
+    if (!isPositioning && type === 8) {
+      // Reverse substitutions list the glyphs around, and then what to put in place of each glyph
+      const before = at + 4
+      const after = before + 2 + r.u16(before) * 2
+      const records = after + 2 + r.u16(after) * 2
+      ruleRoom -= r.u16(before) + r.u16(after) + 8
+      return format !== 1 || ruleRoom < 0 ? [] : [{
+        before: sideOf(before + 2, r.u16(before), undefined, at),
+        input: noSide,
+        after: sideOf(after + 2, r.u16(after), undefined, at),
+        recordCount: r.u16(records),
+        records: records + 2
+      }]
+    }
+    if (!isPositioning && type === 4) {
+      return format === 1 && covered < r.u16(at + 4) ? readLigatures(at + r.u16(at + 6 + covered * 2)) : []
+    }
+    if (!chained && type !== contextType) return []
+    if (format === 3) return readRules(at, 2, chained, undefined, at)
+    if (format !== 1 && format !== 2) return []
+    const classes = (i: number) => tables.classes(at, r.u16(at + 4 + i * 2))
+    const inputClasses = classes(chained ? 1 : 0)
+    const sets = at + (format === 1 ? 4 : chained ? 10 : 6)
+    const set = format === 1 ? covered : tables.valueOf(inputClasses, glyph)
+    const offset = set < r.u16(sets) ? r.u16(sets + 2 + set * 2) : 0
+    if (offset === 0) return []
+    return readRules(
+      at,
+      offset,
+      chained,
+      format === 1 ? undefined : chained ? [classes(0), inputClasses, classes(2)] : [inputClasses, inputClasses, inputClasses],
+      -1
+    )
+  }
+
+  // What lookups do with each glyph is kept as well, up to a point
+  let startRoom = 1_000_000
+  /** What a lookup does with a glyph. */
+  const readStarts = (lookup: Lookup, glyph: number): ReadonlyArray<Start> => {
+    const { type } = lookup
+    const starts: Array<Start> = []
+    for (const subtable of lookup.subtables) {
+      const { at, format } = subtable
+      const covered = coverageIndex(r, coverageOf(type, at), glyph)
+      if (covered < 0) continue
+      let pairs = -1
+      if (isPositioning && type === 2) {
+        if (format === 1 && covered < r.u16(at + 8)) pairs = at + r.u16(at + 10 + covered * 2)
+        if (format === 2) {
+          const row = tables.valueOf(tables.classes(at, r.u16(at + 8)), glyph)
+          if (row < r.u16(at + 12)) pairs = at + 16 + row * subtable.classCount * subtable.size
+        }
+      }
+      starts.push({ subtable, covered, rules: rulesOf(type, subtable, covered, glyph), pairs })
+    }
+    startRoom -= starts.length + 1
+    if (startRoom > 0) lookup.starts.set(glyph, starts)
+    return starts
+  }
+
   const lookupAt = (index: number): Lookup | undefined => {
     if (!lookups.has(index)) lookups.set(index, readLookup(index))
     return lookups.get(index)
@@ -350,7 +685,6 @@ const readTable = (bytes: Uint8Array, table: TableRecord, extension: number) => 
     return undefined
   }
 
-  const plans = new Map<string, ReadonlyArray<PlannedLookup>>()
   /** The script of the font that a run uses. */
   const chosenScript = (run: RunOptions): string | undefined =>
     Arr.findFirst([...run.scripts, "DFLT", "dflt", "latn"], (tag) => findRecord(scriptList, tag) !== undefined).pipe(
@@ -358,9 +692,6 @@ const readTable = (bytes: Uint8Array, table: TableRecord, extension: number) => 
     )
   /** The lookups that a stage of features uses in a run, in the order to apply them. */
   const plan = (run: RunOptions, stage: Stage, requiredToo: boolean): ReadonlyArray<PlannedLookup> => {
-    const key = `${Arr.join(run.scripts, ",")} ${run.language ?? ""} ${requiredToo} ${stage.key}`
-    const known = plans.get(key)
-    if (known !== undefined) return known
     const uses = new Map<number, PlannedLookup>()
     const chosen = chosenScript(run)
     const script = chosen === undefined ? undefined : findRecord(scriptList, chosen)
@@ -401,9 +732,7 @@ const readTable = (bytes: Uint8Array, table: TableRecord, extension: number) => 
         }
       }
     }
-    const out = Arr.sortWith([...uses.values()], (use) => use.index, Num.Order)
-    if (plans.size < 256) plans.set(key, out)
-    return out
+    return Arr.sortWith([...uses.values()], (use) => use.index, Num.Order)
   }
 
   const features = (): ReadonlyArray<string> => {
@@ -414,12 +743,16 @@ const readTable = (bytes: Uint8Array, table: TableRecord, extension: number) => 
 
   /** Whether the run's script and language have a feature. */
   const has = (run: RunOptions, tag: string): boolean =>
-    plan(run, { key: `has ${tag}`, features: new Map([[tag, { value: 1 }]]) }, false).length > 0
+    plan(run, { features: new Map([[tag, { value: 1 }]]) }, false).length > 0
 
-  return { r, plan, features, has, chosenScript, lookupAt, lookupCount }
+  return { r, tables, plan, features, has, chosenScript, lookupAt, lookupCount, readStarts }
 }
 
 type LayoutTable = ReturnType<typeof readTable>
+
+type ApplyStart = (lookup: Lookup, start: Start, at: number, value: number, depth: number) => number
+
+const everyGlyph: PlannedLookup = { index: 0, value: 0, only: undefined, stopsAtJoiner: false }
 
 /** Matching and contextual lookups, which work the same in both tables. */
 const makeMatcher = (
@@ -427,10 +760,10 @@ const makeMatcher = (
   definitions: Definitions,
   glyphs: Array<LayoutGlyph>,
   substituting: boolean,
-  planned: () => PlannedLookup,
   applyAt: (lookup: Lookup, at: number, value: number, depth: number) => number
 ) => {
-  const { r } = table
+  const { r, tables: { valueOf } } = table
+  let planned = everyGlyph
   const ignores = (lookup: Lookup, glyph: LayoutGlyph): boolean => {
     const { flags } = lookup
     if ((flags & 0xff1e) === 0) return false
@@ -443,56 +776,68 @@ const makeMatcher = (
     return (flags & 0xff00) !== 0 && definitions.markAttachClass(glyph.id) !== flags >> 8
   }
 
-  type Match = (index: number, glyph: number) => boolean
+  const fits = (side: Side, i: number, glyph: number): boolean =>
+    side.coverages !== undefined
+      ? valueOf(side.coverages[i]!, glyph) >= 0
+      : side.classes !== undefined
+      ? valueOf(side.classes, glyph) === side.values[i]
+      : side.values[i] === glyph
 
-  /**
-   * The next glyph in a direction that the lookup does not ignore, or -1 when that is not one
-   * that `matches`. Joiners are passed over unless they match or keep the glyphs apart.
-   */
-  const step = (
-    lookup: Lookup,
-    from: number,
-    direction: 1 | -1,
-    context: boolean,
-    matches?: (glyph: LayoutGlyph) => boolean
-  ): number => {
+  /** The next glyph in a direction that the lookup does not ignore, joiners included, or -1. */
+  const next = (lookup: Lookup, from: number, direction: 1 | -1): number => {
     for (let at = from + direction; at >= 0 && at < glyphs.length; at += direction) {
-      const glyph = glyphs[at]!
-      if (ignores(lookup, glyph)) continue
-      const passes = glyph.joiner !== 0 &&
-        (context || !substituting || (glyph.joiner === 2 && !planned().stopsAtJoiner))
-      if (matches === undefined ? !passes : matches(glyph)) return at
-      if (!passes) return -1
+      if (!ignores(lookup, glyphs[at]!)) return at
     }
     return -1
   }
 
-  /** Where the glyphs of a match are, the first at `at`, or `undefined` when they are not there. */
-  const input = (lookup: Lookup, at: number, count: number, matches: Match): Array<number> | undefined => {
-    if (!Num.between(count, { minimum: 1, maximum: maxContext })) return undefined
-    const positions = [at]
+  /** Whether a joiner lets a match go on across it. */
+  const passes = (glyph: LayoutGlyph, context: boolean): boolean =>
+    glyph.joiner !== 0 && (context || !substituting || (glyph.joiner === 2 && !planned.stopsAtJoiner))
+
+  /** The next glyph in a direction that the lookup does not ignore, joiners passed over, or -1. */
+  const step = (lookup: Lookup, from: number, direction: 1 | -1): number => {
+    let at = next(lookup, from, direction)
+    while (at >= 0 && passes(glyphs[at]!, false)) at = next(lookup, at, direction)
+    return at
+  }
+
+  // Where the glyphs of the last match are; matches go into rules, which copy them
+  const found: Array<number> = []
+  /** Finds the glyphs of a match, the first at `at`. */
+  const input = (lookup: Lookup, at: number, side: Side): boolean => {
+    found.length = 1
+    found[0] = at
     const first = glyphs[at]!
     let last = at
-    for (let i = 1; i < count; i++) {
-      last = step(lookup, last, 1, false, (glyph) => allows(planned(), glyph) && matches(i, glyph.id))
-      if (last < 0) return undefined
+    for (let i = 0; i < side.count; i++) {
+      for (;;) {
+        last = next(lookup, last, 1)
+        if (last < 0) return false
+        const glyph = glyphs[last]!
+        if (allows(planned, glyph) && fits(side, i, glyph.id)) break
+        if (!passes(glyph, false)) return false
+      }
       const glyph = glyphs[last]!
       // Marks on different parts of a ligature do not go together
       if (first.ligature !== 0 && first.component !== 0) {
-        if (first.ligature !== glyph.ligature || first.component !== glyph.component) return undefined
-      } else if (
-        glyph.ligature !== 0 && glyph.component !== 0 && glyph.ligature !== first.ligature
-      ) return undefined
-      positions.push(last)
+        if (first.ligature !== glyph.ligature || first.component !== glyph.component) return false
+      } else if (glyph.ligature !== 0 && glyph.component !== 0 && glyph.ligature !== first.ligature) return false
+      found.push(last)
     }
-    return positions
+    return true
   }
 
-  const around = (lookup: Lookup, from: number, direction: 1 | -1, count: number, matches: Match): boolean => {
+  const around = (lookup: Lookup, from: number, direction: 1 | -1, side: Side): boolean => {
     let at = from
-    for (let i = 0; i < count; i++) {
-      at = step(lookup, at, direction, true, (glyph) => matches(i, glyph.id))
-      if (at < 0) return false
+    for (let i = 0; i < side.count; i++) {
+      for (;;) {
+        at = next(lookup, at, direction)
+        if (at < 0) return false
+        const glyph = glyphs[at]!
+        if (fits(side, i, glyph.id)) break
+        if (!passes(glyph, true)) return false
+      }
     }
     return true
   }
@@ -530,91 +875,44 @@ const makeMatcher = (
     return end
   }
 
-  const byGlyph = (values: number): Match => (i, glyph) => glyph === r.u16(values + i * 2)
-  const byClass = (values: number, classes: number): Match => (i, glyph) =>
-    classOf(r, classes, glyph) === r.u16(values + i * 2)
-  const byCoverage = (subtable: number, values: number): Match => (i, glyph) =>
-    coverageIndex(r, subtable + r.u16(values + i * 2), glyph) >= 0
-
-  const context = (lookup: Lookup, subtable: number, at: number, depth: number): number => {
-    const format = r.u16(subtable)
-    const glyph = glyphs[at]!.id
-    if (format === 3) {
-      const count = r.u16(subtable + 2)
-      const coverages = byCoverage(subtable, subtable + 6)
-      if (count === 0 || !coverages(0, glyph)) return -1
-      const positions = input(lookup, at, count, coverages)
-      return positions === undefined
-        ? -1
-        : applyRecords(positions, r.u16(subtable + 4), subtable + 6 + count * 2, depth)
-    }
-    const covered = coverageIndex(r, subtable + r.u16(subtable + 2), glyph)
-    if (covered < 0 || (format !== 1 && format !== 2)) return -1
-    const classes = subtable + r.u16(subtable + 4)
-    const set = format === 1 ? covered : classOf(r, classes, glyph)
-    const sets = subtable + (format === 1 ? 4 : 6)
-    if (set >= r.u16(sets) || r.u16(sets + 2 + set * 2) === 0) return -1
-    const rules = subtable + r.u16(sets + 2 + set * 2)
-    const ruleCount = r.u16(rules)
-    for (let i = 0; i < ruleCount; i++) {
-      const rule = rules + r.u16(rules + 2 + i * 2)
-      const count = r.u16(rule)
-      // The first glyph is not listed
-      const values = rule + 2
-      const positions = input(lookup, at, count, format === 1 ? byGlyph(values) : byClass(values, classes))
-      if (positions !== undefined) {
-        return applyRecords(positions, r.u16(rule + 2), rule + 4 + (count - 1) * 2, depth)
+  /** The first rule that matches, whose glyphs are then in `found`. */
+  const firstMatch = (lookup: Lookup, rules: ReadonlyArray<Rule>, at: number): Rule | undefined => {
+    if (rules.length === 0) return undefined
+    // Most rules fail on the glyph next to the first, so that one is only looked for once
+    const after = next(lookup, at, 1)
+    const second = after < 0 || glyphs[after]!.joiner !== 0 ? undefined : glyphs[after]!.id
+    for (const rule of rules) {
+      const { input: inputs } = rule
+      if (inputs.count > 0) {
+        if (after < 0 || (second !== undefined && !fits(inputs, 0, second))) continue
+      } else if (rule.after.count > 0) {
+        if (after < 0 || (second !== undefined && !fits(rule.after, 0, second))) continue
       }
-    }
-    return -1
-  }
-
-  const chainContext = (lookup: Lookup, subtable: number, at: number, depth: number): number => {
-    const format = r.u16(subtable)
-    const glyph = glyphs[at]!.id
-    if (format === 3) {
-      const before = subtable + 2
-      const inputs = before + 2 + r.u16(before) * 2
-      const count = r.u16(inputs)
-      const after = inputs + 2 + count * 2
-      const records = after + 2 + r.u16(after) * 2
-      const coverages = byCoverage(subtable, inputs + 2)
-      if (count === 0 || !coverages(0, glyph)) return -1
-      const positions = input(lookup, at, count, coverages)
-      return positions === undefined ||
-          !around(lookup, at, -1, r.u16(before), byCoverage(subtable, before + 2)) ||
-          !around(lookup, positions[positions.length - 1]!, 1, r.u16(after), byCoverage(subtable, after + 2))
-        ? -1
-        : applyRecords(positions, r.u16(records), records + 2, depth)
-    }
-    const covered = coverageIndex(r, subtable + r.u16(subtable + 2), glyph)
-    if (covered < 0 || (format !== 1 && format !== 2)) return -1
-    const classes = (i: number) => subtable + r.u16(subtable + 4 + i * 2)
-    const set = format === 1 ? covered : classOf(r, classes(1), glyph)
-    const sets = subtable + (format === 1 ? 4 : 10)
-    if (set >= r.u16(sets) || r.u16(sets + 2 + set * 2) === 0) return -1
-    const rules = subtable + r.u16(sets + 2 + set * 2)
-    const ruleCount = r.u16(rules)
-    const match = (values: number, kind: number) => format === 1 ? byGlyph(values) : byClass(values, classes(kind))
-    for (let i = 0; i < ruleCount; i++) {
-      const before = rules + r.u16(rules + 2 + i * 2)
-      const inputs = before + 2 + r.u16(before) * 2
-      const count = r.u16(inputs)
-      const after = inputs + 2 + Math.max(0, count - 1) * 2
-      const records = after + 2 + r.u16(after) * 2
-      const positions = input(lookup, at, count, match(inputs, 1))
       if (
-        positions !== undefined && around(lookup, at, -1, r.u16(before), match(before + 2, 0)) &&
-        around(lookup, positions[positions.length - 1]!, 1, r.u16(after), match(after + 2, 2))
-      ) return applyRecords(positions, r.u16(records), records + 2, depth)
+        input(lookup, at, inputs) && around(lookup, at, -1, rule.before) &&
+        around(lookup, found[found.length - 1]!, 1, rule.after)
+      ) return rule
     }
-    return -1
+    return undefined
   }
 
-  return { ignores, step, input, around, byCoverage, context, chainContext }
-}
+  const contextual = (lookup: Lookup, rules: ReadonlyArray<Rule>, at: number, depth: number): number => {
+    const rule = firstMatch(lookup, rules, at)
+    return rule === undefined ? -1 : applyRecords(found.slice(), rule.recordCount, rule.records, depth)
+  }
 
-type ApplySubtable = (lookup: Lookup, subtable: number, at: number, value: number, depth: number) => number
+  return {
+    ignores,
+    step,
+    around,
+    firstMatch,
+    contextual,
+    found,
+    use: (lookup: PlannedLookup): void => {
+      planned = lookup
+    }
+  }
+}
 
 /**
  * Applies lookups to a run in order. `apply` answers the glyph to go on from, or -1 when a
@@ -624,26 +922,34 @@ const run = (
   table: LayoutTable,
   definitions: Definitions,
   glyphs: Array<LayoutGlyph>,
+  /** Every glyph there has been in the run. */
+  digest: Digest,
   substituting: boolean,
-  makeApply: (matcher: ReturnType<typeof makeMatcher>) => ApplySubtable
+  makeApply: (matcher: ReturnType<typeof makeMatcher>) => ApplyStart
 ) => {
   let work = maxWork + glyphs.length * 256
   const applyAt = (lookup: Lookup, at: number, value: number, depth: number): number => {
-    if (!lookup.mayStart(glyphs[at]!.id)) return -1
-    for (const subtable of lookup.subtables) {
+    const { id } = glyphs[at]!
+    if (!mayStart(lookup, id)) return -1
+    let starts = lookup.starts.get(id)
+    if (starts === undefined) {
+      work -= lookup.subtables.length
+      if (work < 0) return -1
+      starts = table.readStarts(lookup, id)
+    }
+    for (const start of starts) {
       if (--work < 0) return -1
-      const next = apply(lookup, subtable, at, value, depth)
+      const next = apply(lookup, start, at, value, depth)
       if (next >= 0) return next
     }
     return -1
   }
-  let planned: PlannedLookup = { index: 0, value: 0, only: undefined, stopsAtJoiner: false }
-  const matcher = makeMatcher(table, definitions, glyphs, substituting, () => planned, applyAt)
+  const matcher = makeMatcher(table, definitions, glyphs, substituting, applyAt)
   const apply = makeApply(matcher)
   return (use: PlannedLookup) => {
     const lookup = table.lookupAt(use.index)
-    if (lookup === undefined) return
-    planned = use
+    if (lookup === undefined || !mayShare(digest, lookup.digest)) return
+    matcher.use(use)
     const { value } = use
     if (substituting && lookup.type === 8) {
       for (let at = glyphs.length - 1; at >= 0; at--) {
@@ -654,23 +960,21 @@ const run = (
     let at = 0
     while (at < glyphs.length && work > 0) {
       const glyph = glyphs[at]!
-      const next = lookup.mayStart(glyph.id) && allows(use, glyph) && !matcher.ignores(lookup, glyph)
+      const next = mayStart(lookup, glyph.id) && allows(use, glyph) && !matcher.ignores(lookup, glyph)
         ? applyAt(lookup, at, value, 0)
         : -1
-      at = next < 0 ? at + 1 : Math.max(next, 0)
+      at = next < 0 ? at + 1 : next
     }
   }
 }
 
-// -- Substitution -------------------------------------------------------------------
-
-const replace = (definitions: Definitions, glyph: LayoutGlyph, id: number, kind: number): void => {
-  glyph.id = id
-  // What a font makes of a joiner shows
-  glyph.joiner = 0
-  // Without classes from the font, what a glyph was made by says what it is
-  glyph.glyphClass = definitions.hasClasses ? -1 : kind
+const digestOf = (glyphs: ReadonlyArray<LayoutGlyph>): Digest => {
+  const digest: Digest = [0, 0, 0]
+  for (const glyph of glyphs) addToDigest(digest, glyph.id)
+  return digest
 }
+
+// -- Substitution -------------------------------------------------------------------
 
 const maxGlyphs = 65_536
 
@@ -679,27 +983,33 @@ const substituter = (table: LayoutTable, definitions: Definitions, glyphs: Array
   // A substitution can add glyphs without end; a run may grow to a few times its length
   const limit = Math.min(maxGlyphs, glyphs.length * 64 + 1024)
   let ligatures = 0
+  const digest = digestOf(glyphs)
+  const replace = (glyph: LayoutGlyph, id: number, kind: number): void => {
+    glyph.id = id
+    addToDigest(digest, id)
+    // What a font makes of a joiner shows
+    glyph.joiner = 0
+    // Without classes from the font, what a glyph was made by says what it is
+    glyph.glyphClass = definitions.hasClasses ? -1 : kind
+  }
   return run(
     table,
     definitions,
     glyphs,
+    digest,
     true,
-    (matcher) => (lookup, subtable, at, value, depth) => {
-      if (lookup.type === 5) return matcher.context(lookup, subtable, at, depth)
-      if (lookup.type === 6) return matcher.chainContext(lookup, subtable, at, depth)
+    (matcher) => (lookup, { covered, rules, subtable: { at: subtable, format } }, at, value, depth) => {
+      if (lookup.type === 5 || lookup.type === 6) return matcher.contextual(lookup, rules, at, depth)
       const glyph = glyphs[at]!
-      const covered = coverageIndex(r, subtable + r.u16(subtable + 2), glyph.id)
-      if (covered < 0) return -1
       const kind = definitions.classOf(glyph)
-      const format = r.u16(subtable)
       switch (lookup.type) {
         case 1: {
           if (format === 1) {
-            replace(definitions, glyph, (glyph.id + r.u16(subtable + 4)) & 0xffff, kind)
+            replace(glyph, (glyph.id + r.u16(subtable + 4)) & 0xffff, kind)
             return at + 1
           }
           if (format !== 2 || covered >= r.u16(subtable + 4)) return -1
-          replace(definitions, glyph, r.u16(subtable + 6 + covered * 2), kind)
+          replace(glyph, r.u16(subtable + 6 + covered * 2), kind)
           return at + 1
         }
         case 2: {
@@ -716,7 +1026,7 @@ const substituter = (table: LayoutTable, definitions: Definitions, glyphs: Array
           }
           const made = Arr.makeBy(count, (i): LayoutGlyph => {
             const next = i === 0 ? glyph : { ...glyph, text: "", later: true }
-            replace(definitions, next, r.u16(sequence + 2 + i * 2), kind === ligatureClass ? baseClass : kind)
+            replace(next, r.u16(sequence + 2 + i * 2), kind === ligatureClass ? baseClass : kind)
             return next
           })
           glyphs.splice(at, 1, ...made)
@@ -726,36 +1036,23 @@ const substituter = (table: LayoutTable, definitions: Definitions, glyphs: Array
           if (format !== 1 || covered >= r.u16(subtable + 4)) return -1
           const set = subtable + r.u16(subtable + 6 + covered * 2)
           if (!Num.between(value, { minimum: 1, maximum: r.u16(set) })) return -1
-          replace(definitions, glyph, r.u16(set + value * 2), kind)
+          replace(glyph, r.u16(set + value * 2), kind)
           return at + 1
         }
         case 4: {
-          if (format !== 1 || covered >= r.u16(subtable + 4)) return -1
-          const set = subtable + r.u16(subtable + 6 + covered * 2)
-          const count = r.u16(set)
-          for (let i = 0; i < count; i++) {
-            const ligature = set + r.u16(set + 2 + i * 2)
-            const parts = r.u16(ligature + 2)
-            if (parts === 1) {
-              replace(definitions, glyph, r.u16(ligature), kind)
-              return at + 1
-            }
-            const positions = matcher.input(lookup, at, parts, (k, id) => id === r.u16(ligature + 2 + k * 2))
-            if (positions === undefined) continue
-            return ligate(positions, r.u16(ligature))
-          }
-          return -1
+          const rule = matcher.firstMatch(lookup, rules, at)
+          if (rule === undefined) return -1
+          if (rule.input.count > 0) return ligate(matcher.found, rule.records)
+          replace(glyph, rule.records, kind)
+          return at + 1
         }
         case 8: {
-          const before = subtable + 4
-          const after = before + 2 + r.u16(before) * 2
-          const values = after + 2 + r.u16(after) * 2
+          const rule = rules[0]
           if (
-            format !== 1 || covered >= r.u16(values) ||
-            !matcher.around(lookup, at, -1, r.u16(before), matcher.byCoverage(subtable, before + 2)) ||
-            !matcher.around(lookup, at, 1, r.u16(after), matcher.byCoverage(subtable, after + 2))
+            rule === undefined || covered >= rule.recordCount || !matcher.around(lookup, at, -1, rule.before) ||
+            !matcher.around(lookup, at, 1, rule.after)
           ) return -1
-          replace(definitions, glyph, r.u16(values + 2 + covered * 2), kind)
+          replace(glyph, r.u16(rule.records + covered * 2), kind)
           return at + 1
         }
         default:
@@ -806,7 +1103,7 @@ const substituter = (table: LayoutTable, definitions: Definitions, glyphs: Array
       first.components = total
     }
     first.text = Arr.join(Arr.map(parts, (part) => part.text), "")
-    replace(definitions, first, id, isLigature ? ligatureClass : definitions.classOf(first))
+    replace(first, id, isLigature ? ligatureClass : definitions.classOf(first))
     const last = positions[positions.length - 1]!
     let write = firstAt + 1
     for (let at = firstAt + 1; at <= last; at++) if (!removed.has(at)) glyphs[write++] = glyphs[at]!
@@ -823,7 +1120,7 @@ const positioner = (
   glyphs: Array<LayoutGlyph>,
   rightToLeft: boolean
 ) => {
-  const { r } = table
+  const { r, tables: { valueOf } } = table
   const addValue = (glyph: LayoutGlyph, format: number, at: number): void => {
     let p = at
     if ((format & 1) !== 0) {
@@ -861,11 +1158,11 @@ const positioner = (
   }
 
   /** The glyph before a mark that marks go on. */
-  const baseBefore = (at: number, coverage: number): number => {
+  const baseBefore = (at: number, bases: GlyphValues): number => {
     for (let k = at - 1; k >= 0; k--) {
       if (definitions.classOf(glyphs[k]!) === markClass) continue
       const glyph = glyphs[k]!
-      if (glyph.later && coverageIndex(r, coverage, glyph.id) < 0) continue
+      if (glyph.later && valueOf(bases, glyph.id) < 0) continue
       return k
     }
     return -1
@@ -875,14 +1172,12 @@ const positioner = (
     table,
     definitions,
     glyphs,
+    digestOf(glyphs),
     false,
-    (matcher) => (lookup, subtable, at, _value, depth) => {
-      if (lookup.type === 7) return matcher.context(lookup, subtable, at, depth)
-      if (lookup.type === 8) return matcher.chainContext(lookup, subtable, at, depth)
+    (matcher) => (lookup, { covered, pairs, rules, subtable: own }, at, _value, depth) => {
+      if (lookup.type === 7 || lookup.type === 8) return matcher.contextual(lookup, rules, at, depth)
+      const { at: subtable, bases, format } = own
       const glyph = glyphs[at]!
-      const covered = coverageIndex(r, subtable + r.u16(subtable + 2), glyph.id)
-      if (covered < 0) return -1
-      const format = r.u16(subtable)
       switch (lookup.type) {
         case 1: {
           const values = r.u16(subtable + 4)
@@ -893,44 +1188,38 @@ const positioner = (
           return at + 1
         }
         case 2: {
-          const next = matcher.step(lookup, at, 1, false)
+          if (pairs < 0) return -1
+          const next = matcher.step(lookup, at, 1)
           if (next < 0) return -1
           const other = glyphs[next]!
-          const first = r.u16(subtable + 4)
-          const second = r.u16(subtable + 6)
-          const size = (bitCount(first) + bitCount(second)) * 2
-          const adjust = (record: number): number => {
-            addValue(glyph, first, record)
-            addValue(other, second, record + bitCount(first) * 2)
-            return second === 0 ? next : next + 1
-          }
-          if (format === 1) {
-            if (covered >= r.u16(subtable + 8)) return -1
-            const pairs = subtable + r.u16(subtable + 10 + covered * 2)
+          let record = -1
+          if (format === 2) {
+            const kind = valueOf(own.classes, other.id)
+            if (kind >= own.classCount) return -1
+            record = pairs + kind * own.size
+          } else {
             let low = 0
             let high = r.u16(pairs) - 1
-            while (low <= high) {
+            while (low <= high && record < 0) {
               const mid = (low + high) >> 1
-              const record = pairs + 2 + mid * (size + 2)
-              const id = r.u16(record)
-              if (id === other.id) return adjust(record + 2)
-              if (id < other.id) low = mid + 1
+              const pair = pairs + 2 + mid * (own.size + 2)
+              const id = r.u16(pair)
+              if (id === other.id) record = pair + 2
+              else if (id < other.id) low = mid + 1
               else high = mid - 1
             }
-            return -1
+            if (record < 0) return -1
           }
-          if (format !== 2) return -1
-          const class1 = classOf(r, subtable + r.u16(subtable + 8), glyph.id)
-          const class2 = classOf(r, subtable + r.u16(subtable + 10), other.id)
-          const count2 = r.u16(subtable + 14)
-          if (class1 >= r.u16(subtable + 12) || class2 >= count2) return -1
-          return adjust(subtable + 16 + (class1 * count2 + class2) * size)
+          if (own.first !== 0) addValue(glyph, own.first, record)
+          if (own.second === 0) return next
+          addValue(other, own.second, record + own.firstSize)
+          return next + 1
         }
         case 3: {
           const anchorOf = (index: number, exit: number): number =>
             index < 0 || index >= r.u16(subtable + 4) ? 0 : r.u16(subtable + 6 + index * 4 + exit * 2)
           const entry = anchorOf(covered, 0)
-          const before = format === 1 && entry !== 0 ? matcher.step(lookup, at, -1, false) : -1
+          const before = format === 1 && entry !== 0 ? matcher.step(lookup, at, -1) : -1
           if (before < 0) return -1
           const previous = glyphs[before]!
           const exit = anchorOf(coverageIndex(r, subtable + r.u16(subtable + 2), previous.id), 1)
@@ -953,11 +1242,10 @@ const positioner = (
           return at + 1
         }
         case 4: {
-          const coverage = subtable + r.u16(subtable + 4)
-          const before = baseBefore(at, coverage)
+          const before = baseBefore(at, bases)
           if (format !== 1 || before < 0) return -1
           const base = glyphs[before]!
-          const baseIndex = coverageIndex(r, coverage, base.id)
+          const baseIndex = valueOf(bases, base.id)
           return baseIndex >= 0 &&
               attach(
                 glyph,
@@ -972,11 +1260,10 @@ const positioner = (
             : -1
         }
         case 5: {
-          const coverage = subtable + r.u16(subtable + 4)
-          const before = baseBefore(at, coverage)
+          const before = baseBefore(at, bases)
           if (format !== 1 || before < 0) return -1
           const base = glyphs[before]!
-          const index = coverageIndex(r, coverage, base.id)
+          const index = valueOf(bases, base.id)
           const ligatures = subtable + r.u16(subtable + 10)
           if (index < 0 || index >= r.u16(ligatures)) return -1
           const parts = ligatures + r.u16(ligatures + 2 + index * 2)
@@ -999,14 +1286,14 @@ const positioner = (
         }
         case 6: {
           // Only the flags about which marks count apply when looking for the mark below
-          const before = matcher.step({ ...lookup, flags: lookup.flags & ~0xe }, at, -1, false)
+          const before = matcher.step(lookup.marksOnly ?? lookup, at, -1)
           if (format !== 1 || before < 0) return -1
           const base = glyphs[before]!
           if (definitions.classOf(base) !== markClass) return -1
           const together = glyph.ligature === base.ligature
             ? glyph.ligature === 0 || glyph.component === base.component
             : (glyph.ligature > 0 && glyph.component === 0) || (base.ligature > 0 && base.component === 0)
-          const baseIndex = coverageIndex(r, subtable + r.u16(subtable + 4), base.id)
+          const baseIndex = valueOf(bases, base.id)
           return together && baseIndex >= 0 &&
               attach(
                 glyph,
@@ -1114,65 +1401,76 @@ export const readLayout = (bytes: Uint8Array, tables: ReadonlyMap<string, TableR
   const gpos = read("GPOS", 9)
   const kern = tables.get("kern")
   const legacy = kern === undefined ? undefined : readLegacyKerning(bytes, kern)
-  const kernsByPosition = new Map<string, boolean>()
-
   const placer = (run: RunOptions) =>
     gpos === undefined || (run.needsScript !== undefined && gpos.chosenScript(run) !== run.needsScript)
       ? undefined
       : gpos
 
+  const makePlan = (run: RunOptions) => {
+    const placing = placer(run)
+    const kerns = (run.positioning.features.get("kern")?.value ?? 0) > 0
+    return {
+      placing,
+      substitutions: gsub === undefined ? [] : Arr.flatMap(run.stages, (stage, i) => gsub.plan(run, stage, i === 0)),
+      positions: placing?.plan(run, run.positioning, true) ?? [],
+      hasForms: gsub !== undefined &&
+        Arr.some(["isol", "fina", "medi", "init", "rlig"], (tag) => gsub.has(run, tag)),
+      hasMarks: gpos?.has(run, "mark") === true,
+      legacy: kerns && placing?.has(run, "kern") !== true ? legacy : undefined
+    }
+  }
+  const plans = new WeakMap<RunOptions, ReturnType<typeof makePlan>>()
+  const planOf = (run: RunOptions): ReturnType<typeof makePlan> => {
+    const known = plans.get(run)
+    if (known !== undefined) return known
+    const plan = makePlan(run)
+    plans.set(run, plan)
+    return plan
+  }
+
   return {
-    placesMarks: (run) => placer(run) !== undefined,
-    hasForms: (run) =>
-      gsub !== undefined && Arr.some(["isol", "fina", "medi", "init", "rlig"], (tag) => gsub.has(run, tag)),
-    positions: (run, tag) => gpos?.has(run, tag) === true,
+    placesMarks: (run) => planOf(run).placing !== undefined,
+    hasForms: (run) => planOf(run).hasForms,
+    hasMarks: (run) => planOf(run).hasMarks,
     features: Arr.dedupe([
       ...(gsub?.features() ?? []),
       ...(gpos?.features() ?? []),
       ...(legacy === undefined ? [] : ["kern"])
     ]),
     substitute: (glyphs, options) => {
-      if (gsub === undefined) return
-      let apply: ReturnType<typeof substituter> | undefined
-      for (let i = 0; i < options.stages.length; i++) {
-        for (const use of gsub.plan(options, options.stages[i]!, i === 0)) {
-          apply ??= substituter(gsub, definitions, glyphs)
-          apply(use)
-        }
-      }
+      const { substitutions } = planOf(options)
+      if (gsub === undefined || substitutions.length === 0) return
+      const apply = substituter(gsub, definitions, glyphs)
+      for (const use of substitutions) apply(use)
     },
     position: (glyphs, options) => {
-      const placing = placer(options)
-      const plan = placing?.plan(options, options.positioning, true) ?? []
-      if (placing !== undefined && plan.length > 0) {
+      const { legacy, placing, positions } = planOf(options)
+      if (placing !== undefined && positions.length > 0) {
         const apply = positioner(placing, definitions, glyphs, options.rightToLeft)
-        for (const use of plan) apply(use)
+        for (const use of positions) apply(use)
       }
-      if (legacy !== undefined && (options.positioning.features.get("kern")?.value ?? 0) > 0) {
-        const key = `${Arr.join(options.scripts, ",")} ${options.language ?? ""}`
-        const kerned = kernsByPosition.get(key) ?? (placing?.has(options, "kern") === true)
-        kernsByPosition.set(key, kerned)
-        if (!kerned) {
-          let left: LayoutGlyph | undefined
-          for (let i = 0; i < glyphs.length; i++) {
-            const glyph = glyphs[options.rightToLeft ? glyphs.length - 1 - i : i]!
-            if (definitions.classOf(glyph) === markClass) continue
-            if (left !== undefined) left.xAdvance += legacy(left.id, glyph.id)
-            left = glyph
-          }
+      if (legacy !== undefined) {
+        let left: LayoutGlyph | undefined
+        for (let i = 0; i < glyphs.length; i++) {
+          const glyph = glyphs[options.rightToLeft ? glyphs.length - 1 - i : i]!
+          if (definitions.classOf(glyph) === markClass) continue
+          if (left !== undefined) left.xAdvance += legacy(left.id, glyph.id)
+          left = glyph
         }
       }
-      settleHeights(glyphs)
+      const attached = Arr.some(glyphs, (glyph) => glyph.attachedTo !== undefined)
+      if (attached || Arr.some(glyphs, (glyph) => glyph.follows !== undefined)) settleHeights(glyphs)
       // Marks take no room of their own, and go where the glyph they sit on goes
       let x = 0
       const starts = new Map<LayoutGlyph, number>()
       const marksPlaced = placing !== undefined
-      for (const glyph of glyphs) {
-        if (definitions.classOf(glyph) === markClass || (glyph.mark && !marksPlaced && starts.size > 0)) {
+      for (let i = 0; i < glyphs.length; i++) {
+        const glyph = glyphs[i]!
+        if (definitions.classOf(glyph) === markClass || (glyph.mark && !marksPlaced && i > 0)) {
           if (!marksPlaced && !options.rightToLeft) glyph.xOffset -= glyph.xAdvance
           glyph.xAdvance = 0
         }
-        starts.set(glyph, x)
+        if (attached) starts.set(glyph, x)
         const base = glyph.attachedTo
         if (base !== undefined) {
           const from = starts.get(base) ?? x
@@ -1193,7 +1491,7 @@ export const readLayout = (bytes: Uint8Array, tables: ReadonlyMap<string, TableR
         for (let index = 0; index < gsub.lookupCount && budget > 0; index++) {
           const lookup = gsub.lookupAt(index)
           if (lookup === undefined) continue
-          for (const subtable of lookup.subtables) {
+          for (const { at: subtable } of lookup.subtables) {
             const { type } = lookup
             if (type === 5 || type === 6 || type > 8) continue
             const format = r.u16(subtable)

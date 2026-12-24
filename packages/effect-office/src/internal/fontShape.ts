@@ -15,9 +15,10 @@ import * as Str from "effect/String"
 import { useArabicForms } from "./arabicForms.ts"
 import { formsOf, joiningForms, reorderArabicMarks, reorderHebrewMarks } from "./arabicJoining.ts"
 import { bidiClass, lineLevels, mirrored, resolveBidi, visualOrder } from "./bidi.ts"
-import { type FeatureUse, type LayoutGlyph, makeGlyph, type RunOptions, type Stage } from "./fontLayout.ts"
+import { type FeatureUse, type LayoutGlyph, makeGlyph, type RunOptions } from "./fontLayout.ts"
 import { placeMarks } from "./fontMarks.ts"
 import { isMark, joinHebrew, markPlace, normalizeFor, type Ordered } from "./fontNormalize.ts"
+import { rememberByCharacter } from "./remember.ts"
 import type { ParsedFont } from "./ttf.ts"
 
 /** A glyph where text puts it. Lengths are in font units. */
@@ -47,23 +48,10 @@ const common = ["abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig"]
 const horizontal = ["calt", "clig", "curs", "dist", "kern", "liga", "rclt"]
 const connected = ["ccmp", "locl", "rlig", "calt", "liga", "clig", "mset", ...joiningForms]
 
-interface Stages {
-  readonly stages: ReadonlyArray<Stage>
-  readonly positioning: Stage
-}
-
-const stagesByKey = new Map<string, Stages>()
+type Features = ReadonlyArray<readonly [tag: string, value: number]>
 
 /** What fonts apply, in the order they apply it, changed by what the caller asks for. */
-const stagesOf = (options: ShapeOptions | undefined, joins: boolean, rightToLeft: boolean): Stages => {
-  const own = options?.features ?? {}
-  const wanted = Arr.map(Record.toEntries(own), ([tag, value]): readonly [string, number] => [
-    tag,
-    value === true ? 1 : typeof value === "number" && value > 0 ? Math.trunc(value) : 0
-  ])
-  const key = `${joins} ${rightToLeft} ${Arr.join(Arr.map(wanted, ([tag, value]) => `${tag}=${value}`), ";")}`
-  const known = stagesByKey.get(key)
-  if (known !== undefined) return known
+const stagesOf = (wanted: Features, joins: boolean, rightToLeft: boolean): Pick<RunOptions, "positioning" | "stages"> => {
   const first = [...(rightToLeft ? ["rtla", "rtlm"] : ["ltra", "ltrm"]), "Harf", "HARF"]
   const last = ["Buzz", "BUZZ", ...common, ...horizontal]
   // Connected letters take their forms one form after another, before any ligature
@@ -97,12 +85,39 @@ const stagesOf = (options: ShapeOptions | undefined, joins: boolean, rightToLeft
     return features
   })
   const every = new Map(Arr.flatMap(lists, (features) => [...features]))
-  const out: Stages = {
-    stages: Arr.map(lists, (features, i) => ({ key: `${key} ${i}`, features })),
-    positioning: { key: `${key} all`, features: every }
+  return { stages: Arr.map(lists, (features) => ({ features })), positioning: { features: every } }
+}
+
+/** Finds how to lay out runs with the same options: by script, own direction and line direction. */
+type Planner = (scripts: ReadonlyArray<string>, own: boolean, rightToLeft: boolean) => RunOptions
+
+const plannersByOptions = new Map<string, Planner>()
+
+const plannerOf = (options: ShapeOptions | undefined): Planner => {
+  const wanted = Arr.map(Record.toEntries(options?.features ?? {}), ([tag, value]): readonly [string, number] => [
+    tag,
+    value === true ? 1 : typeof value === "number" && value > 0 ? Math.trunc(value) : 0
+  ])
+  const key = `${options?.language ?? ""} ${Arr.join(Arr.map(wanted, ([tag, value]) => `${tag}=${value}`), ";")}`
+  const known = plannersByOptions.get(key)
+  if (known !== undefined) return known
+  const language = languageTag(options?.language)
+  const byScript = new Map<ReadonlyArray<string>, Array<RunOptions | undefined>>()
+  const planner: Planner = (scripts, own, rightToLeft) => {
+    const plans = byScript.get(scripts) ?? []
+    byScript.set(scripts, plans)
+    const at = (own ? 2 : 0) + (rightToLeft ? 1 : 0)
+    const script = scripts[0] ?? ""
+    return plans[at] ??= {
+      ...stagesOf(wanted, joining.has(script), rightToLeft),
+      scripts,
+      language,
+      rightToLeft: own,
+      needsScript: script === "hebr" ? "hebr" : undefined
+    }
   }
-  if (stagesByKey.size < 256) stagesByKey.set(key, out)
-  return out
+  if (plannersByOptions.size < 256) plannersByOptions.set(key, planner)
+  return planner
 }
 
 /** OpenType tags of the languages with a two-letter code, and of others where the tag is not their code in capitals. */
@@ -197,7 +212,6 @@ const joining: ReadonlySet<string> = new Set([
 const anyScript = /[^\p{Script=Common}\p{Script=Inherited}\p{Script=Unknown}]/u
 const otherScript: ReadonlyArray<string> = []
 
-/** The script of a character, or `undefined` for one that goes with any. */
 const scriptOf = (char: string): ReadonlyArray<string> | undefined => {
   if (char < "\u0080") return (char >= "a" && char <= "z") || (char >= "A" && char <= "Z") ? scripts[0]![1] : undefined
   if (!anyScript.test(char)) return undefined
@@ -234,6 +248,21 @@ const isIgnorable = (char: string): boolean => {
 const nonspacing = /^\p{Mn}$/u
 const takesNoRoom = (char: string): boolean => char >= "\u0300" && nonspacing.test(char)
 
+interface Character {
+  readonly code: number
+  /** The script, or `undefined` for a character that goes with any. */
+  readonly script: ReadonlyArray<string> | undefined
+  readonly isIgnorable: boolean
+  readonly isSmall: boolean
+}
+
+const characterOf = rememberByCharacter((char): Character => ({
+  code: codeOf(char),
+  script: scriptOf(char),
+  isIgnorable: isIgnorable(char),
+  isSmall: takesNoRoom(char)
+}))
+
 /** The width of the spaces a font may leave out, as a part of the em. */
 const spaceWidths: ReadonlyMap<string, number> = new Map([
   ["\u2000", 1 / 2],
@@ -269,10 +298,10 @@ const pick = (
       out.push(makeGlyph(id, "", false, undefined, char === joiner ? 2 : 1, forms?.[i]))
       continue
     }
-    const isSmall = takesNoRoom(char)
+    const { code, isSmall } = characterOf(char)
     const place = isMark(char) ? isSmall ? markPlace(char, order) : order : undefined
     const glyphOf = (id: number) => makeGlyph(id, char, isSmall, place, 0, forms?.[i], turned.has(char))
-    const id = cmap.get(codeOf(char))
+    const id = cmap.get(code)
     if (id !== undefined) {
       out.push(glyphOf(id))
       continue
@@ -308,6 +337,8 @@ const steering = new Set([nonJoiner, joiner, graphemeJoiner])
 
 const letter = /\p{L}/u
 const digit = /\p{Nd}/u
+const isLetter = (char: string): boolean => letter.test(char)
+const isDigit = (char: string): boolean => digit.test(char)
 // Every character that can make text run from right to left, and some around them
 const rightToLeftText =
   /[\u0590-\u08ff\u200f\u202b\u202e\u2067\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
@@ -345,27 +376,17 @@ interface Run {
 }
 
 /** Lays out a run of one script and direction; its glyphs come from left to right. */
-const shapeRun = (font: ParsedFont, run: Run, options: ShapeOptions | undefined): Array<LayoutGlyph> => {
+const shapeRun = (font: ParsedFont, run: Run, planner: Planner): Array<LayoutGlyph> => {
   const { scripts } = run
   const script = scripts[0] ?? ""
-  const text = Arr.join(run.chars, "")
   // Scripts are laid out in their own direction, and turned around when the line asks for the other
-  const own = rightToLeftScripts.has(script) && (letter.test(text) || !digit.test(text))
+  const own = rightToLeftScripts.has(script) && (Arr.some(run.chars, isLetter) || !Arr.some(run.chars, isDigit))
   const chars = own === run.rightToLeft ? run.chars : reversed(run.chars)
-  const language = languageTag(options?.language)
   const joins = joining.has(script)
   const isHebrew = script === "hebr"
-  const { positioning, stages } = stagesOf(options, joins, run.rightToLeft)
-  const layoutRun: RunOptions = {
-    scripts,
-    language,
-    stages,
-    positioning,
-    rightToLeft: own,
-    needsScript: isHebrew ? "hebr" : undefined
-  }
+  const layoutRun = planner(scripts, own, run.rightToLeft)
   const { cmap, layout } = font
-  const has = (char: string): boolean => cmap.has(codeOf(char))
+  const has = (char: string): boolean => cmap.has(characterOf(char).code)
   const turned = new Set<string>()
   const faced = run.rightToLeft
     ? Arr.map(chars, (char) => {
@@ -378,7 +399,7 @@ const shapeRun = (font: ParsedFont, run: Run, options: ShapeOptions | undefined)
   const items = normalizeFor(faced, {
     has,
     reorder: isHebrew ? reorderHebrewMarks : joins ? reorderArabicMarks : undefined,
-    join: isHebrew && !layout.positions(layoutRun, "mark") ? joinHebrew : undefined
+    join: isHebrew && !layout.hasMarks(layoutRun) ? joinHebrew : undefined
   })
   const spaces: Spaces = new Map()
   let glyphs = pick(font, items, joins ? formsOf(items) : undefined, turned, spaces)
@@ -408,8 +429,9 @@ const runsOf = (
   const kept: Array<{ readonly char: string; readonly level: number; script: ReadonlyArray<string> | undefined }> = []
   for (let i = 0; i < all.length; i++) {
     const char = all[i]!
-    if (isIgnorable(char) && !steering.has(char)) continue
-    kept.push({ char, level: levels?.[i] ?? 0, script: scriptOf(char) })
+    const { isIgnorable, script } = characterOf(char)
+    if (isIgnorable && !steering.has(char)) continue
+    kept.push({ char, level: levels?.[i] ?? 0, script })
   }
   // Spaces, digits and punctuation go with the script before them, or after them at the start
   let script = Arr.findFirst(kept, (item) => item.script !== undefined).pipe(
@@ -435,9 +457,10 @@ const runsOf = (
 /** The glyphs that show one line of text, from left to right. */
 export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions): ReadonlyArray<ShapedGlyph> => {
   const { levels, runs } = runsOf(text, options?.direction)
+  const planner = plannerOf(options)
   const out: Array<ShapedGlyph> = []
   for (const at of visualOrder(levels)) {
-    for (const { id, text, xAdvance, xOffset, yOffset } of shapeRun(font, runs[at]!, options)) {
+    for (const { id, text, xAdvance, xOffset, yOffset } of shapeRun(font, runs[at]!, planner)) {
       out.push({ id, text, xAdvance, xOffset, yOffset })
     }
   }

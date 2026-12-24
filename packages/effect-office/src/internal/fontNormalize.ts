@@ -10,11 +10,13 @@ import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { readCharacterRuns } from "./characterRuns.ts"
 import { combiningClassRuns } from "./combiningClassData.ts"
+import { rememberByCharacter } from "./remember.ts"
 
 const codeOf = (char: string): number => Option.getOrElse(Str.codePointAt(0)(char), () => 0)
 
 const mark = /^\p{M}$/u
-export const isMark = (char: string): boolean => char >= "\u0300" && mark.test(char)
+const isAnyMark = rememberByCharacter((char) => mark.test(char))
+export const isMark = (char: string): boolean => char >= "\u0300" && isAnyMark(char)
 
 // Orders Hebrew points as fonts expect them, Arabic shadda before vowels, and the like
 const orders: ReadonlyMap<number, number> = new Map([
@@ -85,7 +87,8 @@ export interface Ordered {
   order: number
 }
 
-const ordered = (char: string): Ordered => ({ char, order: markOrder(char) })
+const orderOf = rememberByCharacter(markOrder)
+const ordered = (char: string): Ordered => ({ char, order: char < "\u0300" ? 0 : orderOf(char) })
 
 /** The two characters a character is made of, or one it is the same as. */
 const takeApart = (char: string): readonly [string, string | undefined] | undefined => {
