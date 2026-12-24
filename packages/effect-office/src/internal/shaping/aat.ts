@@ -1,36 +1,41 @@
 /**
- * Shapes with the tables of Apple's fonts.
+ * Shapes with the tables of Apple's fonts, and with `kern`.
  *
  * @internal
  */
+import { type AatPlan, planAat } from "./apple/features.ts"
+import { morph } from "./apple/morph.ts"
+import { appleTables } from "./apple/tables.ts"
 import type { GlyphBuffer } from "./buffer.ts"
 import type { ShapingFont } from "./font.ts"
 import type { FeatureSetting, ShapePlan } from "./shaper.ts"
 
-export interface AatPlan {
-  readonly todo?: undefined
+export { positionKern, positionKerx } from "./apple/kerning.ts"
+export { removeDeleted } from "./apple/morph.ts"
+export { track } from "./apple/tracking.ts"
+export { type AatPlan, planAat }
+
+export const aatTables = ({ face }: ShapingFont) => {
+  const { kern, kerx, morph } = appleTables(face)
+  return {
+    hasMorx: morph !== undefined,
+    hasKerx: kerx !== undefined,
+    hasKern: kern !== undefined,
+    hasMachineKern: kern?.some(({ format }) => format === 1) === true,
+    hasCrossKern: kern?.some(({ isCross }) => isCross) === true,
+    hasTrak: face.tables.has("trak") && face.tables.has("STAT")
+  }
 }
-export const aatTables = (_font: ShapingFont) => ({
-  hasMorx: false,
-  hasKerx: false,
-  hasKern: false,
-  hasMachineKern: false,
-  hasCrossKern: false,
-  hasTrak: false
-})
-export const planAat = (_font: ShapingFont, _language: string | undefined, _features: ReadonlyArray<FeatureSetting>): AatPlan => ({})
+
 export const substituteAat = (
-  _plan: ShapePlan,
-  _font: ShapingFont,
-  _buffer: GlyphBuffer,
-  _features: ReadonlyArray<FeatureSetting>
-): void => {}
-export const removeDeleted = (_buffer: GlyphBuffer): void => {}
-export const positionKerx = (_plan: ShapePlan, _font: ShapingFont, _buffer: GlyphBuffer): void => {}
-export const positionKern = (_plan: ShapePlan, _font: ShapingFont, _buffer: GlyphBuffer): void => {}
-export const track = (
-  _plan: ShapePlan,
-  _font: ShapingFont,
-  _buffer: GlyphBuffer,
-  _pointSize: number | undefined
-): void => {}
+  plan: ShapePlan,
+  font: ShapingFont,
+  buffer: GlyphBuffer,
+  features: ReadonlyArray<FeatureSetting>
+): void =>
+  morph(
+    font.face,
+    font.definitions,
+    buffer,
+    features.length === 0 ? plan.aat : planAat(font.face, plan.language, features)
+  )

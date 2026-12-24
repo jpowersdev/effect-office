@@ -306,7 +306,7 @@ const position = (
   if (plan.applyGpos) applyStages(plan, font, buffer, true)
   if (plan.applyKerx) positionKerx(plan, font, buffer)
   if (plan.applyKern) positionKern(plan, font, buffer)
-  if (plan.applyTrak) track(plan, font, buffer, pointSize)
+  if (plan.applyTrak) track(font, buffer, pointSize)
   if (when === "late") zeroMarks(buffer, adjust)
   zeroIgnorables(buffer)
   followAttachments(buffer)

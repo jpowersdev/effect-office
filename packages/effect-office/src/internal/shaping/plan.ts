@@ -166,7 +166,7 @@ export const createPlan = (font: ShapingFont, options: PlanOptions): ShapePlan =
     language,
     shaper,
     map,
-    aat: planAat(font, language, features),
+    aat: applyMorx ? planAat(face, language, []) : [],
     userMask,
     fractionMask,
     numeratorMask,

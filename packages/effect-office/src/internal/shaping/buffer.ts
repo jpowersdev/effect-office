@@ -703,6 +703,11 @@ export class GlyphBuffer {
     end = Math.min(end, this.length)
     for (let i = start; i < end; i++) this.info[i]!.mask |= glyphFlags.unsafeToConcat
   }
+  /** As `unsafeToConcat` for the whole buffer, however long it is. */
+  unsafeToConcatAll(): void {
+    if (!this.flags.unsafeToConcat) return
+    for (const glyph of this.info) glyph.mask |= glyphFlags.unsafeToConcat
+  }
   /** As `unsafeToBreak`, from a glyph that was written to one that is still to be read. */
   unsafeToBreakWritten(start: number, end: number): void {
     if (end - start > 255 || end < start) return
