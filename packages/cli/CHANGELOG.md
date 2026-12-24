@@ -1,5 +1,16 @@
 # @jpowersdev/effect-office-cli
 
+## 0.4.0
+
+### Minor Changes
+
+- [#48](https://github.com/jpowersdev/effect-office/pull/48) [`c274af9`](https://github.com/jpowersdev/effect-office/commit/c274af9b88cd76706e0eadb8292e90390379240e) Thanks [@jpowersdev](https://github.com/jpowersdev)! - `office patch` fills the slides that a deck already has with the `fillPlaceholders` operation, and placeholders accept `{ "kind": "slideNumber" }` and `{ "kind": "date" }`. `office inspect` lists the placeholders of each slide with what they hold.
+
+### Patch Changes
+
+- Updated dependencies [[`c274af9`](https://github.com/jpowersdev/effect-office/commit/c274af9b88cd76706e0eadb8292e90390379240e)]:
+  - @jpowersdev/effect-office@0.11.0
+
 ## 0.3.1
 
 ### Patch Changes
