@@ -209,12 +209,40 @@ const program = (bytes: Uint8Array) =>
 
 `Font.shape` gives the glyphs of a line with their positions, for drawing text yourself. `Font.decodeAll` reads every font of a collection. `Pdf.registerFont` and `Pptx.registerFont` take a `Font` in place of a file's bytes; for `Pptx`, web fonts have to be read with `Font.decode` first.
 
+### Variable fonts
+
+A variable font has many weights, and sometimes widths and slants, in one file. `Font.instance` gives one of them as an ordinary font, for a PDF, a slide or a file of its own:
+
+```ts
+import { Effect } from "effect"
+import { Font, Pdf } from "@jpowersdev/effect-office"
+
+const program = (variableFont: Uint8Array) =>
+  Effect.gen(function* () {
+    const font = yield* Font.decode(variableFont)
+    const semibold = yield* Font.instance(font, { wght: 650 })
+    const doc = Pdf.empty.pipe(
+      Pdf.registerFont("Text", font),
+      Pdf.registerFont("Heading", semibold),
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph("Night shift", { font: "Heading", size: 18 }),
+          Pdf.paragraph("Starts at 7.", { font: "Text" })
+        ])
+      ])
+    )
+    return yield* Pdf.encode(doc)
+  })
+```
+
+`font.axes` says what can be changed and how far, and `font.instances` lists the styles the font has names for, with their values. A value outside of an axis fails instead of being moved to the nearest one.
+
 What to expect:
 
 - Glyphs come from left to right as they are seen, also for Hebrew and Arabic.
-- Lines run across the page. Vertical text is not laid out.
+- Lines run across the page unless `writingMode` says otherwise.
 - Thai, Khmer and other scripts without spaces between words only break where the text has a space or a zero-width space.
-- Variable fonts are used in their default style.
+- Variable fonts are used in their default style. `Font.instance` gives the others.
 - WOFF2 needs a runtime with brotli in `DecompressionStream` and `CompressionStream`, as Node.js 24 has. The other formats work everywhere.
 
 ## Page images

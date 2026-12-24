@@ -41,7 +41,7 @@ pnpm add @jpowersdev/effect-office effect
 | [`Convert`](#convert)                  | 6 read/write, 5 read-only (+ CSV helpers)                  | `convert`, `decodeDocument`/`encodeDocument`, `HtmlTheme`                | [release-notes.ts](https://github.com/jpowersdev/effect-office/blob/main/examples/release-notes.ts)                                                                                         |
 | [`Detect`](#detect)                    | Supported formats (except CSV) + legacy Office, docs, etc. | Sniff format, MIME type, and extension from bytes or hints               | —                                                                                                                                                                                           |
 
-Also exported: `Bitmap` (pixels as PNG and JPEG files), `Font` (read, measure, shape, outline, subset and write TTF, OTF, WOFF and WOFF2 fonts), `Opc` (low-level ZIP/OOXML package editing), `RichText` (shared styled runs), and `OfficeError` (typed errors with tagged reasons).
+Also exported: `Bitmap` (pixels as PNG and JPEG files), `Font` (read, measure, shape, outline, subset and write TTF, OTF, WOFF and WOFF2 fonts, variable ones too), `Opc` (low-level ZIP/OOXML package editing), `RichText` (shared styled runs), and `OfficeError` (typed errors with tagged reasons).
 
 ---
 

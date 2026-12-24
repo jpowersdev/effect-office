@@ -62,7 +62,11 @@ export interface FontNames {
 }
 
 /** Reads the names a font goes by: English ones first, else the first there are. */
-const readNames = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMap<number, string> => {
+const readNames = (
+  bytes: Uint8Array,
+  table: TableRecord | undefined,
+  highest = 25
+): ReadonlyMap<number, string> => {
   const names = new Map<number, string>()
   if (table === undefined || table.offset + 6 > bytes.length) return names
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -77,7 +81,7 @@ const readNames = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyM
     const nameId = view.getUint16(rec + 6)
     const length = view.getUint16(rec + 8)
     const offset = stringOffset + view.getUint16(rec + 10)
-    if (nameId > 25 || offset + length > bytes.length) continue
+    if (nameId > highest || offset + length > bytes.length) continue
     const data = bytes.subarray(offset, offset + length)
     // The Macintosh encodings agree on ASCII, which is all that names in them need
     const decoded = platformId === 1 ? bytesToBinaryString(data) : utf16beDecode(data)
@@ -94,6 +98,10 @@ const readNames = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyM
   }
   return names
 }
+
+/** Every name in a font, with those of its axes and styles. */
+export const allNames = (font: ParsedFont): ReadonlyMap<number, string> =>
+  readNames(font.bytes, font.tables.get("name"), 0xffff)
 
 // Codes come in order in a font; codes that step back are skipped, so a damaged font cannot
 // make the reader go over them again and again.
@@ -325,7 +333,7 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
   }
   const format: "truetype" | "cff" = tables.has("glyf") && tables.has("loca")
     ? "truetype"
-    : tables.has("CFF ")
+    : tables.has("CFF ") || tables.has("CFF2")
     ? "cff"
     : noOutlines()
 
@@ -411,7 +419,8 @@ const noOutlines = (): never => {
   throw unsupported("Font has neither glyf/loca nor CFF outlines")
 }
 
-const fontError = (error: unknown): OfficeError =>
+/** What went wrong with a font, as the error of this library. */
+export const fontError = (error: unknown): OfficeError =>
   Predicate.isTagged(error, "OfficeError") ? error as OfficeError : unsupported(`Malformed font: ${String(error)}`)
 
 const parsed = new WeakMap<Uint8Array, Map<number | undefined, ParsedFont>>()

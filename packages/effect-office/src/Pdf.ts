@@ -30,7 +30,7 @@ import type { Font, TextOrientation, WritingMode } from "./Font.ts"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { subsetCff } from "./internal/cffSubset.ts"
 import { middleOf } from "./internal/fontShape.ts"
-import { loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
+import { drawableFont, loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
   type Corners,
@@ -120,7 +120,7 @@ import { hexChannels } from "./internal/render/hex.ts"
 import { renderPage as drawPage } from "./internal/render/page.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
 import { utf8Encode } from "./internal/text.ts"
-import { buildToUnicodeCmap, tableOf } from "./internal/ttf.ts"
+import { buildToUnicodeCmap, fontError, tableOf } from "./internal/ttf.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -2934,8 +2934,10 @@ export const setMetadata: {
  *
  * **Gotchas**
  *
- * Bytes are read when the document is measured or written, so that is when a file that is not
- * a font fails.
+ * - Bytes are read when the document is measured or written, so that is when a file that is not
+ *   a font fails.
+ * - A variable font is used in its default style. `Font.instance` gives its other weights and
+ *   widths, each to be registered under a name of its own.
  *
  * @stability experimental
  * @category editing
@@ -5279,7 +5281,8 @@ const finalizeCustomFont = (
   custom: CustomFontState
 ): Effect.Effect<void, OfficeError> =>
   Effect.gen(function*() {
-    const { font: parsed, used, usedUpright } = custom.face
+    const { font, used, usedUpright } = custom.face
+    const parsed = yield* Effect.try({ try: () => drawableFont(font), catch: fontError })
     const scale = 1000 / parsed.unitsPerEm
     const toPdfUnits = (v: number) => Math.round(v * scale)
 

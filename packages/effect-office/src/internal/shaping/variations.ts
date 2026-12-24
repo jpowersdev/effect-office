@@ -63,21 +63,36 @@ export const placeOf = (
       : 0
     place.push(clamp(roundUp(part * 65536), -65536, 65536))
   }
-  if (avar !== undefined) {
-    let at = 8
-    for (let i = 0; i < Math.min(u16(avar, 6), count); i++) {
-      const pairs = u16(avar, at)
-      at += 2
-      if (pairs >= 2 && fits(avar, at, pairs, 4)) place[i] = mapSegment(avar, at, pairs, place[i]!)
-      at += pairs * 4
-    }
-  }
+  if (avar !== undefined) moveAlong(avar, place)
   let moved = false
   for (let i = 0; i < count; i++) {
-    place[i] = clamp(roundUp(place[i]! / 4), -16384, 16384)
+    place[i] = toPlace(place[i]!)
     if (place[i] !== 0) moved = true
   }
   return moved ? place : undefined
+}
+
+/** From the finer steps that a place is worked out in. */
+const toPlace = (value: number): number => clamp(roundUp(value / 4), -16384, 16384)
+
+/** Bends the axes of a place as a font says. */
+const moveAlong = (avar: Bytes, place: Array<number>): void => {
+  let at = 8
+  for (let i = 0; i < Math.min(u16(avar, 6), place.length); i++) {
+    const pairs = u16(avar, at)
+    at += 2
+    if (pairs >= 2 && fits(avar, at, pairs, 4)) place[i] = mapSegment(avar, at, pairs, place[i]!)
+    at += pairs * 4
+  }
+  if (u16(avar, 0) < 2) return
+  // Here an axis can also move the others
+  for (let i = place.length; i < u16(avar, 6); i++) at += 2 + u16(avar, at) * 4
+  const store = u32(avar, at + 4)
+  if (store === 0) return
+  const delta = readStore(avar, store, Arr.map(place, toPlace))
+  for (const [i, value] of place.entries()) {
+    place[i] = clamp(value + roundUp(mappedDelta(avar, u32(avar, at), delta, i) * 4), -65536, 65536)
+  }
 }
 
 const between = (value: number, start: number, peak: number, end: number): number =>
@@ -272,28 +287,34 @@ export interface PointChange {
   readonly y: ReadonlyArray<number>
 }
 
-/** The changes to the points of a glyph at a place, from `gvar`. */
-export const pointChanges = (gvar: Bytes, glyph: number, count: number, place: Place): ReadonlyArray<PointChange> => {
-  const axes = u16(gvar, 4)
-  const sharedCount = u16(gvar, 6)
-  const shared = u32(gvar, 8)
-  if (glyph >= u16(gvar, 12)) return []
-  const long = (u16(gvar, 14) & 1) !== 0
-  const offsetOf = (index: number): number =>
-    u32(gvar, 16) + (long ? u32(gvar, 20 + index * 4) : u16(gvar, 20 + index * 2) * 2)
-  const start = offsetOf(glyph)
-  const end = offsetOf(glyph + 1)
-  if (start >= end || end > gvar.length) return []
+/** Where a set of changes is in its table, and the places that several sets share. */
+interface Changes {
+  readonly bytes: Bytes
+  readonly axes: number
+  /** Where the counts and offsets of the set are, and where the offsets count from. */
+  readonly header: number
+  readonly start: number
+  readonly end: number
+  readonly shared: number
+  readonly sharedCount: number
+}
 
-  const header = u16(gvar, start)
-  let data = start + u16(gvar, start + 2)
+/** The changes of a set at a place, for `count` points or values; only points have a `y`. */
+const readChanges = (
+  { axes, bytes, end, header, shared, sharedCount, start }: Changes,
+  count: number,
+  place: Place,
+  hasY: boolean
+): ReadonlyArray<PointChange> => {
+  const total = u16(bytes, header)
+  let data = start + u16(bytes, header + 2)
   let common: ReadonlyArray<number> | undefined
-  if ((header & 0x8000) !== 0) [common, data] = readPoints(gvar, data, end)
-  let at = start + 4
+  if ((total & 0x8000) !== 0) [common, data] = readPoints(bytes, data, end)
+  let at = header + 4
   const changes: Array<PointChange> = []
-  for (let i = 0; i < (header & 0x0fff) && at + 4 <= end; i++) {
-    const size = u16(gvar, at)
-    const flags = u16(gvar, at + 2)
+  for (let i = 0; i < (total & 0x0fff) && at + 4 <= end; i++) {
+    const size = u16(bytes, at)
+    const flags = u16(bytes, at + 2)
     at += 4
     let peaks = shared + (flags & 0x0fff) * axes * 2
     if ((flags & 0x8000) !== 0) {
@@ -311,12 +332,12 @@ export const pointChanges = (gvar: Bytes, glyph: number, count: number, place: P
     if (data > end) break
     let part = 1
     for (let axis = 0; axis < axes && part !== 0; axis++) {
-      const peak = i16(gvar, peaks + axis * 2)
+      const peak = i16(bytes, peaks + axis * 2)
       if (peak === 0) continue
       const value = place[axis] ?? 0
       if (between_) {
-        const from = i16(gvar, starts + axis * 2)
-        const to = i16(gvar, starts + (axes + axis) * 2)
+        const from = i16(bytes, starts + axis * 2)
+        const to = i16(bytes, starts + (axes + axis) * 2)
         if (Num.between(peak, { minimum: from, maximum: to }) && (from >= 0 || to <= 0)) {
           part *= between(value, from, peak, to)
         }
@@ -326,14 +347,36 @@ export const pointChanges = (gvar: Bytes, glyph: number, count: number, place: P
     }
     if (part === 0) continue
     let points = common
-    if ((flags & 0x2000) !== 0) [points, own] = readPoints(gvar, own, data)
+    if ((flags & 0x2000) !== 0) [points, own] = readPoints(bytes, own, data)
     const amounts = points === undefined ? count : points.length
-    const [x, afterX] = readAmounts(gvar, own, data, amounts)
-    const [y] = readAmounts(gvar, afterX, data, amounts)
+    const [x, afterX] = readAmounts(bytes, own, data, amounts)
+    const [y] = hasY ? readAmounts(bytes, afterX, data, amounts) : [[]]
     changes.push({ part, points, x, y })
   }
   return changes
 }
+
+/** The changes to the points of a glyph at a place, from `gvar`. */
+export const pointChanges = (gvar: Bytes, glyph: number, count: number, place: Place): ReadonlyArray<PointChange> => {
+  if (glyph >= u16(gvar, 12)) return []
+  const long = (u16(gvar, 14) & 1) !== 0
+  const offsetOf = (index: number): number =>
+    u32(gvar, 16) + (long ? u32(gvar, 20 + index * 4) : u16(gvar, 20 + index * 2) * 2)
+  const start = offsetOf(glyph)
+  const end = offsetOf(glyph + 1)
+  if (start >= end || end > gvar.length) return []
+  const [axes, sharedCount, shared] = [u16(gvar, 4), u16(gvar, 6), u32(gvar, 8)]
+  return readChanges({ bytes: gvar, axes, header: start, start, end, shared, sharedCount }, count, place, true)
+}
+
+/** The changes to the values that hints use, from `cvar`. */
+export const valueChanges = (cvar: Bytes, axes: number, count: number, place: Place): ReadonlyArray<PointChange> =>
+  readChanges(
+    { bytes: cvar, axes, header: 4, start: 0, end: cvar.length, shared: 0, sharedCount: 0 },
+    count,
+    place,
+    false
+  )
 
 /** Fills in the change of the points between those that a change names, along each contour. */
 export const spreadChange = (

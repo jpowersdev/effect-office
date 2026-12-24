@@ -25,14 +25,25 @@ import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { writeWoff, writeWoff2 } from "./internal/fontFile.ts"
+import { readVariations } from "./internal/fontInstance.ts"
 import { featuresOf, type ShapedGlyph, shapeText } from "./internal/fontShape.ts"
-import { fontBytes, link, loadFont, loadFonts, parsedOf, subsetFont, tablesOf } from "./internal/fontSource.ts"
+import {
+  drawableFont,
+  fontBytes,
+  instanceOf,
+  link,
+  loadFont,
+  loadFonts,
+  parsedOf,
+  subsetFont,
+  tablesOf
+} from "./internal/fontSource.ts"
 import { breakLines as breakText } from "./internal/lineBreak.ts"
 import { applyX, applyY, cubicTo, lineTo, type Matrix, moveTo } from "./internal/render/geometry.ts"
 import { type Outlines, readSfnt } from "./internal/render/outlines.ts"
 import { charactersFor, glyphsFor } from "./internal/shaping/closure.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
-import { type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
+import { fontError, type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 const TypeId = "~effect-office/Font"
@@ -72,6 +83,36 @@ export interface Font {
   readonly glyphCount: number
   /** The tags of the OpenType features the font has, such as `"liga"` or `"tnum"`. */
   readonly features: ReadonlyArray<string>
+  /** What can be changed about a variable font, such as its weight; empty for other fonts. */
+  readonly axes: ReadonlyArray<Axis>
+  /** The styles a variable font has names for, with the axis values that `instance` takes. */
+  readonly instances: ReadonlyArray<{
+    readonly name: string
+    readonly values: Readonly<Record<string, number>>
+  }>
+}
+
+/**
+ * Something that can be changed about a variable font, between `min` and `max`.
+ *
+ * **Details**
+ *
+ * Common tags are `"wght"` for the weight, `"wdth"` for the width in percent, `"slnt"` for the slant
+ * in degrees, `"ital"` for italics and `"opsz"` for the size the letters are drawn for. Axes that
+ * are `hidden` are not meant to be shown to people.
+ *
+ * @see instance to choose values
+ * @stability experimental
+ * @category models
+ * @since 0.13.0
+ */
+export interface Axis {
+  readonly tag: string
+  readonly name: string
+  readonly min: number
+  readonly default: number
+  readonly max: number
+  readonly hidden: boolean
 }
 
 /**
@@ -182,8 +223,9 @@ export interface TextOptions extends ShapeOptions {
   readonly characterSpacing?: number | undefined
 }
 
-const fromParsed = (parsed: ParsedFont): Font =>
-  link({
+const fromParsed = (parsed: ParsedFont): Font => {
+  const { axes, styles } = readVariations(parsed)
+  return link({
     [TypeId]: TypeId,
     family: parsed.names.family,
     style: parsed.names.style,
@@ -198,8 +240,11 @@ const fromParsed = (parsed: ParsedFont): Font =>
     capHeight: parsed.capHeight,
     xHeight: parsed.xHeight,
     glyphCount: parsed.numGlyphs,
-    features: featuresOf(parsed)
+    features: featuresOf(parsed),
+    axes,
+    instances: Arr.map(styles, ({ name, values }) => ({ name, values }))
   }, parsed)
+}
 
 /**
  * Returns whether a value is a font.
@@ -220,7 +265,7 @@ export const isFont = (value: unknown): value is Font => Predicate.hasProperty(v
  *
  * **Gotchas**
  *
- * - A variable font is read in its default style; its other weights and widths are not offered.
+ * - A variable font is read in its default style. `instance` gives its other weights and widths.
  * - WOFF2 needs a runtime with brotli in `DecompressionStream`, as Node.js 24 has.
  *
  * **Example** (Writing a PDF with a web font)
@@ -256,6 +301,59 @@ export const decode = (bytes: Uint8Array): Effect.Effect<Font, OfficeError> => E
  */
 export const decodeAll = (bytes: Uint8Array): Effect.Effect<ReadonlyArray<Font>, OfficeError> =>
   Effect.map(loadFonts(bytes), Arr.map(fromParsed))
+
+/**
+ * Gives a variable font at a weight, width or other place on its axes, as an ordinary font.
+ *
+ * **When to use**
+ *
+ * Use to write with a weight that a variable font has, in a PDF or anywhere else. Each weight is a
+ * font of its own there.
+ *
+ * **Details**
+ *
+ * `values` are by the tag of the axis: `{ wght: 650 }`. Axes left out are at their default.
+ * Outlines, spacing, kerning and features come out as they are at that place, and the result
+ * does not vary any more. It has the name the font gives to that style, or one made of the values,
+ * such as `"wght 650"`. Fails with an `OfficeError` when the font does not have an axis, or when a
+ * value is outside of it.
+ *
+ * **Example** (Writing a PDF with two weights of a variable font)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Font, Pdf } from "@jpowersdev/effect-office"
+ *
+ * const letter = Effect.fnUntraced(function*(file: Uint8Array) {
+ *   const font = yield* Font.decode(file)
+ *   const semibold = yield* Font.instance(font, { wght: 650 })
+ *   return yield* Pdf.empty.pipe(
+ *     Pdf.registerFont("Text", font),
+ *     Pdf.registerFont("Heading", semibold),
+ *     Pdf.append([
+ *       Pdf.page([
+ *         Pdf.paragraph("Night shift", { font: "Heading", size: 18 }),
+ *         Pdf.paragraph("Starts at 7.", { font: "Text" })
+ *       ])
+ *     ]),
+ *     Pdf.encode
+ *   )
+ * })
+ * ```
+ *
+ * @see Font for `axes` and `instances`, which say what a font has
+ * @stability experimental
+ * @category converting
+ * @since 0.13.0
+ */
+export const instance: {
+  (values: Readonly<Record<string, number>>): (self: Font) => Effect.Effect<Font, OfficeError>
+  (self: Font, values: Readonly<Record<string, number>>): Effect.Effect<Font, OfficeError>
+} = dual(
+  2,
+  (self: Font, values: Readonly<Record<string, number>>): Effect.Effect<Font, OfficeError> =>
+    Effect.try({ try: () => fromParsed(instanceOf(parsedOf(self), values)), catch: fontError })
+)
 
 /**
  * Writes a font as a file.
@@ -441,7 +539,8 @@ const outlinesOf = (font: ParsedFont): Outlines | undefined => {
   const known = outlines.get(font)
   if (known !== undefined) return known
   try {
-    const read = readSfnt(font.bytes, font.directory)
+    const drawn = drawableFont(font)
+    const read = readSfnt(drawn.bytes, drawn.directory)
     if (read !== undefined) outlines.set(font, read)
     return read
   } catch {
@@ -544,7 +643,7 @@ export const path: {
  * **Gotchas**
  *
  * - Fonts in a PDF are cut down as it is written, so there is no need to do it before.
- * - A variable font keeps only its default style.
+ * - A variable font keeps only its default style. Take the `instance` you want first.
  * - Check that the font's license allows it: some forbid changed copies.
  *
  * **Example** (Making a web font for a heading)
