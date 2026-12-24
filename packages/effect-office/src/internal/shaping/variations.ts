@@ -89,9 +89,18 @@ const between = (value: number, start: number, peak: number, end: number): numbe
 
 export type Delta = (outer: number, inner: number) => number
 
-/** The amounts of a variation store at a place. */
-export const readStore = (bytes: Bytes, store: number, place: Place): Delta => {
-  if (u16(bytes, store) !== 1) return () => 0
+interface Store {
+  /** The amount of an item of a set. */
+  readonly delta: Delta
+  /** How much each region of a set counts. */
+  readonly partsOf: (outer: number) => ReadonlyArray<number>
+}
+
+const emptyStore: Store = { delta: () => 0, partsOf: () => [] }
+
+/** The regions and amounts of a variation store at a place. */
+export const readRegions = (bytes: Bytes, store: number, place: Place): Store => {
+  if (u16(bytes, store) !== 1) return emptyStore
   const regions = store + u32(bytes, store + 2)
   const axes = u16(bytes, regions)
   const regionCount = u16(bytes, regions + 2)
@@ -111,11 +120,21 @@ export const readStore = (bytes: Bytes, store: number, place: Place): Delta => {
     }
     return parts[region] = part
   }
-  return (outer, inner) => {
-    if (outer >= sets) return 0
-    const offset = u32(bytes, store + 8 + outer * 4)
-    if (offset === 0) return 0
-    const data = store + offset
+  const setAt = (outer: number): number => {
+    const offset = outer < sets ? u32(bytes, store + 8 + outer * 4) : 0
+    return offset === 0 ? 0 : store + offset
+  }
+  const partsOf = (outer: number): ReadonlyArray<number> => {
+    const data = setAt(outer)
+    const found: Array<number> = []
+    if (data !== 0 && fits(bytes, data + 6, u16(bytes, data + 4), 2)) {
+      for (let i = 0; i < u16(bytes, data + 4); i++) found.push(partOf(u16(bytes, data + 6 + i * 2)))
+    }
+    return found
+  }
+  const delta: Delta = (outer, inner) => {
+    const data = setAt(outer)
+    if (data === 0) return 0
     if (inner >= u16(bytes, data)) return 0
     const words = u16(bytes, data + 2)
     const long = (words & 0x8000) !== 0
@@ -132,7 +151,11 @@ export const readStore = (bytes: Bytes, store: number, place: Place): Delta => {
     }
     return total
   }
+  return { delta, partsOf }
 }
+
+/** The amounts of a variation store at a place. */
+export const readStore = (bytes: Bytes, store: number, place: Place): Delta => readRegions(bytes, store, place).delta
 
 /** The amount for a glyph, by way of a map from glyphs to amounts if there is one. */
 export const mappedDelta = (bytes: Bytes, map: number, delta: Delta, glyph: number): number => {

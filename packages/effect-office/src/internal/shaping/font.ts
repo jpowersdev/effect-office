@@ -6,6 +6,7 @@
  */
 import { saturate } from "./buffer.ts"
 import { type CharacterMap, readCharacterMap } from "./characterMap.ts"
+import { type Box, charstringBoxes, emptyBox } from "./charstringBoxes.ts"
 import { type Definitions, readDefinitions } from "./definitions.ts"
 import { LayoutTable, type Varied } from "./layoutTable.ts"
 import type { GlyphDefinitions } from "./lookupContext.ts"
@@ -29,16 +30,6 @@ export const fontTables = (bytes: Bytes, index = 0): ReadonlyMap<string, Bytes> 
   return tables
 }
 
-/** The box around the ink of a glyph in font units. */
-export interface Box {
-  readonly xMin: number
-  readonly yMin: number
-  readonly xMax: number
-  readonly yMax: number
-}
-
-const emptyBox: Box = { xMin: 0, yMin: 0, xMax: 0, yMax: 0 }
-
 interface Outline {
   readonly ends: ReadonlyArray<number>
   readonly x: ReadonlyArray<number>
@@ -54,12 +45,9 @@ export class Face {
   readonly definitions: Definitions
   readonly gsub: LayoutTable | undefined
   readonly gpos: LayoutTable | undefined
-  /** The box of a glyph with an outline that is not in `glyf`. */
-  readonly boxOf: ((glyph: number) => Box | undefined) | undefined
 
-  constructor(tables: ReadonlyMap<string, Bytes>, boxOf?: (glyph: number) => Box | undefined) {
+  constructor(tables: ReadonlyMap<string, Bytes>) {
     this.tables = tables
-    this.boxOf = boxOf
     const head = tables.get("head")
     const maxp = tables.get("maxp")
     this.unitsPerEm = (head === undefined ? 0 : u16(head, 18)) || 1000
@@ -326,20 +314,36 @@ export class ShapingFont {
     const { xMax, xMin, yMax, yMin } = box
     return this.scale.extents({ x: xMin, y: yMax, width: xMax - xMin, height: yMin - yMax })
   }
+  private sideBearing(glyph: number): number {
+    const hmtx = this.face.tables.get("hmtx")
+    const hhea = this.face.tables.get("hhea")
+    if (hmtx === undefined || hhea === undefined) return 0
+    const count = u16(hhea, 34)
+    const at = glyph < count ? glyph * 4 + 2 : count * 4 + (glyph - count) * 2
+    return at + 2 <= hmtx.length ? i16(hmtx, at) : 0
+  }
+  private charstrings: ((glyph: number) => Box | undefined) | undefined
   private box(glyph: number): Box | undefined {
     const { tables } = this.face
     const outline = this.face.outlineOf(glyph)
     const glyf = tables.get("glyf")
-    if (outline === undefined || glyf === undefined) return this.face.boxOf?.(glyph)
+    if (glyf === undefined) {
+      this.charstrings ??= charstringBoxes(tables, this.face.unitsPerEm, this.place)
+      return this.charstrings(glyph)
+    }
+    if (outline === undefined) return undefined
     const [start, end] = outline
     if (start === end) return emptyBox
     const gvar = tables.get("gvar")
     const points = this.place === undefined || gvar === undefined ? undefined : readOutline(glyf, start, end)
     if (points === undefined || this.place === undefined || gvar === undefined) {
+      if (i16(glyf, start) === 0) return emptyBox
+      // As in HarfBuzz, `hmtx` says where the ink starts
+      const xMin = this.sideBearing(glyph)
       return {
-        xMin: i16(glyf, start + 2),
+        xMin,
         yMin: i16(glyf, start + 4),
-        xMax: i16(glyf, start + 6),
+        xMax: xMin + i16(glyf, start + 6) - i16(glyf, start + 2),
         yMax: i16(glyf, start + 8)
       }
     }

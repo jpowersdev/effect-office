@@ -28,11 +28,24 @@ export interface Drawn {
 const biasOf = (subroutines: Subroutines): number =>
   subroutines.length < 1240 ? 107 : subroutines.length < 33_900 ? 1131 : 32_768
 
+/** How the glyphs of a CFF2 font vary at one place in its design space. */
+export interface Blending {
+  /** The set of regions a glyph uses until it names another. */
+  readonly set: number
+  /** How much each region of a set counts. */
+  readonly partsOf: (set: number) => ReadonlyArray<number>
+}
+
 /**
  * Runs a Type 2 charstring. `width` is the difference from the font's nominal width, when
- * the program gives one.
+ * the program gives one. The programs of CFF2 fonts, which have `blending`, never do.
  */
-export const drawType2 = (program: Uint8Array, global: Subroutines, local: Subroutines): Drawn => {
+export const drawType2 = (
+  program: Uint8Array,
+  global: Subroutines,
+  local: Subroutines,
+  blending?: Blending
+): Drawn => {
   const path = new Path()
   const stack: Array<number> = []
   const storage: Array<number> = []
@@ -40,7 +53,8 @@ export const drawType2 = (program: Uint8Array, global: Subroutines, local: Subro
   let y = 0
   let stems = 0
   let width: number | undefined
-  let widthRead = false
+  let widthRead = blending !== undefined
+  let parts = blending?.partsOf(blending.set) ?? []
   let open = false
   let operations = 0
   let accented: Accented | undefined
@@ -209,6 +223,26 @@ export const drawType2 = (program: Uint8Array, global: Subroutines, local: Subro
             accented = { dx: stack[0]!, dy: stack[1]!, base: stack[2]!, accent: stack[3]! }
           }
           return true
+        case 15: // vsindex
+          if (blending !== undefined) parts = blending.partsOf(pop())
+          stack.length = 0
+          break
+        case 16: { // blend
+          if (blending === undefined) {
+            stack.length = 0
+            break
+          }
+          const count = pop()
+          const from = stack.length - count * (parts.length + 1)
+          if (count < 0 || from < 0) return true
+          for (let i = 0; i < count; i++) {
+            for (const [region, part] of parts.entries()) {
+              stack[from + i]! += stack[from + count + i * parts.length + region]! * part
+            }
+          }
+          stack.length = from + count
+          break
+        }
         case 12: {
           const escaped = code[at++]!
           switch (escaped) {

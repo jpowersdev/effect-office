@@ -5,7 +5,7 @@
  */
 import * as Str from "effect/String"
 import { simplifiedArabicCodes, traditionalArabicCodes } from "./symbolData.ts"
-import { type Bytes, fits, i16, u16, u24, u32, u8 } from "./tables.ts"
+import { type Bytes, fits, u16, u24, u32, u8 } from "./tables.ts"
 
 export interface CharacterMap {
   /** The glyph of a character, or 0. */
@@ -78,12 +78,8 @@ const readFormat = (bytes: Bytes, at: number): Lookup | undefined => {
   return undefined
 }
 
-/** How good a table is to find characters with, best first. */
-const rankOf = (platform: number, encoding: number): number => {
-  if (platform === 3) return encoding === 10 ? 100 : encoding === 1 ? 85 : encoding === 0 ? 75 : 10
-  if (platform === 0) return encoding === 4 ? 95 : encoding === 6 ? 90 : encoding === 3 ? 80 : encoding < 3 ? 70 : 10
-  return platform === 1 && encoding === 0 ? 40 : 10
-}
+/** The tables that can find characters, by platform and encoding, best first. */
+const kinds = ["3 0", "3 10", "0 6", "0 4", "3 1", "0 3", "0 2", "0 1", "0 0", "1 0"]
 
 // The characters of Mac OS Roman from 0x80 on
 const macintosh = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ" +
@@ -161,24 +157,24 @@ const none: CharacterMap = { glyph: () => 0, variant: () => 0 }
 export const readCharacterMap = (bytes: Bytes | undefined, os2: Bytes | undefined): CharacterMap => {
   if (bytes === undefined) return none
   let best: Lookup | undefined
-  let rank = 0
+  let rank = kinds.length
   let kind = ""
   let variants = -1
   for (let i = 0; i < u16(bytes, 2) && 4 + i * 8 + 8 <= bytes.length; i++) {
     const platform = u16(bytes, 4 + i * 8)
-    const encoding = i16(bytes, 4 + i * 8 + 2)
+    const encoding = u16(bytes, 4 + i * 8 + 2)
     const at = u32(bytes, 4 + i * 8 + 4)
     if (platform === 0 && encoding === 5 && u16(bytes, at) === 14) {
-      if (variants < 0) variants = at
+      variants = at
       continue
     }
-    const own = rankOf(platform, encoding)
-    if (own <= rank || at + 2 > bytes.length) continue
+    const own = kinds.indexOf(`${platform} ${encoding}`)
+    if (own < 0 || own >= rank || at + 2 > bytes.length) continue
     const read = readFormat(bytes, at)
     if (read === undefined) continue
     best = read
     rank = own
-    kind = `${platform} ${encoding}`
+    kind = kinds[own]!
   }
   const raw = best ?? (() => 0)
   const arabic = kind === "3 0" ? arabicCodes(os2) : undefined

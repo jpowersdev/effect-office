@@ -82,8 +82,19 @@ const applyRule = (context: LookupContext, rule: Rule, tests: Tests): boolean =>
   return true
 }
 
+const firstOf = (values: Values): number => uint(values.bytes, values.at, values.width)
+
 /** The rules of a set, read once, without those that are cut off. */
-type Rules = ReadonlyArray<Rule>
+interface Rules {
+  readonly rules: ReadonlyArray<Rule>
+  /**
+   * The values the glyph after the first can have, each modulo 64, or `undefined` if it can be
+   * any. As in HarfBuzz, whose flags depend on it.
+   */
+  readonly seconds: ReadonlySet<number> | undefined
+}
+
+const secondsBits = 63
 
 const readRules = (
   bytes: Bytes,
@@ -95,11 +106,15 @@ const readRules = (
   const count = u16(bytes, at)
   if (!fits(bytes, at + 2, count, offsetWidth)) return undefined
   const rules: Array<Rule> = []
+  const seconds = new Set<number>()
+  let isAnySecond = count === 0
   for (let i = 0; i < count; i++) {
     const rule = readRule(bytes, at + uint(bytes, at + 2 + i * offsetWidth, offsetWidth), valueWidth, chained)
     if (rule !== undefined) rules.push(rule)
+    if (rule === undefined || rule.input.count === 0) isAnySecond = true
+    else seconds.add(firstOf(rule.input) & secondsBits)
   }
-  return rules
+  return { rules, seconds: isAnySecond ? undefined : seconds }
 }
 
 /** The set of rules at each place of a subtable, read when first asked for. */
@@ -127,14 +142,18 @@ const ruleSets = (
   }
 }
 
-const firstOf = (values: Values): number => uint(values.bytes, values.at, values.width)
 const secondOf = (values: Values): number => uint(values.bytes, values.at + values.width, values.width)
 
 /**
  * Applies the first rule of a set that matches. The two glyphs that follow are looked up once, as
- * they rule out most rules.
+ * they rule out most rules. With `valueOf`, the first of them can rule out the whole set.
  */
-const applyRules = (context: LookupContext, rules: Rules, tests: Tests): boolean => {
+const applyRules = (
+  context: LookupContext,
+  { rules, seconds }: Rules,
+  tests: Tests,
+  valueOf?: (glyph: number) => number
+): boolean => {
   const { buffer, skipper } = context
   const { index } = buffer
   skipper.reset(true, index, isAny)
@@ -155,6 +174,10 @@ const applyRules = (context: LookupContext, rules: Rules, tests: Tests): boolean
   const first = buffer.info[skipper.at]!
   let tryAll = skipper.skips(first) !== skipNever
   const firstEnd = skipper.at + 1
+  if (!tryAll && valueOf !== undefined && seconds?.has(valueOf(first.id) & secondsBits) === false) {
+    buffer.unsafeToConcat(index, firstEnd)
+    return false
+  }
   let second: Glyph | undefined
   let secondEnd = 0
   if (!tryAll && skipper.next()) {
@@ -193,12 +216,12 @@ const applyRules = (context: LookupContext, rules: Rules, tests: Tests): boolean
 }
 
 const rulesWouldApply = (
-  rules: Rules | undefined,
+  set: Rules | undefined,
   glyphs: ReadonlyArray<number>,
   alone: boolean,
   matches: (glyph: number, value: number) => boolean
 ): boolean =>
-  rules !== undefined && rules.some((rule) => {
+  set !== undefined && set.rules.some((rule) => {
     if (alone && (rule.before.count > 0 || rule.after.count > 0)) return false
     const { input } = rule
     if (glyphs.length !== input.count + 1) return false
@@ -267,7 +290,7 @@ const byClasses = (bytes: Bytes, at: number, wide: boolean, chained: boolean): R
     subtable: {
       apply: (context) => {
         const rules = sets(inputOf(context.buffer.info[context.buffer.index]!.id))
-        return rules !== undefined && applyRules(context, rules, tests)
+        return rules !== undefined && applyRules(context, rules, tests, inputOf)
       },
       wouldApply: (glyphs, alone) =>
         rulesWouldApply(sets(inputOf(glyphs[0]!)), glyphs, alone, (glyph, value) => inputOf(glyph) === value)
