@@ -4,10 +4,6 @@ Directions for `@jpowersdev/effect-office` and its companion CLI. Unscheduled an
 
 ## Next
 
-- **PowerPoint templates, the remaining parts** — new slides already fill every placeholder of a layout. Still to do: filling the placeholders of slides that are already in a deck, and slide numbers and dates that PowerPoint keeps up to date.
-
-## Medium term
-
 - **`Font` module** — a public, zero-dep font engine. Reading and embedding fonts, pair kerning, line breaking and glyph outlines already exist inside `Pdf` and `Pptx`; a public module would share them, and add WOFF and OpenType shaping (`GSUB`/`GPOS`, ligatures).
 - **Slide rendering** — pure-TS `Pptx` and `Odp` to SVG rendering with slide masters, themes, preset shapes, and font metrics.
 - **UI viewers (`@jpowersdev/effect-office/ui`)** — host-agnostic `effect/ui` viewers and editors for prose, workbooks, slides, email, calendars, and contacts on a tree-shakeable subpath export.

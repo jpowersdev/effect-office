@@ -32,7 +32,7 @@ office inspect deck.potx --json
 office inspect budget.xlsx --json
 ```
 
-For PowerPoint, `details.layouts[].slots` lists every slot's `name` and `type`, plus optional `idx` and `box` (in inches, when resolvable from the layout or slide master), and `details.slides[].animations` reports each slide's main-sequence animation step count.
+For PowerPoint, `details.layouts[].slots` lists every slot's `name` and `type`, plus optional `idx` and `box` (in inches, when resolvable from the layout or slide master), `details.slides[].placeholders` lists the same for each slide with the `content` it holds (`"empty"`, `"text"`, `"image"`, `"table"`, `"chart"` or `"other"`) and its `text`, and `details.slides[].animations` reports each slide's main-sequence animation step count.
 
 ## Declarative batch edits (`office patch`)
 
@@ -45,6 +45,12 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
   "ops": [
     { "op": "setMetadata", "title": "Q4 Review", "author": "Team" },
     { "op": "replaceText", "search": "{{quarter}}", "replacement": "Q4 2026" },
+    {
+      "op": "fillPlaceholders",
+      "slideIndex": 1,
+      "title": "Q4 Review",
+      "placeholders": { "sldNum": { "kind": "slideNumber" } }
+    },
     {
       "op": "addSlide",
       "layout": "Two Content",
@@ -68,7 +74,7 @@ Pass a JSON document `{ "ops": [...] }` via `--spec <file.json>` or stdin (`--sp
 }
 ```
 
-Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`; optional `reveal`: `"by-paragraph" | "fade-by-paragraph" | "fly-in-by-paragraph"` or `animations`: `[{ target, effect?: "appear" | "fade" | "flyIn" | "wipe", trigger?: "click" | "withPrevious" | "afterPrevious", durationMs?, delayMs?, byParagraph?, fromParagraph? }]` where `target` is a placeholder shape name, numeric `idx`, unique `type`, or `"title"` / `"body"` shorthand and `fromParagraph` is 0-based), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
+Supported ops: `setMetadata`, `replaceText`, `addSlide` (`placeholders` accepts `string`, `string[]`, `{ kind: "image", path, alt?, fit? }`, or `{ kind: "table", rows, header?, columnWidths?, headerFill?, headerColor?, stripeFill? }`, `{ kind: "slideNumber" }`, or `{ kind: "date", format? }`; optional `reveal`: `"by-paragraph" | "fade-by-paragraph" | "fly-in-by-paragraph"` or `animations`: `[{ target, effect?: "appear" | "fade" | "flyIn" | "wipe", trigger?: "click" | "withPrevious" | "afterPrevious", durationMs?, delayMs?, byParagraph?, fromParagraph? }]` where `target` is a placeholder shape name, numeric `idx`, unique `type`, or `"title"` / `"body"` shorthand and `fromParagraph` is 0-based), `fillPlaceholders` (1-based `slideIndex`, with `title`, `body` and `placeholders` as for `addSlide`; replaces what those placeholders of an existing slide hold and keeps the look of its text), `setNotes` (1-based `slideIndex`), `dropSlidesByTitle`, `asPresentation`.
 
 ### Word (`.docx` / `.dotx` / `.docm`)
 

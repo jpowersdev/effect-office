@@ -10,6 +10,7 @@ import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import * as RichText from "../RichText.ts"
+import { formatNumber } from "./numberFormat.ts"
 import type { LevelStyle, Spacing, TextContext } from "./pptxStyle.ts"
 import { el } from "./xml.ts"
 
@@ -35,6 +36,25 @@ export const numberingSchemes = {
 } as const
 
 export type NumberingStyle = keyof typeof numberingSchemes
+
+/** How dates can be shown, as spreadsheet number formats, and their field types. */
+export const dateFormats = {
+  "m/d/yyyy": "datetime1",
+  "dddd, mmmm d, yyyy": "datetime2",
+  "d mmmm yyyy": "datetime3",
+  "mmmm d, yyyy": "datetime4",
+  "d-mmm-yy": "datetime5",
+  "mmmm yy": "datetime6",
+  "mmm-yy": "datetime7",
+  "m/d/yyyy h:mm AM/PM": "datetime8",
+  "m/d/yyyy h:mm:ss AM/PM": "datetime9",
+  "h:mm": "datetime10",
+  "h:mm:ss": "datetime11",
+  "h:mm AM/PM": "datetime12",
+  "h:mm:ss AM/PM": "datetime13"
+} as const
+
+export type DateFormat = keyof typeof dateFormats
 
 export interface BulletInput {
   readonly char?: string | undefined
@@ -62,8 +82,10 @@ export interface ParagraphInput {
 
 export type ParagraphItem = RichText.Content | (ParagraphInput & { readonly _tag: "Paragraph" })
 
-/** Run formatting beyond `RichText.TextStyle`. */
+/** Run formatting beyond `RichText.TextStyle`, and what PowerPoint fills in by itself. */
 export interface RunInput extends RichText.Text {
+  readonly field?: "slideNumber" | "date" | undefined
+  readonly dateFormat?: DateFormat | undefined
   readonly characterSpacing?: number | undefined
   readonly vertAlign?: "superscript" | "subscript" | undefined
 }
@@ -74,9 +96,18 @@ const isParagraph = (item: ParagraphItem): item is ParagraphInput & { readonly _
 /** A paragraph item as a paragraph. */
 export const toParagraph = (item: ParagraphItem): ParagraphInput => isParagraph(item) ? item : { content: item }
 
+/** A run with text as wide as a field can get, in place of the field. */
+const measuredRun = (run: RunInput): RunInput =>
+  run.field === undefined
+    ? run
+    : { ...run, text: run.field === "slideNumber" ? "888" : formatNumber(widestDate, run.dateFormat ?? "m/d/yyyy") }
+
+// Wednesday, September 30, 2026, 10:58:58 PM
+const widestDate = 46_295.957_615_7
+
 /** The text of a paragraph item, for checking whether it shows anything. */
 export const paragraphText = (item: ParagraphItem): string =>
-  Arr.join(Arr.map(RichText.toTexts(toParagraph(item).content), (run) => run.text), "")
+  Arr.join(Arr.map(RichText.toTexts(toParagraph(item).content), (run) => measuredRun(run).text), "")
 
 /** Defaults a text box sets for all of its paragraphs. */
 export interface ParagraphDefaults {
@@ -283,10 +314,11 @@ export const runProperties = (run: RunInput, name = "a:rPr"): Xml.Element => {
   return el(name, {
     lang: "en-US",
     ...(run.size === undefined ? {} : { sz: String(Math.round(run.size * 100)) }),
-    ...(run.bold === true ? { b: "1" } : {}),
-    ...(run.italic === true ? { i: "1" } : {}),
-    ...(run.underline === true ? { u: "sng" } : {}),
-    ...(run.strike === true ? { strike: "sngStrike" } : {}),
+    // `false` turns off what the text would inherit
+    ...(run.bold === undefined ? {} : { b: run.bold ? "1" : "0" }),
+    ...(run.italic === undefined ? {} : { i: run.italic ? "1" : "0" }),
+    ...(run.underline === undefined ? {} : { u: run.underline ? "sng" : "none" }),
+    ...(run.strike === undefined ? {} : { strike: run.strike ? "sngStrike" : "noStrike" }),
     ...(run.characterSpacing === undefined ? {} : { spc: String(Math.round(run.characterSpacing * 100)) }),
     ...(run.vertAlign === "superscript"
       ? { baseline: "30000" }
@@ -300,10 +332,29 @@ export const runProperties = (run: RunInput, name = "a:rPr"): Xml.Element => {
   ])
 }
 
+// Fields of a kind share an id, as they do in the files PowerPoint writes
+const slideNumberId = "{7D1F3A52-6C0B-4E8E-9B53-2A41C7E0D916}"
+const dateId = "{A94C61E8-03D7-4F25-8E1A-5B7F20D3C64B}"
+
+const fieldElement = (run: RunInput, properties: Xml.Element): Xml.Element => {
+  if (run.field === "slideNumber") {
+    // The number is set when the slide has its place
+    return el("a:fld", { id: slideNumberId, type: "slidenum" }, [properties, el("a:t", {}, ["\u2039#\u203a"])])
+  }
+  const format = run.dateFormat ?? "m/d/yyyy"
+  if (run.field !== "date" || !Rec.has(dateFormats, format)) {
+    throw unsupported(
+      run.field === "date" ? `Unknown date format "${String(format)}"` : `Unknown field "${String(run.field)}"`
+    )
+  }
+  return el("a:fld", { id: dateId, type: dateFormats[format] }, [properties, el("a:t")])
+}
+
 /** The runs of some content, with line breaks for newlines. An empty line has no run, as PowerPoint writes it. */
 export const runElements = (content: RichText.Content): ReadonlyArray<Xml.Element> =>
   Arr.flatMap(RichText.toTexts(content), (run) => {
     const properties = runProperties(run)
+    if ((run as RunInput).field !== undefined) return [fieldElement(run, properties)]
     return Arr.flatMap(Str.split("\n")(run.text), (line, index) => [
       ...(index === 0 ? [] : [el("a:br", {}, [properties])]),
       ...(line === "" ? [] : [el("a:r", {}, [properties, el("a:t", {}, [line])])])
@@ -317,7 +368,12 @@ export const runElements = (content: RichText.Content): ReadonlyArray<Xml.Elemen
 const endProperties = (content: RichText.Content): ReadonlyArray<Xml.Element> =>
   Option.match(Arr.last(RichText.toTexts(content)), {
     onNone: () => [],
-    onSome: (run) => run.text === "" || Str.endsWith("\n")(run.text) ? [runProperties(run, "a:endParaRPr")] : []
+    onSome: (run: RunInput) =>
+      run.field !== undefined
+        ? []
+        : run.text === "" || Str.endsWith("\n")(run.text)
+        ? [runProperties(run, "a:endParaRPr")]
+        : []
   })
 
 /** A paragraph as written, with how it lays out, given what its text body inherits. */
@@ -338,7 +394,7 @@ export const writeParagraph = (
   return {
     element: el("a:p", {}, [...properties, ...runElements(paragraph.content), ...endProperties(paragraph.content)]),
     layout,
-    runs: RichText.toTexts(paragraph.content),
+    runs: Arr.map(RichText.toTexts(paragraph.content), measuredRun),
     inherited
   }
 }
