@@ -15,7 +15,14 @@ import * as Str from "effect/String"
 import { useArabicForms } from "./arabicForms.ts"
 import { formsOf, joiningForms, reorderArabicMarks, reorderHebrewMarks } from "./arabicJoining.ts"
 import { bidiClass, lineLevels, mirrored, resolveBidi, visualOrder } from "./bidi.ts"
-import { type FeatureUse, type LayoutGlyph, makeGlyph, type RunOptions } from "./fontLayout.ts"
+import {
+  anyAlternate,
+  type FeatureUse,
+  glyphMasks,
+  type LayoutGlyph,
+  makeGlyph,
+  type RunOptions
+} from "./fontLayout.ts"
 import { placeMarks } from "./fontMarks.ts"
 import { isMark, joinHebrew, markPlace, normalizeFor, type Ordered } from "./fontNormalize.ts"
 import { rememberByCharacter } from "./remember.ts"
@@ -46,13 +53,29 @@ const codeOf = (char: string): number => Option.getOrElse(Str.codePointAt(0)(cha
 
 const common = ["abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig"]
 const horizontal = ["calt", "clig", "curs", "dist", "kern", "liga", "rclt"]
+// What Tibetan fonts join a letter and its signs with
+const stacked = ["abvs", "blws", "haln", "pres", "psts"]
 const connected = ["ccmp", "locl", "rlig", "calt", "liga", "clig", "mset", ...joiningForms]
+
+/** The features that only apply to some glyphs unless the caller asks for them. */
+const masksByFeature: ReadonlyMap<string, number> = new Map([
+  ["rtlm", glyphMasks.unturned],
+  ["numr", glyphMasks.numerator],
+  ["dnom", glyphMasks.denominator],
+  ["frac", glyphMasks.fraction],
+  ...Arr.map(joiningForms, (form, i): readonly [string, number] => [form, glyphMasks.forms << i])
+])
 
 type Features = ReadonlyArray<readonly [tag: string, value: number]>
 
 /** What fonts apply, in the order they apply it, changed by what the caller asks for. */
-const stagesOf = (wanted: Features, joins: boolean, rightToLeft: boolean): Pick<RunOptions, "positioning" | "stages"> => {
-  const first = [...(rightToLeft ? ["rtla", "rtlm"] : ["ltra", "ltrm"]), "Harf", "HARF"]
+const stagesOf = (
+  wanted: Features,
+  script: string,
+  rightToLeft: boolean
+): Pick<RunOptions, "positioning" | "stages"> => {
+  const joins = joining.has(script)
+  const first = [...(rightToLeft ? ["rtla", "rtlm"] : ["ltra", "ltrm"]), "frac", "numr", "dnom", "rand", "Harf", "HARF"]
   const last = ["Buzz", "BUZZ", ...common, ...horizontal]
   // Connected letters take their forms one form after another, before any ligature
   const tags = joins
@@ -65,6 +88,8 @@ const stagesOf = (wanted: Features, joins: boolean, rightToLeft: boolean): Pick<
       ["calt"],
       ["liga", "clig", "mset", ...last]
     ]
+    : script === "tibt"
+    ? [["rvrn"], [...first, "ccmp", "locl"], [...stacked, ...last]]
     : [["rvrn"], [...first, ...last]]
   const asked = new Map(wanted)
   const placed = new Set<string>()
@@ -75,10 +100,9 @@ const stagesOf = (wanted: Features, joins: boolean, rightToLeft: boolean): Pick<
       if (placed.has(tag)) continue
       placed.add(tag)
       const value = asked.get(tag)
-      const isForm = Arr.some(joiningForms, (form) => form === tag)
       features.set(tag, {
-        value: value ?? 1,
-        only: value !== undefined ? undefined : isForm ? "form" : tag === "rtlm" ? "unturned" : undefined,
+        value: value ?? (tag === "rand" ? anyAlternate : 1),
+        mask: value === undefined ? masksByFeature.get(tag) : undefined,
         stopsAtJoiner: joins && Arr.contains(connected, tag)
       })
     }
@@ -101,7 +125,7 @@ const plannerOf = (options: ShapeOptions | undefined): Planner => {
   const key = `${options?.language ?? ""} ${Arr.join(Arr.map(wanted, ([tag, value]) => `${tag}=${value}`), ";")}`
   const known = plannersByOptions.get(key)
   if (known !== undefined) return known
-  const language = languageTag(options?.language)
+  const languages = languageTagsOf(options?.language)
   const byScript = new Map<ReadonlyArray<string>, Array<RunOptions | undefined>>()
   const planner: Planner = (scripts, own, rightToLeft) => {
     const plans = byScript.get(scripts) ?? []
@@ -109,9 +133,9 @@ const plannerOf = (options: ShapeOptions | undefined): Planner => {
     const at = (own ? 2 : 0) + (rightToLeft ? 1 : 0)
     const script = scripts[0] ?? ""
     return plans[at] ??= {
-      ...stagesOf(wanted, joining.has(script), rightToLeft),
+      ...stagesOf(wanted, script, rightToLeft),
       scripts,
-      language,
+      languages,
       rightToLeft: own,
       needsScript: script === "hebr" ? "hebr" : undefined
     }
@@ -146,51 +170,56 @@ const languageTags: ReadonlyMap<string, string> = new Map(
   )
 )
 
-const languageTag = (language: string | undefined): string | undefined => {
-  if (language === undefined) return undefined
+const languageTagsOf = (language: string | undefined): ReadonlyArray<string> => {
+  if (language === undefined) return []
   const parts = Str.split("-")(Str.toLowerCase(language))
   const main = parts[0]
   if (main === "zh") {
     return Arr.contains(parts, "hk") || Arr.contains(parts, "mo")
-      ? "ZHH "
+      ? ["ZHH "]
       : Arr.contains(parts, "hant") || Arr.contains(parts, "tw")
-      ? "ZHT "
-      : "ZHS "
+      ? ["ZHT "]
+      : ["ZHS "]
   }
-  return Str.padEnd(4, " ")(languageTags.get(main) ?? Str.toUpperCase(main))
+  const tag = Str.padEnd(4, " ")(languageTags.get(main) ?? Str.toUpperCase(main))
+  // Dhivehi goes by an older tag as well
+  return tag === "DIV " ? [tag, "DHV "] : [tag]
 }
 
-const scripts: ReadonlyArray<readonly [matches: RegExp, tags: ReadonlyArray<string>]> = [
-  [/\p{Script=Latin}/u, ["latn"]],
-  [/\p{Script=Greek}/u, ["grek"]],
-  [/\p{Script=Cyrillic}/u, ["cyrl"]],
-  [/\p{Script=Han}/u, ["hani"]],
-  [/\p{Script=Hiragana}|\p{Script=Katakana}/u, ["kana"]],
-  [/\p{Script=Hangul}/u, ["hang"]],
-  [/\p{Script=Bopomofo}/u, ["bopo"]],
-  [/\p{Script=Armenian}/u, ["armn"]],
-  [/\p{Script=Georgian}/u, ["geor"]],
-  [/\p{Script=Cherokee}/u, ["cher"]],
-  [/\p{Script=Ethiopic}/u, ["ethi"]],
-  [/\p{Script=Coptic}/u, ["copt"]],
-  [/\p{Script=Hebrew}/u, ["hebr"]],
-  [/\p{Script=Arabic}/u, ["arab"]],
-  [/\p{Script=Thai}/u, ["thai"]],
-  [/\p{Script=Syriac}/u, ["syrc"]],
-  [/\p{Script=Thaana}/u, ["thaa"]],
-  [/\p{Script=Nko}/u, ["nko "]],
-  [/\p{Script=Mandaic}/u, ["mand"]],
-  [/\p{Script=Samaritan}/u, ["samr"]],
-  [/\p{Script=Adlam}/u, ["adlm"]],
-  [/\p{Script=Hanifi_Rohingya}/u, ["rohg"]],
-  [/\p{Script=Manichaean}/u, ["mani"]],
-  [/\p{Script=Psalter_Pahlavi}/u, ["phlp"]],
-  [/\p{Script=Sogdian}/u, ["sogd"]],
-  [/\p{Script=Old_Uyghur}/u, ["ougr"]],
-  [/\p{Script=Chorasmian}/u, ["chrs"]],
-  [/\p{Script=Mongolian}/u, ["mong"]],
-  [/\p{Script=Phags_Pa}/u, ["phag"]]
-]
+/** The scripts of Unicode, with their OpenType tags where those are not the first of the name. */
+const scripts: ReadonlyArray<readonly [matches: RegExp, tags: ReadonlyArray<string>]> = Arr.map(
+  Str.split(" ")(
+    "Latin=latn Greek=grek Cyrillic=cyrl Han=hani Hiragana=kana Katakana=kana Hangul=hang Arabic=arab Hebrew=hebr " +
+      "Thai=thai Devanagari=dev3,dev2,deva Bengali=bng3,bng2,beng Gurmukhi=gur3,gur2,guru Gujarati=gjr3,gjr2,gujr " +
+      "Oriya=ory3,ory2,orya Tamil=tml3,tml2,taml Telugu=tel3,tel2,telu Kannada=knd3,knd2,knda " +
+      "Malayalam=mlm3,mlm2,mlym Sinhala=sinh Khmer=khmr Lao=lao Myanmar=mym2,mymr Tibetan=tibt Bopomofo=bopo " +
+      "Armenian=armn Georgian=geor Ethiopic=ethi Cherokee=cher Mongolian=mong Syriac=syrc Thaana=thaa Nko=nko " +
+      "Adlam=adlm Ahom=ahom Anatolian_Hieroglyphs=hluw Avestan=avst Balinese=bali Bamum=bamu Bassa_Vah=bass " +
+      "Batak=batk Bhaiksuki=bhks Brahmi=brah Braille=brai Buginese=bugi Buhid=buhd Canadian_Aboriginal=cans " +
+      "Carian=cari Caucasian_Albanian=aghb Chakma=cakm Cham=cham Chorasmian=chrs Coptic=copt Cuneiform=xsux " +
+      "Cypriot=cprt Cypro_Minoan=cpmn Deseret=dsrt Dives_Akuru=diak Dogra=dogr Duployan=dupl " +
+      "Egyptian_Hieroglyphs=egyp Elbasan=elba Elymaic=elym Glagolitic=glag Gothic=goth Grantha=gran " +
+      "Gunjala_Gondi=gong Hanifi_Rohingya=rohg Hanunoo=hano Hatran=hatr Imperial_Aramaic=armi " +
+      "Inscriptional_Pahlavi=phli Inscriptional_Parthian=prti Javanese=java Kaithi=kthi Kayah_Li=kali " +
+      "Kharoshthi=khar Khitan_Small_Script=kits Khojki=khoj Khudawadi=sind Lepcha=lepc Limbu=limb Linear_A=lina " +
+      "Linear_B=linb Lisu=lisu Lycian=lyci Lydian=lydi Mahajani=mahj Makasar=maka Mandaic=mand Manichaean=mani " +
+      "Marchen=marc Masaram_Gondi=gonm Medefaidrin=medf Meetei_Mayek=mtei Mende_Kikakui=mend " +
+      "Meroitic_Cursive=merc Meroitic_Hieroglyphs=mero Miao=plrd Modi=modi Mro=mroo Multani=mult Nabataean=nbat " +
+      "Nandinagari=nand New_Tai_Lue=talu Newa=newa Nushu=nshu Nyiakeng_Puachue_Hmong=hmnp Ogham=ogam " +
+      "Ol_Chiki=olck Old_Hungarian=hung Old_Italic=ital Old_North_Arabian=narb Old_Permic=perm Old_Persian=xpeo " +
+      "Old_Sogdian=sogo Old_South_Arabian=sarb Old_Turkic=orkh Old_Uyghur=ougr Osage=osge Osmanya=osma " +
+      "Pahawh_Hmong=hmng Palmyrene=palm Pau_Cin_Hau=pauc Phags_Pa=phag Phoenician=phnx Psalter_Pahlavi=phlp " +
+      "Rejang=rjng Runic=runr Samaritan=samr Saurashtra=saur Sharada=shrd Shavian=shaw Siddham=sidd " +
+      "SignWriting=sgnw Sogdian=sogd Sora_Sompeng=sora Soyombo=soyo Sundanese=sund Syloti_Nagri=sylo " +
+      "Tagalog=tglg Tagbanwa=tagb Tai_Le=tale Tai_Tham=lana Tai_Viet=tavt Takri=takr Tangsa=tnsa Tangut=tang " +
+      "Tifinagh=tfng Tirhuta=tirh Toto=toto Ugaritic=ugar Vai=vai Vithkuqi=vith Wancho=wcho Warang_Citi=wara " +
+      "Yezidi=yezi Yi=yi Zanabazar_Square=zanb"
+  ),
+  (pair) => {
+    const [name, tags = ""] = Str.split("=")(pair)
+    return [new RegExp(`\\p{Script=${name}}`, "u"), Arr.map(Str.split(",")(tags), Str.padEnd(4, " "))]
+  }
+)
 
 /** Scripts whose letters join, by their tags. */
 const joining: ReadonlySet<string> = new Set([
@@ -278,6 +307,12 @@ const spaceWidths: ReadonlyMap<string, number> = new Map([
   ["\u3000", 1]
 ])
 
+/** The glyph of a character with a variation selector after it. */
+const glyphFor = (font: ParsedFont, char: string): number | undefined => {
+  const [base = "", selector = ""] = Array.from(char)
+  return font.variants.get(codeOf(selector))?.get(codeOf(base)) ?? font.cmap.get(codeOf(base))
+}
+
 /** Glyphs with the advances of spaces that the font has no glyph for. */
 type Spaces = Map<LayoutGlyph, number>
 
@@ -286,6 +321,7 @@ const pick = (
   items: ReadonlyArray<Ordered>,
   forms: ReadonlyArray<string | undefined> | undefined,
   turned: ReadonlySet<string>,
+  hasFractions: boolean,
   spaces: Spaces
 ): Array<LayoutGlyph> => {
   const { cmap, unitsPerEm } = font
@@ -300,8 +336,11 @@ const pick = (
     }
     const { code, isSmall } = characterOf(char)
     const place = isMark(char) ? isSmall ? markPlace(char, order) : order : undefined
-    const glyphOf = (id: number) => makeGlyph(id, char, isSmall, place, 0, forms?.[i], turned.has(char))
-    const id = cmap.get(code)
+    const form = forms?.[i]
+    const mask = glyphMasks.every | (turned.has(char) ? 0 : glyphMasks.unturned) |
+      (form === undefined ? 0 : masksByFeature.get(form) ?? 0)
+    const glyphOf = (id: number) => makeGlyph(id, char, isSmall, place, 0, form, mask)
+    const id = char.length > 1 ? glyphFor(font, char) : cmap.get(code)
     if (id !== undefined) {
       out.push(glyphOf(id))
       continue
@@ -327,7 +366,19 @@ const pick = (
     if (advance !== undefined) spaces.set(glyph, advance)
     out.push(glyph)
   }
+  if (hasFractions) markFractions(out)
   return out
+}
+
+/** Finds digits with a fraction slash between them, which fonts can write as a fraction. */
+const markFractions = (glyphs: ReadonlyArray<LayoutGlyph>): void => {
+  const { denominator, fraction, numerator } = glyphMasks
+  for (let i = 1; i < glyphs.length - 1; i++) {
+    if (glyphs[i]!.text !== "\u2044" || !isDigit(glyphs[i - 1]!.text) || !isDigit(glyphs[i + 1]!.text)) continue
+    glyphs[i]!.mask |= fraction
+    for (let at = i - 1; at >= 0 && isDigit(glyphs[at]!.text); at--) glyphs[at]!.mask |= numerator | fraction
+    for (i++; i < glyphs.length && isDigit(glyphs[i]!.text); i++) glyphs[i]!.mask |= denominator | fraction
+  }
 }
 
 const nonJoiner = "\u200c"
@@ -402,7 +453,7 @@ const shapeRun = (font: ParsedFont, run: Run, planner: Planner): Array<LayoutGly
     join: isHebrew && !layout.hasMarks(layoutRun) ? joinHebrew : undefined
   })
   const spaces: Spaces = new Map()
-  let glyphs = pick(font, items, joins ? formsOf(items) : undefined, turned, spaces)
+  let glyphs = pick(font, items, joins ? formsOf(items) : undefined, turned, layout.hasFractions(layoutRun), spaces)
   layout.substitute(glyphs, layoutRun)
   if (script === "arab" && !layout.hasForms(layoutRun)) useArabicForms(font.cmap, glyphs, layoutRun)
   if (Arr.some(glyphs, (glyph) => glyph.joiner !== 0)) glyphs = Arr.filter(glyphs, (glyph) => glyph.joiner === 0)
@@ -414,6 +465,7 @@ const shapeRun = (font: ParsedFont, run: Run, planner: Planner): Array<LayoutGly
 
 /** Splits a line into runs of one script and direction, in the order they are read. */
 const runsOf = (
+  { variants }: ParsedFont,
   line: string,
   direction: "ltr" | "rtl" | undefined
 ): { readonly runs: ReadonlyArray<Run>; readonly levels: ReadonlyArray<number> } => {
@@ -426,10 +478,17 @@ const runsOf = (
       all.length
     )
     : undefined
-  const kept: Array<{ readonly char: string; readonly level: number; script: ReadonlyArray<string> | undefined }> = []
+  const kept: Array<{ char: string; readonly level: number; script: ReadonlyArray<string> | undefined }> = []
   for (let i = 0; i < all.length; i++) {
     const char = all[i]!
-    const { isIgnorable, script } = characterOf(char)
+    const { code, isIgnorable, script } = characterOf(char)
+    const last = kept[kept.length - 1]
+    if (
+      last !== undefined && variants.get(code)?.has(characterOf(last.char).code) === true && all[i - 1] === last.char
+    ) {
+      last.char += char
+      continue
+    }
     if (isIgnorable && !steering.has(char)) continue
     kept.push({ char, level: levels?.[i] ?? 0, script })
   }
@@ -456,7 +515,7 @@ const runsOf = (
 
 /** The glyphs that show one line of text, from left to right. */
 export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions): ReadonlyArray<ShapedGlyph> => {
-  const { levels, runs } = runsOf(text, options?.direction)
+  const { levels, runs } = runsOf(font, text, options?.direction)
   const planner = plannerOf(options)
   const out: Array<ShapedGlyph> = []
   for (const at of visualOrder(levels)) {

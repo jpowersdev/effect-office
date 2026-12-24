@@ -205,6 +205,18 @@ describe("writing fonts", () => {
         assert.isBelow((yield* Font.encode(cut)).length, (yield* Font.encode(font)).length)
       })
   )
+
+  it.effect("keeps the glyphs that variation selectors pick", () =>
+    Effect.gen(function*() {
+      const font = yield* read("boxes-older.ttf")
+      const text = "a\ufe00a x\ufe01"
+      const small = yield* Font.subset(font, text).pipe(
+        Effect.flatMap(Font.encode({ format: "sfnt" })),
+        Effect.flatMap(Font.decode)
+      )
+      assert.deepStrictEqual(placed(Font.shape(small, text)), placed(Font.shape(font, text)))
+      assert.notDeepEqual(placed(Font.shape(small, "a\ufe00")), placed(Font.shape(small, "a")))
+    }))
 })
 
 describe("fonts in PDFs", () => {

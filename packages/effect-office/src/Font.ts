@@ -508,16 +508,25 @@ export const subset: {
       const parsed = parsedOf(self)
       const characters = new Map<number, number>()
       const glyphs = new Set<number>([0])
+      const variants = new Map<number, Map<number, number>>()
       // Text may come with its accents joined to letters or apart
       const forms = Arr.map(["NFC", "NFD"] as const, (form) => Str.normalize(form)(text))
+      let previous = 0
       for (const char of Arr.join([text, ...forms], "")) {
         const code = Option.getOrElse(Str.codePointAt(0)(char), () => 0)
+        const variant = parsed.variants.get(code)?.get(previous)
+        if (variant !== undefined) {
+          const own = variants.get(code) ?? new Map<number, number>()
+          variants.set(code, own.set(previous, variant))
+          glyphs.add(variant)
+        }
+        previous = code
         const glyph = parsed.cmap.get(code)
         if (glyph === undefined) continue
         characters.set(code, glyph)
         glyphs.add(glyph)
       }
-      return fromParsed(readFontOrThrow(subsetFont(parsed, parsed.layout.closure(glyphs), characters, true)))
+      return fromParsed(readFontOrThrow(subsetFont(parsed, parsed.layout.closure(glyphs), characters, true, variants)))
     },
     catch: (cause) =>
       Predicate.isTagged(cause, "OfficeError")

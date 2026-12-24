@@ -6,6 +6,7 @@ The letters are made-up boxes, so there is nothing to license.
 """
 
 import json
+import struct
 import sys
 
 import uharfbuzz as hb
@@ -14,6 +15,7 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.woff2 import WOFF2FlavorData
 
 out = sys.argv[1]
@@ -123,6 +125,46 @@ feature liga { sub f i by f_i; } liga;
 """
 
 
+# Marks that find their place before their letters move up and down
+raised = """
+languagesystem DFLT dflt;
+@above = [acutecomb];
+markClass acutecomb <anchor 100 500> @top;
+lookup above { pos base [e x a c] <anchor 250 520> mark @top; } above;
+lookup up {
+  lookupflag RightToLeft IgnoreMarks;
+  pos cursive a <anchor 40 10> <anchor 460 60>;
+  pos cursive e <anchor 30 -20> <anchor 470 90>;
+} up;
+feature mark { lookup above; } mark;
+feature curs { lookup up; } curs;
+table GDEF { GlyphClassDef [a e x c], , [acutecomb], ; } GDEF;
+"""
+
+# Fractions; kerning comes in classes, in the table from before OpenType
+older = """
+languagesystem DFLT dflt;
+feature numr { sub one by one.tnum; } numr;
+feature dnom { sub two by x.alt2; } dnom;
+"""
+
+
+def class_kerning():
+    """Kerning between classes: rows for A and T, columns for V and a."""
+    first, last = names.index("A"), names.index("a")
+    order = names[first : last + 1]
+    grid = struct.pack(">9h", 0, 0, 0, 0, -75, -5, 0, 15, -65)
+    lefts = [14 + 6 * {"A": 1, "T": 2}.get(name, 0) for name in order]
+    rights = [2 * {"V": 1, "a": 2}.get(name, 0) for name in order]
+    classes = [struct.pack(f">HH{len(order)}H", first, len(order), *values) for values in (lefts, rights)]
+    left = 14 + len(grid)
+    right = left + len(classes[0])
+    length = right + len(classes[1])
+    table = DefaultTable("kern")
+    table.data = struct.pack(">HHHHHHHHH", 0, 1, 0, length, 0x0201, 6, left, right, 14) + grid + b"".join(classes)
+    return table
+
+
 def draw(pen, name):
     _, width, height = glyphs[name]
     if height == 0:
@@ -142,10 +184,10 @@ def draw(pen, name):
     pen.closePath()
 
 
-def build(truetype, features=features, suffix=""):
+def build(truetype, features=features, suffix="", cmap=cmap, variants=None):
     builder = FontBuilder(1000, isTTF=truetype)
     builder.setupGlyphOrder(names)
-    builder.setupCharacterMap(cmap)
+    builder.setupCharacterMap(cmap, uvs=variants)
     drawn = {}
     for name, (_, width, _) in glyphs.items():
         pen = TTGlyphPen(glyphs) if truetype else T2CharStringPen(width, None)
@@ -184,6 +226,11 @@ build(False).save(f"{out}/boxes.otf")
 build(True, joined, " Joined").save(f"{out}/boxes-joined.ttf")
 build(True, unplaced, " Unplaced").save(f"{out}/boxes-unplaced.ttf")
 build(False, unplaced, " Unplaced").save(f"{out}/boxes-unplaced.otf")
+build(True, raised, " Raised").save(f"{out}/boxes-raised.ttf")
+variants = [(ord("a"), 0xFE00, "a.sc"), (ord("e"), 0xFE00, None), (ord("x"), 0xFE01, "x.alt1")]
+font = build(True, older, " Older", {**cmap, 0x2044: "slash"}, variants)
+font["kern"] = class_kerning()
+font.save(f"{out}/boxes-older.ttf")
 for source, flavor in (("ttf", "woff"), ("ttf", "woff2"), ("otf", "woff2")):
     font = TTFont(f"{out}/boxes.{source}", recalcTimestamp=False)
     font.flavor = flavor
@@ -227,6 +274,12 @@ cases = {
         ["oaxa", {"ss01": True}, "en"],
         ["aeo", {"curs": False}, "en"],
     ],
+    "boxes-raised.ttf": [["ae\u0301a\u0301 xa\u0301e", {}, "en"]],
+    "boxes-older.ttf": [
+        ["AVAT TaTV aA", {}, "en"],
+        ["a\ufe00 e\ufe00 x\ufe00 x\ufe01 a\ufe01", {}, "en"],
+        ["11\u204422 1 2 1\u2044 \u20442", {}, "en"],
+    ],
     "boxes-unplaced.ttf": unplaced_cases,
     "boxes-unplaced.otf": unplaced_cases,
 }
@@ -241,7 +294,7 @@ for file, text, wanted, language in [(file, *case) for file, own in cases.items(
     shaped = []
     x = 0
     for info, position in zip(buffer.glyph_infos, buffer.glyph_positions):
-        # The joiner in the text leaves an empty glyph, which draws nothing
+        # Characters that never show leave an empty glyph, which draws nothing
         if not (names[info.codepoint] == "space" and position.x_advance == 0):
             shaped.append([names[info.codepoint], x + position.x_offset, position.y_offset])
         x += position.x_advance

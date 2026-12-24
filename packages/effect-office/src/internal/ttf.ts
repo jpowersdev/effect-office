@@ -13,6 +13,8 @@ interface TableRecord {
   readonly length: number
 }
 
+export type Variants = ReadonlyMap<number, ReadonlyMap<number, number>>
+
 export interface ParsedFont {
   readonly bytes: Uint8Array
   readonly format: "truetype" | "cff"
@@ -29,6 +31,8 @@ export interface ParsedFont {
   readonly indexToLocFormat: number
   readonly advanceWidths: ReadonlyArray<number>
   readonly cmap: ReadonlyMap<number, number>
+  /** Glyphs for characters followed by a variation selector, by selector and character. */
+  readonly variants: Variants
   readonly tables: ReadonlyMap<string, TableRecord>
   readonly layout: Layout
   /** Where the font starts in a file of several fonts. */
@@ -167,6 +171,73 @@ const parseCmapFormat6 = (view: DataView, offset: number): Map<number, number> =
   return map
 }
 
+/** One glyph for each whole range of characters, in fonts that show what others lack. */
+const parseCmapFormat13 = (view: DataView, offset: number): Map<number, number> => {
+  const map = new Map<number, number>()
+  const count = view.getUint32(offset + 12)
+  let from = 0
+  for (let i = 0; i < count; i++) {
+    const rec = offset + 16 + i * 12
+    if (rec + 12 > view.byteLength) break
+    const end = Math.min(view.getUint32(rec + 4), 0x10ffff)
+    const gid = view.getUint32(rec + 8)
+    if (gid === 0 || gid > 0xffff) continue
+    for (let code = Math.max(from, view.getUint32(rec)); code <= end; code++) map.set(code, gid)
+    from = Math.max(from, end + 1)
+  }
+  return map
+}
+
+const parseCmapFormat10 = (view: DataView, offset: number): Map<number, number> => {
+  const map = new Map<number, number>()
+  const first = view.getUint32(offset + 12)
+  const count = view.getUint32(offset + 16)
+  for (let i = 0; i < count && offset + 22 + i * 2 <= view.byteLength; i++) {
+    const gid = view.getUint16(offset + 20 + i * 2)
+    if (gid !== 0) map.set(first + i, gid)
+  }
+  return map
+}
+
+const maxVariants = 400_000
+
+const readVariants = (bytes: Uint8Array, table: TableRecord | undefined): Variants => {
+  const variants = new Map<number, Map<number, number>>()
+  if (table === undefined || table.offset + 4 > bytes.length) return variants
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const inside = (at: number, size: number) => at + size <= bytes.length
+  const u24 = (at: number) => view.getUint8(at) * 65_536 + view.getUint16(at + 1)
+  let left = maxVariants
+  for (let i = 0; i < view.getUint16(table.offset + 2) && inside(table.offset + 4 + i * 8, 8); i++) {
+    const rec = table.offset + 4 + i * 8
+    const at = table.offset + view.getUint32(rec + 4)
+    if (view.getUint16(rec) !== 0 || view.getUint16(rec + 2) !== 5 || !inside(at, 10) || view.getUint16(at) !== 14) {
+      continue
+    }
+    const count = view.getUint32(at + 6)
+    for (let k = 0; k < count && inside(at + 10 + k * 11, 11) && left > 0; k++) {
+      const selector = at + 10 + k * 11
+      const offset = view.getUint32(selector + 7)
+      const own = at + offset
+      left--
+      if (offset === 0 || !inside(own, 4)) continue
+      const size = view.getUint32(own)
+      const glyphs = new Map<number, number>()
+      for (let g = 0; g < size && inside(own + 4 + g * 5, 5) && left-- > 0; g++) {
+        glyphs.set(u24(own + 4 + g * 5), view.getUint16(own + 7 + g * 5))
+      }
+      variants.set(u24(selector), glyphs)
+    }
+  }
+  return variants
+}
+
+// The upper half of the Macintosh encoding
+const macintoshCharacters = Array.from(
+  "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0" +
+    "ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uf8ffÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
+)
+
 const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMap<number, number> => {
   if (table === undefined || table.offset + 4 > bytes.length) return new Map()
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -188,6 +259,10 @@ const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMa
     if (!symbol && !macintosh && !unicode) continue
     const parse = fmt === 12
       ? parseCmapFormat12
+      : fmt === 13
+      ? parseCmapFormat13
+      : fmt === 10
+      ? parseCmapFormat10
       : fmt === 4
       ? parseCmapFormat4
       : fmt === 6
@@ -196,8 +271,20 @@ const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMa
       ? parseCmapFormat0
       : undefined
     // The most complete table there is: every character, then the first 65,536 as Windows sees
-    // them, then a symbol font's own codes, then the plain characters of an old Macintosh font
-    const rank = macintosh ? 1 : symbol ? 2 : fmt === 12 ? 6 : platformId === 3 ? 5 : fmt === 4 ? 4 : 3
+    // them, then a symbol font's own codes, then those of an old Macintosh font
+    const rank = macintosh
+      ? 1
+      : symbol
+      ? 2
+      : fmt === 12
+      ? 7
+      : fmt === 10 || fmt === 13
+      ? 6
+      : platformId === 3
+      ? 5
+      : fmt === 4
+      ? 4
+      : 3
     if (parse === undefined || rank <= best) continue
     best = rank
     read = () => {
@@ -209,9 +296,14 @@ const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMa
           if (gid !== undefined && !map.has(code)) map.set(code, gid)
         }
       }
-      // Past ASCII the codes are not Unicode
-      if (macintosh) { for (const code of map.keys()) if (code > 0x7e) map.delete(code) }
-      return map
+      if (!macintosh) return map
+      const characters = new Map<number, number>()
+      for (const [code, gid] of map) if (code < 0x80) characters.set(code, gid)
+      for (const [i, char] of macintoshCharacters.entries()) {
+        const gid = map.get(0x80 + i)
+        if (gid !== undefined) characters.set(Option.getOrElse(Str.codePointAt(0)(char), () => 0), gid)
+      }
+      return characters
     }
   }
   return read()
@@ -318,6 +410,7 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
     ? (view.getUint16(os2.offset + 62) & 0x201) !== 0
     : (macStyle & 2) !== 0
   const cmap = readCmap(bytes, tables.get("cmap"))
+  const variants = readVariants(bytes, tables.get("cmap"))
 
   return {
     bytes,
@@ -335,6 +428,7 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
     indexToLocFormat,
     advanceWidths,
     cmap,
+    variants,
     tables,
     layout: readLayout(bytes, tables),
     directory,
