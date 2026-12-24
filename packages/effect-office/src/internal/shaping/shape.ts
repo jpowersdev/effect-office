@@ -6,7 +6,7 @@
  */
 import * as Arr from "effect/Array"
 import { positionKern, positionKerx, removeDeleted, substituteAat, track } from "./aat.ts"
-import { useLookup } from "./applyLookup.ts"
+import { useLookups } from "./applyLookup.ts"
 import {
   category,
   clusterLevel,
@@ -262,7 +262,7 @@ const applyStages = (plan: ShapePlan, font: ShapingFont, buffer: GlyphBuffer, po
   })
   index.changed = true
   for (const { lookups, pause } of stages) {
-    if (context !== undefined) for (const use of lookups) useLookup(context, use)
+    if (context !== undefined) useLookups(context, lookups)
     if (pause === undefined) continue
     if (pause(plan, font, buffer)) buffer.updateDigest()
     index.changed = true

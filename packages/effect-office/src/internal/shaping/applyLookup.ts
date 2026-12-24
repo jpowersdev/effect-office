@@ -7,7 +7,7 @@ import { isSeen, type Lookup, type LookupContext } from "./lookupContext.ts"
 
 export interface LookupUse {
   readonly index: number
-  /** Where the lookup is among those of the plan. */
+  /** Where the lookup is among those of the plan. Those of a group follow one another. */
   readonly slot: number
   readonly mask: number
   readonly autoNonJoiner: boolean
@@ -63,20 +63,27 @@ const nextStart = ({ buffer, definitions, index, mask, props }: LookupContext, s
   return from
 }
 
-/** Applies a lookup the way a feature asks to. */
-export const useLookup = (context: LookupContext, use: LookupUse): void => {
+/** Applies the lookups of a group that start at any glyph of the run, the way their features ask to. */
+export const useLookups = (context: LookupContext, uses: ReadonlyArray<LookupUse>): void => {
+  if (uses.length === 0) return
   const { buffer, index } = context
-  const { slot } = use
-  if (index.changed) index.startRun(buffer.info, buffer.length)
-  if (!index.meets(slot) || !index.lookups[slot]!.digest.meets(buffer.digest)) return
-  context.mask = use.mask
-  context.lastBase = -1
-  context.lastBaseUntil = 0
-  context.autoNonJoiner = use.autoNonJoiner
-  context.autoJoiner = use.autoJoiner
-  context.randomShift = use.randomShift
-  context.perSyllable = use.perSyllable
-  applyLookup(context, slot)
+  const first = uses[0]!.slot
+  const end = first + uses.length
+  for (let slot = first; slot < end; slot++) {
+    if (index.changed) index.startRun(buffer.info, buffer.length)
+    slot = index.nextSlot(slot, end)
+    if (slot === end) return
+    if (!index.lookups[slot]!.digest.meets(buffer.digest)) continue
+    const use = uses[slot - first]!
+    context.mask = use.mask
+    context.lastBase = -1
+    context.lastBaseUntil = 0
+    context.autoNonJoiner = use.autoNonJoiner
+    context.autoJoiner = use.autoJoiner
+    context.randomShift = use.randomShift
+    context.perSyllable = use.perSyllable
+    applyLookup(context, slot)
+  }
 }
 
 /** Whether a lookup would replace exactly these glyphs. */

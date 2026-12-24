@@ -10,7 +10,7 @@ import type { Lookup } from "./lookupContext.ts"
 const maxNear = 65536
 
 export class LookupIndex {
-  /** The lookups by the slots that `starts` and `meets` ask for. */
+  /** The lookups by the slots that `starts` and `next` ask for. */
   readonly lookups: ReadonlyArray<Lookup | undefined>
   private readonly words: number
   /** Where the bits of a glyph start, or 0 for one not seen before. */
@@ -64,7 +64,7 @@ export class LookupIndex {
     return (this.bits[row + (slot >>> 5)]! & (1 << (slot & 31))) !== 0
   }
 
-  /** Takes the glyphs of a run as those that `meets` and `next` answer for. */
+  /** Takes the glyphs of a run as those that `nextSlot` and `next` answer for. */
   startRun(info: ReadonlyArray<Glyph>, length: number): void {
     const { run, words } = this
     if (length * words > this.places.length) this.places = new Int32Array(length * words * 2)
@@ -92,9 +92,15 @@ export class LookupIndex {
       run[word]! |= own
     }
   }
-  /** Whether the lookup of a slot starts at any glyph of the run. */
-  meets(slot: number): boolean {
-    return (this.run[slot >>> 5]! & (1 << (slot & 31))) !== 0
+  /** The first slot from `from` up to `end` of a lookup that starts at any glyph of the run, or `end`. */
+  nextSlot(from: number, end: number): number {
+    const { run } = this
+    while (from < end) {
+      const bits = run[from >>> 5]! >>> (from & 31)
+      if (bits !== 0) return Math.min(from + 31 - Math.clz32(bits & -bits), end)
+      from = (from | 31) + 1
+    }
+    return end
   }
   /** The first place from `from` on where the lookup of a slot starts, while the run has not `changed`. */
   next(slot: number, from: number): number {

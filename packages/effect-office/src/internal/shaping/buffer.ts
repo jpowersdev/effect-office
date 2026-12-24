@@ -405,7 +405,7 @@ export class GlyphBuffer {
     if (complete) {
       this.info = this.out
       this.length = this.outLength
-      this.info.length = this.length
+      if (this.info.length !== this.length) this.info.length = this.length
     }
     this.out = this.info
     this.writing = false
