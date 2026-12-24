@@ -7,10 +7,12 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import type { LookupUse } from "./applyLookup.ts"
 import type { Direction, GlyphBuffer } from "./buffer.ts"
 import type { ShapingFont } from "./font.ts"
 import type { ChosenScript, LayoutTable, Varied } from "./layoutTable.ts"
+import { LookupIndex } from "./lookupIndex.ts"
 import type { ShapePlan } from "./shaper.ts"
 import { type RunTags, tagsFor } from "./tags.ts"
 
@@ -72,20 +74,27 @@ export class FeatureMap {
   readonly starts: number
   readonly scripts: readonly [ChosenScript | undefined, ChosenScript | undefined]
   readonly stages: readonly [ReadonlyArray<Stage>, ReadonlyArray<Stage>]
+  private readonly indexes: readonly [() => LookupIndex, () => LookupIndex]
   private readonly features: ReadonlyMap<string, Feature>
   constructor(options: {
     readonly globalMask: number
     readonly scripts: readonly [ChosenScript | undefined, ChosenScript | undefined]
     readonly stages: readonly [ReadonlyArray<Stage>, ReadonlyArray<Stage>]
+    readonly indexes: readonly [() => LookupIndex, () => LookupIndex]
     readonly features: ReadonlyMap<string, Feature>
   }) {
     this.globalMask = options.globalMask
     this.scripts = options.scripts
     this.stages = options.stages
+    this.indexes = options.indexes
     this.features = options.features
     let starts = globalBit
     for (const { mask, shift } of options.features.values()) starts |= (1 << shift) & mask
     this.starts = starts
+  }
+  /** The lookups of all groups by the glyphs they start at, read when first asked for. */
+  lookupIndex(table: TableIndex): LookupIndex {
+    return this.indexes[table]()
   }
   maskOf(tag: string): number {
     return this.features.get(tag)?.mask ?? 0
@@ -119,6 +128,7 @@ export class FeatureMapBuilder {
   private readonly tables: readonly [LayoutTable | undefined, LayoutTable | undefined]
   private readonly languages: readonly [number | undefined, number | undefined]
   private readonly varied: Varied
+  private readonly glyphCount: number
   private readonly requests: Array<Request> = []
   private readonly pauses: readonly [Array<Pause | undefined>, Array<Pause | undefined>] = [[], []]
 
@@ -126,6 +136,7 @@ export class FeatureMapBuilder {
     this.direction = direction
     this.script = script
     this.varied = font.varied
+    this.glyphCount = font.face.glyphCount
     this.tables = [font.face.gsub, font.face.gpos]
     const tags: RunTags = tagsFor(script, language)
     const select = (table: LayoutTable | undefined) => table?.selectScript(tags.scripts)
@@ -226,6 +237,7 @@ export class FeatureMapBuilder {
     }
     this.pauses[0].push(undefined)
     this.pauses[1].push(undefined)
+    const slots: readonly [Array<number>, Array<number>] = [[], []]
     const stagesOf = (table: TableIndex): ReadonlyArray<Stage> => {
       const stages: Array<Stage> = []
       for (let i = 0; i < this.pauses[table].length; i++) {
@@ -234,23 +246,36 @@ export class FeatureMapBuilder {
           table,
           i,
           features.values(),
-          own !== undefined && requiredStages[table] === i ? own.index : undefined
+          own !== undefined && requiredStages[table] === i ? own.index : undefined,
+          slots[table]
         )
         stages.push({ lookups, pause: this.pauses[table][i] })
       }
       return stages
     }
-    return new FeatureMap({ globalMask, features, scripts: this.scripts, stages: [stagesOf(0), stagesOf(1)] })
+    const indexOf = (table: TableIndex): () => LookupIndex => {
+      const { glyphCount, tables } = this
+      let index: LookupIndex | undefined
+      return () => index ??= new LookupIndex(Arr.map(slots[table], (own) => tables[table]?.lookup(own)), glyphCount)
+    }
+    return new FeatureMap({
+      globalMask,
+      features,
+      scripts: this.scripts,
+      stages: [stagesOf(0), stagesOf(1)],
+      indexes: [indexOf(0), indexOf(1)]
+    })
   }
   private lookupsOf(
     tableIndex: TableIndex,
     stage: number,
     features: Iterable<Feature>,
-    required: number | undefined
+    required: number | undefined,
+    slots: Array<number>
   ): ReadonlyArray<LookupUse> {
     const table = this.tables[tableIndex]
     if (table === undefined) return []
-    const uses = new Map<number, LookupUse>()
+    const uses = new Map<number, Omit<LookupUse, "slot">>()
     const add = (feature: number, mask: number, flags: number): void => {
       const own = {
         mask,
@@ -280,6 +305,9 @@ export class FeatureMapBuilder {
       const index = indexes[tableIndex]
       if (index !== undefined && stages[tableIndex] === stage) add(index, mask, flags)
     }
-    return [...uses.values()].sort((a, b) => a.index - b.index)
+    return Arr.map([...uses.values()].sort((a, b) => a.index - b.index), (use) => ({
+      ...use,
+      slot: slots.push(use.index) - 1
+    }))
   }
 }

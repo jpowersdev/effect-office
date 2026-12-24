@@ -12,6 +12,7 @@ import type { GlyphBuffer } from "../buffer.ts"
 import type { ShapingFont } from "../font.ts"
 import { makeLookup } from "../layoutTable.ts"
 import { type Lookup, LookupContext, lookupFlags } from "../lookupContext.ts"
+import { LookupIndex } from "../lookupIndex.ts"
 import { codeOf } from "../numbers.ts"
 import { perPlan, type ShapePlan } from "../shaper.ts"
 import { readSubstitution } from "../substitution.ts"
@@ -217,22 +218,30 @@ const createFallbacks = (plan: ShapePlan, font: ShapingFont): ReadonlyArray<Fall
   return fallbacks
 }
 
-const fallbacksOf = perPlan(createFallbacks)
+const fallbacksOf = perPlan((plan, font) => {
+  const fallbacks = createFallbacks(plan, font)
+  return {
+    masks: Arr.map(fallbacks, ({ mask }) => mask),
+    index: new LookupIndex(Arr.map(fallbacks, ({ lookup }) => lookup), font.face.glyphCount)
+  }
+})
 
 export const fallbackForms = (plan: ShapePlan, font: ShapingFont, buffer: GlyphBuffer): boolean => {
-  const fallbacks = fallbacksOf(plan, font)
-  if (fallbacks.length === 0) return true
+  const { index, masks } = fallbacksOf(plan, font)
+  if (masks.length === 0) return true
   const context = new LookupContext({
     buffer,
     definitions: font.definitions,
     scale: font.scale,
     positioning: false,
     featureStarts: plan.map.starts,
-    lookupAt: () => undefined
+    lookupAt: () => undefined,
+    index
   })
-  for (const { lookup, mask } of fallbacks) {
-    context.mask = mask
-    applyLookup(context, lookup)
+  index.changed = true
+  for (let i = 0; i < masks.length; i++) {
+    context.mask = masks[i]!
+    applyLookup(context, i)
   }
   return true
 }

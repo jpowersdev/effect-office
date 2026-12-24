@@ -142,6 +142,10 @@ const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
 const secondOf = (context: LookupContext): number => {
   const { buffer, skipper } = context
   if (context.second === undefined) {
+    const follower = context.follower()
+    if (follower !== undefined && (follower.mask & context.mask) !== 0) {
+      return context.second = context.followerEnd - 1
+    }
     skipper.reset(false, buffer.index)
     if (skipper.next()) context.second = skipper.at
     else {
@@ -172,6 +176,9 @@ const applyPair = (
   return true
 }
 
+// A damaged font may claim any number of pairs, one list over another
+const maxKeptPairs = 2048
+
 const readPairs = (bytes: Bytes, at: number, wide: boolean): ReadSubtable => {
   const width = wide ? 3 : 2
   const formats = at + (wide ? 6 : 4)
@@ -181,6 +188,18 @@ const readPairs = (bytes: Bytes, at: number, wide: boolean): ReadSubtable => {
   const offsets = formats + 4 + width
   const usable = fits(bytes, offsets, count, width) ? count : 0
   const size = width + (bitCount(first) + bitCount(last)) * 2
+  // The second glyphs of the pairs that start with each first one
+  const seconds = new Map<number, Int32Array | undefined>()
+  const secondsOf = (index: number, set: number): Int32Array | undefined => {
+    if (seconds.has(index)) return seconds.get(index)
+    const count = uint(bytes, set, width)
+    const isKept = count <= maxKeptPairs && fits(bytes, set + width, count, size)
+    const own = isKept
+      ? Int32Array.from({ length: count }, (_, i) => uint(bytes, set + width + i * size, width))
+      : undefined
+    seconds.set(index, own)
+    return own
+  }
   return {
     coverage: coverageOf(bytes, at, wide),
     subtable: {
@@ -193,13 +212,14 @@ const readPairs = (bytes: Bytes, at: number, wide: boolean): ReadSubtable => {
         if (offset === 0) return false
         const set = at + offset
         const glyph = buffer.info[second]!.id
+        const known = secondsOf(index, set)
         let low = 0
-        let high = uint(bytes, set, width)
+        let high = known === undefined ? uint(bytes, set, width) : known.length
         while (low < high) {
           const middle = (low + high) >> 1
           const record = set + width + middle * size
           if (record + width > bytes.length) return false
-          const found = uint(bytes, record, width)
+          const found = known === undefined ? uint(bytes, record, width) : known[middle]!
           if (found < glyph) low = middle + 1
           else if (found > glyph) high = middle
           else return applyPair(context, second, bytes, record + width, first, last, set)

@@ -4,7 +4,8 @@
  * @internal
  */
 import * as Arr from "effect/Array"
-import type { Glyph } from "./buffer.ts"
+import { identity } from "effect/Function"
+import { type Glyph, maxContextLength } from "./buffer.ts"
 import {
   isAny,
   isGlyph,
@@ -12,8 +13,10 @@ import {
   skipNever,
   type Subtable,
   type Test,
+  valueOf,
   type Values
 } from "./lookupContext.ts"
+import { rememberWhether } from "./memo.ts"
 import {
   type Bytes,
   classesFrom,
@@ -36,7 +39,26 @@ interface Rule {
   readonly records: number
   readonly recordCount: number
   readonly chained: boolean
+  /** What the first two glyphs after the one the rule starts at have to be. */
+  readonly first: Next
+  readonly second: Next
 }
+
+/** A value that a glyph has to have as part of the input of a rule or after it. */
+interface Next {
+  readonly kind: typeof isFree | typeof isInput | typeof isAfter
+  readonly value: number
+}
+const isFree = 0
+const isInput = 1
+const isAfter = 2
+const free: Next = { kind: isFree, value: 0 }
+const nextOf = (input: Values, after: Values, index: number): Next =>
+  index < input.count
+    ? { kind: isInput, value: valueOf(input, index) }
+    : index - input.count < after.count
+    ? { kind: isAfter, value: valueOf(after, index - input.count) }
+    : free
 
 const none = (bytes: Bytes): Values => ({ bytes, at: 0, count: 0, width: 2 })
 
@@ -47,7 +69,16 @@ const readRule = (bytes: Bytes, at: number, width: number, chained: boolean): Ru
     const records = at + 4 + count * width
     if (!fits(bytes, records, recordCount, 4)) return undefined
     const input = { bytes, at: at + 4, count, width }
-    return { before: none(bytes), input, after: none(bytes), records, recordCount, chained }
+    return {
+      before: none(bytes),
+      input,
+      after: none(bytes),
+      records,
+      recordCount,
+      chained,
+      first: nextOf(input, none(bytes), 0),
+      second: nextOf(input, none(bytes), 1)
+    }
   }
   const beforeCount = u16(bytes, at)
   const inputAt = at + 2 + beforeCount * width
@@ -57,17 +88,24 @@ const readRule = (bytes: Bytes, at: number, width: number, chained: boolean): Ru
   const recordsAt = afterAt + 2 + afterCount * width
   const recordCount = u16(bytes, recordsAt)
   if (!fits(bytes, recordsAt, 1, 2) || !fits(bytes, recordsAt + 2, recordCount, 4)) return undefined
+  const input = { bytes, at: inputAt + 2, count: inputCount, width }
+  const after = { bytes, at: afterAt + 2, count: afterCount, width }
   return {
     before: { bytes, at: at + 2, count: beforeCount, width },
-    input: { bytes, at: inputAt + 2, count: inputCount, width },
-    after: { bytes, at: afterAt + 2, count: afterCount, width },
+    input,
+    after,
     records: recordsAt + 2,
     recordCount,
-    chained
+    chained,
+    first: nextOf(input, after, 0),
+    second: nextOf(input, after, 1)
   }
 }
 
 interface Tests {
+  /** The values that rules know a glyph by, as part of their input or after it. */
+  readonly inputOf: ClassOf
+  readonly afterOf: ClassOf
   readonly before: Test
   readonly input: Test
   readonly after: Test
@@ -94,8 +132,6 @@ const applyRule = (context: LookupContext, rule: Rule, tests: Tests): boolean =>
   context.applyAll(rule.input.count + 1, rule.input.bytes, rule.records, rule.recordCount)
   return true
 }
-
-const firstOf = (values: Values): number => uint(values.bytes, values.at, values.width)
 
 /** The rules of a set, read once, without those that are cut off. */
 interface Rules {
@@ -125,7 +161,7 @@ const readRules = (
     const rule = readRule(bytes, at + uint(bytes, at + 2 + i * offsetWidth, offsetWidth), valueWidth, chained)
     if (rule !== undefined) rules.push(rule)
     if (rule === undefined || rule.input.count === 0) isAnySecond = true
-    else seconds.add(firstOf(rule.input) & secondsBits)
+    else seconds.add(rule.first.value & secondsBits)
   }
   return { rules, seconds: isAnySecond ? undefined : seconds }
 }
@@ -155,22 +191,25 @@ const ruleSets = (
   }
 }
 
-const secondOf = (values: Values): number => uint(values.bytes, values.at + values.width, values.width)
+const allows = ({ kind, value }: Next, input: number, after: number): boolean =>
+  kind === isFree || value === (kind === isInput ? input : after)
 
 /**
  * Applies the first rule of a set that matches. The two glyphs that follow are looked up once, as
- * they rule out most rules. With `valueOf`, the first of them can rule out the whole set.
+ * they rule out most rules. With `isClassed`, the first of them can rule out the whole set.
  */
 const applyRules = (
   context: LookupContext,
   { rules, seconds }: Rules,
   tests: Tests,
-  valueOf?: (glyph: number) => number
+  isClassed: boolean
 ): boolean => {
   const { buffer, skipper } = context
   const { index } = buffer
+  const follower = context.follower()
   skipper.reset(true, index, isAny)
-  if (!skipper.next()) {
+  if (follower !== undefined) skipper.at = context.followerEnd - 1
+  else if (!skipper.next()) {
     const { unsafe } = skipper
     let flagged = false
     let applied = false
@@ -187,7 +226,7 @@ const applyRules = (
   const first = buffer.info[skipper.at]!
   let tryAll = skipper.skips(first) !== skipNever
   const firstEnd = skipper.at + 1
-  if (!tryAll && valueOf !== undefined && seconds?.has(valueOf(first.id) & secondsBits) === false) {
+  if (!tryAll && isClassed && seconds?.has(tests.inputOf(first.id) & secondsBits) === false) {
     buffer.unsafeToConcat(index, firstEnd)
     return false
   }
@@ -204,21 +243,17 @@ const applyRules = (
   }
   let unsafe = 0
   let applied = false
-  for (const rule of rules) {
-    const { after, input } = rule
-    const firstMatches = input.count > 0
-      ? tests.input(first, firstOf(input))
-      : after.count === 0 || tests.after(first, firstOf(after))
-    if (!firstMatches) {
+  const firstInput = tests.inputOf(first.id)
+  const firstAfter = tests.afterOf(first.id)
+  const secondInput = second === undefined ? 0 : tests.inputOf(second.id)
+  const secondAfter = second === undefined ? 0 : tests.afterOf(second.id)
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i]!
+    if (!allows(rule.first, firstInput, firstAfter)) {
       if (unsafe === 0) unsafe = firstEnd
       continue
     }
-    const secondMatches = second === undefined || (input.count > 1
-      ? tests.input(second, secondOf(input))
-      : input.count === 1
-      ? after.count === 0 || tests.after(second, firstOf(after))
-      : after.count <= 1 || tests.after(second, secondOf(after)))
-    if (!secondMatches) unsafe = secondEnd
+    if (second !== undefined && !allows(rule.second, secondInput, secondAfter)) unsafe = secondEnd
     else if (applyRule(context, rule, tests)) {
       applied = true
       break
@@ -259,13 +294,13 @@ const byGlyphs = (
   const sets = wide
     ? ruleSets(bytes, at, at + 9, u24(bytes, at + 6), 3, chained ? 3 : 2, 3, chained)
     : ruleSets(bytes, at, at + 6, u16(bytes, at + 4), 2, 2, 2, chained)
-  const tests: Tests = { before: isGlyph, input: isGlyph, after: isGlyph }
+  const tests: Tests = { inputOf: identity, afterOf: identity, before: isGlyph, input: isGlyph, after: isGlyph }
   return {
     coverage,
     subtable: {
       apply: (context, index) => {
         const rules = sets(index)
-        return rules !== undefined && applyRules(context, rules, tests)
+        return rules !== undefined && applyRules(context, rules, tests, false)
       },
       wouldApply: (glyphs, alone) =>
         rulesWouldApply(sets(coverage!.get(glyphs[0]!)), glyphs, alone, (glyph, value) => glyph === value)
@@ -294,6 +329,8 @@ const byClasses = (bytes: Bytes, at: number, wide: boolean, chained: boolean): R
     chained
   )
   const tests: Tests = {
+    inputOf,
+    afterOf,
     before: (glyph, value) => beforeOf(glyph.id) === value,
     input: (glyph, value) => inputOf(glyph.id) === value,
     after: (glyph, value) => afterOf(glyph.id) === value
@@ -303,7 +340,7 @@ const byClasses = (bytes: Bytes, at: number, wide: boolean, chained: boolean): R
     subtable: {
       apply: (context) => {
         const rules = sets(inputOf(context.buffer.info[context.buffer.index]!.id))
-        return rules !== undefined && applyRules(context, rules, tests, inputOf)
+        return rules !== undefined && applyRules(context, rules, tests, true)
       },
       wouldApply: (glyphs, alone) =>
         rulesWouldApply(sets(inputOf(glyphs[0]!)), glyphs, alone, (glyph, value) => inputOf(glyph) === value)
@@ -331,10 +368,9 @@ export const coveragesAt = (
     const offset = uint(bytes, at + i * width, width)
     coverages.push(coverageFrom(bytes, subtable, offset))
   }
-  const covers = (index: number, glyph: number) => {
-    const coverage = coverages[index]
-    return coverage !== undefined && coverage.digest.has(glyph) && coverage.get(glyph) >= 0
-  }
+  const covered = Arr.map(coverages, (coverage) => rememberWhether((glyph) => (coverage?.get(glyph) ?? -1) >= 0))
+  const covers = (index: number, glyph: number): boolean =>
+    coverages[index]?.digest.has(glyph) === true && covered[index]!(glyph)
   return {
     values: { bytes, at: 0, count: usable, width: 0 },
     covers,
@@ -373,12 +409,21 @@ const byCoverages = (bytes: Bytes, at: number, wide: boolean, chained: boolean):
   }
   if (!fits(bytes, records, recordCount, 4)) recordCount = 0
   const count = input.values.count + 1
+  const hasInput = count > 1
+  const rulesOutFirst = count <= maxContextLength && (hasInput || after.values.count > 0)
   return {
     coverage: coverageFrom(bytes, at, first),
     subtable: {
       apply: (context) => {
         const { buffer } = context
         const { index } = buffer
+        if (rulesOutFirst) {
+          const follower = context.follower()
+          if (follower !== undefined && !(hasInput ? input : after).covers(0, follower.id)) {
+            if (!hasInput || !chained) buffer.unsafeToConcat(index, context.followerEnd)
+            return false
+          }
+        }
         const matched = context.matchInput(input.values, input.test)
         const { matchEnd } = context
         if (!chained) {

@@ -4,9 +4,10 @@
  * @internal
  */
 import * as Arr from "effect/Array"
-import { category, glyphBits, maxNesting } from "./buffer.ts"
+import { category, Digest, glyphBits, maxNesting } from "./buffer.ts"
 import { coveragesAt, readChainedContext, readContext } from "./contextLookups.ts"
-import { isAny, isGlyph, type LookupContext, skipNever, type Subtable, type Values } from "./lookupContext.ts"
+import { isGlyph, type LookupContext, type Subtable, type Values } from "./lookupContext.ts"
+import { rememberValue } from "./memo.ts"
 import { isWithin } from "./numbers.ts"
 import { type Bytes, type Coverage, coverageFrom, fits, i16, u16, u24, u32, uint } from "./tables.ts"
 
@@ -110,8 +111,10 @@ const readMultiple = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         const { buffer } = context
         const sequence = sequences(index)
         if (sequence === undefined) return false
-        if (sequence.count === 0) buffer.deleteGlyph()
-        else if (sequence.count === 1) context.replace(glyphOf(sequence, 0))
+        if (sequence.count === 0) {
+          context.index.changed = true
+          buffer.deleteGlyph()
+        } else if (sequence.count === 1) context.replace(glyphOf(sequence, 0))
         else {
           const glyph = buffer.info[buffer.index]!
           const guess = glyph.isLigature ? glyphBits.base : 0
@@ -185,6 +188,14 @@ interface Ligature {
   readonly second: number
 }
 
+interface LigatureSet {
+  readonly ligatures: ReadonlyArray<Ligature>
+  /** The second glyphs of the ligatures, which rule out most sets at once. */
+  readonly seconds: Digest
+  /** Whether one of the ligatures is of a single glyph. */
+  readonly hasSingle: boolean
+}
+
 const ligate = (context: LookupContext, count: number, glyph: number): void => {
   const { buffer, matchEnd, positions } = context
   const { info } = buffer
@@ -250,12 +261,12 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const width = wide ? 3 : 2
   const coverage = coverageOf(bytes, at, wide)
   const lists = glyphLists(bytes, at, wide)
-  const known = new Map<number, ReadonlyArray<Ligature> | undefined>()
   // The list of offsets to the ligatures of a set has the form of a list of glyphs.
-  const setAt = (index: number): ReadonlyArray<Ligature> | undefined => {
-    if (known.has(index)) return known.get(index)
+  const setAt = rememberValue((index): LigatureSet => {
     const offsets = lists(index)
     const ligatures: Array<Ligature> = []
+    const seconds = new Digest()
+    let hasSingle = false
     if (offsets !== undefined) {
       for (let i = 0; i < offsets.count; i++) {
         const offset = glyphOf(offsets, i)
@@ -264,58 +275,53 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         const count = Math.max(u16(bytes, from + width) - 1, 0)
         const components: Values = { bytes, at: from + width + 2, count, width }
         if (from + width + 2 + count * width > bytes.length) continue
-        ligatures.push({
-          glyph: uint(bytes, from, width),
-          components,
-          second: count === 0 ? -1 : glyphOf(components, 0)
-        })
+        const second = count === 0 ? -1 : glyphOf(components, 0)
+        if (count === 0) hasSingle = true
+        else seconds.add(second)
+        ligatures.push({ glyph: uint(bytes, from, width), components, second })
       }
     }
-    const set = offsets === undefined ? undefined : ligatures
-    known.set(index, set)
-    return set
-  }
+    return { ligatures, seconds, hasSingle }
+  })
   return {
     coverage,
     subtable: {
       wouldApply: (glyphs) => {
         const index = coverage!.get(glyphs[0]!)
         if (index < 0) return false
-        return Arr.some(setAt(index) ?? [], ({ components }) => {
+        return Arr.some(setAt(index).ligatures, ({ components }) => {
           if (components.count + 1 !== glyphs.length) return false
           for (let i = 0; i < components.count; i++) if (glyphOf(components, i) !== glyphs[i + 1]) return false
           return true
         })
       },
       apply: (context, index) => {
-        const set = setAt(index)
-        if (set === undefined) return false
-        const { buffer, skipper } = context
-        let second = -1
-        let unsafe = 0
-        if (set.length > 1) {
-          skipper.reset(true, buffer.index, isAny)
-          if (skipper.next()) {
-            const glyph = buffer.info[skipper.at]!
-            unsafe = skipper.at + 1
-            if (skipper.skips(glyph) === skipNever) second = glyph.id
-          }
+        const { hasSingle, ligatures, seconds } = setAt(index)
+        const { buffer } = context
+        const second = context.follower()?.id
+        if (second === undefined) {
+          for (let i = 0; i < ligatures.length; i++) if (applyLigature(context, ligatures[i]!)) return true
+          return false
         }
-        if (second < 0) return Arr.some(set, (ligature) => applyLigature(context, ligature))
-        let passed = false
+        const { followerEnd } = context
+        let passed = ligatures.length > 0
         let applied = false
-        for (const ligature of set) {
-          if (ligature.second >= 0 && ligature.second !== second) passed = true
-          else if (applyLigature(context, ligature)) {
-            applied = true
-            break
+        if (hasSingle || seconds.has(second)) {
+          passed = false
+          for (let i = 0; i < ligatures.length; i++) {
+            const ligature = ligatures[i]!
+            if (ligature.second >= 0 && ligature.second !== second) passed = true
+            else if (applyLigature(context, ligature)) {
+              applied = true
+              break
+            }
           }
         }
-        if (passed) buffer.unsafeToConcat(buffer.index, unsafe)
+        if (passed) buffer.unsafeToConcat(buffer.index, followerEnd)
         return applied
       },
       results: (_, index, has) =>
-        Arr.flatMap(setAt(index) ?? [], ({ components, glyph }) => hasEach(components, has) ? [glyph] : [])
+        Arr.flatMap(setAt(index).ligatures, ({ components, glyph }) => hasEach(components, has) ? [glyph] : [])
     }
   }
 }

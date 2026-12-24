@@ -4,9 +4,19 @@ import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import { readFileSync } from "node:fs"
 import { brotliDecompressSync } from "node:zlib"
-import { type BufferFlags, type Direction, GlyphBuffer, glyphFlags, noFlags } from "../src/internal/shaping/buffer.ts"
+import {
+  type BufferFlags,
+  Digest,
+  type Direction,
+  Glyph,
+  GlyphBuffer,
+  glyphFlags,
+  noFlags
+} from "../src/internal/shaping/buffer.ts"
 import { scriptDirection, scriptOf } from "../src/internal/shaping/characters.ts"
 import { Face, fontTables, ShapingFont } from "../src/internal/shaping/font.ts"
+import type { Lookup } from "../src/internal/shaping/lookupContext.ts"
+import { LookupIndex } from "../src/internal/shaping/lookupIndex.ts"
 import { shape } from "../src/internal/shaping/shape.ts"
 import type { FeatureSetting } from "../src/internal/shaping/shaper.ts"
 
@@ -88,4 +98,50 @@ describe("shaping as HarfBuzz does", () => {
     const expected = Record.fromEntries(Arr.map(cases, (test) => [test.id, test.expected] as const))
     assert.deepStrictEqual(Record.fromEntries(Arr.map(cases, (test) => [test.id, written(test)] as const)), expected)
   })
+})
+
+describe("LookupIndex", () => {
+  const startingAt = (own: number): Lookup => {
+    const digest = new Digest()
+    digest.fill()
+    const start = { index: 0, subtable: { apply: () => false, wouldApply: () => false } }
+    return { props: 0, reversed: false, digest, startsAt: (glyph) => glyph === own ? [start] : [] }
+  }
+  const lookups = Arr.makeBy(70, startingAt)
+
+  it("finds the lookups that start in a run, and where", () => {
+    const index = new LookupIndex(lookups, 100)
+    const run = Arr.map([40, 3, 69, 40, 99], (id) => new Glyph(id, 0))
+    index.startRun(run, run.length)
+    const slots: Array<number> = []
+    for (let slot = index.nextSlot(0, 70); slot < 70; slot = index.nextSlot(slot + 1, 70)) slots.push(slot)
+    assert.deepStrictEqual(slots, [3, 40, 69])
+    assert.strictEqual(index.nextSlot(4, 30), 30)
+    assert.deepStrictEqual([index.next(40, 0), index.next(40, 1), index.next(40, 4)], [0, 3, 5])
+  })
+
+  it("follows a glyph that is replaced, by one the font does not have too", () => {
+    const index = new LookupIndex(lookups, 10)
+    const run = Arr.map([1, 2], (id) => new Glyph(id, 0))
+    index.startRun(run, run.length)
+    index.replace(1, 64)
+    assert.deepStrictEqual([index.next(2, 0), index.next(64, 0), index.nextSlot(3, 70)], [2, 1, 64])
+  })
+})
+
+it("leaves no holes among the glyphs when a font asks for too much work", () => {
+  const buffer = new GlyphBuffer()
+  buffer.push(1, 0)
+  buffer.start()
+  buffer.startWriting()
+  for (let i = 0; i < 4; i++) buffer.outputGlyph(2)
+  buffer.operations = 1
+  assert.isFalse(buffer.moveTo(0))
+  assert.deepStrictEqual(Arr.map(Arr.makeBy(buffer.length, (i) => buffer.info[i]), (glyph) => glyph?.id), [
+    1,
+    0,
+    0,
+    0,
+    1
+  ])
 })

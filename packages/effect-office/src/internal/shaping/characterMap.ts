@@ -5,6 +5,7 @@
  */
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
+import { rememberNumber } from "./memo.ts"
 import { simplifiedArabicCodes, traditionalArabicCodes } from "./symbolData.ts"
 import { type Bytes, fits, u16, u24, u32, u8 } from "./tables.ts"
 
@@ -194,13 +195,6 @@ export const readCharacterMap = (bytes: Bytes | undefined, os2: Bytes | undefine
     }
     : raw
   // Text repeats the same few characters
-  const known = new Map<number, number>()
-  const glyph: Lookup = (code) => {
-    const own = known.get(code)
-    if (own !== undefined) return own
-    const found = find(code)
-    known.set(code, found)
-    return found
-  }
+  const glyph = rememberNumber(find)
   return { glyph, variant: variants < 0 ? none.variant : variantsAt(bytes, variants, glyph) }
 }

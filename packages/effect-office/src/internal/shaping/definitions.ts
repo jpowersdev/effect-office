@@ -5,7 +5,8 @@
  */
 import { glyphBits } from "./buffer.ts"
 import type { GlyphDefinitions } from "./lookupContext.ts"
-import { type Bytes, classesFrom, type Coverage, coverageFrom, rememberByGlyph, u16, u32, uint } from "./tables.ts"
+import { rememberNumber } from "./memo.ts"
+import { type Bytes, classesFrom, type Coverage, coverageFrom, u16, u32, uint } from "./tables.ts"
 import { type Delta, type Place, readStore } from "./variations.ts"
 
 /**
@@ -91,7 +92,7 @@ export const readDefinitions = (
   const classOf = classesFrom(gdef, 0, classesAt)
   const attachOf = classesFrom(gdef, 0, attachAt)
   const sets = setsAt === 0 ? [] : readMarkSets(gdef, setsAt)
-  const props = rememberByGlyph((glyph) => {
+  const props = rememberNumber((glyph) => {
     switch (classOf(glyph)) {
       case 1:
         return glyphBits.base

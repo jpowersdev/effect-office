@@ -9,6 +9,7 @@ import { mirrored } from "../bidi.ts"
 import { readCharacterRuns } from "../characterRuns.ts"
 import { combiningClassRuns } from "../combiningClassData.ts"
 import { category, type Glyph, type GlyphBuffer, isMarkCategory, scratch, unicodeBits } from "./buffer.ts"
+import { rememberNumber } from "./memo.ts"
 import { newCharacterRuns, newMirrors, newScripts } from "./newCharacterData.ts"
 import { codeOf, isWithin } from "./numbers.ts"
 
@@ -42,7 +43,7 @@ let added: ((code: number) => number) | undefined
 const newCharacter = (code: number): number => (added ??= readCharacterRuns(newCharacterRuns))(code)
 
 /** The general category, as one of the numbers of `category`. */
-export const categoryOf = remember((code): number => {
+export const categoryOf = rememberNumber((code): number => {
   if (code > 0x10ffff) return category.unassigned
   const char = charOf(code)
   for (const { matches, value } of categories) {
@@ -123,7 +124,7 @@ const isHidden = (code: number): boolean =>
   code === 0x34f || isWithin(code, 0x180b, 0x180d) || code === 0x180f || isWithin(code, 0xe0020, 0xe007f)
 
 /** The bits of `Glyph.unicode` for a character. */
-const bitsOf = remember((code): number => {
+const bitsOf = rememberNumber((code): number => {
   let bits = categoryOf(code)
   if (isIgnorable(code)) {
     bits |= unicodeBits.ignorable
@@ -158,7 +159,7 @@ export const isPictographic = remember((code) => isCharacter(code) && pictograph
 const newPairs = codesOf(newMirrors)
 
 /** The character that is the mirror image of another, or the character itself. */
-export const mirrorOf = remember((code): number =>
+export const mirrorOf = rememberNumber((code): number =>
   newPairs.includes(code)
     ? newPairs[newPairs.indexOf(code) ^ 1]!
     : isCharacter(code)
@@ -235,13 +236,18 @@ const partsOf = remember((code): Parts | undefined => {
 export const takeApart = (code: number): Parts | undefined => code < 0xc0 ? undefined : partsOf(code)
 
 /** The character that two characters make together. */
-export const putTogether = (first: number, second: number): number | undefined => {
-  if (!isCharacter(first) || !isCharacter(second)) return undefined
+export const putTogether = (first: number, second: number): number | undefined =>
+  isCharacter(first) && isCharacter(second) ? wholeOf(first * pairBase + second) : undefined
+
+const pairBase = 0x110000
+const wholeOf = remember((pair): number | undefined => {
+  const first = Math.floor(pair / pairBase)
+  const second = pair % pairBase
   const whole = codesOf(Str.normalize("NFC")(charOf(first) + charOf(second)))
   if (whole.length !== 1) return undefined
   const parts = takeApart(whole[0]!)
   return parts !== undefined && parts[0] === first && parts[1] === second ? whole[0] : undefined
-}
+})
 
 // Scripts
 
