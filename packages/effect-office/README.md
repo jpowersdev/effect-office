@@ -108,7 +108,7 @@ bytes.length > 0 // => true
 
 ### `Pptx`
 
-Fill slide layouts, place styled text boxes, tables, and images, and keep, duplicate, or drop slides with `flatMap`.
+Fill slide layouts, place styled text boxes, tables, and images, and keep, duplicate, or drop slides with `flatMap`. `fillPlaceholders` fills the slides a template already has, and `slideNumber` and `date` stay up to date in PowerPoint.
 
 ```ts import.meta.vitest name="Pptx README example"
 import { Pptx } from "@jpowersdev/effect-office"

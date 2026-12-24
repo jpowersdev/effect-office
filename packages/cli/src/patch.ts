@@ -55,11 +55,36 @@ const PlaceholderTableSpec = Schema.Struct({
   columnWidths: Schema.Finite.pipe(Schema.Array, Schema.optional)
 })
 
+const PlaceholderSlideNumberSpec = Schema.Struct({
+  kind: Schema.Literal("slideNumber")
+})
+
+const PlaceholderDateSpec = Schema.Struct({
+  kind: Schema.Literal("date"),
+  format: Schema.optional(Schema.Literals([
+    "m/d/yyyy",
+    "dddd, mmmm d, yyyy",
+    "d mmmm yyyy",
+    "mmmm d, yyyy",
+    "d-mmm-yy",
+    "mmmm yy",
+    "mmm-yy",
+    "m/d/yyyy h:mm AM/PM",
+    "m/d/yyyy h:mm:ss AM/PM",
+    "h:mm",
+    "h:mm:ss",
+    "h:mm AM/PM",
+    "h:mm:ss AM/PM"
+  ]))
+})
+
 const PlaceholderValueSpec = Schema.Union([
   Schema.String,
   Schema.Array(Schema.String),
   PlaceholderImageSpec,
-  PlaceholderTableSpec
+  PlaceholderTableSpec,
+  PlaceholderSlideNumberSpec,
+  PlaceholderDateSpec
 ])
 
 const SlideRevealSpec = Schema.Literals([
@@ -181,6 +206,13 @@ export const PatchOpSchema = Schema.Union([
     background: Schema.optional(Schema.String),
     reveal: Schema.optional(SlideRevealSpec),
     animations: SlideAnimationSpec.pipe(Schema.Array, Schema.optional)
+  }),
+  Schema.Struct({
+    op: Schema.Literal("fillPlaceholders"),
+    slideIndex: PositiveInt,
+    title: Schema.optional(Schema.String),
+    body: Schema.String.pipe(Schema.Array, Schema.optional),
+    placeholders: Schema.optional(Schema.Record(Schema.String, PlaceholderValueSpec))
   }),
   Schema.Struct({
     op: Schema.Literal("setNotes"),
@@ -613,6 +645,38 @@ export const applyPatch = (
       case "potx":
       case "pptm": {
         let deck = yield* Pptx.decode(bytes)
+        const resolvePlaceholders = Effect.fnUntraced(function*(
+          placeholders: Readonly<Record<string, typeof PlaceholderValueSpec.Type>>
+        ) {
+          const resolved: Record<string, Pptx.PlaceholderContent> = {}
+          for (const [slotKey, slotVal] of Record.toEntries(placeholders)) {
+            if (typeof slotVal === "string" || !("kind" in slotVal)) {
+              resolved[slotKey] = slotVal
+            } else if (slotVal.kind === "slideNumber") {
+              resolved[slotKey] = Pptx.slideNumber()
+            } else if (slotVal.kind === "date") {
+              resolved[slotKey] = Pptx.date({ format: slotVal.format })
+            } else if (slotVal.kind === "image") {
+              const imgPath = pathApi.resolve(options.baseDir, slotVal.path)
+              const imgBytes = yield* fs.readFile(imgPath).pipe(
+                Effect.mapError((err) => failOp(`Could not read image "${slotVal.path}": ${String(err)}`))
+              )
+              resolved[slotKey] = Pptx.placeholderImage(imgBytes, {
+                ...(slotVal.alt === undefined ? {} : { alt: slotVal.alt }),
+                ...(slotVal.fit === undefined ? {} : { fit: slotVal.fit })
+              })
+            } else {
+              resolved[slotKey] = Pptx.placeholderTable(slotVal.rows, {
+                ...(slotVal.header === undefined ? {} : { header: slotVal.header }),
+                ...(slotVal.headerFill === undefined ? {} : { headerFill: slotVal.headerFill }),
+                ...(slotVal.headerColor === undefined ? {} : { headerColor: slotVal.headerColor }),
+                ...(slotVal.stripeFill === undefined ? {} : { stripeFill: slotVal.stripeFill }),
+                ...(slotVal.columnWidths === undefined ? {} : { columnWidths: slotVal.columnWidths })
+              })
+            }
+          }
+          return resolved
+        })
         for (const op of spec.ops) {
           switch (op.op) {
             case "setMetadata":
@@ -629,31 +693,7 @@ export const applyPatch = (
               break
             case "addSlide": {
               const layout = op.layout ?? "Title and Content"
-              const resolvedPlaceholders: Record<string, Pptx.PlaceholderContent> = {}
-              if (op.placeholders !== undefined) {
-                for (const [slotKey, slotVal] of Record.toEntries(op.placeholders)) {
-                  if (typeof slotVal === "string" || !("kind" in slotVal)) {
-                    resolvedPlaceholders[slotKey] = slotVal
-                  } else if (slotVal.kind === "image") {
-                    const imgPath = pathApi.resolve(options.baseDir, slotVal.path)
-                    const imgBytes = yield* fs.readFile(imgPath).pipe(
-                      Effect.mapError((err) => failOp(`Could not read image "${slotVal.path}": ${String(err)}`))
-                    )
-                    resolvedPlaceholders[slotKey] = Pptx.placeholderImage(imgBytes, {
-                      ...(slotVal.alt === undefined ? {} : { alt: slotVal.alt }),
-                      ...(slotVal.fit === undefined ? {} : { fit: slotVal.fit })
-                    })
-                  } else {
-                    resolvedPlaceholders[slotKey] = Pptx.placeholderTable(slotVal.rows, {
-                      ...(slotVal.header === undefined ? {} : { header: slotVal.header }),
-                      ...(slotVal.headerFill === undefined ? {} : { headerFill: slotVal.headerFill }),
-                      ...(slotVal.headerColor === undefined ? {} : { headerColor: slotVal.headerColor }),
-                      ...(slotVal.stripeFill === undefined ? {} : { stripeFill: slotVal.stripeFill }),
-                      ...(slotVal.columnWidths === undefined ? {} : { columnWidths: slotVal.columnWidths })
-                    })
-                  }
-                }
-              }
+              const resolvedPlaceholders = yield* resolvePlaceholders(op.placeholders ?? {})
               const newSlide = Pptx.slide(layout, {
                 ...(op.title === undefined ? {} : { title: op.title }),
                 ...(op.body === undefined ? {} : { body: op.body }),
@@ -664,6 +704,22 @@ export const applyPatch = (
                 ...(op.animations === undefined ? {} : { animations: op.animations })
               })
               deck = yield* runSyncOp(() => Pptx.append(deck, [newSlide]))
+              break
+            }
+            case "fillPlaceholders": {
+              const nodes = Pptx.nodes(deck)
+              const target = nodes[op.slideIndex - 1]
+              if (target === undefined) {
+                return yield* failOp(`Slide ${op.slideIndex} does not exist (deck has ${nodes.length} slides)`)
+              }
+              const resolvedPlaceholders = yield* resolvePlaceholders(op.placeholders ?? {})
+              deck = yield* runSyncOp(() =>
+                Pptx.fillPlaceholders(deck, target, {
+                  title: op.title,
+                  body: op.body,
+                  placeholders: resolvedPlaceholders
+                })
+              )
               break
             }
             case "setNotes": {

@@ -437,7 +437,16 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
       const picLayoutXml = Opc.getXml(Pptx.empty.package, "ppt/slideLayouts/slideLayout8.xml")!
       assert.strictEqual(descendants(picLayoutXml, "a:buNone").length, 1)
       const comparison = builtIn.find((l) => l.name === "Comparison")!
-      assert.deepStrictEqual(comparison.placeholders, ["title", "body", "obj", "body", "obj"])
+      assert.deepStrictEqual(comparison.placeholders, [
+        "title",
+        "body",
+        "obj",
+        "body",
+        "obj",
+        "dt",
+        "ftr",
+        "sldNum"
+      ])
       assert.deepStrictEqual(
         Arr.map(comparison.slots, (s) => ({ name: s.name, type: s.type, idx: s.idx })),
         [
@@ -445,7 +454,10 @@ it.layer(NodeServices.layer)("Pptx", (it) => {
           { name: "Left Heading", type: "body", idx: 1 },
           { name: "Left Content", type: "obj", idx: 2 },
           { name: "Right Heading", type: "body", idx: 3 },
-          { name: "Right Content", type: "obj", idx: 4 }
+          { name: "Right Content", type: "obj", idx: 4 },
+          { name: "Date", type: "dt", idx: 10 },
+          { name: "Footer", type: "ftr", idx: 11 },
+          { name: "Slide Number", type: "sldNum", idx: 12 }
         ]
       )
       assert.isDefined(comparison.slots[2]?.box)

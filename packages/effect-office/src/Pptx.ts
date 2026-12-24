@@ -3,12 +3,14 @@
  *
  * A `Presentation` is an immutable value and every edit returns a new one. New
  * slides fill the placeholders of a layout. Slides that are already in a
- * presentation come back as a `Node`, which can be kept, moved, copied or removed.
+ * presentation come back as a `Node`, which can be kept, moved, copied or removed,
+ * and whose placeholders `fillPlaceholders` fills.
  *
  * @stability experimental
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import { dual, pipe } from "effect/Function"
@@ -23,10 +25,13 @@ import * as ChartXml from "./internal/chartXml.ts"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
 import { inspectImage } from "./internal/images.ts"
+import { formatNumber } from "./internal/numberFormat.ts"
 import * as Fit from "./internal/pptxFit.ts"
 import * as Paragraphs from "./internal/pptxParagraph.ts"
+import { applySample, sampleLevel, samplesOf } from "./internal/pptxSample.ts"
 import * as Sizes from "./internal/pptxSize.ts"
 import * as TextStyles from "./internal/pptxStyle.ts"
+import { pruneTiming } from "./internal/pptxTiming.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
 import { readFontOrThrow } from "./internal/ttf.ts"
@@ -40,6 +45,7 @@ import {
   mapChildren,
   ownText,
   updateChild,
+  withAttributes,
   withChildren
 } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
@@ -292,7 +298,28 @@ export interface TextStyle extends RichText.TextStyle {
 export interface Text extends TextStyle {
   readonly _tag: "Text"
   readonly text: string
+  /**
+   * Shows the slide's number (`"slideNumber"`) or the date (`"date"`), as `dateFormat`
+   * says, in place of `text`. Made by `slideNumber` and `date`.
+   */
+  readonly field?: "slideNumber" | "date" | undefined
+  readonly dateFormat?: DateFormat | undefined
 }
+
+/**
+ * How a date or time that updates itself is shown, as a spreadsheet number format.
+ *
+ * **Details**
+ *
+ * These are the formats PowerPoint offers. It shows them in the language of the
+ * text, which is US English for text written here.
+ *
+ * @see date to put one on a slide
+ * @stability experimental
+ * @category models
+ * @since 0.11.0
+ */
+export type DateFormat = Paragraphs.DateFormat
 
 /**
  * How a numbered list shows its numbers, written as the first item's number.
@@ -784,6 +811,62 @@ export interface Node {
 export const text = (text: string, style?: TextStyle): Text => ({ _tag: "Text", text, ...style })
 
 /**
+ * Creates text that shows the number of the slide it is on.
+ *
+ * **Details**
+ *
+ * PowerPoint keeps the number up to date. Until it opens the file, the number is the
+ * one the slide has here, which follows when slides are added, moved or removed.
+ *
+ * **Example** (Numbering every slide)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const number = { sldNum: Pptx.slideNumber() }
+ *
+ * const deck = Pptx.append(Pptx.empty, [
+ *   Pptx.slide("Title and Content", { title: "Plan", placeholders: number }),
+ *   Pptx.slide("Title and Content", { title: "Budget", placeholders: number })
+ * ])
+ * ```
+ *
+ * @see date for the date
+ * @stability experimental
+ * @category constructors
+ * @since 0.11.0
+ */
+export const slideNumber = (style?: TextStyle): Text => ({
+  _tag: "Text",
+  text: "",
+  ...style,
+  field: "slideNumber"
+})
+
+/**
+ * Creates text that shows the current date or time.
+ *
+ * **Details**
+ *
+ * PowerPoint sets it whenever the file is opened. Until then it is the time the
+ * file was written by `encode`. `format` is `"m/d/yyyy"` unless given.
+ *
+ * **Gotchas**
+ *
+ * It reads as empty text until the presentation is encoded. For a date that stays
+ * the same, write it as plain text.
+ *
+ * @see slideNumber for the slide's number
+ * @stability experimental
+ * @category constructors
+ * @since 0.11.0
+ */
+export const date = (options?: TextStyle & { readonly format?: DateFormat | undefined }): Text => {
+  const { format, ...style } = options ?? {}
+  return { _tag: "Text", text: "", ...style, field: "date", ...(format === undefined ? {} : { dateFormat: format }) }
+}
+
+/**
  * Creates a paragraph with a list level, bullet, indents or spacing.
  *
  * **Example** (A paragraph without its layout's bullet)
@@ -1199,49 +1282,41 @@ const parsePlaceholderIdx = (raw: string | undefined): number | undefined => {
   return Number.isSafeInteger(n) ? n : undefined
 }
 
-const rawSlotsOf = (xml: Xml.Element): ReadonlyArray<InternalSlot> => {
-  const spTree = descend(xml, "p:cSld", "p:spTree")
-  if (spTree === undefined) return []
-  const out: Array<InternalSlot> = []
-  for (const node of elements(spTree)) {
-    let cNvPr: Xml.Element | undefined
-    let ph: Xml.Element | undefined
-    let xfrm: Xml.Element | undefined
-    if (node.name === "p:sp") {
-      cNvPr = descend(node, "p:nvSpPr", "p:cNvPr")
-      ph = descend(node, "p:nvSpPr", "p:nvPr", "p:ph")
-      xfrm = descend(node, "p:spPr", "a:xfrm")
-    } else if (node.name === "p:pic") {
-      cNvPr = descend(node, "p:nvPicPr", "p:cNvPr")
-      ph = descend(node, "p:nvPicPr", "p:nvPr", "p:ph")
-      xfrm = descend(node, "p:spPr", "a:xfrm")
-    } else if (node.name === "p:graphicFrame") {
-      cNvPr = descend(node, "p:nvGraphicFramePr", "p:cNvPr")
-      ph = descend(node, "p:nvGraphicFramePr", "p:nvPr", "p:ph")
-      xfrm = child(node, "p:xfrm")
-    } else {
-      continue
-    }
-    if (ph === undefined) continue
-    const rawType = ph.attributes.type
-    const rawIdx = ph.attributes.idx
-    const rawOrient = ph.attributes.orient
-    const rawSz = ph.attributes.sz
-    const idx = parsePlaceholderIdx(rawIdx)
-    const box = parseXfrmBox(xfrm)
-    out.push({
-      name: cNvPr?.attributes.name ?? "",
-      type: rawType ?? "obj",
-      rawType,
-      rawIdx,
-      rawOrient,
-      rawSz,
-      ...(idx === undefined ? {} : { idx }),
-      ...(box === undefined ? {} : { box })
-    })
-  }
-  return out
+/** The names a kind of shape gives its non-visual properties; none for shapes that fill no placeholder. */
+const nonVisual: { readonly [name: string]: string } = {
+  "p:sp": "p:nvSpPr",
+  "p:pic": "p:nvPicPr",
+  "p:graphicFrame": "p:nvGraphicFramePr"
 }
+
+const transformOf = (shape: Xml.Element): Xml.Element | undefined =>
+  shape.name === "p:graphicFrame" ? child(shape, "p:xfrm") : descend(shape, "p:spPr", "a:xfrm")
+
+const slotOf = (shape: Xml.Element): InternalSlot | undefined => {
+  const nv = nonVisual[shape.name]
+  const ph = nv === undefined ? undefined : descend(shape, nv, "p:nvPr", "p:ph")
+  if (nv === undefined || ph === undefined) return undefined
+  const rawType = ph.attributes.type
+  const rawIdx = ph.attributes.idx
+  const idx = parsePlaceholderIdx(rawIdx)
+  const box = parseXfrmBox(transformOf(shape))
+  return {
+    name: descend(shape, nv, "p:cNvPr")?.attributes.name ?? "",
+    type: rawType ?? "obj",
+    rawType,
+    rawIdx,
+    rawOrient: ph.attributes.orient,
+    rawSz: ph.attributes.sz,
+    ...(idx === undefined ? {} : { idx }),
+    ...(box === undefined ? {} : { box })
+  }
+}
+
+const rawSlotsOf = (xml: Xml.Element): ReadonlyArray<InternalSlot> =>
+  Arr.flatMap(
+    elements(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree")),
+    (shape) => Option.toArray(Option.fromUndefinedOr(slotOf(shape)))
+  )
 
 const chromePlaceholderTypes: ReadonlyArray<string> = ["dt", "ftr", "sldNum", "hdr"]
 const contentPlaceholderTypes: ReadonlyArray<string> = ["body", "subTitle", "obj", "pic", "tbl"]
@@ -1282,16 +1357,10 @@ const masterOf = (presentation: Presentation, layout: Layout): string =>
 
 /** The placeholder shapes of a layout, in the order of its slots. */
 const placeholderShapesOf = (xml: Xml.Element): ReadonlyArray<Xml.Element> =>
-  Arr.filter(elements(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree")), (node) => {
-    const nv = node.name === "p:sp"
-      ? "p:nvSpPr"
-      : node.name === "p:pic"
-      ? "p:nvPicPr"
-      : node.name === "p:graphicFrame"
-      ? "p:nvGraphicFramePr"
-      : undefined
-    return nv !== undefined && descend(node, nv, "p:nvPr", "p:ph") !== undefined
-  })
+  Arr.filter(
+    elements(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree")),
+    (shape) => slotOf(shape) !== undefined
+  )
 
 const slotsOfLayout = (presentation: Presentation, layout: Layout): ReadonlyArray<InternalSlot> => {
   const masterPath = masterOf(presentation, layout)
@@ -1812,6 +1881,451 @@ export const setNotes: {
     withPackage(self, attachNotesPart(self.package, slide.path, text))
 )
 
+// -- filling the placeholders of existing slides ----------------------------
+
+/**
+ * A placeholder of a slide that is already in a presentation, with what it holds.
+ *
+ * **Details**
+ *
+ * `name`, `idx` and `type` are what `fillPlaceholders` finds it by, and `box` is where
+ * it is, in inches. `content` is `"empty"` for a placeholder without text, and for one
+ * that the layout has and the slide does not show. `"other"` is content such as
+ * SmartArt or a video. `text` is all the text in it, with one line for each paragraph.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.11.0
+ */
+export interface SlidePlaceholder extends PlaceholderInfo {
+  readonly content: "empty" | "text" | "image" | "table" | "chart" | "other"
+  readonly text: string
+}
+
+interface SlideSlot extends InternalSlot {
+  /** The shape on the slide, and the child of the shape tree that it is or is in. */
+  readonly shape: Xml.Element | undefined
+  readonly node: Xml.Element | undefined
+  readonly layoutShape: Xml.Element | undefined
+  readonly layoutBox: PlaceholderBox | undefined
+}
+
+/**
+ * A slide's shape that fills a placeholder. PowerPoint writes one with an equation in
+ * two versions; the first is the one it shows.
+ */
+const filledShape = (node: Xml.Element): Xml.Element | undefined => {
+  if (node.name !== "mc:AlternateContent") return slotOf(node) === undefined ? undefined : node
+  for (const branch of elements(node)) {
+    const shape = Arr.filter(elements(branch), (inner) => slotOf(inner) !== undefined)[0]
+    if (shape === undefined) continue
+    // Namespaces can be declared around the versions
+    const declared = Record.filter(
+      { ...node.attributes, ...branch.attributes },
+      (_, name) => Str.startsWith("xmlns")(name)
+    )
+    return { ...shape, attributes: { ...declared, ...shape.attributes } }
+  }
+  return undefined
+}
+
+/** The layout placeholder that a slide's placeholder takes its place and formatting from. */
+const layoutSlotIndex = (slot: InternalSlot, layoutSlots: ReadonlyArray<InternalSlot>): number | undefined => {
+  const find = (matches: (candidate: InternalSlot) => boolean) =>
+    Option.getOrUndefined(Arr.findFirstIndex(layoutSlots, matches))
+  const isTitleType = (type: string) => Arr.contains(titleSlotTypes, type)
+  const isChrome = (type: string) => Arr.contains(chromePlaceholderTypes, type)
+  if (isTitleType(slot.type)) return find((candidate) => isTitleType(candidate.type))
+  if (isChrome(slot.type)) return find((candidate) => candidate.type === slot.type)
+  const isContent = (candidate: InternalSlot) => !isTitleType(candidate.type) && !isChrome(candidate.type)
+  return find((candidate) => isContent(candidate) && (candidate.idx ?? 0) === (slot.idx ?? 0)) ??
+    (slot.idx === undefined ? find((candidate) => candidate.type === slot.type) : undefined)
+}
+
+const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.02
+
+/**
+ * Whether a picture, table or chart is where filling the placeholder put it, rather
+ * than where someone moved it: a picture is centered at its own shape, and a table is
+ * as tall as its rows.
+ */
+const isPlacedIn = (box: PlaceholderBox, area: PlaceholderBox): boolean => {
+  const centered = near(box.x + box.width / 2, area.x + area.width / 2) &&
+    near(box.y + box.height / 2, area.y + area.height / 2)
+  return (centered && (near(box.width, area.width) || near(box.height, area.height))) ||
+    (near(box.x, area.x) && near(box.y, area.y) && near(box.width, area.width))
+}
+
+/** The placeholders of a slide: those of its layout in order, then any the layout does not have. */
+const slideSlots = (
+  presentation: Presentation,
+  xml: Xml.Element,
+  layout: Layout | undefined
+): ReadonlyArray<SlideSlot> => {
+  const layoutSlots = layout === undefined ? [] : slotsOfLayout(presentation, layout)
+  const layoutShapes = layout === undefined ? [] : placeholderShapesOf(layout.xml)
+  const masterXml = layout === undefined
+    ? undefined
+    : Opc.getXml(presentation.package, masterOf(presentation, layout))
+  const masterSlots = masterXml === undefined ? [] : rawSlotsOf(masterXml)
+  const onLayout = new Map<number, SlideSlot>()
+  const extra: Array<SlideSlot> = []
+  for (const node of elements(descend(xml, "p:cSld", "p:spTree") ?? el("p:spTree"))) {
+    const shape = filledShape(node)
+    const slot = shape === undefined ? undefined : slotOf(shape)
+    if (shape === undefined || slot === undefined) continue
+    const index = layoutSlotIndex(slot, layoutSlots)
+    const layoutBox = index === undefined
+      ? inheritMasterBox({ ...slot, box: undefined }, masterSlots)
+      : layoutSlots[index]!.box
+    const own = slot.box
+    const moved = own !== undefined &&
+      (layoutBox === undefined || shape.name === "p:sp" || !isPlacedIn(own, layoutBox))
+    const box = moved ? own : layoutBox
+    const { box: _, ...rest } = slot
+    const found: SlideSlot = {
+      ...rest,
+      ...(box === undefined ? {} : { box }),
+      shape,
+      node,
+      layoutShape: index === undefined ? undefined : layoutShapes[index],
+      layoutBox: moved ? undefined : layoutBox
+    }
+    if (index === undefined || onLayout.has(index)) extra.push(found)
+    else onLayout.set(index, found)
+  }
+  return [
+    ...Arr.map(layoutSlots, (slot, index): SlideSlot =>
+      onLayout.get(index) ??
+        { ...slot, shape: undefined, node: undefined, layoutShape: layoutShapes[index], layoutBox: slot.box }),
+    ...extra
+  ]
+}
+
+const layoutOfSlide = (presentation: Presentation, path: string): Layout | undefined => {
+  const layoutPath = Opc.related(presentation.package, path, "slideLayout")[0]
+  return presentation.pipe(layoutsOf, Arr.filter((layout) => layout.path === layoutPath))[0]
+}
+
+const slidePosition = (presentation: Presentation, path: string): Option.Option<number> =>
+  presentation.pipe(slideIds, Arr.findFirstIndex((slide) => slide.path === path))
+
+const slideXml = (presentation: Presentation, slide: Node): Xml.Element => {
+  const xml = Option.isSome(slidePosition(presentation, slide.path))
+    ? Opc.getXml(presentation.package, slide.path)
+    : undefined
+  if (xml === undefined) throw notFound(`The presentation has no slide "${slide.path}"`)
+  return xml
+}
+
+const contentOf = (shape: Xml.Element | undefined, text: string): SlidePlaceholder["content"] => {
+  if (shape === undefined) return "empty"
+  if (shape.name === "p:sp") return Str.isEmpty(Str.trim(text)) && !hasEquation(shape) ? "empty" : "text"
+  if (shape.name === "p:pic") return isMedia(shape) ? "other" : "image"
+  const data = descend(shape, "a:graphic", "a:graphicData")
+  return child(data, "a:tbl") !== undefined ? "table" : child(data, "c:chart") !== undefined ? "chart" : "other"
+}
+
+const hasEquation = (shape: Xml.Element): boolean => descendants(shape, "m:oMath").length > 0
+
+const isMedia = (picture: Xml.Element): boolean =>
+  Arr.some(
+    elements(descend(picture, "p:nvPicPr", "p:nvPr") ?? el("p:nvPr")),
+    (node) => Arr.contains(["a:videoFile", "a:audioFile", "a:audioCd", "a:wavAudioFile", "a:quickTimeFile"], node.name)
+  )
+
+/**
+ * Lists the placeholders of a slide that is already in a presentation, with what
+ * each one holds.
+ *
+ * **Details**
+ *
+ * They come in the order of the slide's layout, including those the slide does not
+ * show, followed by any that the layout does not have. The names are the slide's own,
+ * which can differ from those `layoutInfo` lists for the layout.
+ *
+ * **Gotchas**
+ *
+ * Throws when the slide is not in the presentation.
+ *
+ * @see fillPlaceholders to fill them
+ * @stability experimental
+ * @category accessors
+ * @since 0.11.0
+ */
+export const placeholders: {
+  (slide: Node): (self: Presentation) => ReadonlyArray<SlidePlaceholder>
+  (self: Presentation, slide: Node): ReadonlyArray<SlidePlaceholder>
+} = dual(2, (self: Presentation, slide: Node): ReadonlyArray<SlidePlaceholder> =>
+  Arr.map(
+    slideSlots(self, slideXml(self, slide), layoutOfSlide(self, slide.path)),
+    ({ box, idx, name, shape, type }): SlidePlaceholder => {
+      const text = shape === undefined ? "" : textOf(shape)
+      return {
+        name,
+        type,
+        ...(idx === undefined ? {} : { idx }),
+        ...(box === undefined ? {} : { box }),
+        content: contentOf(shape, text),
+        text
+      }
+    }
+  ))
+
+const autofitNames: ReadonlyArray<string> = ["a:noAutofit", "a:normAutofit", "a:spAutoFit"]
+
+/** Replaces the text of a shape, keeping the shape, its box and the look of its text. */
+const replaceShapeText = (
+  shape: Xml.Element,
+  items: ReadonlyArray<Paragraphs.ParagraphItem>,
+  inherited: TextStyles.TextContext,
+  box: PlaceholderBox | undefined,
+  fonts: Fit.Fonts
+): Xml.Element => {
+  const body = child(shape, "p:txBody") ?? el("p:txBody")
+  const samples = samplesOf(body)
+  const context = TextStyles.withLevels(
+    TextStyles.shapeContext(inherited, shape),
+    new Map(Arr.map(Arr.fromIterable(samples), ([level, sample]) => [level, sampleLevel(sample)] as const))
+  )
+  const written = Arr.map(items.length === 0 ? [""] : items, (item) => Paragraphs.writeParagraph(item, context))
+  const fitted = placeholderFit(context, box, written, fonts)
+  const bodyPr = child(body, "a:bodyPr") ?? el("a:bodyPr")
+  // The scale that was there fitted the old text
+  const autofit = fitted.bodyChildren[0] ??
+    (child(bodyPr, "a:normAutofit") === undefined ? undefined : el("a:normAutofit"))
+  const others = Arr.filter(elements(bodyPr), (node) => !Arr.contains(autofitNames, node.name))
+  const warp = Arr.filter(others, (node) => node.name === "a:prstTxWarp")
+  const nextBodyPr = autofit === undefined
+    ? bodyPr
+    : withChildren(bodyPr, [...warp, autofit, ...Arr.filter(others, (node) => node.name !== "a:prstTxWarp")])
+  const nextBody = el("p:txBody", body.attributes, [
+    nextBodyPr,
+    child(body, "a:lstStyle") ?? el("a:lstStyle"),
+    ...Arr.map(written, ({ element, layout }) => applySample(element, samples.get(layout.level)))
+  ])
+  const resized = fitted.properties[0]
+  return pipe(
+    updateChild(shape, "p:txBody", ["p:extLst"], () => nextBody),
+    (next) =>
+      resized === undefined
+        ? next
+        : updateChild(
+          next,
+          "p:spPr",
+          ["p:style", "p:txBody"],
+          (properties = el("p:spPr")) =>
+            updateChild(
+              properties,
+              "a:xfrm",
+              Arr.map(elements(properties), (node) => node.name),
+              (xfrm) => el("a:xfrm", xfrm?.attributes ?? {}, resized.children)
+            )
+        )
+  )
+}
+
+/** Shows another picture in the frame of one that was there: its outline, effects, shape and rotation. */
+const reframePicture = (before: Xml.Element, after: Xml.Element): Xml.Element => {
+  const frame = child(before, "p:spPr") ?? el("p:spPr")
+  const placed = child(after, "p:spPr")!
+  const rotation = descend(frame, "a:xfrm")?.attributes.rot
+  const xfrm = child(placed, "a:xfrm")
+  const kept = Arr.filter(elements(frame), (node) => node.name !== "a:xfrm")
+  const style = Arr.filter(elements(before), (node) => node.name === "p:style")
+  return withChildren(after, [
+    ...Arr.filter(elements(after), (node) => node.name !== "p:spPr"),
+    el("p:spPr", frame.attributes, [
+      ...(xfrm === undefined ? [] : [rotation === undefined ? xfrm : withAttributes(xfrm, { rot: rotation })]),
+      ...(kept.length === 0 ? Arr.filter(elements(placed), (node) => node.name !== "a:xfrm") : kept)
+    ]),
+    ...style
+  ])
+}
+
+const namespacedValues = (element: Xml.Element): ReadonlyArray<string> => [
+  ...Arr.flatMap(
+    Record.toEntries(element.attributes),
+    ([name, value]) => Str.includes(":")(name) && !Str.startsWith("xmlns")(name) ? [value] : []
+  ),
+  ...Arr.flatMap(elements(element), namespacedValues)
+]
+
+/** Removes the parts that only the replaced shapes linked to, such as an old picture. */
+const dropUnusedParts = (pkg: Opc.Package, path: string, replaced: ReadonlyArray<Xml.Element>): Opc.Package => {
+  const used = new Set(namespacedValues(Opc.getXml(pkg, path)!))
+  const dropped = new Set(Arr.filter(Arr.flatMap(replaced, namespacedValues), (id) => !used.has(id)))
+  const rels = Opc.relationships(pkg, path)
+  const keptPaths = new Set(Arr.flatMap(rels, (rel) => dropped.has(rel.id) ? [] : [rel.path]))
+  return Opc.unlink(
+    pkg,
+    path,
+    Arr.flatMap(rels, (rel) => dropped.has(rel.id) && !keptPaths.has(rel.path) ? [rel.path] : [])
+  )
+}
+
+/**
+ * Fills placeholders of a slide that is already in a presentation, replacing what
+ * they hold.
+ *
+ * **When to use**
+ *
+ * Use to complete a template whose slides are already laid out, such as a report with
+ * a sample of every slide. For a new slide on a layout, use `slide` with `append`.
+ *
+ * **Details**
+ *
+ * `title`, `body` and `placeholders` are those of `slide`. The keys in `placeholders`
+ * match a name, `idx` or unique type that `placeholders` lists for the slide, and the
+ * placeholders that are not named stay as they are. One that the layout has and the
+ * slide does not show is added, but a key that also matches one it shows means that one.
+ *
+ * Text takes the look of the text it replaces: each paragraph has the formatting of the
+ * first one at its list level, as far as all of that paragraph's text shares it, unless
+ * it sets its own. Text is then fitted to its box as the slide asks. A picture that
+ * replaces a picture keeps its frame, while tables and charts look as they are given.
+ * Everything goes where the slide has its placeholder.
+ *
+ * The placeholder's animations stay. Those of paragraphs, or of parts of a table or
+ * chart, that are no longer there are removed.
+ *
+ * **Gotchas**
+ *
+ * Throws when the slide is not in the presentation, or has no such placeholder, or the
+ * placeholder cannot hold the content, such as text in one for pictures.
+ *
+ * **Example** (Copying a sample slide for each region)
+ *
+ * ```ts
+ * import { Pptx } from "@jpowersdev/effect-office"
+ * import * as Arr from "effect/Array"
+ *
+ * const regions = [
+ *   { name: "North", points: ["Sales up 12%", "Two new stores"] },
+ *   { name: "South", points: ["Sales up 4%"] }
+ * ]
+ *
+ * const template = Pptx.append(Pptx.empty, [
+ *   Pptx.slide("Title and Content", { title: "Region", body: ["Points"] })
+ * ])
+ *
+ * const copies = Pptx.flatMap(template, (sample) => Arr.map(regions, () => sample))
+ *
+ * const deck = Arr.reduce(Arr.zip(Pptx.nodes(copies), regions), copies, (deck, [slide, region]) =>
+ *   Pptx.fillPlaceholders(deck, slide, { title: region.name, body: region.points }))
+ * ```
+ *
+ * @see placeholders to list what a slide has
+ * @stability experimental
+ * @category editing
+ * @since 0.11.0
+ */
+export const fillPlaceholders: {
+  (slide: Node, fills: {
+    readonly title?: RichText.Content | undefined
+    readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
+    readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
+  }): (self: Presentation) => Presentation
+  (self: Presentation, slide: Node, fills: {
+    readonly title?: RichText.Content | undefined
+    readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
+    readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
+  }): Presentation
+} = dual(3, (self: Presentation, slide: Node, options: {
+  readonly title?: RichText.Content | undefined
+  readonly body?: ReadonlyArray<RichText.Content | Paragraph> | undefined
+  readonly placeholders?: Readonly<Record<string, PlaceholderContent | undefined>> | undefined
+}): Presentation => {
+  const xml = slideXml(self, slide)
+  const layout = layoutOfSlide(self, slide.path)
+  const slots = slideSlots(self, xml, layout)
+  const { fills } = resolveLayoutFills(
+    layout === undefined ? "slide" : `slide on layout "${layout.name}"`,
+    slots,
+    options,
+    (index) => slots[index]!.shape !== undefined
+  )
+  if (fills.size === 0) return self
+  const masterPath = layout === undefined ? "" : masterOf(self, layout)
+  const fonts = fontsOf(self)
+  let pkg = self.package
+  let nextId = nextShapeId(xml)
+  const replaced = new Map<Xml.Element, Xml.Element>()
+  const added: Array<Xml.Element> = []
+  const changed = new Map<string, number | undefined>()
+
+  Arr.forEach(slots, (slot, index) => {
+    const fill = fills.get(index)
+    if (fill === undefined) return
+    const { box, node, shape: before } = slot
+    const properties = before === undefined ? undefined : descend(before, nonVisual[before.name]!, "p:cNvPr")
+    const id = parsePlaceholderIdx(properties?.attributes.id) ?? nextId++
+    const name = slot.name.length > 0 ? slot.name : undefined
+    const reference = placeholderRef(slot)
+    // One in the place its layout gives it goes on taking its box from there
+    const ownBox = box !== undefined && slot.layoutBox === undefined
+    let after: Xml.Element
+    if (fill._tag === "TextFill") {
+      const start = before?.name === "p:sp" ? before : shape(
+        id,
+        fill.fallbackName,
+        el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+        [reference],
+        ownBox ? [Theme.transform(box)] : [],
+        [],
+        {},
+        [],
+        name
+      )
+      const inherited = TextStyles.placeholderContext(self.package, self.main, masterPath, slot.layoutShape ?? start)
+      after = replaceShapeText(start, fill.paragraphs, inherited, box, fonts)
+      changed.set(String(id), Math.max(1, fill.paragraphs.length))
+    } else {
+      changed.set(String(id), undefined)
+      if (fill._tag === "ImageFill") {
+        const [updated, picture] = placeholderPicture(pkg, slide.path, fill.value, box, reference, name, ownBox)
+        pkg = updated
+        after = before?.name === "p:pic" && !isMedia(before) ? reframePicture(before, picture(id)) : picture(id)
+      } else {
+        const frame = box ?? fallbackSlideBox(self)
+        if (fill._tag === "TableFill") {
+          after = buildTableShape({ ...fill.value, ...frame, _tag: "Table" }, [reference], name, true)(id)
+        } else {
+          const [updated, relId] = addChartPart(pkg, slide.path, fill.value.chart)
+          pkg = updated
+          after = chartFrame(relId, frame, [reference], name)(id)
+        }
+      }
+    }
+    if (node === undefined) added.push(after)
+    else replaced.set(node, after)
+  })
+
+  const filled = mapChildren(
+    xml,
+    (part) =>
+      part.name !== "p:cSld" ? part : updateChild(part, "p:spTree", [], (tree = Theme.shapeTree([])) => {
+        const isExtension = (item: Xml.Element) => item.name === "p:extLst"
+        const shapes = Arr.filter(elements(tree), (item) => !isExtension(item))
+        return withChildren(tree, [
+          ...Arr.map(shapes, (item) => replaced.get(item) ?? item),
+          ...added,
+          ...Arr.filter(elements(tree), isExtension)
+        ])
+      })
+  )
+  const next = pruneTiming(filled, changed) ?? filled
+  const position = Option.getOrElse(slidePosition(self, slide.path), () => 0)
+  return withPackage(
+    self,
+    pipe(
+      Opc.setXml(pkg, slide.path, next),
+      (updated) => dropUnusedParts(updated, slide.path, Arr.fromIterable(replaced.keys())),
+      (updated) => numberSlide(updated, slide.path, firstSlideNumber(self) + position)
+    )
+  )
+})
+
 const parseTimingTrigger = (nodeType: string | undefined): AnimationTrigger | undefined =>
   nodeType === "clickEffect"
     ? "click"
@@ -2179,6 +2693,14 @@ const setSlides = (self: Presentation, slides: ReadonlyArray<Slide | Node>): Pre
       "xmlns:r": Theme.relationships
     })
   })
+  // Slides that are new or have moved show their new number
+  const paths = new Map(Arr.map(Opc.relationships(pkg, self.main), (rel) => [rel.id, rel.path]))
+  const firstNumber = firstSlideNumber(self)
+  Arr.forEach(ids, (element, index) => {
+    if (existing[index]?.element !== element) {
+      pkg = numberSlide(pkg, paths.get(relationshipId(element))!, firstNumber + index)
+    }
+  })
   const removed = Arr.filter(existing, (slide) => !used.has(slide.path))
   const removedIds = new Set(Arr.map(removed, (slide) => slide.element.attributes.id))
   const main = updateChild(
@@ -2191,6 +2713,26 @@ const setSlides = (self: Presentation, slides: ReadonlyArray<Slide | Node>): Pre
     self,
     Opc.unlink(Opc.setXml(pkg, self.main, main), self.main, Arr.map(removed, (slide) => slide.path))
   )
+}
+
+const firstSlideNumber = (presentation: Presentation): number =>
+  Option.getOrElse(Num.parse(root(presentation).attributes.firstSlideNum ?? ""), () => 1)
+
+const setFieldText = (field: Xml.Element, text: string): Xml.Element =>
+  updateChild(field, "a:t", [], () => el("a:t", {}, [text]))
+
+/** Shows a number in the slide number fields of a slide. */
+const numberSlide = (pkg: Opc.Package, path: string, number: number): Opc.Package => {
+  const xml = Opc.getXml(pkg, path)
+  if (xml === undefined) return pkg
+  const text = String(number)
+  const visit = (node: Xml.Element): Xml.Element =>
+    node.name !== "a:fld"
+      ? mapChildren(node, visit)
+      : node.attributes.type === "slidenum" && ownText(child(node, "a:t")) !== text
+      ? setFieldText(node, text)
+      : node
+  return Opc.setXml(pkg, path, visit(xml))
 }
 
 // Sections list their slides by id too, in an extension
@@ -2752,51 +3294,49 @@ type ResolvedFill =
   | { readonly _tag: "TableFill"; readonly value: PlaceholderTable }
   | { readonly _tag: "ChartFill"; readonly value: PlaceholderChart }
 
+/**
+ * Finds the slot a key names. `where` says what the slots are on, such as
+ * `layout "Title Only"`, and `isShown` which of several a slide shows, as those come
+ * before the ones that only its layout has.
+ */
 const resolveSlotIndex = (
-  layoutName: string,
+  where: string,
   slots: ReadonlyArray<InternalSlot>,
   key: string,
-  allowShorthands = false
+  allowShorthands = false,
+  isShown?: (index: number) => boolean
 ): number => {
+  const matching = (matches: (slot: InternalSlot) => boolean): ReadonlyArray<number> => {
+    const found = Arr.filter(Arr.makeBy(slots.length, (i) => i), (i) => matches(slots[i]!))
+    const shown = isShown === undefined ? [] : Arr.filter(found, isShown)
+    return shown.length === 0 ? found : shown
+  }
   if (key.length > 0) {
-    const byName: Array<number> = []
-    for (let i = 0; i < slots.length; i++) {
-      if (slots[i]!.name === key) byName.push(i)
-    }
+    const byName = matching((slot) => slot.name === key)
     if (byName.length === 1) return byName[0]!
     if (byName.length > 1) {
       throw unsupported(
-        `Placeholder name "${key}" matches multiple slots in layout "${layoutName}"; address it by numeric idx instead`
+        `Placeholder name "${key}" matches multiple slots in ${where}; address it by numeric idx instead`
       )
     }
   }
   const targetIdx = parsePlaceholderIdx(key)
   if (targetIdx !== undefined) {
-    const byIdx: Array<number> = []
-    for (let i = 0; i < slots.length; i++) {
-      if (slots[i]!.idx === targetIdx) byIdx.push(i)
-    }
-    if (byIdx.length === 0 && targetIdx === 0) {
-      for (let i = 0; i < slots.length; i++) {
-        if (slots[i]!.rawIdx === undefined) byIdx.push(i)
-      }
-    }
+    const exact = matching((slot) => slot.idx === targetIdx)
+    const byIdx = exact.length === 0 && targetIdx === 0 ? matching((slot) => slot.rawIdx === undefined) : exact
     if (byIdx.length === 1) return byIdx[0]!
     if (byIdx.length > 1) {
       throw unsupported(
-        `Placeholder idx ${key} matches multiple slots in layout "${layoutName}"; address it by shape name instead`
+        `Placeholder idx ${key} matches multiple slots in ${where}; address it by shape name instead`
       )
     }
   }
-  const byType: Array<number> = []
-  for (let i = 0; i < slots.length; i++) {
-    if (slots[i]!.type === key) byType.push(i)
-  }
+  const byType = matching((slot) => slot.type === key)
   if (byType.length === 1) return byType[0]!
   if (byType.length > 1) {
-    const matching = Arr.join(", ")(Arr.map(byType, (i) => formatSlot(slots[i]!)))
+    const matched = Arr.join(", ")(Arr.map(byType, (i) => formatSlot(slots[i]!)))
     throw unsupported(
-      `Placeholder type "${key}" matches multiple slots in layout "${layoutName}" (${matching}); address by shape name or numeric idx instead`
+      `Placeholder type "${key}" matches multiple slots in ${where} (${matched}); address by shape name or numeric idx instead`
     )
   }
   if (allowShorthands) {
@@ -2807,7 +3347,7 @@ const resolveSlotIndex = (
     }
   }
   const available = slots.length === 0 ? "(none)" : Arr.join(", ")(Arr.map(slots, formatSlot))
-  throw notFound(`Layout "${layoutName}" has no placeholder "${key}", available: ${available}`)
+  throw notFound(`${Str.capitalize(where)} has no placeholder "${key}", available: ${available}`)
 }
 
 interface ResolvedLayoutFills {
@@ -2817,9 +3357,10 @@ interface ResolvedLayoutFills {
 }
 
 const resolveLayoutFills = (
-  layoutName: string,
+  where: string,
   slots: ReadonlyArray<InternalSlot>,
-  slide: Slide
+  slide: Pick<Slide, "title" | "body" | "placeholders">,
+  isShown?: (index: number) => boolean
 ): ResolvedLayoutFills => {
   const fills = new Map<number, ResolvedFill>()
 
@@ -2830,7 +3371,7 @@ const resolveLayoutFills = (
   ): number | undefined => {
     if (paragraphs === undefined) return undefined
     const found = Arr.findFirstIndex(slots, (s) => Arr.contains(accepts, s.type))
-    if (Option.isNone(found)) throw notFound(`The layout "${layoutName}" has no place for a ${kind}`)
+    if (Option.isNone(found)) throw notFound(`The ${where} has no place for a ${kind}`)
     fills.set(found.value, { _tag: "TextFill", fallbackName: kind, paragraphs })
     return found.value
   }
@@ -2841,11 +3382,11 @@ const resolveLayoutFills = (
   if (slide.placeholders !== undefined) {
     for (const [key, value] of Record.toEntries(slide.placeholders)) {
       if (value === undefined) continue
-      const slotIndex = resolveSlotIndex(layoutName, slots, key)
+      const slotIndex = resolveSlotIndex(where, slots, key, false, isShown)
       const slot = slots[slotIndex]!
       if (fills.has(slotIndex)) {
         throw unsupported(
-          `Placeholder ${formatSlot(slot)} is filled more than once in layout "${layoutName}"`
+          `Placeholder ${formatSlot(slot)} is filled more than once in ${where}`
         )
       }
       if (Predicate.isTagged(value, "PlaceholderImage")) {
@@ -2962,6 +3503,49 @@ const fitImage = (
   return { box, srcRect: srcRectOf({ ...sides, top: sides.top + extra, bottom: sides.bottom + extra }) }
 }
 
+/** A picture that fills a placeholder. One in its layout's place inherits its box unless its size differs. */
+const placeholderPicture = (
+  pkg: Opc.Package,
+  path: string,
+  value: PlaceholderImage,
+  box: PlaceholderBox | undefined,
+  reference: Xml.Element,
+  name: string | undefined,
+  ownBox: boolean
+): readonly [Opc.Package, (id: number) => Xml.Element] => {
+  const info = inspectImage(value.bytes)
+  const [updated, relId] = Opc.addBinary(pkg, path, {
+    prefix: "ppt/media/image",
+    extension: info.extension,
+    type: "image",
+    contentType: info.contentType,
+    bytes: value.bytes
+  })
+  const fit = value.fit ?? "contain"
+  const placed = fitImage(info, box, fit, value.crop)
+  const properties = placed.box !== undefined && (ownBox || fit === "contain")
+    ? [Theme.transform(placed.box), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
+    : []
+  return [updated, (id) =>
+    el("p:pic", {}, [
+      el("p:nvPicPr", {}, [
+        el("p:cNvPr", {
+          id: String(id),
+          name: name ?? `Picture ${id - 1}`,
+          ...(value.alt === undefined ? {} : { descr: value.alt })
+        }),
+        el("p:cNvPicPr", {}, [el("a:picLocks", { noGrp: "1", noChangeAspect: "1" })]),
+        el("p:nvPr", {}, [reference])
+      ]),
+      el("p:blipFill", {}, [
+        el("a:blip", { "r:embed": relId }),
+        ...placed.srcRect,
+        el("a:stretch", {}, [el("a:fillRect")])
+      ]),
+      el("p:spPr", {}, properties)
+    ])]
+}
+
 const buildPlaceholderShapes = (
   pkg: Opc.Package,
   presentation: Presentation,
@@ -2990,40 +3574,10 @@ const buildPlaceholderShapes = (
     const slotName = slot.name.length > 0 ? slot.name : undefined
 
     if (fill._tag === "ImageFill") {
-      const value = fill.value
-      const info = inspectImage(value.bytes)
-      const [updated, relId] = Opc.addBinary(nextPkg, path, {
-        prefix: "ppt/media/image",
-        extension: info.extension,
-        type: "image",
-        contentType: info.contentType,
-        bytes: value.bytes
-      })
+      const [updated, picture] = placeholderPicture(nextPkg, path, fill.value, slot.box, reference, slotName, false)
       nextPkg = updated
-      const descr = value.alt === undefined ? {} : { descr: value.alt }
-      const placed = slot.box === undefined
-        ? fitImage(info, undefined, value.fit ?? "contain", value.crop)
-        : fitImage(info, slot.box, value.fit ?? "contain", value.crop)
-      const srcRect = placed.srcRect
-      const spPrChildren: ReadonlyArray<Xml.Element> = (value.fit ?? "contain") === "contain" && slot.box !== undefined
-        ? [Theme.transform(placed.box!), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]
-        : []
       emitted.push({ slotIndex, slot, spid, paragraphs: undefined })
-      shapeMakers.push((id) =>
-        el("p:pic", {}, [
-          el("p:nvPicPr", {}, [
-            el("p:cNvPr", { id: String(id), name: slotName ?? `Picture ${id - 1}`, ...descr }),
-            el("p:cNvPicPr", {}, [el("a:picLocks", { noGrp: "1", noChangeAspect: "1" })]),
-            el("p:nvPr", {}, [reference])
-          ]),
-          el("p:blipFill", {}, [
-            el("a:blip", { "r:embed": relId }),
-            ...srcRect,
-            el("a:stretch", {}, [el("a:fillRect")])
-          ]),
-          el("p:spPr", {}, spPrChildren)
-        ])
-      )
+      shapeMakers.push(picture)
     } else if (fill._tag === "TableFill") {
       const box = slot.box ?? fallbackSlideBox(presentation)
       emitted.push({ slotIndex, slot, spid, paragraphs: undefined })
@@ -3242,7 +3796,7 @@ const buildSlideTiming = (
           ? standardSlots.titleSlotIndex
           : anim.target === "body" && standardSlots.bodySlotIndex !== undefined
           ? standardSlots.bodySlotIndex
-          : resolveSlotIndex(layoutName, slots, anim.target, true)
+          : resolveSlotIndex(`layout "${layoutName}"`, slots, anim.target, true)
         const ep = bySlotIndex.get(slotIndex)
         if (ep === undefined) {
           throw notFound(`Animated placeholder "${anim.target}" is not filled on this slide`)
@@ -3507,7 +4061,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
   let timingXml: Xml.Element | undefined
   if (matchingLayouts.length === 1) {
     const slots = slotsOfLayout(presentation, layout)
-    const resolvedFills = resolveLayoutFills(slide.layout, slots, slide)
+    const resolvedFills = resolveLayoutFills(`layout "${slide.layout}"`, slots, slide)
     const built = buildPlaceholderShapes(pkg, presentation, path, layout, slots, resolvedFills.fills)
     timingXml = buildSlideTiming(slide.layout, slots, built.emitted, resolvedFills, slide)
     nextPkg = built.nextPkg
@@ -3523,7 +4077,7 @@ const addSlide = (pkg: Opc.Package, presentation: Presentation, slide: Slide, pa
     for (const candidate of matchingLayouts) {
       const candidateSlots = slotsOfLayout(presentation, candidate)
       try {
-        const candidateFills = resolveLayoutFills(slide.layout, candidateSlots, slide)
+        const candidateFills = resolveLayoutFills(`layout "${slide.layout}"`, candidateSlots, slide)
         const built = buildPlaceholderShapes(pkg, presentation, path, candidate, candidateSlots, candidateFills.fills)
         const candidateTiming = buildSlideTiming(slide.layout, candidateSlots, built.emitted, candidateFills, slide)
         resolved = {
@@ -3892,8 +4446,11 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeEr
       ...Arr.flatMap(layoutPaths, (layoutPath) => Opc.related(pkg, layoutPath, "slideMaster"))
     ])
     for (const masterPath of allMasters) {
-      if (!pkg.parts.has(masterPath)) continue
-      pkg = yield* Opc.parseParts(pkg, [masterPath]).pipe(Effect.orElseSucceed(() => pkg))
+      // The theme names the fonts that text is measured in
+      for (const path of [masterPath, ...Opc.related(pkg, masterPath, "theme")]) {
+        if (!pkg.parts.has(path)) continue
+        pkg = yield* Opc.parseParts(pkg, [path]).pipe(Effect.orElseSucceed(() => pkg))
+      }
     }
     // A chart that cannot be read is left as it is, and not listed by `charts`
     const chartPaths = Arr.flatMap(
@@ -3909,11 +4466,45 @@ export const decode: (bytes: Uint8Array) => Effect.Effect<Presentation, OfficeEr
   }
 )
 
+/** Shows the current time in the date fields of slides that show nothing yet. */
+const stampDates = (self: Presentation, now: DateTime.Zoned): Opc.Package => {
+  const { day, hour, minute, month, second, year } = DateTime.toParts(now)
+  // Days since the end of 1899, as spreadsheets count them
+  const serial = DateTime.toEpochMillis(DateTime.makeUnsafe({ year, month, day, hour, minute, second })) / 86_400_000 +
+    25_569
+  const visit = (node: Xml.Element): Xml.Element => {
+    if (node.name !== "a:fld") return mapChildren(node, visit)
+    const format = dateFormatOf.get(node.attributes.type ?? "")
+    return format === undefined || ownText(child(node, "a:t")) !== ""
+      ? node
+      : setFieldText(node, formatNumber(serial, format))
+  }
+  return Arr.reduce(Opc.related(self.package, self.main, "slide"), self.package, (pkg, path) => {
+    const xml = Opc.getXml(pkg, path)
+    return xml === undefined ? pkg : Opc.setXml(pkg, path, visit(xml))
+  })
+}
+
+const dateFormatOf: ReadonlyMap<string, string> = new Map(
+  Arr.map(Record.toEntries(Paragraphs.dateFormats), ([format, type]) => [type, format])
+)
+
 /**
  * Writes a PowerPoint presentation.
+ *
+ * **Details**
+ *
+ * Dates made by `date` show the current time, in the time zone of
+ * `DateTime.CurrentTimeZone` when it is provided and otherwise the system's.
  *
  * @stability experimental
  * @category encoding
  * @since 0.1.0
  */
-export const encode = (self: Presentation): Effect.Effect<Uint8Array, OfficeError> => Opc.encode(self.package)
+export const encode: (self: Presentation) => Effect.Effect<Uint8Array, OfficeError> = Effect.fnUntraced(
+  function*(self: Presentation) {
+    const now = yield* DateTime.now
+    const zone = yield* Effect.serviceOption(DateTime.CurrentTimeZone)
+    return yield* Opc.encode(stampDates(self, DateTime.setZone(now, Option.getOrElse(zone, DateTime.zoneMakeLocal))))
+  }
+)

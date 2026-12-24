@@ -134,6 +134,7 @@ export const inspectBytes = (
               index: index + 1,
               layout: node.layout,
               title: node.title,
+              placeholders: Pptx.placeholders(deck, node),
               hasNotes: Pptx.notes(deck, node) !== undefined,
               animations: Pptx.animations(deck, node).length
             })),

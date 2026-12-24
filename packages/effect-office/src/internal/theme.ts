@@ -107,10 +107,54 @@ const content: Placeholder = {
   width: 11.83,
   height: 5
 }
+// The date, footer and slide number along the bottom, which a slide shows once it fills them
+const chrome: ReadonlyArray<Placeholder & { readonly align: string }> = [
+  { name: "Date", type: "dt", index: "10", align: "l", x: 0.75, y: 6.95, width: 2.95, height: 0.4 },
+  { name: "Footer", type: "ftr", index: "11", align: "ctr", x: 4.42, y: 6.95, width: 4.5, height: 0.4 },
+  { name: "Slide Number", type: "sldNum", index: "12", align: "r", x: 9.63, y: 6.95, width: 2.95, height: 0.4 }
+]
+
+const chromePlaceholders = (from: number): ReadonlyArray<Xml.Element> =>
+  Arr.map(chrome, (options, index) =>
+    el("p:sp", {}, [
+      el("p:nvSpPr", {}, [
+        el("p:cNvPr", { id: String(from + index), name: options.name }),
+        el("p:cNvSpPr", {}, [el("a:spLocks", { noGrp: "1" })]),
+        el("p:nvPr", {}, [el("p:ph", { type: options.type, sz: "quarter", idx: options.index! })])
+      ]),
+      el("p:spPr", {}, [transform(options), el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]),
+      el("p:txBody", {}, [
+        el("a:bodyPr", { anchor: "ctr" }, [el("a:normAutofit")]),
+        el("a:lstStyle", {}, [
+          el("a:lvl1pPr", { algn: options.align }, [
+            el("a:defRPr", { sz: "1200" }, [
+              el("a:solidFill", {}, [
+                el("a:schemeClr", { val: "tx1" }, [el("a:lumMod", { val: "65000" }), el("a:lumOff", { val: "35000" })])
+              ])
+            ])
+          ])
+        ]),
+        el(
+          "a:p",
+          {},
+          options.type === "sldNum"
+            ? [
+              el("a:fld", { id: "{7D1F3A52-6C0B-4E8E-9B53-2A41C7E0D916}", type: "slidenum" }, [
+                el("a:rPr", { lang: "en-US" }),
+                el("a:t", {}, ["\u2039#\u203a"])
+              ])
+            ]
+            : [el("a:endParaRPr", { lang: "en-US" })]
+        )
+      ])
+    ]))
+
 const masterBody: Placeholder = { ...content, type: "body" }
 
 const common = (shapes: ReadonlyArray<Placeholder>, attributes: { readonly [name: string]: string } = {}) =>
-  el("p:cSld", attributes, [shapeTree(Arr.map(shapes, placeholder))])
+  el("p:cSld", attributes, [
+    shapeTree([...Arr.map(shapes, placeholder), ...chromePlaceholders(shapes.length + 2)])
+  ])
 
 const inheritColors = el("p:clrMapOvr", {}, [el("a:masterClrMapping")])
 
@@ -167,7 +211,7 @@ export const master = (layoutIds: ReadonlyArray<string>): Xml.Element =>
   el("p:sldMaster", xmlns, [
     el("p:cSld", {}, [
       el("p:bg", {}, [el("p:bgPr", {}, [schemeFill("bg1"), el("a:effectLst")])]),
-      shapeTree(Arr.map([title, masterBody], placeholder))
+      shapeTree([...Arr.map([title, masterBody], placeholder), ...chromePlaceholders(4)])
     ]),
     el("p:clrMap", {
       bg1: "lt1",

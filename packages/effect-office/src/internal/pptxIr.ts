@@ -21,14 +21,15 @@ import { ommlToTex } from "./omml.ts"
 import type { MergedArea } from "./spans.ts"
 import { child, childrenNamed, descend, descendants, elements, ownText } from "./xml.ts"
 
-const readParagraphInlines = (p: Xml.Element): ReadonlyArray<IrInline> => {
+/** `fields` says whether to read slide numbers and dates, which are left out where they only decorate the slide. */
+const readParagraphInlines = (p: Xml.Element, fields = true): ReadonlyArray<IrInline> => {
   const out: Array<IrInline> = []
   for (const node of elements(p)) {
     if (node.name === "a:br") {
       out.push({ _tag: "HardBreak" })
       continue
     }
-    if (node.name !== "a:r") {
+    if (node.name !== "a:r" && !(fields && node.name === "a:fld")) {
       for (const math of descendants(node, "m:oMath")) {
         const tex = ommlToTex(math)
         if (tex.length > 0) {
@@ -117,7 +118,7 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
       const isTitle = ph === "title" || ph === "ctrTitle"
       const isBody = hasPlaceholder(elem) && (ph === undefined || ph === "body" || ph === "subTitle" || ph === "obj")
       const paragraphs = Arr.filter(
-        Arr.map(descendants(elem, "a:p"), readParagraphInlines),
+        Arr.map(descendants(elem, "a:p"), (p) => readParagraphInlines(p, ph !== "sldNum" && ph !== "dt")),
         (inlines) => inlines.length > 0
       )
       if (paragraphs.length === 0) continue
@@ -150,7 +151,7 @@ export const readPptx = (presentation: Pptx.Presentation): IrDocument => {
         ? undefined
         : Arr.filter(childrenNamed(notesSpTree, "p:sp"), (sp) => placeholderType(sp) === "body")[0]
       const noteParagraphs = Arr.filter(
-        Arr.map(descendants(notesBody ?? notesXml, "a:p"), readParagraphInlines),
+        Arr.map(descendants(notesBody ?? notesXml, "a:p"), (p) => readParagraphInlines(p, false)),
         (inlines) => inlines.length > 0
       )
       if (noteParagraphs.length > 0) {

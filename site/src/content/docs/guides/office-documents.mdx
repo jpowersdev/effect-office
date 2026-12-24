@@ -127,4 +127,40 @@ const deck = Pptx.empty.pipe(
 )
 ```
 
+### Filling a template's slides
+
+`Pptx.fillPlaceholders` fills the placeholders of slides that are already in a deck, with text, tables, pictures or charts. Text keeps the look of the text it replaces, and everything goes where the slide has its placeholder. `Pptx.placeholders` lists what a slide has, by the names PowerPoint shows in its selection pane.
+
+To make several slides from one sample, copy it with `flatMap` first:
+
+```ts
+import { Pptx } from "@jpowersdev/effect-office"
+import * as Arr from "effect/Array"
+
+const regions = [
+  { name: "North", points: ["Sales up 12%", "Two new stores"] },
+  { name: "South", points: ["Sales up 4%"] }
+]
+
+// Usually read from a file with `Pptx.decode`
+const template = Pptx.append(Pptx.empty, [
+  Pptx.slide("Title and Content", { title: "Region", body: ["Points"] })
+])
+
+const copies = Pptx.flatMap(template, (sample) => Arr.map(regions, () => sample))
+
+const deck = Arr.reduce(Arr.zip(Pptx.nodes(copies), regions), copies, (deck, [slide, region]) =>
+  Pptx.fillPlaceholders(deck, slide, {
+    title: region.name,
+    body: region.points,
+    placeholders: {
+      dt: Pptx.date({ format: "mmmm d, yyyy" }),
+      ftr: "Confidential",
+      sldNum: Pptx.slideNumber()
+    }
+  }))
+```
+
+`Pptx.slideNumber()` and `Pptx.date()` can go in any slide text. PowerPoint keeps them up to date; until it opens the file they show the slide's place in the deck and the time the file was written.
+
 [`Odt`](/effect-office/api/odt/) supports headers/footers, links, footnotes, equations, images, nested lists, merged tables, cells with blocks in them, and metadata; [`Odp`](/effect-office/api/odp/) supports positioned text boxes, images, tables, speaker notes, and metadata.

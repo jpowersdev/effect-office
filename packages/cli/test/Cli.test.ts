@@ -81,7 +81,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
       assert.strictEqual(summary.format, "pptx")
       const layouts = summary.details.layouts as ReadonlyArray<Pptx.LayoutInfo>
       const twoContent = layouts.find((l) => l.name === "Two Content")!
-      assert.strictEqual(twoContent.slots.length, 3)
+      assert.strictEqual(twoContent.slots.length, 6)
 
       const docA = yield* Docx.empty.pipe(
         Docx.append([Docx.heading(1, "Plan"), Docx.paragraph("Version 1")]),
@@ -143,7 +143,17 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
                   body: "Quarterly growth"
                 }
               },
-              { op: "setNotes", slideIndex: 1, notes: "Opening note" }
+              { op: "setNotes", slideIndex: 1, notes: "Opening note" },
+              {
+                op: "fillPlaceholders",
+                slideIndex: 3,
+                title: "Refilled",
+                placeholders: {
+                  body: "New caption",
+                  sldNum: { kind: "slideNumber" },
+                  dt: { kind: "date", format: "mmmm yy" }
+                }
+              }
             ]
           })
         )
@@ -154,7 +164,12 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
         assert.strictEqual(nodes[0]!.title, "Intro Q4")
         assert.strictEqual(Pptx.notes(reopenedDeck, nodes[0]!), "Opening note")
         assert.include(nodes[1]!.text, "ARR")
-        assert.include(nodes[2]!.text, "Quarterly growth")
+        assert.strictEqual(nodes[2]!.title, "Refilled")
+        assert.deepStrictEqual(
+          Pptx.placeholders(reopenedDeck, nodes[2]!).map((slot) => [slot.type, slot.content]),
+          [["title", "text"], ["pic", "image"], ["body", "text"], ["dt", "text"], ["ftr", "empty"], ["sldNum", "text"]]
+        )
+        assert.include(nodes[2]!.text, "New caption")
         assert.strictEqual(Pptx.metadata(reopenedDeck).title, "Q4 Deck")
 
         // XLSX patch with formulas, appendRows, insertRows, freezePanes, renameSheet

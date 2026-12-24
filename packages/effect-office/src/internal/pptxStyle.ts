@@ -228,6 +228,19 @@ export const placeholderContext = (
   return { levels, body, majorFont, minorFont }
 }
 
+/** What the text of a slide's placeholder inherits, with the formatting its own shape adds. */
+export const shapeContext = (context: TextContext, shape: Xml.Element): TextContext => ({
+  ...context,
+  levels: mergeLevels(context.levels, levelsOf(descend(shape, "p:txBody", "a:lstStyle"))),
+  body: { ...context.body, ...bodyStyleOf(descend(shape, "p:txBody", "a:bodyPr")) }
+})
+
+/** A context whose levels take the formatting of `a:pPr` elements on top of their own. */
+export const withLevels = (context: TextContext, over: ReadonlyMap<number, Xml.Element>): TextContext => ({
+  ...context,
+  levels: Arr.map(context.levels, (level, i) => mergeLevel(level, levelStyleOf(over.get(i))))
+})
+
 /** What a text box's text inherits: only the presentation's default text style. */
 export const textBoxContext = (pkg: Opc.Package, main: string, masterPath: string): TextContext => {
   const [majorFont, minorFont] = themeFonts(pkg, masterPath)
