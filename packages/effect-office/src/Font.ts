@@ -8,9 +8,10 @@
  * Give a font to `Pdf.registerFont` to write with it, or to `Pptx.registerFont` to fit text to
  * shapes with it. Both take the bytes of a font file as well.
  *
- * Layout covers scripts written left to right whose letters keep their order and shape, such as
- * Latin, Greek, Cyrillic, Chinese, Japanese and Korean. Arabic, Hebrew and the scripts of India
- * and Southeast Asia need more than this module does.
+ * Text of any script is laid out: the joined letters of Arabic, Hebrew with its points, the
+ * scripts of India and Southeast Asia, and lines that mix directions. The glyphs and their places
+ * are those that HarfBuzz gives, the library that browsers use. Lines run across the page; text
+ * written downward is not laid out.
  *
  * @stability experimental
  * @since 0.12.0
@@ -79,7 +80,7 @@ export interface Font {
  * **Details**
  *
  * `text` is what the glyph stands for: `"fi"` for a ligature, and nothing for a glyph that goes
- * with the one before it. `xAdvance` is how far the next glyph is, kerning included. Draw the
+ * with one beside it. `xAdvance` is how far the next glyph is, kerning included. Draw the
  * glyph `xOffset` to the right of its place and `yOffset` above the baseline; accents put on a
  * letter have both.
  *
@@ -106,7 +107,9 @@ export interface Glyph {
  * `{ liga: false }` to keep letters apart, `{ kern: false }` for no kerning. A number above 1
  * picks an alternate. Ligatures, kerning, accents and the forms a language needs are on when
  * left out. `language` is a tag as in HTML, such as `"tr"` or `"zh-Hant"`, for fonts whose
- * letters differ by language.
+ * letters differ by language. `direction` says which way the line runs, which decides where words
+ * of the other direction and the signs around them go; left out, the first letter of the text
+ * decides.
  *
  * @stability experimental
  * @category models
@@ -115,15 +118,17 @@ export interface Glyph {
 export interface ShapeOptions {
   readonly features?: Readonly<Record<string, boolean | number>> | undefined
   readonly language?: string | undefined
+  readonly direction?: "ltr" | "rtl" | undefined
 }
 
 /**
- * How text is laid out, its size, and the space added after each character.
+ * How text is laid out, its size, and the space added after each letter.
  *
  * **Details**
  *
  * Lengths come back in the unit of `size`, whichever that is. Letters set apart with
- * `characterSpacing` are not joined into ligatures unless `features` asks for them.
+ * `characterSpacing` are not joined into ligatures unless `features` asks for them. Scripts whose
+ * letters join, such as Arabic, get no space between them.
  *
  * @stability experimental
  * @category models
@@ -173,7 +178,6 @@ export const isFont = (value: unknown): value is Font => Predicate.hasProperty(v
  * **Gotchas**
  *
  * - A variable font is read in its default style; its other weights and widths are not offered.
- * - Some of Apple's own fonts lay out text with tables that only Apple uses, which are not read.
  * - WOFF2 needs a runtime with brotli in `DecompressionStream`, as Node.js 24 has.
  *
  * **Example** (Writing a PDF with a web font)
@@ -270,7 +274,7 @@ export const supports: {
 } = dual(2, (self: Font, text: string): boolean => Arr.every(shape(self, text), (glyph) => glyph.id !== 0))
 
 /**
- * Lays out one line of text as the glyphs that show it, in order.
+ * Lays out one line of text as the glyphs that show it, from left to right.
  *
  * **When to use**
  *
@@ -280,11 +284,10 @@ export const supports: {
  *
  * Accents after a letter are joined to it or placed on it. Characters without a look of their
  * own, such as soft hyphens and joiners, give no glyph; a zero-width non-joiner keeps the letters
- * around it from forming a ligature.
+ * around it from forming a ligature, or from joining in Arabic.
  *
- * **Gotchas**
- *
- * Glyphs come in the order of the text, so text written right to left comes out backwards.
+ * Glyphs come in the order they are seen. In text from right to left, the first glyph is the last
+ * letter.
  *
  * @see measure for the width alone
  * @see path for the outlines of a line

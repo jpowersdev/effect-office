@@ -18,7 +18,7 @@ import * as Str from "effect/String"
 
 const zeroWidthSpace = "\u200b"
 const softHyphen = "\u00ad"
-const dashes = new Set(["-", "\u2010", "\u2012", "\u2013", "\u2014"])
+const dashes = new Set(["-", "\u05be", "\u2010", "\u2012", "\u2013", "\u2014"])
 const closing = new Set(Array.from("、。，．・：；？！ー」』）】〉》〕｝〙〗〟’”)]},.!?%"))
 const opening = new Set(Array.from("「『（【〈《〔｛〘〖〝‘“([{"))
 
@@ -39,15 +39,14 @@ const isIdeographic = inRanges([
 
 const isDigit = (char: string | undefined): boolean => char !== undefined && char >= "0" && char <= "9"
 
-// Combining marks stay with the character before them when a word is split
-const isMark = inRanges([
-  [0x0300, 0x036f],
-  [0x1ab0, 0x1aff],
-  [0x20d0, 0x20ff],
-  [0xfe20, 0xfe2f],
-  [0x200d, 0x200d],
-  [0xfe00, 0xfe0f]
-])
+const mark = /^(?:\p{M}|[\u200c\u200d]|[\u{1f3fb}-\u{1f3ff}])$/u
+
+// The signs of Indic scripts that join the letter before them to the one after
+const joiner = /^[\u094d\u09cd\u0a4d\u0acd\u0b4d\u0c4d\u0ccd\u0d4d\u1039\u17d2\u200d]$/
+
+/** Whether a character shows as one letter with those before it, so a word is not split there. */
+const joinsPrevious = (chars: ReadonlyArray<string>, index: number): boolean =>
+  mark.test(chars[index]!) || (index > 0 && joiner.test(chars[index - 1]!))
 
 /** Whether a line may break between `before` and `after`. */
 const breaksBetween = (before: string, after: string, beforeBefore: string | undefined): boolean => {
@@ -162,10 +161,10 @@ export const breakRanges = (
         }
         // The segment alone is too wide: split it inside the word, at least one character
         let end = segStart + 1
-        while (end < segEnd && isMark(chars[end]!)) end++
+        while (end < segEnd && joinsPrevious(chars, end)) end++
         let fitEnd = end
         for (let i = end + 1; i <= segEnd; i++) {
-          if (i < segEnd && isMark(chars[i]!)) continue
+          if (i < segEnd && joinsPrevious(chars, i)) continue
           if (!fits(segStart, i, false)) break
           fitEnd = i
         }

@@ -4,13 +4,11 @@ Directions for `@jpowersdev/effect-office` and its companion CLI. Unscheduled an
 
 ## Next
 
-- **Every script in `Font`** — everything HarfBuzz lays out, in pure TypeScript with no dependencies, compared with HarfBuzz at each step. It also has to work in `Pdf` paragraphs, line breaking and copied text. In order:
-  1. Right to left: the Unicode bidirectional algorithm, Hebrew, and the joined letters of Arabic, Syriac, N'Ko and the like.
-  2. Up and down: vertical text from top to bottom and from bottom to top, with vertical metrics and forms, upright and sideways letters, and Mongolian.
-  3. South and Southeast Asia: Indic scripts, Khmer, Myanmar, Thai, Lao, Tibetan and the Universal Shaping Engine for the rest, old Korean, and line breaks for scripts without spaces.
-  4. Variable fonts: any weight, width or slant, with the features that depend on them, also embedded in PDFs.
-  5. Apple's layout tables (`morx`, `kerx`, `trak`).
-  6. Color fonts and emoji: `COLR`, `sbix`, `CBDT` and `SVG` glyphs, and emoji sequences.
+- **The rest of `Font`** — `Font` and `Pdf` lay out horizontal text of every script as HarfBuzz does. Still to come:
+  1. Up and down: vertical text in `Font` and `Pdf`, with upright and sideways letters, and Mongolian.
+  2. Variable fonts: any weight, width or slant, also embedded in PDFs.
+  3. Line breaks for scripts without spaces between words, such as Thai and Khmer.
+  4. Color fonts and emoji: `COLR`, `sbix`, `CBDT` and `SVG` glyphs, and emoji sequences.
 - **Slide rendering** — pure-TS `Pptx` and `Odp` to SVG rendering with slide masters, themes, preset shapes, and text drawn with `Font`.
 - **UI viewers (`@jpowersdev/effect-office/ui`)** — host-agnostic `effect/ui` viewers and editors for prose, workbooks, slides, email, calendars, and contacts on a tree-shakeable subpath export.
 

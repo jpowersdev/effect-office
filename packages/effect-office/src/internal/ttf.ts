@@ -576,7 +576,9 @@ export const buildToUnicodeCmap = (usedGlyphs: ReadonlyMap<number, string>, code
     const chunk = Arr.take(Arr.drop(entries, i), 100)
     lines.push(`${chunk.length} beginbfchar`)
     for (const gid of chunk) {
-      const ch = usedGlyphs.get(gid) ?? ""
+      const text = usedGlyphs.get(gid) ?? ""
+      // A glyph that is only part of a letter: some readers show the code of one without text
+      const ch = text.length === 0 ? "\u0000" : text
       lines.push(`<${code(gid)}> <${utf16BeHex(ch)}>`)
     }
     lines.push("endbfchar")

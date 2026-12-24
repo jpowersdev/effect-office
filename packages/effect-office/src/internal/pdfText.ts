@@ -1347,20 +1347,33 @@ export const glyphsToText = (all: ReadonlyArray<Glyph>): string => {
   if (!readsRightToLeft(all)) return drawnText(all)
   const lines: Array<{ readonly glyphs: Array<Glyph>; rightToLeft: boolean }> = []
   let previous: Glyph | undefined
+  // Whether the last line only went back along the baseline of the one before it
+  let goesBack = false
   for (const glyph of joinMarks(all)) {
     const rightToLeft = hasRightToLeft(glyph.text)
     const line = lines[lines.length - 1]
     const step = previous === undefined ? undefined : stepBetween(previous, glyph)
-    if (
-      line === undefined || step === undefined || step.across > step.size * 0.5 ||
-      (step.along < -step.size * 4 && !line.rightToLeft && !rightToLeft)
-    ) {
-      lines.push({ glyphs: [glyph], rightToLeft })
-    } else {
-      line.glyphs.push(glyph)
-      line.rightToLeft ||= rightToLeft
-    }
     previous = glyph
+    if (line === undefined || step === undefined || step.across > step.size * 0.5) {
+      lines.push({ glyphs: [glyph], rightToLeft })
+      goesBack = false
+      continue
+    }
+    if (step.along < -step.size * 4 && !line.rightToLeft && !rightToLeft) {
+      lines.push({ glyphs: [glyph], rightToLeft })
+      goesBack = true
+      continue
+    }
+    line.glyphs.push(glyph)
+    if (!rightToLeft) continue
+    line.rightToLeft = true
+    const before = lines[lines.length - 2]
+    if (!goesBack || before === undefined) continue
+    // That is how a line from right to left goes on
+    lines.pop()
+    for (const moved of line.glyphs) before.glyphs.push(moved)
+    before.rightToLeft = true
+    goesBack = false
   }
   const seen = Arr.map(lines, (line) =>
     Arr.map(line.glyphs, (glyph): Seen => ({

@@ -38,6 +38,14 @@ export interface ShapeOptions {
   readonly direction?: "ltr" | "rtl" | undefined
 }
 
+/** A part of a line that runs one way, already told apart by whoever lays the line out. */
+export interface TextRun {
+  readonly backward: boolean
+  /** The characters around it, which decide how the letters at its ends join. */
+  readonly before: string
+  readonly after: string
+}
+
 /** The tags of the features a font has. */
 export const featuresOf = ({ shaping: { face } }: ParsedFont): ReadonlyArray<string> =>
   Arr.dedupe([
@@ -59,7 +67,7 @@ const guides = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\
 const cursive: ReadonlySet<string> = new Set(["Arab", "Mand", "Mong", "Nkoo", "Phag", "Rohg", "Syrc"])
 
 /** As far as shaping looks beyond a run to see how its letters join. */
-const contextLength = 5
+export const contextLength = 5
 
 /** Whether a character belongs to the one before it, as marks and joiners do. */
 const continues = (code: number): boolean =>
@@ -103,11 +111,18 @@ const settingsOf = (features: ShapeOptions["features"]): ReadonlyArray<FeatureSe
   }))
 
 /** The glyphs that show one line of text, from left to right. */
-export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions): ReadonlyArray<ShapedGlyph> => {
+export const shapeText = (
+  font: ParsedFont,
+  text: string,
+  options?: ShapeOptions,
+  run?: TextRun
+): ReadonlyArray<ShapedGlyph> => {
   const chars = Array.from(text)
   const codes = Arr.map(chars, codeOf)
   const direction = options?.direction
-  const levels = direction === "rtl" || rightToLeftText.test(text)
+  const levels = run !== undefined
+    ? new Uint8Array(chars.length).fill(run.backward ? 1 : 0)
+    : direction === "rtl" || rightToLeftText.test(text)
     ? lineLevels(
       resolveBidi(Arr.map(chars, bidiClass), chars, direction === undefined ? undefined : direction === "rtl" ? 1 : 0),
       0,
@@ -116,6 +131,8 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
     : undefined
   const runs = runsOf(codes, levels)
   const features = settingsOf(options?.features)
+  const before = Arr.map(Array.from(run?.before ?? ""), codeOf)
+  const after = Arr.map(Array.from(run?.after ?? ""), codeOf)
   const out: Array<ShapedGlyph> = []
   for (const at of visualOrder(Arr.map(runs, (run) => run.level))) {
     const { end, level, script, start } = runs[at]!
@@ -124,8 +141,8 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
     buffer.flags = { ...noFlags, removeIgnorables: true }
     buffer.level = clusterLevel.monotoneCharacters
     buffer.direction = isBackward ? "rtl" : "ltr"
-    buffer.before = codes.slice(Math.max(0, start - contextLength), start).reverse()
-    buffer.after = codes.slice(end, end + contextLength)
+    buffer.before = [...before, ...codes.slice(0, start)].slice(-contextLength).reverse()
+    buffer.after = [...codes.slice(end, end + contextLength), ...after].slice(0, contextLength)
     for (let i = start; i < end; i++) buffer.push(codes[i]!, i)
     shape(font.shaping, buffer, { script, language: options?.language, features, pointSize: undefined })
 
