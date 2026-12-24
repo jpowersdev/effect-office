@@ -15,6 +15,8 @@ mkdir -p "$fonts"
 cp "$tools"/node_modules/@expo-google-fonts/noto-sans/400Regular/NotoSans_400Regular.ttf "$fonts"/
 cp "$tools"/node_modules/@expo-google-fonts/noto-sans/700Bold/NotoSans_700Bold.ttf "$fonts"/
 cp "$tools"/node_modules/@expo-google-fonts/noto-sans-jp/400Regular/NotoSansJP_400Regular.ttf "$fonts"/
+cp "$tools"/node_modules/@expo-google-fonts/noto-sans-hebrew/400Regular/NotoSansHebrew_400Regular.ttf "$fonts"/
+cp "$tools"/node_modules/@expo-google-fonts/noto-naskh-arabic/400Regular/NotoNaskhArabic_400Regular.ttf "$fonts"/
 
 cd "$here"
 
@@ -25,6 +27,13 @@ typst compile --ignore-system-fonts --creation-timestamp 0 typst.typ "$out/pdf/t
 sed "s#FONTS_DIR#file://$fonts#g" chrome.html > "$tools/chrome.html"
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --no-pdf-header-footer \
   --print-to-pdf="$out/pdf/chrome.pdf" "file://$tools/chrome.html" 2>/dev/null
+# Hebrew and Arabic
+typst compile --ignore-system-fonts --font-path "$fonts" --creation-timestamp 0 right-to-left.typ \
+  "$out/pdf/typst-right-to-left.pdf"
+sed "s#FONTS_DIR#file://$fonts#g" right-to-left.html > "$tools/right-to-left.html"
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --no-pdf-header-footer \
+  --print-to-pdf="$out/pdf/chrome-right-to-left.pdf" "file://$tools/right-to-left.html" 2>/dev/null
+swift right-to-left.swift "$out/pdf/quartz-right-to-left.pdf" "$fonts/NotoSansHebrew_400Regular.ttf"
 # latex-glyphnames.pdf drops the ToUnicode maps, so only the glyph names in /Differences identify the text.
 (
   cd "$tools"
@@ -59,6 +68,7 @@ work="$tools/libreoffice"
 rm -rf "$work"
 mkdir -p "$work"
 cp document.html "$work/libreoffice.html"
+node right-to-left-odf.cjs "$fonts" "$work/libreoffice-right-to-left.fodt"
 cp "$out/xlsx/openpyxl.xlsx" "$work/libreoffice-calc.xlsx"
 cp "$out/pptx/python-pptx.pptx" "$work/libreoffice-impress.pptx"
 soffice() {
@@ -69,6 +79,7 @@ soffice() {
   soffice --convert-to "docx:MS Word 2007 XML" libreoffice.html
   soffice --convert-to odt libreoffice.html
   soffice --convert-to pdf:writer_pdf_Export libreoffice.html
+  soffice --convert-to pdf:writer_pdf_Export libreoffice-right-to-left.fodt
   soffice --convert-to "xlsx:Calc Office Open XML" --outdir calc libreoffice-calc.xlsx
   soffice --convert-to ods libreoffice-calc.xlsx
   soffice --convert-to "pptx:Impress Office Open XML" --outdir impress libreoffice-impress.pptx
@@ -76,7 +87,7 @@ soffice() {
 )
 cp "$work/libreoffice.docx" "$out/docx/"
 cp "$work/libreoffice.odt" "$out/odf/"
-cp "$work/libreoffice.pdf" "$out/pdf/"
+cp "$work/libreoffice.pdf" "$work/libreoffice-right-to-left.pdf" "$out/pdf/"
 cp "$work/calc/libreoffice-calc.xlsx" "$out/xlsx/libreoffice.xlsx"
 cp "$work/libreoffice-calc.ods" "$out/odf/"
 cp "$work/impress/libreoffice-impress.pptx" "$out/pptx/libreoffice.pptx"

@@ -129,6 +129,11 @@ export const decodePdfString = (str: PdfString): string => {
   } else {
     raw = binaryStringToBytes(str.value)
   }
+  return decodePdfTextBytes(raw)
+}
+
+/** Decodes the bytes of a text string: UTF-16 or UTF-8 with a byte order mark, or else single bytes. */
+export const decodePdfTextBytes = (raw: Uint8Array): string => {
   if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
     return utf16beDecode(raw.subarray(2))
   }

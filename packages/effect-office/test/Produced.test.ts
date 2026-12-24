@@ -47,6 +47,8 @@ const pdfs = [
   "typst"
 ]
 
+const rightToLeft = ["chrome", "libreoffice", "quartz", "typst"]
+
 const workbooks = ["exceljs", "libreoffice", "openpyxl", "openxml-sdk", "poi", "poi-streaming", "sheetjs", "xlsxwriter"]
 
 // The shape fixtures/producers/expected_xlsx.py writes.
@@ -177,6 +179,20 @@ it.layer(NodeServices.layer)("Produced fixtures", (it) => {
         const text = yield* expectedText(`pdf/${name}.expected.txt`)
         const expected = Arr.filter(Str.split("\f")(text), Str.isNonEmpty)
         assert.deepStrictEqual(Arr.map(pages, squash), Arr.map(expected, squash))
+      }))
+  }
+
+  for (const name of rightToLeft) {
+    it.effect(`reads the Hebrew and Arabic lines of ${name}-right-to-left.pdf in order`, () =>
+      Effect.gen(function*() {
+        const doc = yield* produced(`pdf/${name}-right-to-left.pdf`, Pdf.decode)
+        const text = yield* expectedText(`pdf/${name}-right-to-left.expected.txt`)
+        // The order of the marks on a letter is not in the file
+        const expected = Arr.filter(Str.split("\n")(Str.normalize("NFC")(text)), Str.isNonEmpty)
+        const extracted = yield* Pdf.extractText(doc)
+        assert.deepStrictEqual(extracted, [Arr.join(expected, "\n")])
+        const pages = yield* Pdf.textContent(doc)
+        assert.deepStrictEqual(Arr.map(pages[0]!.lines, (line) => line.text), expected)
       }))
   }
 
