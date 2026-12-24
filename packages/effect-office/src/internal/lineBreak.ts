@@ -1,43 +1,17 @@
 /**
- * Breaks text into lines that fit a width, at the places a reader expects:
+ * Breaks text into lines that fit a width, where Unicode's UAX #14 lets lines start:
  *
- * - after spaces, which are dropped at the end of a line;
- * - after a zero-width space (U+200B), which never shows;
- * - at a soft hyphen (U+00AD), which shows as a hyphen only when the line breaks there;
- * - after a hyphen or dash inside a word (not before a number: "-5" stays whole);
- * - between ideographs, kana and Hangul syllables, keeping closing punctuation on the line
- *   before it and opening punctuation on the line after;
- * - inside a word only when the word alone is wider than the line.
- *
- * No-break spaces (U+00A0, U+202F) and word joiners (U+2060) never break. A newline always does.
+ * - spaces are dropped at the end of a line;
+ * - a zero-width space (U+200B) never shows;
+ * - a soft hyphen (U+00AD) shows as a hyphen only when the line breaks there;
+ * - words are divided only when a word alone is wider than the line.
  */
 import * as Arr from "effect/Array"
-import * as Num from "effect/Number"
-import * as Option from "effect/Option"
 import * as Str from "effect/String"
+import { lineStarts } from "./lineStarts.ts"
 
 const zeroWidthSpace = "\u200b"
 const softHyphen = "\u00ad"
-const dashes = new Set(["-", "\u05be", "\u2010", "\u2012", "\u2013", "\u2014"])
-const closing = new Set(Array.from("、。，．・：；？！ー」』）】〉》〕｝〙〗〟’”)]},.!?%"))
-const opening = new Set(Array.from("「『（【〈《〔｛〘〖〝‘“([{"))
-
-const codeOf = (char: string): number => Option.getOrElse(Str.codePointAt(0)(char), () => 0)
-
-const inRanges = (ranges: ReadonlyArray<readonly [number, number]>) => (char: string): boolean => {
-  const code = codeOf(char)
-  return Arr.some(ranges, ([minimum, maximum]) => Num.between(code, { minimum, maximum }))
-}
-
-const isIdeographic = inRanges([
-  [0x2e80, 0x9fff],
-  [0xac00, 0xd7af],
-  [0xf900, 0xfaff],
-  [0xff00, 0xffef],
-  [0x20000, 0x3ffff]
-])
-
-const isDigit = (char: string | undefined): boolean => char !== undefined && char >= "0" && char <= "9"
 
 const mark = /^(?:\p{M}|[\u200c\u200d]|[\u{1f3fb}-\u{1f3ff}])$/u
 
@@ -48,34 +22,16 @@ const joiner = /^[\u094d\u09cd\u0a4d\u0acd\u0b4d\u0c4d\u0ccd\u0d4d\u1039\u17d2\u
 const joinsPrevious = (chars: ReadonlyArray<string>, index: number): boolean =>
   mark.test(chars[index]!) || (index > 0 && joiner.test(chars[index - 1]!))
 
-/** Whether a line may break between `before` and `after`. */
-const breaksBetween = (before: string, after: string, beforeBefore: string | undefined): boolean => {
-  if (before === "\u00a0" || after === "\u00a0" || before === "\u202f" || after === "\u202f") return false
-  if (before === "\u2060" || after === "\u2060") return false
-  if (before === " ") return after !== " "
-  if (before === zeroWidthSpace || before === softHyphen) return true
-  if (after === " " || after === zeroWidthSpace || after === softHyphen) return false
-  if (dashes.has(before)) {
-    return beforeBefore !== undefined && beforeBefore !== " " && !(before === "-" && isDigit(after))
-  }
-  if (closing.has(after) || opening.has(before)) return false
-  return isIdeographic(before) || isIdeographic(after)
-}
-
 /** Splits one paragraph line into segments that each end at a break opportunity. */
 export const segmentsOf = (line: string): ReadonlyArray<string> => {
   const chars = Array.from(line)
   const segments: Array<string> = []
-  let current = ""
-  Arr.forEach(chars, (char, i) => {
-    current += char
-    const next = chars[i + 1]
-    if (next !== undefined && breaksBetween(char, next, chars[i - 1])) {
-      segments.push(current)
-      current = ""
-    }
-  })
-  if (current.length > 0) segments.push(current)
+  let from = 0
+  for (const start of lineStarts(chars, 0, chars.length)) {
+    segments.push(Arr.join(chars.slice(from, start), ""))
+    from = start
+  }
+  if (from < chars.length) segments.push(Arr.join(chars.slice(from), ""))
   return segments
 }
 
@@ -91,15 +47,6 @@ export interface LineRange {
   readonly hyphen: boolean
   /** Whether the line ends a paragraph: at a newline or the end of the text. */
   readonly last: boolean
-}
-
-/** Whether a line may break before each character (index 0 never does). */
-export const breakPoints = (chars: ReadonlyArray<string>, start: number, end: number): ReadonlyArray<number> => {
-  const points: Array<number> = []
-  for (let i = start + 1; i < end; i++) {
-    if (breaksBetween(chars[i - 1]!, chars[i]!, i - 2 >= start ? chars[i - 2] : undefined)) points.push(i)
-  }
-  return points
 }
 
 /**
@@ -139,7 +86,7 @@ export const breakRanges = (
     } else {
       const pending: Array<readonly [number, number]> = []
       let segmentStart = paragraphStart
-      for (const point of breakPoints(chars, paragraphStart, paragraphEnd)) {
+      for (const point of lineStarts(chars, paragraphStart, paragraphEnd)) {
         pending.push([segmentStart, point])
         segmentStart = point
       }

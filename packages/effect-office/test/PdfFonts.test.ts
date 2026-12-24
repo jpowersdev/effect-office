@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Str from "effect/String"
-import { breakLines } from "../src/internal/lineBreak.ts"
+import { breakLines, segmentsOf } from "../src/internal/lineBreak.ts"
 import { showLine, standardFace } from "../src/internal/pdfFonts.ts"
 import * as Pdf from "../src/Pdf.ts"
 import { buildMinimalTtf } from "./utils.ts"
@@ -115,6 +115,19 @@ describe("line breaking", () => {
 
   it("breaks between ideographs", () => {
     assert.deepStrictEqual(lines("中文字符", 2), ["中文", "字符"])
+  })
+
+  it("keeps small kana and closing signs off the start of a line", () => {
+    assert.deepStrictEqual(lines("きゃっと「東京」。", 4), ["きゃっと", "「東", "京」。"])
+  })
+
+  it.each([
+    ["ภาษาไทยเป็นภาษา", ["ภาษา", "ไทย", "เป็น", "ภาษา"]],
+    ["ພາສາລາວ", ["ພາສາ", "ລາວ"]],
+    ["ភាសាខ្មែរជាភាសា", ["ភាសាខ្មែរ", "ជា", "ភាសា"]],
+    ["ต่างๆนานา", ["ต่างๆ", "นานา"]]
+  ])("finds the words of %s, which has no spaces", (text, words) => {
+    assert.deepStrictEqual(segmentsOf(text), words)
   })
 
   it("splits a word too long for the line", () => {
