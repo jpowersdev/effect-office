@@ -157,8 +157,17 @@ export interface Metadata {
  * @since 0.1.0
  */
 export interface ParagraphOptions extends TextStyle {
-  /** `"justify"` stretches the spaces of each wrapped line to fill the width; the last line stays left. */
+  /**
+   * Left out, lines go to the side they are read from: the left, or the right for text from
+   * right to left. `"justify"` stretches the spaces of each wrapped line to fill the width,
+   * and the last line goes to that side.
+   */
   readonly align?: "left" | "center" | "right" | "justify" | undefined
+  /**
+   * Which way the text runs: `"rtl"` for Hebrew and Arabic. Left out, the first letter of
+   * each paragraph decides. Words of the other direction inside it run their own way.
+   */
+  readonly direction?: "ltr" | "rtl" | undefined
   /** Indent of the first line, in points. */
   readonly indent?: number | undefined
   readonly spaceBefore?: number | undefined
@@ -246,6 +255,8 @@ export interface List {
   readonly kind: "bullet" | "number"
   readonly items: ReadonlyArray<Content>
   readonly start?: number | undefined
+  /** Which way the items run, `"rtl"` with their bullets on the right; left out, the first letter of each decides. */
+  readonly direction?: "ltr" | "rtl" | undefined
 }
 
 /**
@@ -274,6 +285,8 @@ export interface TableCell extends TextStyle {
   readonly fill?: string | undefined
   readonly align?: "left" | "center" | "right" | "justify" | undefined
   readonly valign?: "top" | "middle" | "bottom" | undefined
+  /** Which way the text runs; left out, as the table does, or else as the first letter of the text says. */
+  readonly direction?: "ltr" | "rtl" | undefined
 }
 
 /**
@@ -302,6 +315,8 @@ export interface Table {
   readonly stripeFill?: string | undefined
   readonly borderColor?: string | undefined
   readonly widths?: ReadonlyArray<number> | undefined
+  /** Which way the table is read: `"rtl"` puts the first column on the right, and its cells run that way too. */
+  readonly direction?: "ltr" | "rtl" | undefined
 }
 
 /**
@@ -456,7 +471,8 @@ export type ClipShape = Extract<DrawOp, { readonly op: "rect" | "circle" | "elli
  *   SVG commands, including arcs).
  * - `line` is a straight stroke.
  * - `text` draws one line of text whose baseline starts at `x`, `y` (or ends there, or is
- *   centered on it, with `align`), turned by `rotate` degrees.
+ *   centered on it, with `align`), turned by `rotate` degrees. Text from right to left is
+ *   placed the same way: `x` is its left end unless `align` says otherwise.
  * - `textBox` wraps text inside the box at `x`, `y`, `width`, `height`. Text that does not
  *   fit shows past the box unless `overflow` is `"clip"` (lines that don't fit are left
  *   out) or `"ellipsis"` (as `"clip"`, ending the last line with "…").
@@ -517,6 +533,8 @@ export type DrawOp =
     readonly rotate?: number | undefined
     /** The line height as a multiple of the size, for text with newlines; 1.35 when left out. */
     readonly lineHeight?: number | undefined
+    /** Which way the text runs; left out, its first letter decides. */
+    readonly direction?: "ltr" | "rtl" | undefined
     readonly opacity?: number | undefined
   } & TextStyle)
   | ({
@@ -531,6 +549,8 @@ export type DrawOp =
     /** The line height as a multiple of the size; 1.35 when left out. */
     readonly lineHeight?: number | undefined
     readonly overflow?: "visible" | "clip" | "ellipsis" | undefined
+    /** Which way the text runs; left out, its first letter decides. */
+    readonly direction?: "ltr" | "rtl" | undefined
     readonly opacity?: number | undefined
   } & TextStyle)
   | {
@@ -646,6 +666,12 @@ export interface Box {
   readonly children: ReadonlyArray<Block>
   /** `"column"` (the default) stacks children; `"row"` puts them side by side. */
   readonly direction?: "row" | "column" | undefined
+  /**
+   * Lays the box out from the right: a row starts on the right, and so does what `"start"`
+   * places. Blocks inside run from right to left too, unless they say otherwise. As the page
+   * does when left out.
+   */
+  readonly rightToLeft?: boolean | undefined
   /** How children are placed along the main axis when there is room left. */
   readonly justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly" | undefined
   /** How children are placed across the main axis; `"stretch"` when left out. */
@@ -872,6 +898,8 @@ export interface FlowOptions {
    * not those made with `title` and `heading`.
    */
   readonly hyphenate?: Hyphenator | undefined
+  /** Which way the page is read; see `page`. Columns go from right to left with `"rtl"`. */
+  readonly direction?: "ltr" | "rtl" | undefined
 }
 
 /** A stamp and the page as it was shown when it was stamped. */
@@ -975,6 +1003,14 @@ export const empty: Document = make([])
 /**
  * Creates a PDF page from blocks.
  *
+ * **Details**
+ *
+ * `direction` says which way the page is read, for the blocks that do not say it
+ * themselves. With `"rtl"`, text runs and starts from the right, bullets sit on the right,
+ * the first column of a table and the first child of a row are on the right, and images and
+ * drawings keep to the right. Left out, each paragraph runs as its first letter says, and
+ * tables and boxes from left to right.
+ *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
@@ -989,13 +1025,14 @@ export const page = (
     readonly rotation?: number | undefined
     readonly cropBox?: readonly [number, number, number, number] | undefined
     readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
+    readonly direction?: "ltr" | "rtl" | undefined
   }
 ): Page => ({
   _tag: "Page",
   width: options?.width ?? 612,
   height: options?.height ?? 792,
   margin: options?.margin ?? 54,
-  blocks,
+  blocks: Arr.map(blocks, (block) => withDirection(block, options?.direction)),
   ...(options?.footer === undefined ? {} : { footer: options.footer }),
   ...(options?.rotation === undefined ? {} : { rotation: options.rotation }),
   ...(options?.cropBox === undefined ? {} : { cropBox: options.cropBox }),
@@ -1104,7 +1141,10 @@ export interface TextStyle {
   readonly strike?: boolean | undefined
   /** A hex RGB color behind the text. */
   readonly highlight?: string | undefined
-  /** Space added after each character, in points; negative tightens the text. */
+  /**
+   * Space added after each letter, in points; negative tightens the text. Scripts whose
+   * letters join, such as Arabic, get none.
+   */
   readonly characterSpacing?: number | undefined
   /**
    * Turns OpenType features of a registered font on or off by tag, as CSS's
@@ -1141,6 +1181,8 @@ export interface TextLayoutOptions extends TextStyle {
   readonly lineHeight?: number | undefined
   /** Indent of the first line, in points. */
   readonly indent?: number | undefined
+  /** Which way the text runs; left out, the first letter of each paragraph decides. */
+  readonly direction?: "ltr" | "rtl" | undefined
 }
 
 /**
@@ -1153,10 +1195,15 @@ export interface TextLayoutOptions extends TextStyle {
  */
 export interface TextLayout {
   /**
-   * Each line as it shows, its width, and its height: the line height times the largest
-   * size on the line.
+   * Each line: its text in the order it is read, its width, its height (the line height
+   * times the largest size on the line), and which way its paragraph runs.
    */
-  readonly lines: ReadonlyArray<{ readonly text: string; readonly width: number; readonly height: number }>
+  readonly lines: ReadonlyArray<{
+    readonly text: string
+    readonly width: number
+    readonly height: number
+    readonly direction: "ltr" | "rtl"
+  }>
   readonly width: number
   readonly height: number
   /** The line height for the style's size. */
@@ -1204,6 +1251,7 @@ const makeTextMetrics = (parsedFonts: ReadonlyMap<string, EmbeddedFace>): TextMe
       width: options?.width,
       indent: options?.indent,
       lineHeight: options?.lineHeight ?? 1.35,
+      direction: options?.direction,
       empty: text.empty
     })
   }
@@ -1213,9 +1261,10 @@ const makeTextMetrics = (parsedFonts: ReadonlyMap<string, EmbeddedFace>): TextMe
       const laid = laidOut(text, options)
       return {
         lines: Arr.map(laid.lines, (line) => ({
-          text: Arr.join(Arr.map(line.pieces, (piece) => piece.text), ""),
+          text: line.text,
           width: line.width,
-          height: line.height
+          height: line.height,
+          direction: line.rightToLeft ? "rtl" : "ltr"
         })),
         width: laid.width,
         height: laid.height,
@@ -1411,7 +1460,8 @@ const flowWithFonts = (
   parsedFonts: ReadonlyMap<string, EmbeddedFace>
 ): ReadonlyArray<Page> => {
   const hyphenate = options?.hyphenate
-  const content = hyphenate === undefined ? blocks : Arr.map(blocks, (block) => withHyphenation(block, hyphenate))
+  const directed = Arr.map(blocks, (block) => withDirection(block, options?.direction))
+  const content = hyphenate === undefined ? directed : Arr.map(directed, (block) => withHyphenation(block, hyphenate))
   // Page counts are laid out with a guess at the total, then again with the total found
   let guess = 1
   for (let attempt = 0;; attempt++) {
@@ -1634,13 +1684,13 @@ const flowPass = (
             count = 1
           }
           const isLast = index + count === lines.length
-          const piece: Paragraph = {
+          const piece = startingAt(lines[index]!, {
             ...block,
             text: sliceSpans(text.spans, lines[index]!.start, lines[index + count - 1]!.end),
             ...(index === 0 ? {} : { indent: 0 }),
             spaceBefore: lead,
             spaceAfter: isLast ? spaceAfter : 0
-          }
+          })
           // A piece whose last line wrapped carries on; one that ends at a newline ends a paragraph
           const wraps = !isLast && block.align === "justify" && !lines[index + count - 1]!.last
           place(wraps ? continued(piece) : piece)
@@ -1661,6 +1711,7 @@ const flowPass = (
             _tag: "List",
             kind: block.kind,
             items: chunk,
+            direction: block.direction,
             ...(block.kind === "number" ? { start: chunkStart } : {})
           })
           chunk = []
@@ -1668,7 +1719,7 @@ const flowPass = (
 
         for (let i = 0; i < block.items.length; i++) {
           const item = block.items[i]!
-          const itemHeight = layoutListItem(item, contentWidth, registered).height + 3
+          const itemHeight = layoutListItem(block, item, contentWidth, registered).height + 3
           if (y - itemHeight < bottomLimit && (placed > 0 || chunk.length > 0)) {
             flushListChunk()
             flushPage()
@@ -1794,7 +1845,10 @@ const flowPass = (
       ? out.columns[0] ?? []
       : Arr.map(out.columns, (columnBlocks, i) =>
         box(columnBlocks, {
-          position: { top: height - out.columnTop, left: edges.left + i * (contentWidth + columnGap) },
+          position: {
+            top: height - out.columnTop,
+            left: edges.left + (options?.direction === "rtl" ? columns - 1 - i : i) * (contentWidth + columnGap)
+          },
           width: contentWidth
         }))
     return page([...out.top, ...body, ...out.overlay], {
@@ -1883,7 +1937,10 @@ export const heading = (level: 1 | 2, text: Content): Paragraph =>
  * @category constructors
  * @since 0.1.0
  */
-export const bullets = (items: ReadonlyArray<Content>): List => ({ _tag: "List", kind: "bullet", items })
+export const bullets = (
+  items: ReadonlyArray<Content>,
+  options?: { readonly direction?: "ltr" | "rtl" | undefined }
+): List => ({ _tag: "List", kind: "bullet", items, ...options })
 
 /**
  * Creates a numbered list block.
@@ -1892,7 +1949,10 @@ export const bullets = (items: ReadonlyArray<Content>): List => ({ _tag: "List",
  * @category constructors
  * @since 0.1.0
  */
-export const numbered = (items: ReadonlyArray<Content>): List => ({ _tag: "List", kind: "number", items })
+export const numbered = (
+  items: ReadonlyArray<Content>,
+  options?: { readonly direction?: "ltr" | "rtl" | undefined }
+): List => ({ _tag: "List", kind: "number", items, ...options })
 
 /**
  * Creates a table block.
@@ -2174,9 +2234,10 @@ export interface TextGlyph {
  * Coordinates are in points in the page as a viewer shows it: the crop box with the page's
  * rotation applied, origin at the top left and y growing down. `x`, `y`, `width` and
  * `height` bound the run from the font's descent to its ascent. `baseline` is where the
- * first glyph sits. `angle` is the baseline's direction in degrees, counterclockwise, so
+ * leftmost glyph sits. `angle` is the baseline's direction in degrees, counterclockwise, so
  * ordinary text has angle 0. Gaps between words become single spaces in `text`, and
- * `glyphs` lists the characters actually drawn.
+ * `glyphs` lists the characters actually drawn. Both are in the order they are read, so in
+ * Hebrew and Arabic the first glyph is the rightmost, and marks are part of their letter.
  *
  * @stability experimental
  * @category models
@@ -2198,8 +2259,9 @@ export interface TextRun {
 }
 
 /**
- * The runs that share a baseline, read along it, with the box around them. `text` joins
- * the runs with a space.
+ * The runs that share a baseline, in the order they are read, with the box around them.
+ * `text` joins the runs with a space, or in a line with Hebrew or Arabic, where the page has
+ * one.
  *
  * @stability experimental
  * @category models
@@ -4320,6 +4382,39 @@ const withHyphenation = (block: Block, hyphenate: Hyphenator | false): Block => 
   }
 }
 
+/**
+ * A block that runs one way, and all blocks in it, unless they say otherwise. A box or table
+ * with a direction of its own passes that on.
+ */
+const withDirection = (block: Block, direction: "ltr" | "rtl" | undefined): Block => {
+  switch (block._tag) {
+    case "Paragraph":
+    case "List":
+      return direction === undefined || block.direction !== undefined ? block : { ...block, direction }
+    case "Table": {
+      const own = block.direction ?? direction
+      const rows = Arr.some(block.rows, (row) => Arr.some(row, (c) => isTableCell(c) && c.blocks !== undefined))
+        ? Arr.map(block.rows, (row) =>
+          Arr.map(row, (c) =>
+            isTableCell(c) && c.blocks !== undefined
+              ? { ...c, blocks: Arr.map(c.blocks, (child) => withDirection(child, c.direction ?? own)) }
+              : c))
+        : block.rows
+      return own === block.direction && rows === block.rows ? block : { ...block, rows, direction: own }
+    }
+    case "Box": {
+      const rightToLeft = block.rightToLeft ?? (direction === undefined ? undefined : direction === "rtl")
+      const inside = rightToLeft === undefined ? undefined : rightToLeft ? "rtl" : "ltr"
+      return { ...block, rightToLeft, children: Arr.map(block.children, (child) => withDirection(child, inside)) }
+    }
+    case "Image":
+    case "Drawing":
+      return direction !== "rtl" || block.align !== undefined ? block : { ...block, align: "right" }
+    case "Rule":
+      return block
+  }
+}
+
 const contentHasFields = (content: Content): boolean =>
   typeof content !== "string" && Arr.some(spansOf(content), (span) => span.field !== undefined)
 
@@ -4364,6 +4459,18 @@ const continues: unique symbol = Symbol.for("effect-office/Pdf/continues")
 const carriesOn = (block: Paragraph | TableCell): boolean => Predicate.hasProperty(block, continues)
 
 const continued = <B extends Paragraph | TableCell>(block: B): B => Object.assign({ ...block }, { [continues]: true })
+
+/** The direction of the paragraph that a split-off piece begins in, whose first letters may be in another piece. */
+const startsAs: unique symbol = Symbol.for("effect-office/Pdf/startsAs")
+
+const startOf = (block: Paragraph | TableCell): "ltr" | "rtl" | undefined => {
+  const starts = Predicate.hasProperty(block, startsAs) ? block[startsAs] : undefined
+  return starts === "ltr" || starts === "rtl" ? starts : undefined
+}
+
+/** A piece of a block whose text starts with `line`. */
+const startingAt = <B extends Paragraph | TableCell>(line: Line<FontRef>, block: B): B =>
+  Object.assign({ ...block }, { [startsAs]: line.rightToLeft ? "rtl" : "ltr" })
 
 // -- Page resources -------------------------------------------------------------
 
@@ -4771,7 +4878,11 @@ const drawOp = (
       }
       case "text": {
         const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, registeredIn(state))
-        const laid = layoutRuns(text.runs, { lineHeight: op.lineHeight ?? 1.35, empty: text.empty })
+        const laid = layoutRuns(text.runs, {
+          lineHeight: op.lineHeight ?? 1.35,
+          direction: op.direction,
+          empty: text.empty
+        })
         const radians = ((op.rotate ?? 0) * Math.PI) / 180
         const cos = Math.cos(radians)
         const sin = Math.sin(radians)
@@ -4794,6 +4905,7 @@ const drawOp = (
           width: op.width,
           lineHeight: op.lineHeight ?? 1.35,
           align: op.align,
+          direction: op.direction,
           empty: text.empty
         }
         const all = layoutRuns(text.runs, options)
@@ -5231,6 +5343,8 @@ const layoutParagraph = (
     indent: block.indent,
     lineHeight: block.lineHeight ?? 1.35,
     align: block.align,
+    direction: block.direction,
+    starts: startOf(block),
     empty: text.empty,
     endsParagraph: !carriesOn(block)
   })
@@ -5241,12 +5355,18 @@ const listTextSize = 10
 const listIndent = 16
 
 const layoutListItem = (
+  block: List,
   item: Content,
   width: number,
   registered: (name: string) => EmbeddedFace | undefined
 ) => {
   const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, registered)
-  return layoutRuns(text.runs, { width: width - listIndent, lineHeight: 1.35, empty: text.empty })
+  return layoutRuns(text.runs, {
+    width: width - listIndent,
+    lineHeight: 1.35,
+    direction: block.direction,
+    empty: text.empty
+  })
 }
 
 // -- Boxes ----------------------------------------------------------------------
@@ -5291,7 +5411,7 @@ interface LaidCell extends GridCell {
   readonly x: number
   readonly width: number
   readonly isHeader: boolean
-  readonly align: "left" | "center" | "right" | "justify"
+  readonly align: "left" | "center" | "right" | "justify" | undefined
   readonly content:
     | { readonly _tag: "Text"; readonly spans: ReadonlyArray<Span>; readonly lines: ReadonlyArray<Line<FontRef>> }
     /** The blocks of the cell in a box, which the box layout places and splits. */
@@ -5317,7 +5437,7 @@ const markerColorOf = (block: List): string =>
 const cellBox = (children: ReadonlyArray<Block>): Box => ({ _tag: "Box", children })
 
 /** A block in a cell, with the cell's text style and alignment where it has none of its own. */
-const inCell = (block: Block, style: TextStyle, align: LaidCell["align"] | undefined): Block => {
+const inCell = (block: Block, style: TextStyle, align: LaidCell["align"]): Block => {
   switch (block._tag) {
     case "Paragraph":
       return { ...block, ...mergeStyle(style, block), align: block.align ?? align }
@@ -5356,9 +5476,11 @@ const layTable = (
   const layCell = (cell: GridCell): LaidCell => {
     const tc = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw : undefined
     const isHeader = cell.row < headerRows
-    const x = lefts[cell.column]!
-    const width = lefts[cell.column + cell.colSpan]! - x
-    const align = tc?.align ?? "left"
+    const start = lefts[cell.column]!
+    const end = lefts[cell.column + cell.colSpan]!
+    const x = block.direction === "rtl" ? lefts[lefts.length - 1]! - end : start
+    const width = end - start
+    const align = tc?.align
     const color = isHeader ? block.headerColor ?? "FFFFFF" : "1E293B"
     const inner = Math.max(20, width - tablePadX * 2)
     if (tc?.blocks !== undefined) {
@@ -5372,6 +5494,8 @@ const layTable = (
       width: inner,
       lineHeight: tableLineHeight,
       align,
+      direction: tc?.direction ?? block.direction,
+      starts: tc === undefined ? undefined : startOf(tc),
       empty: text.empty,
       endsParagraph: tc === undefined || !carriesOn(tc)
     })
@@ -5470,7 +5594,7 @@ const leafHeight = (block: Block, width: number, registered: Registered): number
     case "Paragraph":
       return layoutParagraph(block, width, registered).laid.height + paragraphPadding(block).y * 2
     case "List":
-      return Num.sumAll(Arr.map(block.items, (item) => layoutListItem(item, width, registered).height)) +
+      return Num.sumAll(Arr.map(block.items, (item) => layoutListItem(block, item, width, registered).height)) +
         3 * Math.max(0, block.items.length - 1)
     case "Table":
       return tableHeight(block, width, registered)
@@ -5534,17 +5658,17 @@ const splitParagraph = (
   }
   if (count >= lines.length) return { head: block, tail: undefined }
   const last = lines[lines.length - 1]!
-  const head: Paragraph = {
+  const head = startingAt(lines[0]!, {
     ...block,
     text: sliceSpans(text.spans, lines[0]!.start, lines[count - 1]!.end),
     spaceAfter: 0
-  }
-  const tail: Paragraph = {
+  })
+  const tail = startingAt(lines[count]!, {
     ...block,
     text: sliceSpans(text.spans, lines[count]!.start, last.end),
     indent: 0,
     spaceBefore: 0
-  }
+  })
   // A piece whose last line wrapped carries on; one that ends at a newline ends a paragraph
   const wraps = block.align === "justify" && !lines[count - 1]!.last
   return { head: wraps ? continued(head) : head, tail: carriesOn(block) ? continued(tail) : tail }
@@ -5560,7 +5684,7 @@ const splitList = (
   let count = 0
   let used = 0
   for (const item of block.items) {
-    const height = layoutListItem(item, width, registered).height + (count === 0 ? 0 : 3)
+    const height = layoutListItem(block, item, width, registered).height + (count === 0 ? 0 : 3)
     if (used + height > available + 1e-6) break
     used += height
     count++
@@ -5624,12 +5748,12 @@ const cutCell = (cell: LaidCell, height: number, force: boolean, registered: Reg
     if (!(force && count === 0) && used > available + 1e-6) break
     count++
   }
-  const piece = (from: number, to: number): TableCell => ({
-    ...own,
-    _tag: "TableCell",
-    colSpan,
-    text: from >= to ? "" : sliceSpans(spans, lines[from]!.start, lines[to - 1]!.end)
-  })
+  const piece = (from: number, to: number): TableCell => {
+    const cell: TableCell = { ...own, _tag: "TableCell", colSpan, text: "" }
+    return from >= to
+      ? cell
+      : startingAt(lines[from]!, { ...cell, text: sliceSpans(spans, lines[from]!.start, lines[to - 1]!.end) })
+  }
   const whole = count === lines.length
   const head = piece(0, count)
   return {
@@ -5843,6 +5967,7 @@ const engineOf = (registered: Registered): BoxEngine => {
 const rootGeometry = (engine: BoxEngine, block: Box, width: number, height: number) => {
   const own = resolveLength(engine.measure, block.width, width, "width")
   const align = block.alignSelf ?? "stretch"
+  const atRight = align === (block.rightToLeft === true ? "start" : "end")
   const w = limitWidth(
     engine.measure,
     block,
@@ -5850,7 +5975,11 @@ const rootGeometry = (engine: BoxEngine, block: Box, width: number, height: numb
     width
   )
   return {
-    x: align === "center" ? (width - w) / 2 : align === "end" ? width - w : 0,
+    x: align === "center"
+      ? (width - w) / 2
+      : atRight || (align === "stretch" && block.rightToLeft === true)
+      ? width - w
+      : 0,
     width: w,
     height: resolveLength(engine.measure, block.height, height, "height")
   }
@@ -6034,9 +6163,10 @@ const renderNewPage = (
       ops.push(`q ${hexToRgb(colorHex)} RG ${num(lineWidth)} w ${num(x1)} ${num(y1)} m ${num(x2)} ${num(y2)} l S Q`)
     }
 
-    /** Draws a block that is not a box `width` wide from `top` down at `x`; gives its height. */
-    const paintLeaf = (block: Block, x: number, top: number, width: number): Effect.Effect<number, OfficeError> =>
+    /** Draws a block that is not a box `width` wide from `top` down at `start`; gives its height. */
+    const paintLeaf = (block: Block, start: number, top: number, width: number): Effect.Effect<number, OfficeError> =>
       Effect.gen(function*() {
+        let x = start
         switch (block._tag) {
           case "Paragraph": {
             const pad = paragraphPadding(block)
@@ -6056,12 +6186,17 @@ const renderNewPage = (
             const start = block.start ?? 1
             let itemTop = top
             for (const [index, item] of block.items.entries()) {
-              const marker = block.kind === "bullet" ? "•" : `${start + index}.`
-              const laid = layoutListItem(item, width, registered)
+              const laid = layoutListItem(block, item, width, registered)
               const first = laid.lines[0]!
+              // From right to left the marker is on the right, and the dot after a number on its left
+              const isRight = first.rightToLeft
+              const number = String(start + index)
+              const marker = block.kind === "bullet" ? "•" : isRight ? `.${number}` : `${number}.`
               if (index > 0) itemTop -= 3
-              drawTextLine(marker, x + 4, itemTop - first.baseline, "F1", listTextSize, markerColorOf(block))
-              drawLines(laid.lines, itemTop, (line) => x + listIndent + line.indent)
+              const markerX = isRight ? x + width - 4 - measureText(marker, "F1", listTextSize) : x + 4
+              drawTextLine(marker, markerX, itemTop - first.baseline, "F1", listTextSize, markerColorOf(block))
+              const textX = isRight ? x : x + listIndent
+              drawLines(laid.lines, itemTop, (line) => textX + alignOffset(line, width - listIndent, undefined))
               itemTop -= laid.height
             }
             return top - itemTop
@@ -6069,7 +6204,10 @@ const renderNewPage = (
           case "Table": {
             const widths = tableWidths(block, width, state.tablePaddingBudget)
             const { headerRows, heights, rows } = layTable(block, widths, registered)
-            const right = x + Num.sumAll(widths)
+            const total = Num.sumAll(widths)
+            // A table narrower than its place keeps to the side it is read from
+            if (block.direction === "rtl") x += width - total
+            const right = x + total
             const borderColor = block.borderColor ?? "CBD5E1"
             const tops = [top]
             for (const height of heights) tops.push(tops[tops.length - 1]! - height)

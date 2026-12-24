@@ -56,6 +56,7 @@ export interface BoxNode extends Node {
   readonly _tag: "Box"
   readonly children: ReadonlyArray<Node>
   readonly direction?: "row" | "column" | undefined
+  readonly rightToLeft?: boolean | undefined
   readonly justify?: Justify | undefined
   readonly align?: Align | undefined
   readonly alignSelf?: Align | undefined
@@ -656,6 +657,9 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
 
   const finalHeight = height ?? contentHeight + top + padding.bottom + borderWidth.bottom
 
+  // From right to left everything is where it would be in a mirror
+  const across = (laid: Laid) => box.rightToLeft === true ? left + left + innerW - laid.x - laid.width : laid.x
+
   // Absolute children sit in the padding box
   const px = borderWidth.left
   const py = borderWidth.top
@@ -663,7 +667,12 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
   const ph = Math.max(0, finalHeight - borderWidth.top - borderWidth.bottom)
   const absolute = Arr.map(
     Arr.filter(box.children, isAbsolute),
-    (child) => layoutAbsolute(engine, child, { x: px, y: py, width: pw, height: ph }, { x: left, y: top })
+    (child) => {
+      const laid = layoutAbsolute(engine, child, { x: px, y: py, width: pw, height: ph }, { x: left, y: top })
+      return child.position?.left === undefined && child.position?.right === undefined
+        ? { ...laid, x: across(laid) }
+        : laid
+    }
   )
 
   return {
@@ -677,7 +686,7 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
     borders,
     borderWidth,
     radii: fitRadii(radii, width, finalHeight),
-    flow,
+    flow: box.rightToLeft === true ? Arr.map(flow, (laid) => moved(laid, across(laid), laid.y)) : flow,
     lines,
     lineTops,
     absolute

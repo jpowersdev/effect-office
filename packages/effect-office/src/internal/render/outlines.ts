@@ -12,7 +12,7 @@ import { glyphNameToText } from "../glyphNames.ts"
 import { macRomanEncoding, standardEncoding } from "../pdfFontData.ts"
 import { bytesToBinaryString } from "../text.ts"
 import { cffStandardStrings } from "./cffStrings.ts"
-import { type Drawn, drawType1, drawType2, type Subroutines } from "./charstrings.ts"
+import { type Blending, type Drawn, drawType1, drawType2, type Subroutines } from "./charstrings.ts"
 import { identity, type Matrix, Path } from "./geometry.ts"
 
 export interface Outlines {
@@ -117,16 +117,23 @@ const cachedOutline = (
 
 export type CffDict = ReadonlyMap<number, ReadonlyArray<number>>
 
-const readCffIndex = (bytes: Uint8Array, start: number): readonly [ReadonlyArray<Uint8Array>, number] => {
-  const count = (bytes[start]! << 8) | bytes[start + 1]!
-  if (!(count > 0)) return [[], start + 2]
-  const size = bytes[start + 2]!
-  const offsetAt = (i: number): number => {
+/** Reads a list of byte strings, whose length takes up 2 bytes, or 4 in CFF2. */
+const readCffIndex = (
+  bytes: Uint8Array,
+  start: number,
+  countSize: 2 | 4 = 2
+): readonly [ReadonlyArray<Uint8Array>, number] => {
+  const numberAt = (at: number, size: number): number => {
     let value = 0
-    for (let k = 0; k < size; k++) value = value * 256 + (bytes[start + 3 + i * size + k] ?? 0)
+    for (let k = 0; k < size; k++) value = value * 256 + (bytes[at + k] ?? 0)
     return value
   }
-  const base = start + 2 + (count + 1) * size
+  const count = numberAt(start, countSize)
+  const offsets = start + countSize + 1
+  if (count === 0 || count > bytes.length) return [[], start + countSize]
+  const size = bytes[offsets - 1]!
+  const offsetAt = (i: number): number => numberAt(offsets + i * size, size)
+  const base = offsets - 1 + (count + 1) * size
   const items: Array<Uint8Array> = []
   let from = offsetAt(0)
   for (let i = 1; i <= count; i++) {
@@ -146,7 +153,8 @@ const readCffDict = (bytes: Uint8Array): CffDict => {
   let at = 0
   while (at < bytes.length) {
     const b = bytes[at++]!
-    if (b <= 21) {
+    // 22 and 24 are only in CFF2, as is 23, which makes the numbers before it vary
+    if (b <= 24 && b !== 23) {
       dict.set(b === 12 ? 1200 + bytes[at++]! : b, operands)
       operands = []
     } else if (b === 28) {
@@ -218,6 +226,18 @@ export interface CffFont {
   readonly selected: Uint8Array
 }
 
+/** Reads which part of the font each glyph belongs to. */
+const readCffSelection = (data: Uint8Array, start: number, selected: Uint8Array): void => {
+  if (data[start] === 0) selected.set(data.subarray(start + 1, start + 1 + selected.length))
+  else if (data[start] === 3) {
+    const ranges = (data[start + 1]! << 8) | data[start + 2]!
+    for (let i = 0; i < ranges; i++) {
+      const at = start + 3 + i * 3
+      selected.fill(data[at + 2]!, (data[at]! << 8) | data[at + 1]!, (data[at + 3]! << 8) | data[at + 4]!)
+    }
+  }
+}
+
 export const parseCff = (bytes: Uint8Array): CffFont | undefined => {
   // Some files have stray bytes before the header
   let start = 0
@@ -255,16 +275,7 @@ export const parseCff = (bytes: Uint8Array): CffFont | undefined => {
     : [readPrivate(top)]
   const selectAt = top.get(1237)?.[0]
   const selected = new Uint8Array(programs.length)
-  if (isCid && selectAt !== undefined) {
-    if (data[selectAt] === 0) selected.set(data.subarray(selectAt + 1, selectAt + 1 + programs.length))
-    else if (data[selectAt] === 3) {
-      const ranges = (data[selectAt + 1]! << 8) | data[selectAt + 2]!
-      for (let i = 0; i < ranges; i++) {
-        const at = selectAt + 3 + i * 3
-        selected.fill(data[at + 2]!, (data[at]! << 8) | data[at + 1]!, (data[at + 3]! << 8) | data[at + 4]!)
-      }
-    }
-  }
+  if (isCid && selectAt !== undefined) readCffSelection(data, selectAt, selected)
 
   return { data, name: names[0] ?? new Uint8Array(0), top, strings, global, programs, isCid, privates, selected }
 }
@@ -380,6 +391,51 @@ export const readCff = (bytes: Uint8Array): Outlines | undefined => {
     byText,
     byCode: (code) => codes.size > 0 ? codes.get(code) : byStandardCode(code),
     byCid: isCid ? (cid) => cids.get(cid) : undefined
+  }
+}
+
+// -- CFF2 ---------------------------------------------------------------------------
+
+export interface Cff2Font {
+  readonly matrix: Matrix
+  /** Where the store of variations starts, if there is one. */
+  readonly store: number | undefined
+  /** The outline of a glyph where the regions of each set count for `partsOf`. */
+  readonly outline: (glyph: number, partsOf: Blending["partsOf"]) => Path | undefined
+}
+
+export const readCff2 = (data: Uint8Array): Cff2Font | undefined => {
+  if (data.length < 5 || data[0] !== 2) return undefined
+  const topAt = data[2]!
+  const topEnd = topAt + ((data[3]! << 8) | data[4]!)
+  const top = readCffDict(data.subarray(topAt, topEnd))
+  const programsAt = top.get(17)?.[0]
+  if (programsAt === undefined) return undefined
+  const [global] = readCffIndex(data, topEnd, 4)
+  const [programs] = readCffIndex(data, programsAt, 4)
+  const parts = Arr.map(readCffIndex(data, top.get(1236)?.[0] ?? data.length, 4)[0], (bytes) => {
+    const [size = 0, offset = 0] = readCffDict(bytes).get(18) ?? []
+    const entries = readCffDict(data.subarray(offset, offset + Math.min(size, maxDictSize)))
+    const localAt = entries.get(19)?.[0]
+    return {
+      local: localAt === undefined ? [] : readCffIndex(data, offset + localAt, 4)[0],
+      set: entries.get(22)?.[0] ?? 0
+    }
+  })
+  const selected = new Uint8Array(programs.length)
+  const selectAt = top.get(1237)?.[0]
+  if (selectAt !== undefined) readCffSelection(data, selectAt, selected)
+  const storeAt = top.get(24)?.[0]
+  return {
+    matrix: matrixOf(top.get(1207)) ?? [0.001, 0, 0, 0.001, 0, 0],
+    // A length of two bytes comes first
+    store: storeAt === undefined ? undefined : storeAt + 2,
+    outline: (glyph, partsOf) => {
+      const program = programs[glyph]
+      const part = parts[selected[glyph] ?? 0]
+      if (program === undefined || part === undefined) return undefined
+      return drawType2(program, global, part.local, { set: part.set, partsOf }).path
+    }
   }
 }
 

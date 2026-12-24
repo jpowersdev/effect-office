@@ -7,6 +7,7 @@ import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
+import { mirrored } from "./bidi.ts"
 import { glyphNameToText } from "./glyphNames.ts"
 import {
   calibriGlyphs,
@@ -19,6 +20,8 @@ import {
 } from "./pdfFontData.ts"
 import { builtinEncoding, type StandardFontName } from "./pdfFonts.ts"
 import {
+  decodePdfString,
+  decodePdfTextBytes,
   decodeStreamData,
   isArray,
   isDict,
@@ -27,6 +30,7 @@ import {
   isPdfWhitespace,
   isRef,
   isStream,
+  isString,
   type PdfDict,
   type PdfStream,
   type PdfValue,
@@ -34,6 +38,15 @@ import {
   readPdfLiteralBytes,
   unescapePdfName
 } from "./pdfObjects.ts"
+import {
+  attachMarks,
+  type Drawn,
+  hasRightToLeft,
+  plainLetters,
+  readLine,
+  readPage,
+  type Seen
+} from "./pdfReadingOrder.ts"
 import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
 
 // -- Matrices ---------------------------------------------------------------
@@ -128,8 +141,11 @@ const ligatures: Readonly<Record<string, string>> = {
 
 const ligatureForm = /[\ufb00-\ufb06]/
 
-export const expandLigatures = (text: string): string =>
+const expandLigatures = (text: string): string =>
   ligatureForm.test(text) ? Arr.join(Arr.map(Array.from(text), (c) => ligatures[c] ?? c), "") : text
+
+/** The text of a glyph as people type it: ligatures and joined letter shapes as plain letters. */
+export const typedText = (text: string): string => plainLetters(expandLigatures(text))
 
 // -- CMaps ----------------------------------------------------------------------
 
@@ -869,6 +885,81 @@ const inlineImage = (operands: ReadonlyArray<StreamToken>, data: Uint8Array, ctm
   }
 }
 
+/** The text that marked content says it stands for, in its own dictionary or one of the page's. */
+const actualText = (
+  operand: StreamToken | undefined,
+  properties: PdfValue | undefined,
+  resolve: (value: PdfValue | undefined) => PdfValue | undefined
+): string | undefined => {
+  if (operand?._tag === "Dict") {
+    const value = operand.entries.get("ActualText")
+    return value?._tag === "Bytes" ? decodePdfTextBytes(value.bytes) : undefined
+  }
+  if (operand?._tag !== "Name" || !isDict(properties)) return undefined
+  const dict = resolve(properties.entries.get(operand.value))
+  const value = isDict(dict) ? resolve(dict.entries.get("ActualText")) : undefined
+  return isString(value) ? decodePdfString(value) : undefined
+}
+
+/** A glyph's place along its own baseline and up from it, in page space. */
+const drawnAt = (glyph: Glyph, text: string): Drawn => {
+  const length = Math.hypot(glyph.upX, glyph.upY)
+  const [ux, uy] = length > 0 ? [glyph.upY / length, -glyph.upX / length] : [1, 0]
+  const from = glyph.x * ux + glyph.y * uy
+  const to = glyph.endX * ux + glyph.endY * uy
+  return {
+    text,
+    from: Math.min(from, to),
+    to: Math.max(from, to),
+    up: glyph.y * ux - glyph.x * uy,
+    size: glyph.size
+  }
+}
+
+const withoutSpace = (text: string) => Str.replaceAll(/\s/g, "")(text)
+
+/**
+ * Gives glyphs the text that the file says they stand for. They become one glyph, unless
+ * each already has its own part of the text.
+ */
+const standFor = (glyphs: ReadonlyArray<Glyph>, actual: string): ReadonlyArray<Glyph> => {
+  const withText = Arr.filter(glyphs, (glyph) => glyph.text.length > 0)
+  const text = typedText(actual)
+  const first = glyphs[0]
+  // A hyphen at the end of a line stands for a soft one: keep what the page shows
+  if (first === undefined || withoutSpace(Str.replaceAll("\u00ad", "")(text)).length === 0) return withText
+  const drawn = Arr.map(glyphs, (glyph) => drawnAt(glyph, typedText(glyph.text)))
+  const shown = withoutSpace(Arr.join(Arr.map(drawn, (item) => item.text), ""))
+  // A bracket in text from right to left stands for the one that looks the other way
+  if (shown === withoutSpace(text) || (glyphs.length === 1 && mirrored(shown) === text)) return withText
+  const start = drawn[0]!
+  const line = Arr.filter(drawn, (item) => Math.abs(item.up - start.up) < start.size * 0.9)
+  if (line.length < drawn.length && withText.length > 0) return withText
+  const chars = Array.from(text)
+  if (chars.length === glyphs.length && line.length === drawn.length && !hasRightToLeft(text)) {
+    return Arr.map(glyphs, (glyph, i) => ({ ...glyph, text: chars[i]! }))
+  }
+  let widest = 0
+  for (let i = 1; i < line.length; i++) {
+    if (line[i]!.to - line[i]!.from > line[widest]!.to - line[widest]!.from) widest = i
+  }
+  const glyph = glyphs[drawn.indexOf(line[widest]!)]!
+  const base = line[widest]!
+  const width = base.to - base.from
+  const from = Arr.reduce(line, base.from, (least, item) => Math.min(least, item.from))
+  const to = Arr.reduce(line, base.to, (most, item) => Math.max(most, item.to))
+  const length = Math.hypot(glyph.upX, glyph.upY)
+  // A glyph without width says nothing about the way its line runs
+  const [ux, uy] = width > 0
+    ? [(glyph.endX - glyph.x) / width, (glyph.endY - glyph.y) / width]
+    : [glyph.upY / length, -glyph.upX / length]
+  const backward = ux * glyph.upY - uy * glyph.upX < 0
+  const lead = backward ? to - base.to : base.from - from
+  const x = glyph.x - ux * lead
+  const y = glyph.y - uy * lead
+  return [{ ...glyph, text, x, y, endX: x + ux * (to - from), endY: y + uy * (to - from) }]
+}
+
 /** Interprets a page's content streams and lists every glyph it draws. */
 export const extractPageGlyphs = (
   objects: ReadonlyMap<number, PdfValue>,
@@ -933,6 +1024,7 @@ export const interpretPage = (
         if (contentSize > maxStreamBytes) return yield* pageTooLarge(`more than ${maxStreamBytes} bytes of content`)
         const resourceDict = resolve(resources)
         const fontDict = isDict(resourceDict) ? resolve(resourceDict.entries.get("Font")) : undefined
+        const properties = isDict(resourceDict) ? resolve(resourceDict.entries.get("Properties")) : undefined
         const xObjects = isDict(resourceDict) ? resolve(resourceDict.entries.get("XObject")) : undefined
         const stack: Array<GraphicsState> = []
         let state = initial
@@ -940,6 +1032,9 @@ export const interpretPage = (
         let lm: Matrix = identity
         let operands: Array<StreamToken> = []
         let inInlineImage = false
+        // The marked content that is open: the text that stands for it, and its first glyph
+        const marked: Array<{ readonly text: string; readonly start: number } | undefined> = []
+        let replacements = 0
 
         const num = (i: number): number => {
           const tok = operands[i]
@@ -960,9 +1055,10 @@ export const interpretPage = (
             const glyphWidth = font.width(code) * fontSize * scale
             const spacing = (charSpacing + (length === 1 && code === 32 ? wordSpacing : 0)) * scale
             const advance = glyphWidth + spacing
-            const text = font.text(code)
+            // Some programs map a glyph that is only part of a letter to U+0000
+            const text = Str.replaceAll("\u0000", "")(font.text(code))
             if (glyphs.length + images.length + formCount > maxPageItems) return
-            if (text.length > 0) {
+            if (text.length > 0 || replacements > 0) {
               glyphs.push({
                 text,
                 x: trm[4],
@@ -1004,6 +1100,24 @@ export const interpretPage = (
             case "cm": {
               const m = toMatrix(Arr.map(Arr.range(0, 5), num))
               if (m !== undefined) state = { ...state, ctm: multiply(m, state.ctm) }
+              break
+            }
+            case "BMC":
+              marked.push(undefined)
+              break
+            case "BDC": {
+              // The outermost text stands for all that is in it
+              const text = replacements > 0 ? undefined : actualText(operands[1], properties, resolve)
+              if (text !== undefined) replacements++
+              marked.push(text === undefined ? undefined : { text, start: glyphs.length })
+              break
+            }
+            case "EMC": {
+              const content = marked.pop()
+              if (content === undefined) break
+              replacements--
+              const drawn = glyphs.splice(content.start)
+              for (const glyph of standFor(drawn, content.text)) glyphs.push(glyph)
               break
             }
             case "BT":
@@ -1157,10 +1271,26 @@ export const interpretPage = (
       { ctm: identity, text: initialText },
       new Set()
     )
-    return { glyphs, images }
+    // Marked content that never ends leaves glyphs without text
+    return { glyphs: Arr.filter(glyphs, (glyph) => glyph.text.length > 0), images }
   })
 
 // -- Plain text ------------------------------------------------------------------
+
+/** How a glyph sits after the one drawn before it, in page space. */
+const stepBetween = (previous: Glyph, glyph: Glyph) => {
+  const dx = previous.endX - previous.x
+  const dy = previous.endY - previous.y
+  const length = Math.hypot(dx, dy)
+  const [ux, uy] = length > 0 ? [dx / length, dy / length] : [1, 0]
+  const gx = glyph.x - previous.endX
+  const gy = glyph.y - previous.endY
+  return {
+    along: gx * ux + gy * uy,
+    across: Math.abs(gx * uy - gy * ux),
+    size: Math.max(previous.size, glyph.size, 1e-6)
+  }
+}
 
 /**
  * Joins glyphs into lines of text in the order they were drawn. A glyph starts a new
@@ -1168,7 +1298,7 @@ export const interpretPage = (
  * after the previous glyph, less the character spacing the file asked for, is wider
  * than a word gap. Letter-spaced text therefore stays one word.
  */
-export const glyphsToText = (glyphs: ReadonlyArray<Glyph>): string => {
+const drawnText = (glyphs: ReadonlyArray<Glyph>): string => {
   const lines: Array<string> = []
   let line = ""
   let previous: Glyph | undefined
@@ -1178,17 +1308,9 @@ export const glyphsToText = (glyphs: ReadonlyArray<Glyph>): string => {
     line = ""
   }
   for (const glyph of glyphs) {
-    const text = expandLigatures(glyph.text)
+    const text = typedText(glyph.text)
     if (previous !== undefined) {
-      const dx = previous.endX - previous.x
-      const dy = previous.endY - previous.y
-      const length = Math.hypot(dx, dy)
-      const [ux, uy] = length > 0 ? [dx / length, dy / length] : [1, 0]
-      const gx = glyph.x - previous.endX
-      const gy = glyph.y - previous.endY
-      const along = gx * ux + gy * uy
-      const across = Math.abs(gx * uy - gy * ux)
-      const size = Math.max(previous.size, glyph.size, 1e-6)
+      const { across, along, size } = stepBetween(previous, glyph)
       const gap = previous.widthsKnown && glyph.widthsKnown ? 0.12 : 0.3
       if (across > size * 0.5 || along < -size * 4) {
         flush()
@@ -1203,6 +1325,74 @@ export const glyphsToText = (glyphs: ReadonlyArray<Glyph>): string => {
   }
   flush()
   return Arr.join(lines, "\n")
+}
+
+/** Gives each Hebrew or Arabic letter the marks that were drawn on it as glyphs of their own. */
+export const joinMarks = (glyphs: ReadonlyArray<Glyph>): ReadonlyArray<Glyph> =>
+  Arr.map(
+    attachMarks(Arr.map(glyphs, (glyph) => drawnAt(glyph, typedText(glyph.text)))),
+    ({ index, text }) => ({ ...glyphs[index]!, text })
+  )
+
+/** Whether any glyph of a page belongs to a script that runs from right to left. */
+export const readsRightToLeft = (glyphs: ReadonlyArray<Glyph>): boolean =>
+  Arr.some(glyphs, (glyph) => hasRightToLeft(glyph.text))
+
+/**
+ * Joins glyphs into lines of text. Lines come in the order they were drawn, and so does
+ * the text of each, except where it runs from right to left: such a line is put in
+ * reading order by where its glyphs are.
+ */
+export const glyphsToText = (all: ReadonlyArray<Glyph>): string => {
+  if (!readsRightToLeft(all)) return drawnText(all)
+  const lines: Array<{ readonly glyphs: Array<Glyph>; rightToLeft: boolean }> = []
+  let previous: Glyph | undefined
+  // Whether the last line only went back along the baseline of the one before it
+  let goesBack = false
+  for (const glyph of joinMarks(all)) {
+    const rightToLeft = hasRightToLeft(glyph.text)
+    const line = lines[lines.length - 1]
+    const step = previous === undefined ? undefined : stepBetween(previous, glyph)
+    previous = glyph
+    if (line === undefined || step === undefined || step.across > step.size * 0.5) {
+      lines.push({ glyphs: [glyph], rightToLeft })
+      goesBack = false
+      continue
+    }
+    if (step.along < -step.size * 4 && !line.rightToLeft && !rightToLeft) {
+      lines.push({ glyphs: [glyph], rightToLeft })
+      goesBack = true
+      continue
+    }
+    line.glyphs.push(glyph)
+    if (!rightToLeft) continue
+    line.rightToLeft = true
+    const before = lines[lines.length - 2]
+    if (!goesBack || before === undefined) continue
+    // That is how a line from right to left goes on
+    lines.pop()
+    for (const moved of line.glyphs) before.glyphs.push(moved)
+    before.rightToLeft = true
+    goesBack = false
+  }
+  const seen = Arr.map(lines, (line) =>
+    Arr.map(line.glyphs, (glyph): Seen => ({
+      ...drawnAt(glyph, glyph.text),
+      spacing: glyph.spacing,
+      widthsKnown: glyph.widthsKnown,
+      font: glyph.font
+    })))
+  const page = readPage(seen)
+  return Arr.join(
+    Arr.filter(
+      Arr.map(lines, (line, i) =>
+        line.rightToLeft
+          ? Str.trim(Arr.join(Arr.map(readLine(seen[i]!, page), (read) => read.text), ""))
+          : drawnText(line.glyphs)),
+      (text) => text.length > 0
+    ),
+    "\n"
+  )
 }
 
 /** Extracts a page's text, one line of text per line of output. */

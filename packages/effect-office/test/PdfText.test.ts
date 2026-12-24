@@ -128,6 +128,29 @@ describe("PDF text extraction", () => {
       assert.strictEqual(text, "Outside\nInside")
     }))
 
+  it.effect("reads the text that marked content says it stands for", () =>
+    Effect.gen(function*() {
+      const text = yield* pageText(
+        "BT /F1 12 Tf 72 720 Td /Span <</ActualText (Total)>> BDC (xq) Tj EMC ( ) Tj " +
+          "/Span <</ActualText <FEFF20AC>>> BDC (E) Tj EMC (5) Tj ET"
+      )
+      assert.strictEqual(text, "Total €5")
+    }))
+
+  it.effect("keeps a hyphen at the end of a line that stands for a soft one", () =>
+    Effect.gen(function*() {
+      const text = yield* pageText(
+        "BT /F1 12 Tf 72 720 Td (time) Tj /Span <</ActualText <FEFF00AD>>> BDC (-) Tj EMC ET"
+      )
+      assert.strictEqual(text, "time-")
+    }))
+
+  it.effect("keeps text inside marked content that never ends", () =>
+    Effect.gen(function*() {
+      const text = yield* pageText("BT /F1 12 Tf 72 720 Td /Span <</ActualText (No)>> BDC (Shown) Tj ET")
+      assert.strictEqual(text, "Shown")
+    }))
+
   it.effect("decodes a MacRomanEncoding font", () =>
     Effect.gen(function*() {
       const font = pdfDict([

@@ -11,7 +11,7 @@ import * as Predicate from "effect/Predicate"
 import type { OfficeError } from "../OfficeError.ts"
 import { subsetCff } from "./cffSubset.ts"
 import { unpackFont, writeSfnt } from "./fontFile.ts"
-import { fontDirectories, type ParsedFont, readFontOrThrow, subsetOutlines, tableOf } from "./ttf.ts"
+import { fontDirectories, type ParsedFont, readFontOrThrow, subsetOutlines, tableOf, type Variants } from "./ttf.ts"
 
 const isWebFont = (bytes: Uint8Array): boolean =>
   bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && (bytes[3] === 0x46 || bytes[3] === 0x32)
@@ -78,8 +78,36 @@ export const link = <A extends object>(value: A, font: ParsedFont): A => {
 
 export const parsedOf = (value: object): ParsedFont => values.get(value)!
 
-/** A character table for some characters, in the two forms that readers look for. */
-const writeCharacters = (characters: ReadonlyMap<number, number>): Uint8Array => {
+/** The table of glyphs for characters followed by a variation selector. */
+const writeVariants = (variants: Variants): Uint8Array => {
+  const selectors = Arr.sortWith([...variants], ([selector]) => selector, Num.Order)
+  const start = 10 + selectors.length * 11
+  const out = new Uint8Array(start + Num.sumAll(Arr.map(selectors, ([, glyphs]) => 4 + glyphs.size * 5)))
+  const view = new DataView(out.buffer)
+  const u24 = (at: number, value: number) => {
+    view.setUint8(at, value >> 16)
+    view.setUint16(at + 1, value & 0xffff)
+  }
+  view.setUint16(0, 14)
+  view.setUint32(2, out.length)
+  view.setUint32(6, selectors.length)
+  let at = start
+  for (const [i, [selector, glyphs]] of selectors.entries()) {
+    u24(10 + i * 11, selector)
+    view.setUint32(17 + i * 11, at)
+    view.setUint32(at, glyphs.size)
+    at += 4
+    for (const [code, glyph] of Arr.sortWith([...glyphs], ([code]) => code, Num.Order)) {
+      u24(at, code)
+      view.setUint16(at + 3, glyph)
+      at += 5
+    }
+  }
+  return out
+}
+
+/** A character table for some characters, in the forms that readers look for. */
+const writeCharacters = (characters: ReadonlyMap<number, number>, variants: Variants): Uint8Array => {
   const codes = Arr.sort([...characters.keys()], Num.Order)
   // Runs where characters and glyphs both go up by one
   const runs: Array<{ readonly start: number; end: number; readonly glyph: number }> = []
@@ -96,13 +124,21 @@ const writeCharacters = (characters: ReadonlyMap<number, number>): Uint8Array =>
   const shortLength = 16 + count * 8
   // A table of every character cannot be empty
   const full = runs.length > 0
-  const start = full ? 20 : 12
-  const out = new Uint8Array(start + shortLength + (full ? 16 + runs.length * 12 : 0))
+  const variantTable = variants.size > 0 ? writeVariants(variants) : undefined
+  const first = variantTable === undefined ? 4 : 12
+  const start = first + (full ? 16 : 8)
+  const variantStart = start + shortLength + (full ? 16 + runs.length * 12 : 0)
+  const out = new Uint8Array(variantStart + (variantTable?.length ?? 0))
   const view = new DataView(out.buffer)
-  view.setUint16(2, full ? 2 : 1)
-  view.setUint16(4, 3)
-  view.setUint16(6, 1)
-  view.setUint32(8, start)
+  view.setUint16(2, (full ? 2 : 1) + (variantTable === undefined ? 0 : 1))
+  if (variantTable !== undefined) {
+    view.setUint16(6, 5)
+    view.setUint32(8, variantStart)
+    out.set(variantTable, variantStart)
+  }
+  view.setUint16(first, 3)
+  view.setUint16(first + 2, 1)
+  view.setUint32(first + 4, start)
   const selector = Math.floor(Math.log2(count))
   view.setUint16(start, 4)
   view.setUint16(start + 2, shortLength)
@@ -117,9 +153,9 @@ const writeCharacters = (characters: ReadonlyMap<number, number>): Uint8Array =>
   }
   if (!full) return out
   const at = start + shortLength
-  view.setUint16(12, 3)
-  view.setUint16(14, 10)
-  view.setUint32(16, at)
+  view.setUint16(first + 8, 3)
+  view.setUint16(first + 10, 10)
+  view.setUint32(first + 12, at)
   view.setUint16(at, 12)
   view.setUint32(at + 4, 16 + runs.length * 12)
   view.setUint32(at + 12, runs.length)
@@ -133,7 +169,19 @@ const writeCharacters = (characters: ReadonlyMap<number, number>): Uint8Array =>
 
 /** Tables that a font works without once it is cut down, beside those written anew. */
 const kept: ReadonlyArray<string> = ["OS/2", "cvt ", "fpgm", "gasp", "hhea", "hmtx", "maxp", "name", "prep"]
-const layoutTables: ReadonlyArray<string> = ["GDEF", "GPOS", "GSUB", "kern"]
+const layoutTables: ReadonlyArray<string> = [
+  "GDEF",
+  "GPOS",
+  "GSUB",
+  "ankr",
+  "feat",
+  "kern",
+  "kerx",
+  "ltag",
+  "mort",
+  "morx",
+  "trak"
+]
 
 /** The version of a layout table before it said how the font varies. */
 const fixedVersion: Readonly<Record<string, number>> = { GDEF: 2, GPOS: 0, GSUB: 0 }
@@ -155,10 +203,13 @@ export const subsetFont = (
   font: ParsedFont,
   glyphs: ReadonlySet<number>,
   characters: ReadonlyMap<number, number>,
-  layout: boolean
+  layout: boolean,
+  variants: Variants = new Map()
 ): Uint8Array => {
   const tables = new Map<string, Uint8Array>()
-  for (const tag of layout ? [...kept, ...layoutTables] : kept) {
+  // Spacing by size only counts in fonts that also have a table of their styles
+  const styles = font.tables.has("trak") ? ["STAT"] : []
+  for (const tag of layout ? [...kept, ...styles, ...layoutTables] : kept) {
     const data = tableOf(font, tag)
     if (data !== undefined) tables.set(tag, withoutVariations(tag, data))
   }
@@ -175,6 +226,6 @@ export const subsetFont = (
     short.set([0, 3, 0, 0])
     tables.set("post", short)
   }
-  tables.set("cmap", writeCharacters(characters))
+  tables.set("cmap", writeCharacters(characters, variants))
   return writeSfnt(tables)
 }

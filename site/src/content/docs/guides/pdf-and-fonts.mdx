@@ -117,6 +117,39 @@ const program = Effect.gen(function*() {
 
 Text gets the font's ligatures, kerning and accents, as in a browser. `fontFeatures` turns OpenType features on or off, such as `tnum` for figures of equal width, `smcp` for small capitals, or `{ liga: false }` for text without ligatures. Text with `characterSpacing` has no ligatures.
 
+## Hebrew, Arabic and other scripts
+
+Text of every script is laid out with the rules of its font, with the same results as HarfBuzz, the library that browsers use: joined Arabic letters, Hebrew points, and the letter clusters of Hindi, Thai or Khmer. The standard fonts only have Latin letters, so register a font that has the script.
+
+A paragraph that starts with a Hebrew or Arabic letter runs from right to left and starts at the right margin. For a page in Hebrew or Arabic, set the direction once:
+
+```ts
+import { Array, Effect } from "effect"
+import { Pdf } from "@jpowersdev/effect-office"
+
+declare const hebrewFont: Uint8Array
+
+const he = (text: string) => Pdf.span(text, { font: "Hebrew" })
+
+const bytes = Effect.gen(function* () {
+  const doc = yield* Pdf.empty.pipe(
+    Pdf.registerFont("Hebrew", hebrewFont),
+    Pdf.appendFlow(
+      [
+        Pdf.paragraph([he("דוח שבועי של יחידה "), Pdf.span("4B")], { size: 14 }),
+        Pdf.table([Array.map(["שם", "שעות"], he), [he("דנה"), "36.5"]], { header: true })
+      ],
+      { direction: "rtl" }
+    )
+  )
+  return yield* Pdf.encode(doc)
+})
+```
+
+With `direction: "rtl"`, tables have their first column on the right, bullets and numbers go on the right, rows of boxes start there, and columns of text follow from right to left. Paragraphs, lists, tables, cells and drawn text also take a `direction` of their own, and boxes take `rightToLeft`. Words and numbers of the other direction inside a line run their own way.
+
+Spans in different fonts can share a line, so Hebrew text can have English words in another font. Fonts do not stand in for each other: a letter that the font of its span does not have shows as an empty box, which `Font.supports` finds beforehand.
+
 ## Fonts without a document
 
 [`Font`](/effect-office/api/font/) is what `Pdf` and `Pptx` read fonts with. Use it to look into a font, measure and break text, turn text into SVG paths, or make web fonts:
@@ -143,10 +176,11 @@ const program = (bytes: Uint8Array) =>
 
 What to expect:
 
-- Text is laid out for scripts written left to right whose letters keep their order and shape, such as Latin, Greek, Cyrillic, Chinese, Japanese and Korean. Arabic, Hebrew and the scripts of India and Southeast Asia do not come out right.
+- Glyphs come from left to right as they are seen, also for Hebrew and Arabic.
+- Lines run across the page. Vertical text is not laid out.
+- Thai, Khmer and other scripts without spaces between words only break where the text has a space or a zero-width space.
 - Variable fonts are used in their default style.
 - WOFF2 needs a runtime with brotli in `DecompressionStream` and `CompressionStream`, as Node.js 24 has. The other formats work everywhere.
-- Some fonts that come with macOS keep their ligatures and kerning in Apple's own tables, which are not read. Their text is laid out without them.
 
 ## Page images
 
@@ -220,4 +254,4 @@ const inspectAndEdit = (bytes: Uint8Array, password?: string) =>
   })
 ```
 
-`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, and `/ToUnicode` CMaps. Password-protected PDFs using Standard Security Handler V1–V5 / R2–R6 — RC4 (40/128-bit), AES-128, and AES-256 (R5 SHA-256 and R6 ISO 32000-2 Algorithm 2.B, with user or owner passwords and `/Perms` verification) — open via `Pdf.decode(bytes, { password })` (re-encoding writes an unencrypted PDF). Wrong passwords, tampered `/Perms`, or unsupported security handlers fail with `OfficeError` (`Unsupported`).
+`Pdf.extractText` and `Pdf.text` decode FlateDecode streams, WinAnsi and octal escapes, `TJ` kerning arrays, `/ToUnicode` CMaps and `/ActualText`. Hebrew and Arabic come out in the order they are read, whichever way the file draws them. Password-protected PDFs using Standard Security Handler V1–V5 / R2–R6 — RC4 (40/128-bit), AES-128, and AES-256 (R5 SHA-256 and R6 ISO 32000-2 Algorithm 2.B, with user or owner passwords and `/Perms` verification) — open via `Pdf.decode(bytes, { password })` (re-encoding writes an unencrypted PDF). Wrong passwords, tampered `/Perms`, or unsupported security handlers fail with `OfficeError` (`Unsupported`).
