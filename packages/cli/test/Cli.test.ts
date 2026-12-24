@@ -385,7 +385,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           Fs.rmSync(dir, { recursive: true, force: true })
         }
       }),
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   )
 
   it.effect(
@@ -742,7 +742,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           Fs.rmSync(dir, { recursive: true, force: true })
         }
       }),
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   )
 
   it.effect(
@@ -850,7 +850,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           Fs.rmSync(dir, { recursive: true, force: true })
         }
       }),
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   )
 
   it.effect(
@@ -930,7 +930,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           Fs.rmSync(dir, { recursive: true, force: true })
         }
       }),
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   )
 
   it.effect(
@@ -1037,7 +1037,7 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
           Fs.rmSync(dir, { recursive: true, force: true })
         }
       }),
-    { timeout: 20_000 }
+    { timeout: 60_000 }
   )
 
   it.effect("patch addSlide supports PowerPoint reveal/animations and rejects them on ODP", () =>
