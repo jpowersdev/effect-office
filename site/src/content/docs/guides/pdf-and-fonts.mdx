@@ -148,6 +148,8 @@ const bytes = Effect.gen(function* () {
 
 With `direction: "rtl"`, tables have their first column on the right, bullets and numbers go on the right, rows of boxes start there, and columns of text follow from right to left. Paragraphs, lists, tables, cells and drawn text also take a `direction` of their own, and boxes take `rightToLeft`. Words and numbers of the other direction inside a line run their own way.
 
+Thai, Lao, Khmer and Burmese have no spaces between words. Their lines still end between words, as the dictionaries of the JavaScript runtime (`Intl.Segmenter`) divide them.
+
 Spans in different fonts can share a line, so Hebrew text can have English words in another font. Fonts do not stand in for each other: a letter that the font of its span does not have shows as an empty box, which `Font.supports` finds beforehand.
 
 ## Vertical text
@@ -241,7 +243,7 @@ What to expect:
 
 - Glyphs come from left to right as they are seen, also for Hebrew and Arabic.
 - Lines run across the page unless `writingMode` says otherwise.
-- Thai, Khmer and other scripts without spaces between words only break where the text has a space or a zero-width space.
+- Lines end where Unicode's rules let them. For Thai, Lao, Khmer and Burmese, which have no spaces between words, the words come from the `Intl.Segmenter` of the runtime.
 - Variable fonts are used in their default style. `Font.instance` gives the others.
 - WOFF2 needs a runtime with brotli in `DecompressionStream` and `CompressionStream`, as Node.js 24 has. The other formats work everywhere.
 

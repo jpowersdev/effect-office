@@ -11,7 +11,8 @@ import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import { type Bidi, bidiClass, bidiClassNamed, lineLevels, resolveBidi, visualOrder } from "./bidi.ts"
 import { contextLength, middleOf, type TextOrientation, type TextRun } from "./fontShape.ts"
-import { breakPoints, breakRanges, type LineRange } from "./lineBreak.ts"
+import { breakRanges, type LineRange } from "./lineBreak.ts"
+import { lineStarts } from "./lineStarts.ts"
 import { type Face, type Features, measureLine, showLine, showVertical } from "./pdfFonts.ts"
 import { hasRightToLeft } from "./pdfReadingOrder.ts"
 
@@ -370,7 +371,7 @@ export const minContentWidth = <F>(runs: ReadonlyArray<Run<F>>, indent = 0): num
   while (start <= chars.length) {
     let end = start
     while (end < chars.length && chars[end] !== "\n") end++
-    const points = [start, ...breakPoints(chars, start, end), end]
+    const points = [start, ...lineStarts(chars, start, end), end]
     for (let i = 0; i + 1 < points.length; i++) {
       const from = points[i]!
       let to = points[i + 1]!

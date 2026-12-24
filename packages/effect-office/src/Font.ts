@@ -499,10 +499,16 @@ export const measure: {
  *
  * **Details**
  *
- * Lines end at spaces, after hyphens and dashes, at zero-width spaces, between Chinese and
- * Japanese characters, and at newlines. Soft hyphens show as a hyphen where a line ends at one,
- * and `hyphenate` divides words that have none. A word wider than the line is cut. For vertical
- * text, `width` is how far down the page lines go.
+ * Lines end where Unicode's line breaking rules (UAX #14) let them: at spaces, after hyphens and
+ * dashes, between Chinese and Japanese characters, and at newlines. In Thai, Lao, Khmer and
+ * Burmese, which have no spaces between words, they end between words. Soft hyphens show as a
+ * hyphen where a line ends at one, and `hyphenate` divides words that have none. A word wider than
+ * the line is cut. For vertical text, `width` is how far down the page lines go.
+ *
+ * **Gotchas**
+ *
+ * The words of Thai, Lao, Khmer and Burmese come from the `Intl.Segmenter` of the runtime. Its
+ * dictionaries can differ a little from one runtime to the next.
  *
  * @see measure for the width of a line
  * @stability experimental

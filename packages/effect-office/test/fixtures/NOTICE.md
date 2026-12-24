@@ -81,6 +81,10 @@ Source: <https://github.com/mwilliamson/mammoth.js>
 
 Eight tests are left out, because their fonts may not be passed on.
 
+## Unicode's line breaking tests
+
+[`unicode/line-breaks.txt.br`](./unicode/line-breaks.txt.br) is `LineBreakTest.txt` of Unicode 17 (<https://www.unicode.org/Public/17.0.0/ucd/auxiliary/>), Unicode License v3, without its comments.
+
 ## Fonts
 
 [`fonts/`](./fonts) holds Noto Sans Hebrew (<https://github.com/notofonts/hebrew>) and Noto Naskh Arabic (<https://github.com/notofonts/arabic>), copyright The Noto Project Authors, SIL Open Font License 1.1, cut down to the letters the tests use.
