@@ -145,13 +145,15 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
       const earlier = info[isBackward ? index + 1 : index - 1]
       const isFirst = i === length - 1 || earlier!.cluster !== cluster
       const after = index === length - 1 ? undefined : info[index + 1]!
+      // A damaged font may name glyphs that it does not have
+      const isMissing = id >= font.numGlyphs
       shown[index] = {
-        id: id < font.numGlyphs ? id : 0,
+        id: isMissing ? 0 : id,
         // What was left out at the start goes with the first glyph
         text: isFirst
           ? Str.replace(guides, "")(Arr.join(chars.slice(i === length - 1 ? start : cluster, next), ""))
           : "",
-        xAdvance,
+        xAdvance: isMissing ? font.advanceWidths[0] ?? 0 : xAdvance,
         xOffset,
         yOffset,
         endsLetter: !joins && (after === undefined || letterOf(after.cluster) !== letterOf(cluster))

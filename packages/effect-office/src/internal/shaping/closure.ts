@@ -5,19 +5,48 @@
  * @internal
  */
 import { morphResults } from "./aat.ts"
-import { category } from "./buffer.ts"
+import { category, isMarkCategory } from "./buffer.ts"
 import { categoryOf, mirrorOf, putTogether, takeApart, verticalOf } from "./characters.ts"
 import type { Face } from "./font.ts"
 
+type Ranges = ReadonlyArray<readonly [first: number, last: number]>
+
 /** Characters that stand for Hebrew and Arabic letters and points together, for fonts without rules for them. */
-const presentation: ReadonlyArray<readonly [first: number, last: number]> = [[0xfb1d, 0xfdff], [0xfe70, 0xfefc]]
+const presentation: Ranges = [[0xfb1d, 0xfdff], [0xfe70, 0xfefc]]
+/** Where fonts from before OpenType keep the shapes of Thai letters and marks. */
+const thaiShapes: Ranges = [[0xf700, 0xf71a], [0xf884, 0xf89e]]
+/** Where the characters are that stand for a letter and its marks. */
+const composed: Ranges = [[0xc0, 0x33ff], [0xfb1d, 0xfb4f], [0x11000, 0x11fff], [0x16100, 0x16fff]]
 
 const dottedCircle = 0x25cc
 const tatweel = 0x640
 
+const isMark = (code: number): boolean => isMarkCategory(categoryOf(code))
+
+const lettersOf = (code: number): ReadonlyArray<number> => {
+  const parts = takeApart(code)
+  if (parts === undefined) return [code]
+  return parts.flatMap((part) => part === undefined ? [] : lettersOf(part))
+}
+
+let wholes: ReadonlyArray<readonly [code: number, letters: ReadonlyArray<number>]> | undefined
+const wholeCharacters = (): ReadonlyArray<readonly [code: number, letters: ReadonlyArray<number>]> => {
+  if (wholes !== undefined) return wholes
+  const found: Array<readonly [number, ReadonlyArray<number>]> = []
+  for (const [first, last] of composed) {
+    for (let code = first; code <= last; code++) {
+      const letters = lettersOf(code)
+      if (letters.length > 1) found.push([code, letters])
+    }
+  }
+  return wholes = found
+}
+
 /** The characters that a text of `characters` may be shown with, and `characters` themselves. */
 export const charactersFor = (face: Face, characters: Iterable<number>): ReadonlySet<number> => {
   const found = new Set<number>()
+  // Marks that the text has apart from the letters they go on
+  const loose = new Set<number>()
   const add = (code: number): void => {
     if (found.has(code)) return
     found.add(code)
@@ -26,26 +55,40 @@ export const charactersFor = (face: Face, characters: Iterable<number>): Readonl
     const upright = verticalOf(code)
     if (upright !== undefined) add(upright)
   }
+  const addRanges = (ranges: Ranges, belongs: (code: number) => boolean): void => {
+    for (const [first, last] of ranges) {
+      for (let code = first; code <= last; code++) {
+        if (face.characters.glyph(code) !== 0 && belongs(code)) found.add(code)
+      }
+    }
+  }
   let last: number | undefined
   for (const code of characters) {
     add(code)
     const whole = last === undefined ? undefined : putTogether(last, code)
     if (whole !== undefined) add(whole)
     last = whole ?? code
-    const own = categoryOf(code)
-    if (own === category.nonSpacingMark || own === category.spacingMark) add(dottedCircle)
+    if (isMark(code)) for (const letter of lettersOf(code)) loose.add(letter)
+    if (code === 0x200c || code === 0x200d || isMark(code)) add(dottedCircle)
     // Spaces that fonts lack are made as wide as other characters
-    if (own === category.spaceSeparator) for (const other of [0x20, 0x2c, 0x2e, 0x30]) add(other)
+    if (categoryOf(code) === category.spaceSeparator) for (const other of [0x20, 0x2c, 0x2e, 0x30]) add(other)
     // A line that ends at a soft hyphen shows one
     if (code === 0x2011 || code === 0xad) for (const other of [0x2010, 0x2d]) add(other)
+    // Vowels that go on two sides of a letter
+    if (code === 0xe33) for (const other of [0xe4d, 0xe32]) add(other)
+    if (code === 0xeb3) for (const other of [0xecd, 0xeb2]) add(other)
+    if (code >= 0x17be && code <= 0x17c5) add(0x17c1)
+    if (code >= 0xe00 && code <= 0xe7f && !found.has(thaiShapes[0]![0])) addRanges(thaiShapes, () => true)
   }
-  for (const [first, last] of presentation) {
-    for (let code = first; code <= last; code++) {
-      if (face.characters.glyph(code) === 0) continue
-      const parts = Array.from(String.fromCharCode(code).normalize("NFKD"), (char) => char.charCodeAt(0))
-      if (parts.every((part) => part === 0x20 || part === tatweel || found.has(part))) found.add(code)
+  if (loose.size > 0) {
+    for (const [code, letters] of wholeCharacters()) {
+      if (letters.some((letter) => loose.has(letter)) && letters.every((letter) => found.has(letter))) found.add(code)
     }
   }
+  addRanges(presentation, (code) => {
+    const parts = Array.from(String.fromCharCode(code).normalize("NFKD"), (char) => char.charCodeAt(0))
+    return parts.every((part) => part === 0x20 || part === tatweel || found.has(part))
+  })
   return found
 }
 

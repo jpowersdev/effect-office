@@ -207,7 +207,9 @@ export const subsetFont = (
   variants: Variants = new Map()
 ): Uint8Array => {
   const tables = new Map<string, Uint8Array>()
-  for (const tag of layout ? [...kept, ...layoutTables] : kept) {
+  // Spacing by size only counts in fonts that also have a table of their styles
+  const styles = font.tables.has("trak") ? ["STAT"] : []
+  for (const tag of layout ? [...kept, ...styles, ...layoutTables] : kept) {
     const data = tableOf(font, tag)
     if (data !== undefined) tables.set(tag, withoutVariations(tag, data))
   }
