@@ -80,6 +80,7 @@ const measure: Measure = {
     if (fit >= lines.length) return { head: node, tail: undefined }
     return { head: words(Arr.flatten(lines.slice(0, fit)), w.line), tail: words(Arr.flatten(lines.slice(fit)), w.line) }
   },
+  turned: () => undefined,
   fail: (message) => {
     throw new Error(message)
   }

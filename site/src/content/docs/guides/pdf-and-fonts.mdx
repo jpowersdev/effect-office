@@ -150,6 +150,41 @@ With `direction: "rtl"`, tables have their first column on the right, bullets an
 
 Spans in different fonts can share a line, so Hebrew text can have English words in another font. Fonts do not stand in for each other: a letter that the font of its span does not have shows as an empty box, which `Font.supports` finds beforehand.
 
+## Vertical text
+
+`writingMode` makes lines run down the page, for Chinese and Japanese from right to left (`"vertical-rl"`) and for Mongolian from left to right (`"vertical-lr"`):
+
+```ts
+import { Effect } from "effect"
+import { Pdf } from "@jpowersdev/effect-office"
+
+declare const japaneseFont: Uint8Array
+
+const bytes = Effect.gen(function* () {
+  const doc = yield* Pdf.empty.pipe(
+    Pdf.registerFont("Mincho", japaneseFont),
+    Pdf.appendFlow(
+      [
+        Pdf.paragraph(
+          ["平成", Pdf.span("31", { combineUpright: true }), "年の報告 Annual report"],
+          { font: "Mincho", size: 14 }
+        )
+      ],
+      { writingMode: "vertical-rl" }
+    )
+  )
+  return yield* Pdf.encode(doc)
+})
+```
+
+Chinese, Japanese and Korean letters stand upright, brackets and dashes take the forms the font has for vertical text, and Latin letters lie on their side. `textOrientation: "upright"` stands all of them upright, `"sideways"` turns all of them, and `combineUpright` writes a short number across the line in the space of one letter.
+
+Blocks follow each other the way lines do: the rows of a table go from right to left, and columns of text are one above the other. `align: "left"` is the top of the page. Widths, heights, margins, and the padding, borders and corners of boxes are about the page as you see it, and images, drawings and the footer stay as they are.
+
+A box with its own `writingMode` puts vertical text on an ordinary page, or a block of ordinary text on a vertical one. Its `height` is how far down vertical lines go. Drawn `text` and `textBox` take a `writingMode` too.
+
+`Pdf.extractText` and `Pdf.textContent` read vertical text in order, also from files made elsewhere.
+
 ## Fonts without a document
 
 [`Font`](/effect-office/api/font/) is what `Pdf` and `Pptx` read fonts with. Use it to look into a font, measure and break text, turn text into SVG paths, or make web fonts:

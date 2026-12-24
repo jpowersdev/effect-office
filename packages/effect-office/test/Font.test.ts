@@ -23,6 +23,13 @@ interface Shaped {
     readonly glyphs: ReadonlyArray<readonly [name: string, x: number, y: number]>
     readonly width: number
   }>
+  readonly vertical: ReadonlyArray<{
+    readonly font: string
+    readonly text: string
+    readonly features: Readonly<Record<string, boolean | number>>
+    readonly glyphs: ReadonlyArray<readonly [name: string, x: number, y: number]>
+    readonly height: number
+  }>
 }
 
 const shaped: Shaped = JSON.parse(new TextDecoder().decode(file("shaped.json")))
@@ -32,6 +39,15 @@ const placed = (glyphs: ReadonlyArray<Font.Glyph>) => {
   return Arr.map(glyphs, (glyph) => {
     const at = [shaped.names[glyph.id]!, x + glyph.xOffset, glyph.yOffset] as const
     x += glyph.xAdvance
+    return at
+  })
+}
+
+const placedDown = (glyphs: ReadonlyArray<Font.Glyph>) => {
+  let y = 0
+  return Arr.map(glyphs, (glyph) => {
+    const at = [shaped.names[glyph.id]!, glyph.xOffset, y + glyph.yOffset] as const
+    y += glyph.yAdvance
     return at
   })
 }
@@ -130,6 +146,84 @@ describe("shaping", () => {
       assert.isTrue(Font.supports(font, "of\u00adfice\u200b"))
       assert.isFalse(Font.supports(font, "office \u4e2d"))
     }))
+})
+
+describe("vertical text", () => {
+  const vertical = { writingMode: "vertical-rl" } as const
+  const upright = { ...vertical, textOrientation: "upright" } as const
+
+  it.effect.each(shaped.vertical)(
+    "lays out $text upright in $font with $features as HarfBuzz does",
+    (expected) =>
+      Effect.gen(function*() {
+        const font = yield* read(expected.font)
+        const { features, text } = expected
+        const glyphs = Font.shape(font, text, { ...upright, features })
+        assert.deepStrictEqual(placedDown(glyphs), Arr.map(expected.glyphs, ([name, x, y]) => [name, x, y] as const))
+        assert.isTrue(Arr.every(glyphs, (glyph) => glyph.xAdvance === 0 && !glyph.sideways))
+        assert.strictEqual(Font.measure(font, text, { ...upright, features, size: 1000 }), expected.height)
+      })
+  )
+
+  it.effect("stands each letter as Unicode says, or as the font lets it", () =>
+    Effect.gen(function*() {
+      const font = yield* read("boxes-tall.ttf")
+      const shape = (text: string, textOrientation?: Font.TextOrientation) =>
+        Arr.map(
+          Font.shape(font, text, { ...vertical, textOrientation }),
+          (glyph) => `${shaped.names[glyph.id]!}${glyph.sideways ? " sideways" : ""}`
+        )
+      // The bracket has no form of its own for vertical text, so it is turned instead
+      assert.deepStrictEqual(shape("\u4e00fi\u3001\uff08"), [
+        "ichi",
+        "f_i sideways",
+        "comma-ja.vert",
+        "bracket sideways"
+      ])
+      assert.deepStrictEqual(shape("\u3001a", "sideways"), ["comma-ja sideways", "a sideways"])
+      assert.deepStrictEqual(shape("\u182ea", "upright"), ["ma sideways", "a"])
+    }))
+
+  it.effect("puts the middle of sideways letters on the line", () =>
+    Effect.gen(function*() {
+      const font = yield* read("boxes-tall.ttf")
+      const [glyph] = Font.shape(font, "a", vertical)
+      // Letters reach from 200 under the baseline to 800 over it
+      assert.deepStrictEqual([glyph!.xOffset, glyph!.yOffset, glyph!.yAdvance], [-300, 0, -500])
+    }))
+
+  it.effect("draws, measures and breaks lines down the page", () =>
+    Effect.gen(function*() {
+      const font = yield* read("boxes-tall.ttf")
+      const options = { ...vertical, size: 10 }
+      assert.strictEqual(
+        Font.path(font, "\u4e00a", { ...options, x: 50, y: 20 }),
+        "M45.4 26.1L45.4 20.9L54.6 20.9L54.6 26.1L45.4 26.1ZM47 27.4L51.8 27.4C52.067 28.8 52.067 30.2 51.8 31.6L47 31.6L47 27.4Z"
+      )
+      assert.strictEqual(Font.measure(font, "\u4e00a", { ...options, characterSpacing: 1 }), 14)
+      assert.deepStrictEqual(
+        Font.breakLines(font, "\u4e00\u4e09\u3001\u3053\u4e00", { ...options, width: 23 }),
+        ["\u4e00\u4e09\u3001", "\u3053\u4e00"]
+      )
+    }))
+
+  it.effect.each(["boxes-tall.ttf", "boxes-tall.otf"])(
+    "cuts %s down with its forms and measures for vertical text",
+    (name) =>
+      Effect.gen(function*() {
+        const font = yield* read(name)
+        const text = "\u4e00\u4e09\u3001"
+        const cut = yield* Font.subset(font, text).pipe(
+          Effect.flatMap(Font.encode({ format: "sfnt" })),
+          Effect.flatMap(Font.decode)
+        )
+        assert.deepStrictEqual(Font.shape(cut, text, upright), Font.shape(font, text, upright))
+        assert.strictEqual(
+          Font.path(cut, text, { ...upright, size: 9 }),
+          Font.path(font, text, { ...upright, size: 9 })
+        )
+      })
+  )
 })
 
 describe("measuring and breaking", () => {

@@ -148,6 +148,30 @@ feature numr { sub one by one.tnum; } numr;
 feature dnom { sub two by x.alt2; } dnom;
 """
 
+# Letters for lines that go down the page: signs take other forms there, some pairs sit closer, and
+# the letter of a script written downwards lies on its side in the font.
+tall_glyphs = {
+    **glyphs,
+    "ichi": ("\u4e00", 1000, 520),
+    "san": ("\u4e09", 1000, 800),
+    "ko": ("\u3053", 1000, 720),
+    "comma-ja": ("\u3001", 1000, 150),
+    "comma-ja.vert": ("", 1000, 840),
+    "bracket": ("\uff08", 1000, 830),
+    "ma": ("\u182e", 450, 300),
+}
+tall = """
+languagesystem DFLT dflt;
+languagesystem kana dflt;
+languagesystem hani dflt;
+feature vert { sub comma-ja by comma-ja.vert; } vert;
+feature liga { sub f i by f_i; } liga;
+feature vkrn { pos san ichi -90; } vkrn;
+feature kern { pos san ichi -30; } kern;
+"""
+# How far down the page the next letter is, and how far above its outline a letter starts
+tall_metrics = {"ichi": (700, 90), "comma-ja.vert": (500, 20)}
+
 
 def class_kerning():
     """Kerning between classes: rows for A and T, columns for V and a."""
@@ -165,7 +189,7 @@ def class_kerning():
     return table
 
 
-def draw(pen, name):
+def draw(pen, name, glyphs):
     _, width, height = glyphs[name]
     if height == 0:
         return
@@ -184,9 +208,9 @@ def draw(pen, name):
     pen.closePath()
 
 
-def build(truetype, features=features, suffix="", cmap=cmap, variants=None):
+def build(truetype, features=features, suffix="", cmap=cmap, variants=None, glyphs=glyphs):
     builder = FontBuilder(1000, isTTF=truetype)
-    builder.setupGlyphOrder(names)
+    builder.setupGlyphOrder(list(glyphs))
     builder.setupCharacterMap(cmap, uvs=variants)
     drawn = {}
     for name, (_, width, _) in glyphs.items():
@@ -195,7 +219,7 @@ def build(truetype, features=features, suffix="", cmap=cmap, variants=None):
             pen.addComponent("e", (1, 0, 0, 1, 0, 0))
             pen.addComponent("acutecomb", (1, 0, 0, 1, 150, 20))
         else:
-            draw(pen, name)
+            draw(pen, name, glyphs)
         drawn[name] = pen.glyph() if truetype else pen.getCharString()
     name = ("Boxes" if truetype else "Boxes Cubic") + suffix
     if truetype:
@@ -221,12 +245,28 @@ def build(truetype, features=features, suffix="", cmap=cmap, variants=None):
     return builder.font
 
 
+def build_tall(truetype):
+    cmap = {ord(char): name for name, (chars, _, _) in tall_glyphs.items() for char in chars}
+    font = build(truetype, tall, " Tall", cmap, glyphs=tall_glyphs)
+    metrics = {name: tall_metrics.get(name, (1000, 60)) for name in tall_glyphs}
+    builder = FontBuilder(font=font)
+    builder.setupVerticalMetrics(metrics)
+    builder.setupVerticalHeader(ascent=500, descent=-500)
+    if not truetype:
+        builder.setupVerticalOrigins({"san": 900}, 880)
+    font["head"].created = font["head"].modified = 3786912000
+    font.recalcTimestamp = False
+    return font
+
+
 build(True).save(f"{out}/boxes.ttf")
 build(False).save(f"{out}/boxes.otf")
 build(True, joined, " Joined").save(f"{out}/boxes-joined.ttf")
 build(True, unplaced, " Unplaced").save(f"{out}/boxes-unplaced.ttf")
 build(False, unplaced, " Unplaced").save(f"{out}/boxes-unplaced.otf")
 build(True, raised, " Raised").save(f"{out}/boxes-raised.ttf")
+build_tall(True).save(f"{out}/boxes-tall.ttf")
+build_tall(False).save(f"{out}/boxes-tall.otf")
 variants = [(ord("a"), 0xFE00, "a.sc"), (ord("e"), 0xFE00, None), (ord("x"), 0xFE01, "x.alt1")]
 font = build(True, older, " Older", {**cmap, 0x2044: "slash"}, variants)
 font["kern"] = class_kerning()
@@ -301,6 +341,28 @@ for file, text, wanted, language in [(file, *case) for file, own in cases.items(
     expected.append(
         {"font": file, "text": text, "features": wanted, "language": language, "glyphs": shaped, "width": x}
     )
+vertical = []
+for file in ("boxes-tall.ttf", "boxes-tall.otf"):
+    font = hb.Font(hb.Face(hb.Blob.from_file_path(f"{out}/{file}")))
+    for text, wanted in [
+        ("\u4e00\u4e09\u3001\u3053\u4e00", {}),
+        ("\u4e09\u4e00", {}),
+        ("\u4e09\u4e00", {"vkrn": True}),
+        ("\u3001\uff08", {"vert": False}),
+        ("aTfi", {}),
+    ]:
+        buffer = hb.Buffer()
+        buffer.add_str(text)
+        buffer.guess_segment_properties()
+        buffer.direction = "ttb"
+        hb.shape(font, buffer, wanted)
+        shaped = []
+        y = 0
+        for info, position in zip(buffer.glyph_infos, buffer.glyph_positions):
+            name = list(tall_glyphs)[info.codepoint]
+            shaped.append([name, position.x_offset, y + position.y_offset])
+            y += position.y_advance
+        vertical.append({"font": file, "text": text, "features": wanted, "glyphs": shaped, "height": -y})
 with open(f"{out}/shaped.json", "w") as file:
-    json.dump({"names": names, "cases": expected}, file, indent=1, ensure_ascii=True)
+    json.dump({"names": list(tall_glyphs), "cases": expected, "vertical": vertical}, file, indent=1, ensure_ascii=True)
     file.write("\n")

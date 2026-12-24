@@ -14,6 +14,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
+import type { WritingMode } from "./fontShape.ts"
 
 export type Length = number | `${number}%`
 
@@ -70,8 +71,8 @@ export interface BoxNode extends Node {
   readonly height?: Length | undefined
   readonly minWidth?: Length | undefined
   readonly maxWidth?: Length | undefined
-  readonly minHeight?: number | undefined
-  readonly maxHeight?: number | undefined
+  readonly minHeight?: Length | undefined
+  readonly maxHeight?: Length | undefined
   readonly grow?: number | undefined
   readonly shrink?: number | undefined
   readonly position?: PositionSpec | undefined
@@ -80,6 +81,21 @@ export interface BoxNode extends Node {
   readonly breakBefore?: boolean | undefined
   readonly spaceBefore?: number | undefined
   readonly spaceAfter?: number | undefined
+  readonly writingMode?: WritingMode | undefined
+}
+
+/** What is in a box whose lines run another way than those around it. */
+export interface Turned {
+  /** The engine that lays out blocks for lines that run that way. */
+  readonly engine: Engine
+  /** The children of the box, in a box of that engine. */
+  readonly content: BoxNode
+  /** The children that are placed in the box from its sides, for the engine of the box itself. */
+  readonly absolute: ReadonlyArray<BoxNode>
+  /** Whether lines go up and down in one of the two and across in the other. */
+  readonly crosses: boolean
+  /** The longest a line gets when nothing else decides. */
+  readonly longest: number
 }
 
 /** A block cut in two at a page break: what fits, and what carries on (none when all of it fit). */
@@ -103,6 +119,8 @@ export interface Measure {
    * undefined when nothing fits. With `force`, something always goes in the first part.
    */
   readonly split: (node: Node, width: number, available: number, force: boolean) => Split | undefined
+  /** What is in a box whose lines run another way, the same each time; undefined for other boxes. */
+  readonly turned: (box: BoxNode) => Turned | undefined
   readonly fail: (message: string) => never
 }
 
@@ -154,6 +172,8 @@ export interface LaidBox {
   readonly lineTops: ReadonlyArray<number>
   /** Absolutely positioned children, painted over the flow. */
   readonly absolute: ReadonlyArray<LaidBox>
+  /** What is in the box, laid out by its own engine, when its lines run another way. */
+  readonly turned: LaidBox | undefined
 }
 
 export type Laid = LaidLeaf | LaidBox
@@ -281,12 +301,13 @@ export const limitWidth = (measure: Measure, node: Node, width: number, of: numb
     )
     : width
 
-const limitHeight = (measure: Measure, node: Node, height: number): number =>
+/** Holds a height to a box's `minHeight` and `maxHeight`; percentages of nothing do not count. */
+const limitHeight = (measure: Measure, node: Node, height: number, of: number | undefined): number =>
   isBox(node)
     ? within(
       height,
-      resolveLength(measure, node.minHeight, undefined, "minHeight"),
-      resolveLength(measure, node.maxHeight, undefined, "maxHeight")
+      resolveLength(measure, node.minHeight, of, "minHeight"),
+      resolveLength(measure, node.maxHeight, of, "maxHeight")
     )
     : height
 
@@ -314,6 +335,15 @@ const horizontal = (box: BoxNode, measure: Measure): number => {
   return p.left + p.right + b.left + b.right
 }
 
+const vertical = (box: BoxNode, measure: Measure): number => {
+  const p = paddingOf(box, measure)
+  const b = widthsOf(bordersOf(box, measure))
+  return p.top + p.bottom + b.top + b.bottom
+}
+
+/** How long the lines of a turned box are when its height is not decided by what is around it. */
+const lineLength = ({ content, engine, longest }: Turned): number => Math.min(engine.maxContent(content), longest)
+
 // -- Intrinsic widths ----------------------------------------------------------
 
 /** Measures intrinsic widths once per block. */
@@ -330,6 +360,14 @@ export const makeEngine = (measure: Measure): Engine => {
   const minCache = new WeakMap<Node, number>()
   const fixedWidth = (node: Node): number | undefined =>
     isBox(node) && typeof node.width === "number" ? finiteAtLeast(measure, node.width, 0, "width") : undefined
+  const turnedWidth = (box: BoxNode, max: boolean): number => {
+    const turned = measure.turned(box)!
+    const { content, crosses, engine } = turned
+    if (!crosses) return max ? engine.maxContent(content) : engine.minContent(content)
+    const set = resolveLength(measure, box.height, undefined, "height")
+    const height = limitHeight(measure, box, set ?? lineLength(turned) + vertical(box, measure), undefined)
+    return layout(engine, content, Math.max(0, height - vertical(box, measure)), undefined).height
+  }
   const intrinsic = (node: Node, max: boolean): number => {
     const cache = max ? maxCache : minCache
     const cached = cache.get(node)
@@ -338,6 +376,7 @@ export const makeEngine = (measure: Measure): Engine => {
     const fixed = fixedWidth(node)
     if (fixed !== undefined) value = fixed
     else if (!isBox(node)) value = max ? measure.maxContent(node) : measure.minContent(node)
+    else if (measure.turned(node) !== undefined) value = turnedWidth(node, max) + horizontal(node, measure)
     else {
       const children = flowChildren(node)
       const widths = Arr.map(children, (c) => intrinsic(c, max))
@@ -506,25 +545,41 @@ const leaf = (node: Node, x: number, y: number, width: number, height: number): 
 const moved = (laid: Laid, x: number, y: number): Laid => ({ ...laid, x, y })
 
 /** Lays out a child `width` wide, `height` tall when that is decided, else as tall as its content. */
-const layoutChild = (engine: Engine, node: Node, width: number, height: number | undefined): Laid =>
-  isBox(node) ? layout(engine, node, width, height) : leaf(node, 0, 0, width, engine.measure.height(node, width))
+const layoutChild = (
+  engine: Engine,
+  node: Node,
+  width: number,
+  height: number | undefined,
+  of: number | undefined
+): Laid =>
+  isBox(node)
+    ? layout(engine, node, width, height, of)
+    : leaf(node, 0, 0, width, engine.measure.height(node, width))
 
 /**
  * Lays out a box `width` wide (padding and border included), `height` tall when that is
- * decided by its parent, otherwise as tall as its content or its own height.
+ * decided by its parent, otherwise as tall as its content or its own height. Limits of its
+ * height in percent are of `of`, the height inside its parent.
  */
-export const layout = (engine: Engine, box: BoxNode, width: number, height: number | undefined): LaidBox => {
+export const layout = (
+  engine: Engine,
+  box: BoxNode,
+  width: number,
+  height: number | undefined,
+  of?: number
+): LaidBox => {
   // Stretching lays a box out twice, so without the cache nested rows would double the work at each level
   const known = engine.laid.get(box) ?? new Map<string, LaidBox>()
   engine.laid.set(box, known)
   const own = height ?? resolveLength(engine.measure, box.height, undefined, "height")
-  const decided = own === undefined ? undefined : limitHeight(engine.measure, box, own)
-  const key = `${width}/${decided ?? ""}`
+  const decided = own === undefined ? undefined : limitHeight(engine.measure, box, own, of)
+  const limits = typeof box.minHeight === "string" || typeof box.maxHeight === "string" ? `/${of}` : ""
+  const key = `${width}/${decided ?? ""}${limits}`
   const cached = known.get(key)
   if (cached !== undefined) return cached
   const natural = layoutBox(engine, box, width, decided)
   // Content outside the box's height limits is laid out again in the height it gets
-  const limited = limitHeight(engine.measure, box, natural.height)
+  const limited = limitHeight(engine.measure, box, natural.height, of)
   const laid = Math.abs(limited - natural.height) <= eps ? natural : layoutBox(engine, box, width, limited)
   known.set(key, laid)
   return laid
@@ -543,7 +598,8 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
   const innerH = height === undefined
     ? undefined
     : Math.max(0, height - top - padding.bottom - borderWidth.bottom)
-  const children = flowChildren(box)
+  const turned = measure.turned(box)
+  const children = turned === undefined ? flowChildren(box) : []
   const row = isRow(box)
 
   const explicitWidth = (c: Node) => isBox(c) ? resolveLength(measure, c.width, innerW, "width") : undefined
@@ -576,7 +632,7 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
       const sizes = flexSizes(lineItems, innerW - Num.sumAll(gaps))
       const laid = Arr.map(
         sizes,
-        (size, k) => layoutChild(engine, children[start + k]!, size, explicitHeight(children[start + k]!))
+        (size, k) => layoutChild(engine, children[start + k]!, size, explicitHeight(children[start + k]!), innerH)
       )
       return { start, end, sizes, gaps, laid, cross: Arr.reduce(laid, 0, (m, l) => Math.max(m, l.height)) }
     })
@@ -599,7 +655,7 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
         const align = alignOf(box, child)
         const stretched = align === "stretch" && isBox(child) && explicitHeight(child) === undefined
         const final = stretched && Math.abs(laid.height - lineCross) > eps
-          ? layout(engine, child, line.sizes[k]!, lineCross)
+          ? layout(engine, child, line.sizes[k]!, lineCross, innerH)
           : laid
         flow.push(moved(final, left + offsets[k]!, y + crossOffset(align, lineCross, final.height)))
       })
@@ -612,14 +668,16 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
       const free = alignOf(box, c) === "stretch" ? innerW : fitContent(engine, c, innerW)
       return limitWidth(measure, c, fixed ?? free, innerW)
     })
-    const natural = Arr.map(children, (c, i) => layoutChild(engine, c, widths[i]!, explicitHeight(c)))
+    const natural = Arr.map(children, (c, i) => layoutChild(engine, c, widths[i]!, explicitHeight(c), innerH))
     const items = Arr.map(children, (c, i): FlexItem => {
       const fixed = explicitHeight(c)
-      const content = fixed === undefined ? natural[i]!.height : layoutChild(engine, c, widths[i]!, undefined).height
+      const content = fixed === undefined
+        ? natural[i]!.height
+        : layoutChild(engine, c, widths[i]!, undefined, innerH).height
       return {
         basis: natural[i]!.height,
-        min: limitHeight(measure, c, fixed === undefined ? content : Math.min(fixed, content)),
-        max: limitHeight(measure, c, Number.POSITIVE_INFINITY),
+        min: limitHeight(measure, c, fixed === undefined ? content : Math.min(fixed, content), innerH),
+        max: limitHeight(measure, c, Number.POSITIVE_INFINITY, innerH),
         grow: growOf(c, measure),
         shrink: shrinkOf(c, measure)
       }
@@ -644,7 +702,7 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
         const laid = w === widths[i]! && !decided
           ? natural[i]!
           : isBox(child)
-          ? layout(engine, child, w, decided ? size : undefined)
+          ? layout(engine, child, w, decided ? size : undefined, innerH)
           : leaf(child, 0, 0, w, decided ? size : engine.measure.height(child, w))
         flow.push(moved(laid, x + crossOffset(align, lineCross, w), top + offsets[k]!))
       })
@@ -655,6 +713,12 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
       : Arr.reduce(flow, 0, (m, l) => Math.max(m, l.y + l.height)) - top
   }
 
+  const inside = turned === undefined
+    ? undefined
+    : turned.crosses
+    ? layout(turned.engine, turned.content, innerH ?? lineLength(turned), innerW)
+    : layout(turned.engine, turned.content, innerW, innerH)
+  if (inside !== undefined) contentHeight = turned!.crosses ? inside.width : inside.height
   const finalHeight = height ?? contentHeight + top + padding.bottom + borderWidth.bottom
 
   // From right to left everything is where it would be in a mirror
@@ -666,7 +730,7 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
   const pw = Math.max(0, width - borderWidth.left - borderWidth.right)
   const ph = Math.max(0, finalHeight - borderWidth.top - borderWidth.bottom)
   const absolute = Arr.map(
-    Arr.filter(box.children, isAbsolute),
+    turned === undefined ? Arr.filter(box.children, isAbsolute) : turned.absolute,
     (child) => {
       const laid = layoutAbsolute(engine, child, { x: px, y: py, width: pw, height: ph }, { x: left, y: top })
       return child.position?.left === undefined && child.position?.right === undefined
@@ -689,7 +753,8 @@ const layoutBox = (engine: Engine, box: BoxNode, width: number, height: number |
     flow: box.rightToLeft === true ? Arr.map(flow, (laid) => moved(laid, across(laid), laid.y)) : flow,
     lines,
     lineTops,
-    absolute
+    absolute,
+    turned: inside
   }
 }
 
@@ -724,7 +789,7 @@ export const layoutAbsolute = (
   const width = limitWidth(measure, box, free, area.width)
   const fixedHeight = resolveLength(measure, box.height, area.height, "height") ??
     (t !== undefined && b !== undefined ? Math.max(0, area.height - t - b) : undefined)
-  const laid = layout(engine, box, width, fixedHeight)
+  const laid = layout(engine, box, width, fixedHeight, area.height)
   const x = l !== undefined ? area.x + l : r !== undefined ? area.x + area.width - r - width : start.x
   const y = t !== undefined ? area.y + t : b !== undefined ? area.y + area.height - b - laid.height : start.y
   return { ...laid, x, y }
@@ -732,9 +797,13 @@ export const layoutAbsolute = (
 
 // -- Splitting between pages ---------------------------------------------------
 
-/** A box that is never split between pages: one with a set or greatest height, or a column that wraps. */
-const unsplittable = (box: BoxNode): boolean =>
-  box.height !== undefined || box.maxHeight !== undefined || (box.wrap === true && !isRow(box))
+/**
+ * A box that is never split between pages: one with a set or greatest height, a column that wraps,
+ * or one whose lines run another way.
+ */
+const unsplittable = (box: BoxNode, measure: Measure): boolean =>
+  measure.turned(box) !== undefined || box.height !== undefined || box.maxHeight !== undefined ||
+  (box.wrap === true && !isRow(box))
 
 const pinned = (node: Node, width: number): BoxNode =>
   isBox(node)
@@ -827,7 +896,7 @@ export const split = (
   const { measure } = engine
   const laid = layout(engine, box, width, height)
   if (laid.height <= available + eps) return { head: box, tail: undefined }
-  if (unsplittable(box)) return force ? { head: box, tail: undefined } : undefined
+  if (unsplittable(box, measure)) return force ? { head: box, tail: undefined } : undefined
   if (box.keepTogether === true && !force) return undefined
   if (box.minHeight !== undefined) {
     // Only content is cut: a box that is just too tall for the room left moves on whole

@@ -31,7 +31,14 @@
     "x.alt2",
     "e.end",
     "i.trk",
-    "ve.srb"
+    "ve.srb",
+    "ichi",
+    "san",
+    "ko",
+    "comma-ja",
+    "comma-ja.vert",
+    "bracket",
+    "ma"
   ],
   "cases": [
     {
@@ -1345,6 +1352,246 @@
         ]
       ],
       "width": 480
+    }
+  ],
+  "vertical": [
+    {
+      "font": "boxes-tall.ttf",
+      "text": "\u4e00\u4e09\u3001\u3053\u4e00",
+      "features": {},
+      "glyphs": [
+        [
+          "ichi",
+          -500,
+          -610
+        ],
+        [
+          "san",
+          -500,
+          -1560
+        ],
+        [
+          "comma-ja.vert",
+          -500,
+          -2560
+        ],
+        [
+          "ko",
+          -500,
+          -2980
+        ],
+        [
+          "ichi",
+          -500,
+          -3810
+        ]
+      ],
+      "height": 3900
+    },
+    {
+      "font": "boxes-tall.ttf",
+      "text": "\u4e09\u4e00",
+      "features": {},
+      "glyphs": [
+        [
+          "san",
+          -500,
+          -860
+        ],
+        [
+          "ichi",
+          -500,
+          -1610
+        ]
+      ],
+      "height": 1700
+    },
+    {
+      "font": "boxes-tall.ttf",
+      "text": "\u4e09\u4e00",
+      "features": {
+        "vkrn": true
+      },
+      "glyphs": [
+        [
+          "san",
+          -500,
+          -860
+        ],
+        [
+          "ichi",
+          -500,
+          -1520
+        ]
+      ],
+      "height": 1610
+    },
+    {
+      "font": "boxes-tall.ttf",
+      "text": "\u3001\uff08",
+      "features": {
+        "vert": false
+      },
+      "glyphs": [
+        [
+          "comma-ja",
+          -500,
+          -210
+        ],
+        [
+          "bracket",
+          -500,
+          -1890
+        ]
+      ],
+      "height": 2000
+    },
+    {
+      "font": "boxes-tall.ttf",
+      "text": "aTfi",
+      "features": {},
+      "glyphs": [
+        [
+          "a",
+          -250,
+          -580
+        ],
+        [
+          "T",
+          -305,
+          -1740
+        ],
+        [
+          "f",
+          -150,
+          -2780
+        ],
+        [
+          "i",
+          -120,
+          -3710
+        ]
+      ],
+      "height": 4000
+    },
+    {
+      "font": "boxes-tall.otf",
+      "text": "\u4e00\u4e09\u3001\u3053\u4e00",
+      "features": {},
+      "glyphs": [
+        [
+          "ichi",
+          -500,
+          -880
+        ],
+        [
+          "san",
+          -500,
+          -1600
+        ],
+        [
+          "comma-ja.vert",
+          -500,
+          -2580
+        ],
+        [
+          "ko",
+          -500,
+          -3080
+        ],
+        [
+          "ichi",
+          -500,
+          -4080
+        ]
+      ],
+      "height": 3900
+    },
+    {
+      "font": "boxes-tall.otf",
+      "text": "\u4e09\u4e00",
+      "features": {},
+      "glyphs": [
+        [
+          "san",
+          -500,
+          -900
+        ],
+        [
+          "ichi",
+          -500,
+          -1880
+        ]
+      ],
+      "height": 1700
+    },
+    {
+      "font": "boxes-tall.otf",
+      "text": "\u4e09\u4e00",
+      "features": {
+        "vkrn": true
+      },
+      "glyphs": [
+        [
+          "san",
+          -500,
+          -900
+        ],
+        [
+          "ichi",
+          -500,
+          -1790
+        ]
+      ],
+      "height": 1610
+    },
+    {
+      "font": "boxes-tall.otf",
+      "text": "\u3001\uff08",
+      "features": {
+        "vert": false
+      },
+      "glyphs": [
+        [
+          "comma-ja",
+          -500,
+          -880
+        ],
+        [
+          "bracket",
+          -500,
+          -1880
+        ]
+      ],
+      "height": 2000
+    },
+    {
+      "font": "boxes-tall.otf",
+      "text": "aTfi",
+      "features": {},
+      "glyphs": [
+        [
+          "a",
+          -250,
+          -880
+        ],
+        [
+          "T",
+          -305,
+          -1880
+        ],
+        [
+          "f",
+          -150,
+          -2880
+        ],
+        [
+          "i",
+          -120,
+          -3880
+        ]
+      ],
+      "height": 4000
     }
   ]
 }

@@ -9,45 +9,45 @@ Don't add files copied from real documents; recreate their structure here instea
 
 ## Producers
 
-| Folder | File                    | Producer                                                       |
-| ------ | ----------------------- | -------------------------------------------------------------- |
-| pdf    | pdfkit-standard         | pdfkit 0.21.0, standard 14 fonts (`pdf.cjs`)                   |
-| pdf    | pdfkit-embedded         | pdfkit 0.21.0, embedded Noto Sans (`pdf.cjs`)                  |
-| pdf    | react-pdf               | @react-pdf/renderer 4.9.2 (`pdf.cjs`)                          |
-| pdf    | pdf-lib                 | pdf-lib 1.17.1, rotated text (`pdf.cjs`)                       |
-| pdf    | pdf-lib-xobject         | pdf-lib 1.17.1, pages embedded as form XObjects (`pdf.cjs`)    |
-| pdf    | reportlab-standard      | ReportLab 5.2.0, ASCII85 streams (`pdf_reportlab.py`)          |
-| pdf    | reportlab-ttf           | ReportLab 5.2.0, embedded Noto Sans (`pdf_reportlab.py`)       |
-| pdf    | typst                   | Typst 0.15.1, bundled fonts (`typst.typ`)                      |
-| pdf    | chrome                  | Chrome 159 headless print, Noto Sans and Noto Sans JP          |
-| pdf    | quartz                  | macOS Quartz and Core Text, MacRoman fonts (`quartz.swift`)    |
-| pdf    | latex                   | pdfTeX 1.40.27 (`latex.tex`)                                   |
-| pdf    | latex-glyphnames        | pdfTeX without ToUnicode maps: only glyph names identify text  |
-| pdf    | ghostscript             | Ghostscript 10.07.1 pdfwrite, re-encoded Helvetica             |
-| pdf    | libreoffice             | LibreOffice 26.2 Writer, from `document.html`                  |
-| pdf    | *-right-to-left         | Chrome, Typst, Quartz and LibreOffice: Hebrew, Arabic, Persian |
-| fonts  | boxes, joined, unplaced | fontTools 4, made-up letters (`fonts.py`)                      |
-| xlsx   | exceljs, sheetjs        | exceljs 4.4.0, SheetJS 0.18.5 (`xlsx.cjs`)                     |
-| xlsx   | openpyxl, xlsxwriter    | openpyxl 3.1.5, XlsxWriter 3.3.7 (`xlsx.py`)                   |
-| xlsx   | poi, poi-streaming      | Apache POI 5.4.1 XSSF and SXSSF (`Poi.java`)                   |
-| xlsx   | openxml-sdk             | Open XML SDK 3.3.0, prefixed `x:` elements (`openxml/`)        |
-| xlsx   | libreoffice             | LibreOffice 26.2 Calc, from `openpyxl.xlsx`                    |
-| docx   | python-docx             | python-docx 1.2.0 (`office.py`)                                |
-| docx   | docx-js                 | docx 9.19.0 (`office.cjs`)                                     |
-| docx   | poi                     | Apache POI 5.4.1 XWPF (`Poi.java`)                             |
-| docx   | openxml-sdk             | Open XML SDK 3.3.0 (`openxml/`)                                |
-| docx   | pandoc                  | pandoc 3.11, from `document.md`                                |
-| docx   | textutil                | macOS textutil, from `document.html`                           |
-| docx   | libreoffice             | LibreOffice 26.2 Writer, from `document.html`                  |
-| pptx   | python-pptx             | python-pptx 1.0.2 (`office.py`)                                |
-| pptx   | pptxgenjs               | pptxgenjs 4.0.1, with a chart (`office.cjs`)                   |
-| pptx   | poi                     | Apache POI 5.4.1 XSLF (`Poi.java`)                             |
-| pptx   | pandoc                  | pandoc 3.11, from `document.md`                                |
-| pptx   | libreoffice             | LibreOffice 26.2 Impress, from `python-pptx.pptx`              |
-| odf    | libreoffice.odt         | LibreOffice 26.2 Writer, from `document.html`                  |
-| odf    | pandoc.odt              | pandoc 3.11, from `document.md`                                |
-| odf    | libreoffice-calc        | LibreOffice 26.2 Calc, from `openpyxl.xlsx`                    |
-| odf    | libreoffice-impress     | LibreOffice 26.2 Impress, from `python-pptx.pptx`              |
+| Folder | File                 | Producer                                                       |
+| ------ | -------------------- | -------------------------------------------------------------- |
+| pdf    | pdfkit-standard      | pdfkit 0.21.0, standard 14 fonts (`pdf.cjs`)                   |
+| pdf    | pdfkit-embedded      | pdfkit 0.21.0, embedded Noto Sans (`pdf.cjs`)                  |
+| pdf    | react-pdf            | @react-pdf/renderer 4.9.2 (`pdf.cjs`)                          |
+| pdf    | pdf-lib              | pdf-lib 1.17.1, rotated text (`pdf.cjs`)                       |
+| pdf    | pdf-lib-xobject      | pdf-lib 1.17.1, pages embedded as form XObjects (`pdf.cjs`)    |
+| pdf    | reportlab-standard   | ReportLab 5.2.0, ASCII85 streams (`pdf_reportlab.py`)          |
+| pdf    | reportlab-ttf        | ReportLab 5.2.0, embedded Noto Sans (`pdf_reportlab.py`)       |
+| pdf    | typst                | Typst 0.15.1, bundled fonts (`typst.typ`)                      |
+| pdf    | chrome               | Chrome 159 headless print, Noto Sans and Noto Sans JP          |
+| pdf    | quartz               | macOS Quartz and Core Text, MacRoman fonts (`quartz.swift`)    |
+| pdf    | latex                | pdfTeX 1.40.27 (`latex.tex`)                                   |
+| pdf    | latex-glyphnames     | pdfTeX without ToUnicode maps: only glyph names identify text  |
+| pdf    | ghostscript          | Ghostscript 10.07.1 pdfwrite, re-encoded Helvetica             |
+| pdf    | libreoffice          | LibreOffice 26.2 Writer, from `document.html`                  |
+| pdf    | *-right-to-left      | Chrome, Typst, Quartz and LibreOffice: Hebrew, Arabic, Persian |
+| fonts  | boxes, boxes-\*      | fontTools 4, made-up letters (`fonts.py`)                      |
+| xlsx   | exceljs, sheetjs     | exceljs 4.4.0, SheetJS 0.18.5 (`xlsx.cjs`)                     |
+| xlsx   | openpyxl, xlsxwriter | openpyxl 3.1.5, XlsxWriter 3.3.7 (`xlsx.py`)                   |
+| xlsx   | poi, poi-streaming   | Apache POI 5.4.1 XSSF and SXSSF (`Poi.java`)                   |
+| xlsx   | openxml-sdk          | Open XML SDK 3.3.0, prefixed `x:` elements (`openxml/`)        |
+| xlsx   | libreoffice          | LibreOffice 26.2 Calc, from `openpyxl.xlsx`                    |
+| docx   | python-docx          | python-docx 1.2.0 (`office.py`)                                |
+| docx   | docx-js              | docx 9.19.0 (`office.cjs`)                                     |
+| docx   | poi                  | Apache POI 5.4.1 XWPF (`Poi.java`)                             |
+| docx   | openxml-sdk          | Open XML SDK 3.3.0 (`openxml/`)                                |
+| docx   | pandoc               | pandoc 3.11, from `document.md`                                |
+| docx   | textutil             | macOS textutil, from `document.html`                           |
+| docx   | libreoffice          | LibreOffice 26.2 Writer, from `document.html`                  |
+| pptx   | python-pptx          | python-pptx 1.0.2 (`office.py`)                                |
+| pptx   | pptxgenjs            | pptxgenjs 4.0.1, with a chart (`office.cjs`)                   |
+| pptx   | poi                  | Apache POI 5.4.1 XSLF (`Poi.java`)                             |
+| pptx   | pandoc               | pandoc 3.11, from `document.md`                                |
+| pptx   | libreoffice          | LibreOffice 26.2 Impress, from `python-pptx.pptx`              |
+| odf    | libreoffice.odt      | LibreOffice 26.2 Writer, from `document.html`                  |
+| odf    | pandoc.odt           | pandoc 3.11, from `document.md`                                |
+| odf    | libreoffice-calc     | LibreOffice 26.2 Calc, from `openpyxl.xlsx`                    |
+| odf    | libreoffice-impress  | LibreOffice 26.2 Impress, from `python-pptx.pptx`              |
 
 ## Expected output
 
