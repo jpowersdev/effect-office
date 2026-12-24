@@ -1,0 +1,527 @@
+[
+  {
+    "font": "color-paint.ttf",
+    "text": "a",
+    "name": "solid",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cd1e1e,ffffff ffffff,ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cd1e1e,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "b",
+    "name": "clear",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,ffffff,ffffff ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,ffffff ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,ffffff ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,ffffff ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,ffffff ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba4a4,eba5a5,ffffff ffffff,ffffff,eba4a4,eba4a4,eba4a4,eba4a4,eba5a5,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "c",
+    "name": "ink",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,f2bf1a,f2bf1a,f2bf1a,000000,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,f2bf1a,f2bf1a,000000,000000,000000,f2bf1a,f2bf1a,ffffff ffffff,f2bf1a,000000,000000,000000,000000,000000,f2bf1a,ffffff ffffff,000000,000000,000000,000000,000000,000000,000000,ffffff ffffff,f2bf1a,000000,000000,000000,000000,000000,f2bf1a,ffffff ffffff,f2bf1a,f2bf1a,000000,000000,000000,f2bf1a,f2bf1a,ffffff ffffff,f2bf1a,f2bf1a,f2bf1a,000000,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "d",
+    "name": "linear",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,d2331a,dd621a,e7911a,efbd1c,b2964e,756e81,3746b4,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "e",
+    "name": "leaning",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,b91d2d,9f2047,862460,6c277a,ffffff ffffff,cc1a1a,cc1a1a,c71b1f,ae1e38,942252,7b256b,622984,ffffff ffffff,cc1a1a,cc1a1a,bd1c29,a32043,8a235c,702776,572a8f,ffffff ffffff,cc1a1a,cb1a1b,b11e35,98214e,7f2567,652881,4c2c9a,ffffff ffffff,cc1a1a,c01c26,a71f3f,8d2359,742672,5a2a8c,412ea5,ffffff ffffff,cc1a1a,b51d31,9c214a,822464,69287d,502b96,362fb0,ffffff ffffff,c41b22,aa1f3c,912255,78266e,5e2988,452da1,2b31bb,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "f",
+    "name": "repeated",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,d6451a,e9981a,d6451a,e9981a,d6451a,e9981a,d6451a,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "g",
+    "name": "reflected",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,eca71a,de681a,cf281a,d74b1a,e68b1a,efb41a,e1751a,ffffff ffffff,eeac1a,e8921a,d9521a,ce211a,dc611a,eba01a,eb9f1a,ffffff ffffff,e4821a,f1bc1a,e37d1a,d43e1a,d2361a,e1761a,f0b51a,ffffff ffffff,da581a,e9981a,eca71a,de681a,cf281a,d74b1a,e68b1a,ffffff ffffff,d02d1a,df6d1a,eeac1a,e8921a,d9521a,ce211a,dc611a,ffffff ffffff,d1311a,d5431a,e4821a,f1bc1a,e37d1a,d43e1a,d2361a,ffffff ffffff,db5b1a,cc1b1a,da581a,e9981a,eca71a,de681a,cf281a,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "h",
+    "name": "fading",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,d02b2b,d74c4c,de6d6d,e68e8e,edaeae,f4cfcf,fcf0f0,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "i",
+    "name": "radial",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,4851a6,5a5d97,4650a8,1a33cc,1a33cc,ffffff ffffff,1a33cc,726c83,bb9b47,d6ad31,b8994a,6d6988,1a33cc,ffffff ffffff,4851a6,bb9b47,ea9b1a,e1761a,eb9f1a,b4974d,414cac,ffffff ffffff,5a5d97,d6ad31,e1761a,cd1e1a,e27b1a,cfa837,54589d,ffffff ffffff,4650a8,b8994a,eb9f1a,e27b1a,eca31a,b19550,3f4bad,ffffff ffffff,1a33cc,6d6988,b4974d,cfa837,b19550,68668c,1a33cc,ffffff ffffff,1a33cc,1a33cc,414cac,54589d,3f4bad,1a33cc,1a33cc,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "j",
+    "name": "ring",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,99214d,2432c2,bf1c27,962250,902256,aa1f3c,c41b22,ffffff ffffff,88245e,ba1d2c,3d2ea9,1d33c9,2e30b8,5e2988,97214f,ffffff ffffff,3130b5,562b90,8e2358,802566,482d9e,2c30ba,702776,ffffff ffffff,2432c2,2432c2,aa1f3c,a61f40,5f2987,1c33ca,632983,ffffff ffffff,352fb1,5d2a89,862460,7c256a,452da1,2e30b8,712775,ffffff ffffff,8f2357,b21e34,452da1,1d33c9,332fb3,612985,9a214c,ffffff ffffff,922254,1b33cb,b61d30,9e2048,962250,af1e37,bf1c27,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "k",
+    "name": "cone",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,1a33cc,ffffff ffffff,ffffff,ffffff,ffffff,362fb0,1a33cc,1a33cc,1a33cc,ffffff ffffff,cc1a1a,a61f40,5f2987,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,ffffff,ffffff,ffffff,3c2eaa,1a33cc,1a33cc,1a33cc,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "l",
+    "name": "shrinking",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,2b31bb,332fb3,2b31bb,1a33cc,1a33cc,ffffff ffffff,1a33cc,3c2eaa,572a8f,632983,572a8f,3a2eac,1a33cc,ffffff ffffff,2b31bb,572a8f,7f2567,922254,7d2569,552b91,2931bd,ffffff ffffff,332fb3,632983,922254,be1c28,8f2357,602986,3030b6,ffffff ffffff,2b31bb,572a8f,7d2569,8f2357,7b256b,542b92,2931bd,ffffff ffffff,1a33cc,3a2eac,552b91,602986,542b92,382fae,1a33cc,ffffff ffffff,1a33cc,1a33cc,2931bd,3030b6,2931bd,1a33cc,1a33cc,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "m",
+    "name": "sweep",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,e5871a,e2781a,de691a,db591a,d84c1a,ffffff,ffffff ffffff,ea9d1a,e7911a,e37f1a,de681a,d9521a,d5421a,d3391a,ffffff ffffff,edaa1a,eba11a,e68b1a,dd621a,d5421a,d2341a,d02c1a,ffffff ffffff,f1bc1a,f1ba1a,efb41a,d43c1a,ce221a,cd1e1a,cd1d1a,ffffff ffffff,dfb22a,d4ac32,b99a49,746d82,434daa,3242b8,2b3ebe,ffffff ffffff,caa53b,bb9b47,a28b5c,7e747a,5e5f94,4952a5,414db0,ffffff ffffff,ffffff,ac9154,998563,807578,6a678a,5c5f9a,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "n",
+    "name": "sweeppart",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1b33cb,3a2eac,5e2988,7f2567,9a214c,ffffff,ffffff ffffff,452da1,2c30ba,2f30b7,612985,902256,b01e36,c41b22,ffffff ffffff,632983,4e2c98,2132c5,6b287b,b11e35,c81b1e,b81d2e,ffffff ffffff,8a235c,852461,78266e,be1c28,a12045,9a214c,97214f,ffffff ffffff,b11e35,c21b24,aa1f3c,372faf,4e2c98,68287e,742672,ffffff ffffff,c51b21,ad1e39,832463,472d9f,2232c4,422da4,592f92,ffffff ffffff,ffffff,952251,732673,4c2c9a,2731bf,2e35bd,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "o",
+    "name": "sweepfade",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,da5959,d74b4b,d43d3d,d12f2f,ce2222,ffffff,ffffff ffffff,de6d6d,dc6262,d85151,d33b3b,cf2727,cc1a1a,cc1a1a,ffffff ffffff,e17979,df7070,db5c5c,d23737,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,e58989,e48888,e38282,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,e99a9a,eaa2a2,eeb4b4,f9e6e6,ffffff,ffffff,ffffff,ffffff ffffff,eca9a9,eeb4b4,f2c6c6,f8dfdf,fdf6f6,ffffff,ffffff,ffffff ffffff,ffffff,f0bdbd,f4cccc,f7dddd,fbeded,fefafa,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "q",
+    "name": "moved",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "r",
+    "name": "scaled",
+    "options": [],
+    "colors": "1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "s",
+    "name": "scaledabout",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "t",
+    "name": "even",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "u",
+    "name": "evenabout",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "v",
+    "name": "turned",
+    "options": [],
+    "colors": "1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,98d1a3,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff 8fcd9b,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "w",
+    "name": "turnedabout",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,1a9933,5db76f,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,269e3e,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "y",
+    "name": "skewed",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,1a9933,1a9933,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,229c3a,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "z",
+    "name": "skewedabout",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,d2ebd7,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "A",
+    "name": "matrix",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff 1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "B",
+    "name": "inner",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,f1be1b,c7a33e,9b8662,6f6a86,434daa,1a33cc,1a33cc,ffffff ffffff,ea9e1a,f1be1b,c7a33e,9b8662,6f6a86,434daa,1a33cc,ffffff ffffff,e37c1a,ea9e1a,f1be1b,c7a33e,9b8662,6f6a86,434daa,ffffff ffffff,db5b1a,e37c1a,ea9e1a,f1be1b,c7a33e,9b8662,6f6a86,ffffff ffffff,d3391a,db5b1a,e37c1a,ea9e1a,f1be1b,c7a33e,9b8662,ffffff ffffff,cc1a1a,d3391a,db5b1a,e37c1a,ea9e1a,f1be1b,c7a33e,ffffff ffffff,cc1a1a,cc1a1a,d3391a,db5b1a,e37c1a,ea9e1a,f1be1b,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "C",
+    "name": "other",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "D",
+    "name": "boxed",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "E",
+    "name": "cut",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2bf1a,f2c01e,ffffff ffffff,ffffff,cc1a1a,cc1a1a,f2bf1a,f2bf1a,f2c01e,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e00",
+    "name": "mix.clear",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e01",
+    "name": "mix.src",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e02",
+    "name": "mix.dest",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e03",
+    "name": "mix.src_over",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,f2bf1a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e04",
+    "name": "mix.dest_over",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e05",
+    "name": "mix.src_in",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e06",
+    "name": "mix.dest_in",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e07",
+    "name": "mix.src_out",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e08",
+    "name": "mix.dest_out",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e09",
+    "name": "mix.src_atop",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e0a",
+    "name": "mix.dest_atop",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a33cc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,ffffff,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,ffffff,1a33cc,1a33cc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,ffffff,ffffff,1a33cc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e0b",
+    "name": "mix.xor",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,ffffff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,ffffff,ffffff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,ffffff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e0c",
+    "name": "mix.plus",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,fff2e6,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,fff2e6,fff2e6,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,fff2e6,fff2e6,fff2e6,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,fff2e6,fff2e6,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,fff2e6,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e0d",
+    "name": "mix.screen",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,f3ccd1,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,f3ccd1,f3ccd1,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,f3ccd1,f3ccd1,f3ccd1,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,f3ccd1,f3ccd1,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,f3ccd1,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e0e",
+    "name": "mix.overlay",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,314ca3,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,314ca3,314ca3,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,314ca3,314ca3,314ca3,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,314ca3,314ca3,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,314ca3,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e0f",
+    "name": "mix.darken",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a331a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a331a,1a331a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a331a,1a331a,1a331a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,1a331a,1a331a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,1a331a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e10",
+    "name": "mix.lighten",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,f2bfcc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,f2bfcc,f2bfcc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,f2bfcc,f2bfcc,f2bfcc,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,f2bfcc,f2bfcc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,f2bfcc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e11",
+    "name": "mix.color_dodge",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,ffcbe3,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,ffcbe3,ffcbe3,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,ffcbe3,ffcbe3,ffcbe3,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,ffcbe3,ffcbe3,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,ffcbe3,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e12",
+    "name": "mix.color_burn",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,0e0000,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,0e0000,0e0000,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,0e0000,0e0000,0e0000,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,0e0000,0e0000,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,0e0000,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e13",
+    "name": "mix.hard_light",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,e8992a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,e8992a,e8992a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,e8992a,e8992a,e8992a,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,e8992a,e8992a,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,e8992a,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e14",
+    "name": "mix.soft_light",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,4752ac,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,4752ac,4752ac,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,4752ac,4752ac,4752ac,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,4752ac,4752ac,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,4752ac,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e15",
+    "name": "mix.difference",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,d88cb2,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,d88cb2,d88cb2,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,d88cb2,d88cb2,d88cb2,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,d88cb2,d88cb2,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,d88cb2,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e16",
+    "name": "mix.exclusion",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,dba6bc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,dba6bc,dba6bc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,dba6bc,dba6bc,dba6bc,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,dba6bc,dba6bc,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,dba6bc,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e17",
+    "name": "mix.multiply",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,192615,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,192615,192615,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,192615,192615,192615,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,192615,192615,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,192615,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e18",
+    "name": "mix.hsl_hue",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,523e00,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,523e00,523e00,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,523e00,523e00,523e00,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,523e00,523e00,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,523e00,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e19",
+    "name": "mix.hsl_saturation",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1331eb,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1331eb,1331eb,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1331eb,1331eb,1331eb,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,1331eb,1331eb,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,1331eb,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e1a",
+    "name": "mix.hsl_color",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,523e00,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,523e00,523e00,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,523e00,523e00,523e00,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,523e00,523e00,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,523e00,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "\u4e1b",
+    "name": "mix.hsl_luminosity",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,abb7ff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,abb7ff,abb7ff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,abb7ff,abb7ff,abb7ff,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,1a33cc,abb7ff,abb7ff,f2bf1a,f2bf1a,f2bf1a,ffffff,ffffff ffffff,1a33cc,1a33cc,abb7ff,f2bf1a,f2bf1a,ffffff,ffffff,ffffff ffffff,1a33cc,1a33cc,1a33cc,f2bf1a,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "O",
+    "name": "old",
+    "options": ["--font-palette", "1"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,000000,000000,c080c0,999999,800080,800080,800080,ffffff ffffff,000000,000000,cccccc,999999,999999,800080,800080,ffffff ffffff,000000,000000,cccccc,999999,999999,999999,800080,ffffff ffffff,000000,000000,cccccc,999999,999999,999999,999999,ffffff ffffff,000000,000000,cccccc,999999,999999,999999,800080,ffffff ffffff,000000,000000,cccccc,999999,999999,800080,800080,ffffff ffffff,000000,000000,c080c0,999999,800080,800080,800080,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-paint.ttf",
+    "text": "d",
+    "name": "linear",
+    "options": ["--font-palette", "1"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,841784,8b438b,926e92,9a9997,b7926c,d48b41,f18314,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-layers.ttf",
+    "text": "O",
+    "name": "old",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,000000,000000,660d0d,f2bf1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,000000,000000,795f0d,f2bf1a,f2bf1a,cc1a1a,cc1a1a,ffffff ffffff,000000,000000,795f0d,f2bf1a,f2bf1a,f2bf1a,cc1a1a,ffffff ffffff,000000,000000,795f0d,f2bf1a,f2bf1a,f2bf1a,f2bf1a,ffffff ffffff,000000,000000,795f0d,f2bf1a,f2bf1a,f2bf1a,cc1a1a,ffffff ffffff,000000,000000,795f0d,f2bf1a,f2bf1a,cc1a1a,cc1a1a,ffffff ffffff,000000,000000,660d0d,f2bf1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "a",
+    "name": "solid",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,ffffff ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cd1e1e,ffffff ffffff,ffffff,cc1a1a,cc1a1a,cc1a1a,cc1a1a,cd1e1e,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "a",
+    "name": "solid",
+    "options": ["--variations", "wght=900"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,ffffff,ffffff ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,ffffff ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,ffffff ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,ffffff ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,ffffff ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e58c8c,e68e8e,ffffff ffffff,ffffff,e58c8c,e58c8c,e58c8c,e58c8c,e68e8e,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "a",
+    "name": "solid",
+    "options": ["--variations", "wght=650"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,d95454,d95454,d95454,d95454,d95454,ffffff,ffffff ffffff,d95454,d95454,d95454,d95454,d95454,d95454,d95454,ffffff ffffff,d95454,d95454,d95454,d95454,d95454,d95454,d95454,ffffff ffffff,d95454,d95454,d95454,d95454,d95454,d95454,d95454,ffffff ffffff,d95454,d95454,d95454,d95454,d95454,d95454,d95454,ffffff ffffff,d95454,d95454,d95454,d95454,d95454,d95454,da5757,ffffff ffffff,ffffff,d95454,d95454,d95454,d95454,da5757,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "d",
+    "name": "linear",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,bf1c27,a51f41,8c235a,722774,592a8d,402ea6,2631c0,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "d",
+    "name": "linear",
+    "options": ["--variations", "wght=900"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,cc1a1a,cc1a1a,c72329,b6455f,a56795,9489cc,8c99e5,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "d",
+    "name": "linear",
+    "options": ["--variations", "wght=650"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,cc1a1a,c61e23,af2d49,983b6d,814a91,6958b5,5467d9,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "q",
+    "name": "moved",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "q",
+    "name": "moved",
+    "options": ["--variations", "wght=900"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "q",
+    "name": "moved",
+    "options": ["--variations", "wght=650"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "A",
+    "name": "matrix",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "A",
+    "name": "matrix",
+    "options": ["--variations", "wght=900"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "A",
+    "name": "matrix",
+    "options": ["--variations", "wght=650"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,1a9933,1a9933,1a9933,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "m",
+    "name": "sweep",
+    "options": [],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,522b94,612985,732673,862460,952251,ffffff,ffffff ffffff,3c2eaa,472d9f,592a8d,742672,8e2358,a02046,ab1f3b,ffffff ffffff,2c30ba,342fb2,472d9f,752671,a12045,b31e33,bb1c2b,ffffff ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1e37cd,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1e37cd,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "m",
+    "name": "sweep",
+    "options": ["--variations", "wght=900"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,7c256a,8a235c,98214e,a61f40,af1e37,ffffff,ffffff ffffff,6a287c,732673,852461,9e2048,af1e37,b81d2e,bd1c29,ffffff ffffff,5c2a8a,612985,732773,b11e35,c11c25,c51b21,c71b1f,ffffff ffffff,4e2c98,482d9e,352fb1,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,402ea6,372faf,2531c1,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,372faf,2e30b8,2132c5,1a33cc,1a33cc,1a33cc,1e37cd,ffffff ffffff,ffffff,2931bd,1f32c7,1a33cc,1a33cc,1e37cd,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  },
+  {
+    "font": "color-flex.ttf",
+    "text": "m",
+    "name": "sweep",
+    "options": ["--variations", "wght=650"],
+    "colors": "ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,6b287b,79266d,8a235c,98214e,a42042,ffffff,ffffff ffffff,572a8f,612985,732773,8c235a,a12045,af1e37,b61d30,ffffff ffffff,492c9d,502b96,612985,962250,b51d31,be1c28,c21b24,ffffff ffffff,392fad,372faf,2d30b9,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,2a31bc,2132c5,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,ffffff ffffff,1e32c8,1a33cc,1a33cc,1a33cc,1a33cc,1a33cc,1e37cd,ffffff ffffff,ffffff,1a33cc,1a33cc,1a33cc,1a33cc,1e37cd,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff,ffffff"
+  }
+]

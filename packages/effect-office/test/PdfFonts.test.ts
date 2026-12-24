@@ -9,6 +9,8 @@ import { buildMinimalTtf } from "./utils.ts"
 
 const metrics = Pdf.standardTextMetrics
 
+const pen = { color: "000000", opacity: 1, pick: () => "/F1 10 Tf" }
+
 describe("standard font metrics", () => {
   it("measures with each face's AFM widths and kerning", () => {
     assert.closeTo(metrics.width("AVATAR Wave Toyota", { size: 12 }), 113.22, 1e-9)
@@ -23,11 +25,11 @@ describe("standard font metrics", () => {
   })
 
   it("writes kerning into the text it shows", () => {
-    assert.strictEqual(showLine(standardFace("Helvetica"), "AVo", 10), "[(A) 70 (V) 80 (o)] TJ")
+    assert.strictEqual(showLine(standardFace("Helvetica"), "AVo", 10, pen), "/F1 10 Tf [(A) 70 (V) 80 (o)] TJ")
   })
 
   it("writes a bullet as its own WinAnsi code, not one of the unused codes", () => {
-    assert.strictEqual(showLine(standardFace("Helvetica"), "a • b", 10), "[(a \\225 b)] TJ")
+    assert.strictEqual(showLine(standardFace("Helvetica"), "a • b", 10, pen), "/F1 10 Tf [(a \\225 b)] TJ")
   })
 
   it("reads a font's vertical metrics at a size", () => {

@@ -10,6 +10,7 @@ import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 import { writeCff } from "./cffSubset.ts"
+import { writeColr } from "./colorGlyphs/colr.ts"
 import { renamed } from "./fontNames.ts"
 import { type Box, placeGlyphs, placeValues } from "./glyphInstance.ts"
 import { placeLayout } from "./layoutInstance.ts"
@@ -472,6 +473,9 @@ export const placeFont = (
   if (tables.has("glyf")) {
     if (place !== undefined) placeOutlines(tables, placed, place)
   } else if (tables.has("CFF2")) placePrograms(tables, placed, font.postScriptName)
+  const colr = tables.get("COLR")
+  // The first version has nothing that varies
+  if (colr !== undefined && u16(colr, 0) > 0) tables.set("COLR", writeColr(colr, undefined, place))
   if (place !== undefined) placeMetrics(tables, place)
   nameFont(tables, font, variations, values)
   for (const tag of dropped) tables.delete(tag)

@@ -1559,6 +1559,9 @@ export const decodePngForPdf = (bytes: Uint8Array): Effect.Effect<DecodedPng, Of
       ? interlacePasses
       : [[0, 0, 1, 1]]
 
+    if (width * height * pixelBits / 8 > raw.length) {
+      return yield* unsupported("The PNG image ends before its last row")
+    }
     const rgb = new Uint8Array(width * height * 3)
     const hasAlpha = colorType === 4 || colorType === 6 || transparency !== undefined
     const alpha = hasAlpha ? new Uint8Array(width * height).fill(255) : undefined

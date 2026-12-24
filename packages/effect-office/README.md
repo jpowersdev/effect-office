@@ -41,7 +41,7 @@ pnpm add @jpowersdev/effect-office effect
 | [`Convert`](#convert)                  | 6 read/write, 5 read-only (+ CSV helpers)                  | `convert`, `decodeDocument`/`encodeDocument`, `HtmlTheme`                | [release-notes.ts](https://github.com/jpowersdev/effect-office/blob/main/examples/release-notes.ts)                                                                                         |
 | [`Detect`](#detect)                    | Supported formats (except CSV) + legacy Office, docs, etc. | Sniff format, MIME type, and extension from bytes or hints               | —                                                                                                                                                                                           |
 
-Also exported: `Bitmap` (pixels as PNG and JPEG files), `Font` (read, measure, shape, outline, subset and write TTF, OTF, WOFF and WOFF2 fonts, variable ones too), `Opc` (low-level ZIP/OOXML package editing), `RichText` (shared styled runs), and `OfficeError` (typed errors with tagged reasons).
+Also exported: `Bitmap` (pixels as PNG and JPEG files), `Font` (read, measure, shape, outline, subset and write TTF, OTF, WOFF and WOFF2 fonts, variable ones and color emoji too), `Opc` (low-level ZIP/OOXML package editing), `RichText` (shared styled runs), and `OfficeError` (typed errors with tagged reasons).
 
 ---
 
@@ -134,7 +134,7 @@ Pptx.nodes(deck).length // => 2
 
 ### `Pdf`
 
-Lay out paginated PDFs with rich text (spans in any font, size, color and decoration; justified and hyphenated paragraphs; text from right to left and vertical text), flexbox-style boxes (rows, columns, padding, borders, rounded corners, repeating headers and footers with page numbers, splitting across pages, multi-column flow), vector drawings (SVG paths, gradients, images, wrapped text boxes, transforms and clipping) and custom TTF, OTF, WOFF and WOFF2 fonts (subsetted, with ligatures, kerning and OpenType features). For existing PDF 1.4/1.5+ files: extract text and images, fill or flatten AcroForms, decrypt RC4/AES-128/AES-256, stamp, reorder, and merge pages without touching their streams. Draw pages as PNG or JPEG images with `Pdf.render` and `Bitmap`, with nothing native to install.
+Lay out paginated PDFs with rich text (spans in any font, size, color and decoration; justified and hyphenated paragraphs; text from right to left and vertical text), flexbox-style boxes (rows, columns, padding, borders, rounded corners, repeating headers and footers with page numbers, splitting across pages, multi-column flow), vector drawings (SVG paths, gradients, images, wrapped text boxes, transforms and clipping) and custom TTF, OTF, WOFF and WOFF2 fonts (subsetted, with ligatures, kerning, OpenType features and color emoji). For existing PDF 1.4/1.5+ files: extract text and images, fill or flatten AcroForms, decrypt RC4/AES-128/AES-256, stamp, reorder, and merge pages without touching their streams. Draw pages as PNG or JPEG images with `Pdf.render` and `Bitmap`, with nothing native to install.
 
 ```ts import.meta.vitest name="Pdf README example"
 import { Pdf } from "@jpowersdev/effect-office"
@@ -410,7 +410,7 @@ Option.map(md, (d) => d.mimeType) // => Option.some("text/markdown")
 - **Word:** no charts, SmartArt, or arbitrary drawing-canvas layout editing.
 - **Spreadsheets (`Xlsx` / `Ods`):** no formula evaluation, pivot tables, or charts; DOM `decode`/`encode` holds workbooks in memory. Streaming (`streamRows`, `streamRecords`, `encodeStream`) avoids building the worksheet DOM (`Xlsx` streaming reads still take a complete `Uint8Array` and buffer workbook metadata/shared strings; `Ods` also accepts a byte `Stream`).
 - **OOXML:** files saved as "Strict Open XML" are read, and written back in the transitional form that Office saves by default; XML comments are dropped from edited parts.
-- **PDF:** no vertical text, XFA forms, public-key encryption, or encryption on write. Decryption supports Standard Security Handler RC4 and AES-128 (user password) and AES-256 R5/R6 (user or owner password).
+- **PDF:** no XFA forms, public-key encryption, or encryption on write. Decryption supports Standard Security Handler RC4 and AES-128 (user password) and AES-256 R5/R6 (user or owner password).
 - **Markdown:** nested lists are flattened; setext headings, indented code blocks, hard breaks, and ordered-list start numbers are not preserved.
 - **Images:** embedded images in `Docx`, `Xlsx`, `Pptx`, `Pdf`, `Odt`, and `Odp` are PNG/JPEG only (`Epub` accepts any asset media type, auto-detecting PNG/JPEG for covers).
 - **Detect-only formats:** legacy `.doc`, `.xls`, `.ppt`, `.msg`, `.rtf`, encrypted OOXML, `.odg`, and markup/feed/caption formats outside the modules above are detected only, not decoded.

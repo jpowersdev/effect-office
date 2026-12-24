@@ -10,9 +10,11 @@ import * as Num from "effect/Number"
 import * as Predicate from "effect/Predicate"
 import type { OfficeError } from "../OfficeError.ts"
 import { subsetCff } from "./cffSubset.ts"
+import { type ColorFont, colorFontOf, colorParts } from "./colorGlyphs/colorFont.ts"
 import { unpackFont, writeSfnt } from "./fontFile.ts"
 import { placeFont } from "./fontInstance.ts"
 import { placeLayout } from "./layoutInstance.ts"
+import { type Outlines, readSfnt } from "./render/outlines.ts"
 import { fontDirectories, type ParsedFont, readFontOrThrow, subsetOutlines, tableOf, type Variants } from "./ttf.ts"
 
 const isWebFont = (bytes: Uint8Array): boolean =>
@@ -77,13 +79,37 @@ const drawable = new WeakMap<ParsedFont, ParsedFont>()
  * default style, as the older one.
  */
 export const drawableFont = (font: ParsedFont): ParsedFont => {
-  if (font.format === "truetype" || font.tables.has("CFF ")) return font
+  if (font.format !== "cff" || font.tables.has("CFF ")) return font
   const known = drawable.get(font)
   if (known !== undefined) return known
   const drawn = readFontOrThrow(writeSfnt(placeFont(font, {})))
   drawable.set(font, drawn)
   return drawn
 }
+
+const outlines = new WeakMap<ParsedFont, Outlines>()
+
+/** The outlines of a font, or `undefined` for one that has none. */
+export const outlinesOf = (font: ParsedFont): Outlines | undefined => {
+  const known = outlines.get(font)
+  if (known !== undefined) return known
+  try {
+    const drawn = drawableFont(font)
+    const read = readSfnt(drawn.bytes, drawn.directory)
+    if (read !== undefined) outlines.set(font, read)
+    return read
+  } catch {
+    // A font cut short reads past its end
+    return undefined
+  }
+}
+
+/** The glyphs of a font that have colors of their own. */
+export const colorsOf = (font: ParsedFont): ColorFont => colorFontOf(font, () => outlinesOf(font))
+
+/** The same font with some of its tables replaced. */
+export const withTables = (font: ParsedFont, tables: ReadonlyMap<string, Uint8Array>): ParsedFont =>
+  readFontOrThrow(writeSfnt(new Map([...tablesOf(font), ...tables])))
 
 /** The font at a place in its design space, as a plain one. */
 export const instanceOf = (font: ParsedFont, values: Readonly<Record<string, number>>): ParsedFont =>
@@ -210,16 +236,18 @@ const layoutTables: ReadonlyArray<string> = [
 
 /**
  * A font with only some of its glyphs, which keep their numbers. The tables that say how the
- * font lays out text stay when `layout` is true.
+ * font lays out text, and the colors of its glyphs, stay when `layout` is true.
  */
 export const subsetFont = (
   source: ParsedFont,
-  glyphs: ReadonlySet<number>,
+  wanted: ReadonlySet<number>,
   characters: ReadonlyMap<number, number>,
   layout: boolean,
-  variants: Variants = new Map()
+  variants: Variants = new Map(),
+  colors: ReadonlyMap<string, Uint8Array> = new Map()
 ): Uint8Array => {
   const font = drawableFont(source)
+  const glyphs = layout ? colorParts(font, wanted) : wanted
   const settled = layout ? placeLayout(font.shaping) : new Map<string, Uint8Array>()
   const tables = new Map<string, Uint8Array>()
   // Spacing by size only counts in fonts that also have a table of their styles
@@ -229,11 +257,13 @@ export const subsetFont = (
     if (data !== undefined) tables.set(tag, settled.get(tag) ?? data)
   }
   if (font.format === "truetype") { for (const [tag, data] of subsetOutlines(font, glyphs)) tables.set(tag, data) }
+  else if (font.format === "none") tables.set("head", tableOf(font, "head")!)
   else {
     const whole = tableOf(font, "CFF ")!
     tables.set("CFF ", subsetCff(whole, font.numGlyphs, glyphs) ?? whole)
     tables.set("head", tableOf(font, "head")!)
   }
+  for (const [tag, data] of colors) tables.set(tag, data)
   const post = tableOf(font, "post")
   if (post !== undefined && post.length >= 32) {
     // Without the names of glyphs

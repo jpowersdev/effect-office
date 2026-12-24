@@ -13,8 +13,9 @@ import { type Bidi, bidiClass, bidiClassNamed, lineLevels, resolveBidi, visualOr
 import { contextLength, middleOf, type TextOrientation, type TextRun } from "./fontShape.ts"
 import { breakRanges, type LineRange } from "./lineBreak.ts"
 import { lineStarts } from "./lineStarts.ts"
-import { type Face, type Features, measureLine, showLine, showVertical } from "./pdfFonts.ts"
+import { type Face, type Features, measureLine, type Pen, showLine, showVertical } from "./pdfFonts.ts"
 import { hasRightToLeft } from "./pdfReadingOrder.ts"
+import { invert } from "./render/geometry.ts"
 
 /** How one run of text looks, with its font already chosen. `F` names the font for the writer. */
 export interface RunStyle<F> {
@@ -466,12 +467,19 @@ export const rgb = (hex: string): string => {
   return `${channel(0)} ${channel(2)} ${channel(4)}`
 }
 
+const isIdentity = ([a, b, c, d, e, f]: Matrix) => a === 1 && b === 0 && c === 0 && d === 1 && e === 0 && f === 0
+
 const matrixText = (m: Matrix) => Arr.join(Arr.map(m, (v, i) => i < 4 ? coefficient(v) : num(v)), " ")
 
 /** What the writer needs to show a run: its font's resource name, told of the text it shows. */
 export interface Writer<F> {
-  /** With `goesDown`, the name of the font in its form for vertical text. */
-  readonly fontName: (font: F, goesDown: boolean) => string
+  /**
+   * The name of the font, in its form for vertical text with `goesDown`, or of one of those made
+   * for its glyphs in color with `colored`.
+   */
+  readonly fontName: (font: F, goesDown: boolean, colored?: number) => string
+  /** How opaque the text is, from 0 to 1. */
+  readonly opacity: number
 }
 
 /** A link over a piece of text, as a rectangle in the frame the line was drawn in. */
@@ -487,12 +495,14 @@ export interface TextLink {
  * Writes one line with its baseline starting at the origin of `frame`, a matrix from line
  * space (x along the baseline, y up) to the space the operations run in. Highlights go
  * behind the text, then the text, then underlines and strikethroughs. A vertical line is
- * written the same way turned a quarter to the right, and its frame does the turning.
+ * written the same way turned a quarter to the right, and its frame does the turning. `ctm`
+ * leads from the space of the operations to the page.
  */
 export const writeLine = <F>(
   line: Line<F>,
   frame: Matrix,
-  writer: Writer<F>
+  writer: Writer<F>,
+  ctm: Matrix
 ): { readonly ops: ReadonlyArray<string>; readonly links: ReadonlyArray<TextLink> } => {
   const ops: Array<string> = []
   const links: Array<TextLink> = []
@@ -504,7 +514,7 @@ export const writeLine = <F>(
     return { x: piece.x, y: piece.style.rise + bottom, width: piece.width, height: top - bottom }
   }
   const framed = (body: string) =>
-    frame[0] === 1 && frame[1] === 0 && frame[2] === 0 && frame[3] === 1 && frame[4] === 0 && frame[5] === 0
+    isIdentity(frame)
       ? `q ${body} Q`
       : `q ${matrixText(frame)} cm ${body} Q`
   for (const piece of line.pieces) {
@@ -516,15 +526,16 @@ export const writeLine = <F>(
     const { style } = piece
     if (style.link !== undefined) links.push({ ...box(piece), url: style.link })
     if (style.vertical !== undefined) {
-      ops.push(writeVertical(piece, line.wordSpacing, frame, writer))
+      ops.push(writeVertical(piece, line.wordSpacing, frame, writer, ctm))
       continue
     }
-    const name = writer.fontName(style.font, false)
     const at = multiply([1, 0, 0, 1, piece.x, style.rise], frame)
+    const { hasColored, pen } = penOf(style, writer)
     const shown = showLine(
       style.face,
       piece.text,
       style.size,
+      pen,
       {
         characterSpacing: style.characterSpacing,
         features: style.features,
@@ -532,7 +543,7 @@ export const writeLine = <F>(
         ...(line.wordSpacing === 0 ? {} : { wordSpacing: line.wordSpacing * 1000 / style.size })
       }
     )
-    ops.push(`BT /${name} ${num(style.size)} Tf ${rgb(style.color)} rg ${matrixText(at)} Tm ${shown} ET`)
+    ops.push(textOf(style.color, [[at, shown]], hasColored(), ctm))
   }
   for (const piece of line.pieces) {
     const { style } = piece
@@ -560,18 +571,57 @@ export const writeLine = <F>(
   return { ops, links }
 }
 
+/** Picks the fonts of a run, and knows whether one was for glyphs in color. */
+const penOf = <F>({ color, font, size }: RunStyle<F>, writer: Writer<F>) => {
+  let some = false
+  const pen: Pen = {
+    color,
+    opacity: writer.opacity,
+    pick: (colored) => {
+      some ||= colored !== undefined
+      return `/${writer.fontName(font, false, colored)} ${num(size)} Tf`
+    }
+  }
+  return { pen, hasColored: () => some }
+}
+
+/**
+ * Writes text, each part at its place. Preview and Safari move the masks of a glyph in color a second time when the
+ * space around the text is not that of the page, so such text goes in the space of the page.
+ */
+const textOf = (
+  color: string,
+  parts: ReadonlyArray<readonly [at: Matrix, shown: string]>,
+  hasColored: boolean,
+  ctm: Matrix
+): string => {
+  const back = hasColored && !isIdentity(ctm) ? invert(ctm) : undefined
+  const shown = Arr.map(
+    parts,
+    ([at, text]) => `${matrixText(back === undefined ? at : multiply(at, ctm))} Tm ${text}`
+  )
+  const text = `BT ${rgb(color)} rg ${Arr.join(shown, " ")} ET`
+  return back === undefined ? text : `q ${matrixText(back)} cm ${text} Q`
+}
+
 /** Writes a piece of a vertical line, in parts that stand upright and parts that lie on their side. */
-const writeVertical = <F>(piece: Piece<F>, wordSpacing: number, frame: Matrix, writer: Writer<F>): string => {
+const writeVertical = <F>(
+  piece: Piece<F>,
+  wordSpacing: number,
+  frame: Matrix,
+  writer: Writer<F>,
+  ctm: Matrix
+): string => {
   const { run, style, text, x } = piece
   const { face, features, rise, size } = style
-  const out = [`BT ${rgb(style.color)} rg`]
-  const show = (goesDown: boolean, at: Matrix, shown: string) =>
-    out.push(`/${writer.fontName(style.font, goesDown)} ${num(size)} Tf ${matrixText(multiply(at, frame))} Tm ${shown}`)
+  const parts: Array<readonly [Matrix, string]> = []
+  const { hasColored, pen } = penOf(style, writer)
+  const show = (at: Matrix, shown: string) => parts.push([multiply(at, frame), shown])
   if (style.combined) {
     const width = measureLine(face, text, size, { features })
     const scale = width > size ? size / width : 1
     const down = x + size / 2 + middleOf(face) / face.unitsPerEm * size
-    show(false, [0, scale, -1, 0, down, rise - width * scale / 2], showLine(face, text, size, { features }))
+    show([0, scale, -1, 0, down, rise - width * scale / 2], showLine(face, text, size, pen, { features }))
   } else {
     const spacing = {
       characterSpacing: style.characterSpacing,
@@ -580,15 +630,14 @@ const writeVertical = <F>(piece: Piece<F>, wordSpacing: number, frame: Matrix, w
       vertical: style.vertical,
       ...(wordSpacing === 0 ? {} : { wordSpacing: wordSpacing * 1000 / size })
     }
-    for (const part of showVertical(face, text, size, spacing)) {
+    for (const part of showVertical(face, text, size, pen, spacing)) {
       show(
-        part.goesDown,
         part.upright ? [0, 1, -1, 0, x + part.x, rise + part.y] : [1, 0, 0, 1, x + part.x, rise + part.y],
-        part.shown
+        part.goesDown ? `/${writer.fontName(style.font, true)} ${num(size)} Tf ${part.shown}` : part.shown
       )
     }
   }
-  return `${Arr.join(out, " ")} ET`
+  return textOf(style.color, parts, hasColored(), ctm)
 }
 
 /**

@@ -7,7 +7,7 @@ import * as Bytes from "effect/Bytes"
 import * as Effect from "effect/Effect"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
 
-export type Format = "deflate" | "deflate-raw" | "brotli"
+export type Format = "deflate" | "deflate-raw" | "gzip" | "brotli"
 
 const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
 

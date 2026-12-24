@@ -239,12 +239,48 @@ const program = (variableFont: Uint8Array) =>
 
 `font.axes` says what can be changed and how far, and `font.instances` lists the styles the font has names for, with their values. A value outside of an axis fails instead of being moved to the nearest one.
 
+### Color fonts and emoji
+
+Glyphs with colors of their own, as emoji have, keep them in PDFs, in page images and as SVG. All four kinds of color font work: layers and gradients (`COLR`), pictures (`sbix` and `CBDT`) and SVG drawings. Emoji of several characters, such as flags, families and skin tones, become one glyph when the font has it.
+
+Text takes its glyphs from one font, so give emoji a span in the emoji font:
+
+```ts
+import { Effect } from "effect"
+import { Font, Pdf } from "@jpowersdev/effect-office"
+
+const program = (emojiFont: Uint8Array) =>
+  Effect.gen(function* () {
+    const emoji = yield* Font.decode(emojiFont)
+    const doc = Pdf.empty.pipe(
+      Pdf.registerFont("Emoji", emoji),
+      Pdf.append([
+        Pdf.page([
+          Pdf.paragraph(["All shifts are filled ", { text: "🎉", font: "Emoji" }])
+        ])
+      ])
+    )
+    // The same emoji for a web page
+    const drawn = yield* Font.svg(emoji, "🎉", { size: 32, y: 32 })
+    return { pdf: yield* Pdf.encode(doc), svg: `<svg xmlns="http://www.w3.org/2000/svg">${drawn}</svg>` }
+  })
+```
+
+Some fonts let you choose their colors. `font.palettes` lists the sets of colors a font comes with, and `Font.recolor` gives the font with another set, or with colors of your own:
+
+```ts
+import { Font } from "@jpowersdev/effect-office"
+
+const inBrandColors = (font: Font.Font) => Font.recolor(font, { colors: { 0: "0F766E", 1: "F59E0B" } })
+```
+
 What to expect:
 
 - Glyphs come from left to right as they are seen, also for Hebrew and Arabic.
 - Lines run across the page unless `writingMode` says otherwise.
 - Lines end where Unicode's rules let them. For Thai, Lao, Khmer and Burmese, which have no spaces between words, the words come from the `Intl.Segmenter` of the runtime.
 - Variable fonts are used in their default style. `Font.instance` gives the others.
+- `Font.path` gives outlines only. Use `Font.svg` for text with colors.
 - WOFF2 needs a runtime with brotli in `DecompressionStream` and `CompressionStream`, as Node.js 24 has. The other formats work everywhere.
 
 ## Page images

@@ -27,6 +27,7 @@ Don't add files copied from real documents; recreate their structure here instea
 | pdf    | libreoffice          | LibreOffice 26.2 Writer, from `document.html`                  |
 | pdf    | *-right-to-left      | Chrome, Typst, Quartz and LibreOffice: Hebrew, Arabic, Persian |
 | fonts  | boxes, boxes-\*      | fontTools 4, made-up letters (`fonts.py`)                      |
+| fonts  | color-\*             | fontTools 4, made-up color glyphs (`color_fonts.py`)           |
 | xlsx   | exceljs, sheetjs     | exceljs 4.4.0, SheetJS 0.18.5 (`xlsx.cjs`)                     |
 | xlsx   | openpyxl, xlsxwriter | openpyxl 3.1.5, XlsxWriter 3.3.7 (`xlsx.py`)                   |
 | xlsx   | poi, poi-streaming   | Apache POI 5.4.1 XSSF and SXSSF (`Poi.java`)                   |
@@ -60,6 +61,8 @@ Another reader writes most of the expected output:
   because `Ods` returns them as the text the sheet shows.
 - Fonts: HarfBuzz (`fonts.py`), as the glyphs of each text in `shaped.json` with where they are
   drawn. `test/Font.test.ts` reads these.
+- Color fonts: HarfBuzz (`color_fonts.py`), as the colors at points of each glyph in `colored.json`.
+  `test/FontColors.test.ts` reads these.
 - `../harfbuzz`: HarfBuzz itself, as its own tests expect it (see below). `test/Shaping.test.ts` reads these.
 
 The PDF and ODT expected text is checked by hand, and `produce.sh` leaves it alone. It started
@@ -86,12 +89,12 @@ run (timestamps, IDs), the expected output should not.
 `<tools-dir>` holds:
 
 - `node_modules`: `npm i exceljs pptxgenjs pdfkit @react-pdf/renderer react pdf-lib mammoth xlsx docx @expo-google-fonts/noto-sans @expo-google-fonts/noto-sans-jp @expo-google-fonts/noto-sans-hebrew @expo-google-fonts/noto-naskh-arabic`
-- `venv`: `python3 -m venv venv && venv/bin/pip install openpyxl python-docx python-pptx reportlab xlsxwriter odfpy pandas fonttools brotli uharfbuzz`
+- `venv`: `python3 -m venv venv && venv/bin/pip install openpyxl python-docx python-pptx reportlab xlsxwriter odfpy pandas fonttools brotli uharfbuzz pillow`
 - `poi`: the Apache POI 5.4.1 jars (`poi`, `poi-ooxml`, `poi-ooxml-lite`) and their dependencies:
   `xmlbeans`, `commons-codec`, `commons-collections4`, `commons-compress`, `commons-io`,
   `commons-lang3`, `commons-math3`, `log4j-api` and `SparseBitSet`
 
-and on `PATH`: Node, Java 21, typst, pdflatex, Ghostscript, pandoc, Swift, .NET 8 (`dotnet`) and
+and on `PATH`: HarfBuzz (`hb-raster`), Node, Java 21, typst, pdflatex, Ghostscript, pandoc, Swift, .NET 8 (`dotnet`) and
 LibreOffice (`soffice`), plus Google Chrome in `/Applications`. `PDFLATEX`, `GS` and `SOFFICE`
 override where those are found.
 
