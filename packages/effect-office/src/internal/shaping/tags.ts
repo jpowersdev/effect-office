@@ -4,6 +4,7 @@
  * @internal
  */
 import * as Arr from "effect/Array"
+import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { languageTags } from "./languageData.ts"
 
@@ -33,7 +34,7 @@ const scriptTags = (script: string | undefined): ReadonlyArray<string> => {
   if (script === undefined) return []
   const old = oldTags.get(script) ?? Str.toLowerCase(script)
   const own = newTags.get(script)
-  return own === undefined ? [old] : own === "mym2" ? [own, old] : [`${own.slice(0, 3)}3`, own, old]
+  return own === undefined ? [old] : own === "mym2" ? [own, old] : [`${Str.slice(0, 3)(own)}3`, own, old]
 }
 
 let tagsByLanguage: ReadonlyMap<string, ReadonlyArray<string>> | undefined
@@ -50,8 +51,8 @@ const readLanguages = (): ReadonlyMap<string, ReadonlyArray<string>> => {
 }
 
 /** Whether a language has a part after its first, whole or up to its end. */
-const hasPart = (language: string, part: string): boolean => `${language}-`.includes(`-${part}-`)
-const startsWith = (language: string, start: string): boolean => `${language}-`.startsWith(`${start}-`)
+const hasPart = (language: string, part: string): boolean => Str.includes(`-${part}-`)(`${language}-`)
+const startsWith = (language: string, start: string): boolean => Str.startsWith(`${start}-`)(`${language}-`)
 
 const variants: ReadonlyArray<readonly [part: string, tag: string]> = [
   ["fonnapa", "APPH"],
@@ -111,14 +112,14 @@ const tagsOfLanguage = (language: string): ReadonlyArray<string> => {
 }
 
 const privateTag = (part: string, name: string, change: (tag: string) => string): string | undefined => {
-  const at = part.indexOf(name)
-  if (at < 0) return undefined
-  const rest = part.slice(at + name.length)
+  const at = Str.indexOf(name)(part)
+  if (Option.isNone(at)) return undefined
+  const rest = Str.slice(at.value + name.length)(part)
   let tag: string
-  if (rest.startsWith("-")) {
-    const hex = rest.slice(1, 9)
+  if (Str.startsWith("-")(rest)) {
+    const hex = Str.slice(1, 9)(rest)
     if (!/^[0-9a-f]{8}$/.test(hex)) return undefined
-    tag = Arr.join(Arr.map([0, 2, 4, 6], (i) => String.fromCharCode(Number.parseInt(hex.slice(i, i + 2), 16))), "")
+    tag = Arr.join(Arr.map([0, 2, 4, 6], (i) => String.fromCharCode(Number.parseInt(Str.slice(i, i + 2)(hex), 16))), "")
   } else {
     const own = /^[a-z0-9]{1,4}/.exec(rest)?.[0]
     if (own === undefined) return undefined
@@ -135,14 +136,12 @@ export interface RunTags {
 /** The tags to look for, best first. A language may name them itself in a private part. */
 export const tagsFor = (script: string | undefined, language: string | undefined): RunTags => {
   if (language === undefined || language === "") return { scripts: scriptTags(script), languages: [] }
-  const name = Str.toLowerCase(language).replaceAll("_", "-")
-  const at = name.startsWith("x-") ? 0 : name.indexOf("-x-") + 1
-  const isPrivate = at > 0 || name.startsWith("x-")
-  const part = isPrivate ? name.slice(at) : ""
-  const known = isPrivate ? name.slice(0, Math.max(at - 1, 0)) : name
+  const name = Str.replaceAll("_", "-")(Str.toLowerCase(language))
+  // What follows a part `x` is a private note
+  const [, known = "", part = ""] = /^(.*?)(?:(?:^|-)(x-.*))?$/s.exec(name) ?? []
   // What follows a single letter is an extension and says nothing of the language
-  const extension = /-[a-z0-9]-/.exec(known.slice(1))
-  const prefix = extension === null ? known : known.slice(0, extension.index + 1)
+  const extension = /-[a-z0-9]-/.exec(Str.slice(1)(known))
+  const prefix = extension === null ? known : Str.slice(0, extension.index + 1)(known)
   const ownScript = privateTag(part, "-hbsc", Str.toLowerCase)
   const ownLanguage = privateTag(part, "-hbot", Str.toUpperCase)
   return {

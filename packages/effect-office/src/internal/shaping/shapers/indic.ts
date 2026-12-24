@@ -7,13 +7,15 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { wouldReplace } from "../applyLookup.ts"
-import { category, type Glyph, type GlyphBuffer, glyphBits, isMarkCategory } from "../buffer.ts"
+import { category, type Glyph, glyphBits, type GlyphBuffer, isMarkCategory } from "../buffer.ts"
 import { categoryOf, putTogether, takeApart } from "../characters.ts"
 import { featureFlags as flags, type FeatureMapBuilder, substitutions } from "../featureMap.ts"
 import type { ShapingFont } from "../font.ts"
 import { Grammar } from "../grammar.ts"
-import { perPlan, type Shaper, type ShapePlan } from "../shaper.ts"
+import { isWithin } from "../numbers.ts"
+import { perPlan, type ShapePlan, type Shaper } from "../shaper.ts"
 import { separateVowels } from "../vowels.ts"
 import { categories, indicCategoryOf, isAmong, isConsonant, isOneOf, places, setOf } from "./indicCategories.ts"
 import {
@@ -101,7 +103,7 @@ const planOf = perPlan((plan, font) => {
     const stage = map.stageOf(substitutions, tag)
     const lookups = stage === undefined ? [] : map.stages[substitutions][stage]!.lookups
     return (...glyphs: ReadonlyArray<number>): boolean =>
-      lookups.some(({ index }) => wouldReplace(font.face.gsub?.lookup(index), glyphs, alone))
+      Arr.some(lookups, ({ index }) => wouldReplace(font.face.gsub?.lookup(index), glyphs, alone))
   }
   const below = [replaces("blwf"), replaces("vatu")]
   const after = [replaces("pstf"), replaces("pref")]
@@ -125,7 +127,7 @@ const planOf = perPlan((plan, font) => {
       const found = known.get(letter)
       if (found !== undefined) return found
       const isIn = (forms: typeof below): boolean =>
-        forms.some((replaces) => replaces(virama, letter) || replaces(letter, virama))
+        Arr.some(forms, (replaces) => replaces(virama, letter) || replaces(letter, virama))
       const place = isIn(below) ? places.below : isIn(after) ? places.post : places.base
       known.set(letter, place)
       return place
@@ -454,7 +456,7 @@ const finishSyllable = (
       if ((info[i]!.mask & pref) === 0) continue
       if (info[i]!.isWholeLigature) {
         let to = base
-        if (!isWide) while (to > start && !isOneOf(info[to - 1]!, matrasOrHalant)) to--
+        if (!isWide) { while (to > start && !isOneOf(info[to - 1]!, matrasOrHalant)) to-- }
         if (to > start && isHalant(info[to - 1]!) && to < end && isJoiner(info[to]!)) to++
         buffer.mergeClusters(to, i + 1)
         buffer.move(i, to)
@@ -469,7 +471,7 @@ const finishSyllable = (
       : buffer.before.length > 0
       ? categoryOf(buffer.before[0]!)
       : category.spaceSeparator
-    if (before < category.format || before > category.nonSpacingMark) info[start]!.mask |= init
+    if (!isWithin(before, category.format, category.nonSpacingMark)) info[start]!.mask |= init
     else if (start > 0) buffer.unsafeToBreak(start - 1, start + 1)
   }
 }

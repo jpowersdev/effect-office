@@ -7,7 +7,7 @@
 import { Digest } from "./buffer.ts"
 import { type Lookup, lookupFlags, type Start } from "./lookupContext.ts"
 import { readPositioning } from "./positioning.ts"
-import { type ReadSubtable, readSubstitution } from "./substitution.ts"
+import { readSubstitution, type ReadSubtable } from "./substitution.ts"
 import { type Bytes, fits, tagAt, u16, u24, u32 } from "./tables.ts"
 import { conditionHolds, type Delta, type Place } from "./variations.ts"
 

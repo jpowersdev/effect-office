@@ -8,6 +8,8 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
+import * as Num from "effect/Number"
 import * as Str from "effect/String"
 
 type Pattern =
@@ -82,7 +84,7 @@ export class Grammar {
       parts.set(name!, parse(pattern!, named))
     }
     const start = this.place()
-    rules.forEach((name, rule) => {
+    Arr.forEach(rules, (name, rule) => {
       const from = this.place()
       this.same[start]!.push(from)
       this.rules.set(this.build(parts.get(name)!, from), rule)
@@ -140,11 +142,11 @@ export class Grammar {
     const places: Array<number> = []
     for (const place of reached) {
       const own = this.rules.get(place)
-      if (own !== undefined && (rule < 0 || own < rule)) rule = own
+      if (own !== undefined) rule = rule < 0 ? own : Math.min(rule, own)
       if (this.moves[place] !== undefined) places.push(place)
     }
-    places.sort((a, b) => a - b)
-    const key = `${rule} ${places}`
+    places.sort(Num.Order)
+    const key = `${rule} ${Arr.join(Arr.map(places, String), ",")}`
     let state = this.states.get(key)
     if (state === undefined) this.states.set(key, state = new State(places, rule))
     return state

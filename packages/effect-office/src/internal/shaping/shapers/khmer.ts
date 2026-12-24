@@ -9,7 +9,7 @@ import { categoryOf, putTogether, takeApart } from "../characters.ts"
 import { featureFlags as flags } from "../featureMap.ts"
 import type { ShapingFont } from "../font.ts"
 import { Grammar } from "../grammar.ts"
-import { perPlan, type Shaper, type ShapePlan } from "../shaper.ts"
+import { perPlan, type ShapePlan, type Shaper } from "../shaper.ts"
 import { categories, indicCategoryOf } from "./indicCategories.ts"
 import {
   clearSyllables,

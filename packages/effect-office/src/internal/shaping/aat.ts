@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { type AatPlan, planAat } from "./apple/features.ts"
 import { morph } from "./apple/morph.ts"
 import { appleTables } from "./apple/tables.ts"
@@ -21,8 +22,8 @@ export const aatTables = ({ face }: ShapingFont) => {
     hasMorx: morph !== undefined,
     hasKerx: kerx !== undefined,
     hasKern: kern !== undefined,
-    hasMachineKern: kern?.some(({ format }) => format === 1) === true,
-    hasCrossKern: kern?.some(({ isCross }) => isCross) === true,
+    hasMachineKern: kern !== undefined && Arr.some(kern, ({ format }) => format === 1),
+    hasCrossKern: kern !== undefined && Arr.some(kern, ({ isCross }) => isCross),
     hasTrak: face.tables.has("trak") && face.tables.has("STAT")
   }
 }

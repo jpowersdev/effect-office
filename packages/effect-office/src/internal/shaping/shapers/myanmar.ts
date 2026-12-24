@@ -7,7 +7,7 @@ import type { GlyphBuffer } from "../buffer.ts"
 import { featureFlags as flags } from "../featureMap.ts"
 import type { ShapingFont } from "../font.ts"
 import { Grammar } from "../grammar.ts"
-import type { Shaper, ShapePlan } from "../shaper.ts"
+import type { ShapePlan, Shaper } from "../shaper.ts"
 import { categories, indicCategoryOf, isConsonant, places } from "./indicCategories.ts"
 import {
   clearSyllables,

@@ -4,6 +4,8 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
+import * as Num from "effect/Number"
 import { roundUp } from "./scale.ts"
 import { type Bytes, fits, i16, i32, tagAt, u16, u24, u32, u8 } from "./tables.ts"
 
@@ -15,7 +17,7 @@ export interface AxisValue {
   readonly value: number
 }
 
-const clamp = (value: number, least: number, most: number): number => Math.min(Math.max(value, least), most)
+const clamp = (value: number, minimum: number, maximum: number): number => Num.clamp(value, { minimum, maximum })
 
 const mapSegment = (avar: Bytes, at: number, count: number, value: number): number => {
   let from = i16(avar, at) * 4
@@ -53,7 +55,7 @@ export const placeOf = (
     const most = i32(fvar, at + 12) / 65536
     let value = middle
     for (const own of values) if (own.tag === tag) value = own.value
-    value = Math.min(Math.max(value, least), most)
+    value = clamp(value, least, most)
     const part = value < middle && least < middle
       ? (value - middle) / (middle - least)
       : value > middle && most > middle
@@ -189,7 +191,7 @@ export const conditionHolds = (
   switch (u16(bytes, at)) {
     case 1: {
       const value = place[u16(bytes, at + 2)] ?? 0
-      return value >= i16(bytes, at + 4) && value <= i16(bytes, at + 6)
+      return Num.between(value, { minimum: i16(bytes, at + 4), maximum: i16(bytes, at + 6) })
     }
     case 2:
       return i16(bytes, at + 2) + (delta?.(u16(bytes, at + 4), u16(bytes, at + 6)) ?? 0) > 0
@@ -219,7 +221,11 @@ export const conditionHolds = (
 // Outlines
 
 /** The numbers of the points a change is for, or `undefined` for all of them. */
-const readPoints = (bytes: Bytes, at: number, end: number): readonly [points: Array<number> | undefined, at: number] => {
+const readPoints = (
+  bytes: Bytes,
+  at: number,
+  end: number
+): readonly [points: Array<number> | undefined, at: number] => {
   let count = u8(bytes, at++)
   if (count === 0) return [undefined, at]
   if ((count & 0x80) !== 0) count = ((count & 0x7f) << 8) | u8(bytes, at++)
@@ -311,9 +317,11 @@ export const pointChanges = (gvar: Bytes, glyph: number, count: number, place: P
       if (between_) {
         const from = i16(gvar, starts + axis * 2)
         const to = i16(gvar, starts + (axes + axis) * 2)
-        if (from <= peak && peak <= to && (from >= 0 || to <= 0)) part *= between(value, from, peak, to)
+        if (Num.between(peak, { minimum: from, maximum: to }) && (from >= 0 || to <= 0)) {
+          part *= between(value, from, peak, to)
+        }
       } else if (value !== peak) {
-        part *= value === 0 || (peak > 0 ? value < 0 || value > peak : value > 0 || value < peak) ? 0 : value / peak
+        part *= value !== 0 && Num.between(value / peak, { minimum: 0, maximum: 1 }) ? value / peak : 0
       }
     }
     if (part === 0) continue
@@ -334,7 +342,7 @@ export const spreadChange = (
   points: ReadonlyArray<number>,
   amounts: ReadonlyArray<number>
 ): Array<number> => {
-  const spread = new Array<number>(original.length).fill(0)
+  const spread = Arr.map(original, () => 0)
   const named = new Uint8Array(original.length)
   for (let i = 0; i < points.length; i++) {
     const point = points[i]!

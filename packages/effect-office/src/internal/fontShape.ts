@@ -136,7 +136,7 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
       return cluster
     }
     const joins = script !== undefined && cursive.has(script)
-    const shown = new Array<ShapedGlyph>(length)
+    const shown: Array<ShapedGlyph> = []
     let next = end
     for (let i = 0; i < length; i++) {
       // Clusters go up in the order the text is read
@@ -147,7 +147,7 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
       const after = index === length - 1 ? undefined : info[index + 1]!
       // A damaged font may name glyphs that it does not have
       const isMissing = id >= font.numGlyphs
-      shown[index] = {
+      shown.push({
         id: isMissing ? 0 : id,
         // What was left out at the start goes with the first glyph
         text: isFirst
@@ -157,9 +157,10 @@ export const shapeText = (font: ParsedFont, text: string, options?: ShapeOptions
         xOffset,
         yOffset,
         endsLetter: !joins && (after === undefined || letterOf(after.cluster) !== letterOf(cluster))
-      }
+      })
       if (isFirst) next = cluster
     }
+    if (!isBackward) shown.reverse()
     for (const glyph of shown) out.push(glyph)
   }
   return out

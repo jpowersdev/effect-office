@@ -5,6 +5,7 @@
  */
 import * as Str from "effect/String"
 import * as Characters from "../characters.ts"
+import { codeOf } from "../numbers.ts"
 import type { Shaper } from "../shaper.ts"
 
 // Combining classes as `combiningClassOf` changes them
@@ -24,7 +25,7 @@ const pairs = "\u05d9\u05b4\ufb1d\u05f2\u05b7\ufb1f\u05d0\u05b7\ufb2e\u05d0\u05b
   "\u05e3\u05bc\ufb43\u05e4\u05bc\ufb44\u05e6\u05bc\ufb46\u05e7\u05bc\ufb47\u05e8\u05bc\ufb48\u05e9\u05bc\ufb49" +
   "\u05ea\u05bc\ufb4a"
 const wholes = new Map<string, number>()
-for (const [, parts, whole] of Str.matchAll(/(..)(.)/g)(pairs)) wholes.set(parts!, whole!.codePointAt(0)!)
+for (const [, parts, whole] of Str.matchAll(/(..)(.)/g)(pairs)) wholes.set(parts!, codeOf(whole!))
 
 export const hebrewShaper: Shaper = {
   normalization: "composed",

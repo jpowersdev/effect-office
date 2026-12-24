@@ -3,13 +3,16 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
+import * as Str from "effect/String"
 import { readCharacterRuns } from "../../characterRuns.ts"
 import { joiningRuns } from "../../joiningData.ts"
 import { category, type Glyph, type GlyphBuffer, scratch } from "../buffer.ts"
 import { categoryOf } from "../characters.ts"
 import { featureFlags as flags, type FeatureMapBuilder } from "../featureMap.ts"
 import type { ShapingFont } from "../font.ts"
-import { perPlan, type Shaper, type ShapePlan } from "../shaper.ts"
+import { isWithin } from "../numbers.ts"
+import { perPlan, type ShapePlan, type Shaper } from "../shaper.ts"
 import { fallbackForms } from "./arabicFallback.ts"
 
 /** The features for the forms, in the order they apply. A form is its index here. */
@@ -82,7 +85,7 @@ const joinLetters = (buffer: GlyphBuffer): void => {
       info[last]!.auxiliary = before
       buffer.safeToInsertTatweel(last, i + 1)
     } else if (last >= 0) {
-      if (kind >= right || (state >= 2 && state <= 5)) buffer.unsafeToConcat(last, i + 1)
+      if (kind >= right || isWithin(state, 2, 5)) buffer.unsafeToConcat(last, i + 1)
     } else if (kind >= right) buffer.unsafeToConcatWritten(0, i + 1)
     glyph.auxiliary = own
     last = i
@@ -96,14 +99,14 @@ const joinLetters = (buffer: GlyphBuffer): void => {
       if (before !== none) {
         info[last]!.auxiliary = before
         buffer.safeToInsertTatweel(last, length)
-      } else if (state >= 2 && state <= 5) buffer.unsafeToConcat(last, length)
+      } else if (isWithin(state, 2, 5)) buffer.unsafeToConcat(last, length)
     }
     break
   }
 }
 
 const planOf = perPlan(({ map, userMask }) => ({
-  forms: [...formTags.map((tag) => map.onMask(tag) & ~userMask), 0],
+  forms: [...Arr.map(formTags, (tag) => map.onMask(tag) & ~userMask), 0],
   hasStretching: map.onMask("stch") !== 0
 }))
 
@@ -114,7 +117,7 @@ export const setForms = (plan: ShapePlan, font: ShapingFont, buffer: GlyphBuffer
     // A selector of a form takes the form of the letter before it
     for (let i = 1; i < buffer.length; i++) {
       const { id } = buffer.info[i]!
-      if ((id >= 0x180b && id <= 0x180d) || id === 0x180f) {
+      if (isWithin(id, 0x180b, 0x180d) || id === 0x180f) {
         buffer.info[i]!.auxiliary = buffer.info[i - 1]!.auxiliary
       }
     }
@@ -132,7 +135,7 @@ const collect = (map: FeatureMapBuilder): void => {
   map.pause()
   let useFallback = isArabic
   for (const tag of formTags) {
-    const hasFallback = isArabic && !tag.endsWith("2") && !tag.endsWith("3")
+    const hasFallback = isArabic && !Str.endsWith("2")(tag) && !Str.endsWith("3")(tag)
     if (hasFallback && map.has(tag)) useFallback = false
     map.add(tag, flags.manualJoiner | (hasFallback ? flags.hasFallback : 0))
     map.pause()

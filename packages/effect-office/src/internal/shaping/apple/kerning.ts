@@ -3,9 +3,11 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { type Glyph, type GlyphBuffer, isBackward, isHorizontal, saturate, scratch } from "../buffer.ts"
 import type { ShapingFont } from "../font.ts"
 import { LookupContext, lookupFlags } from "../lookupContext.ts"
+import { isWithin } from "../numbers.ts"
 import { attachments, crossOffset } from "../positioning.ts"
 import type { ShapePlan } from "../shaper.ts"
 import { type Bytes, fits, i16, i32, u16, u32, u8 } from "../tables.ts"
@@ -181,7 +183,7 @@ const readStack = (bytes: Bytes, tupleCount: number): Rules | undefined => {
   const step = Math.max(tupleCount, 1)
   return byMachine(machine, (kerning) => {
     const { buffer } = kerning
-    const stack = new Array<number>(maxRemembered).fill(0)
+    const stack = Arr.replicate(0, maxRemembered)
     let depth = 0
     let place = 0
     return ({ acts, first, marks }) => {
@@ -351,7 +353,7 @@ const readAttachment = (bytes: Bytes, ankr: Bytes | undefined): Rules | undefine
     const attach = (action: number, from: number): boolean => {
       const glyph = buffer.info[buffer.index]!
       const chain = isReversed ? buffer.index - from : from - buffer.index
-      if (chain < -0x8000 || chain > 0x7fff) {
+      if (!isWithin(chain, -0x8000, 0x7fff)) {
         glyph.chain = 0
         return true
       }
@@ -432,8 +434,8 @@ const applyParts = (
     if (part.isVariable || isHorizontal(buffer.direction) !== part.isHorizontal) continue
     const rules = rulesOf(part, isExtended, ankr)
     if (rules === undefined || (plan.applyGpos && (isCross || rules.isMachine))) continue
-    if (!buffer.info.some(({ id }) => rules.starts(id))) continue
-    if (rules.completes !== undefined && !buffer.info.some(({ id }) => rules.completes!(id))) continue
+    if (!Arr.some(buffer.info, ({ id }) => rules.starts(id))) continue
+    if (rules.completes !== undefined && !Arr.some(buffer.info, ({ id }) => rules.completes!(id))) continue
     if (!hasCross && isCross) {
       hasCross = true
       for (const glyph of buffer.info) {

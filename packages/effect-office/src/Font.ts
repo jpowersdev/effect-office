@@ -29,8 +29,8 @@ import { fontBytes, link, loadFont, loadFonts, parsedOf, subsetFont, tablesOf } 
 import { breakLines as breakText } from "./internal/lineBreak.ts"
 import { applyX, applyY, cubicTo, lineTo, type Matrix, moveTo } from "./internal/render/geometry.ts"
 import { type Outlines, readSfnt } from "./internal/render/outlines.ts"
-import { addSoftHyphens } from "./internal/softHyphens.ts"
 import { charactersFor, glyphsFor } from "./internal/shaping/closure.ts"
+import { addSoftHyphens } from "./internal/softHyphens.ts"
 import { type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
@@ -523,7 +523,9 @@ export const subset: {
       for (let i = 1; i < codes.length; i++) {
         const [code, selector] = [codes[i - 1]!, codes[i]!]
         const variant = face.characters.variant(code, selector)
-        if (add(variant)) variants.set(selector, (variants.get(selector) ?? new Map<number, number>()).set(code, variant))
+        if (add(variant)) {
+          variants.set(selector, (variants.get(selector) ?? new Map<number, number>()).set(code, variant))
+        }
       }
       for (const code of charactersFor(face, codes)) {
         const glyph = face.characters.glyph(code)

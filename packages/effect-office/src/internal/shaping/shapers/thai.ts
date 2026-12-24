@@ -8,6 +8,7 @@ import { category, type GlyphBuffer } from "../buffer.ts"
 import { setContinuation } from "../characters.ts"
 import { substitutions } from "../featureMap.ts"
 import type { ShapingFont } from "../font.ts"
+import { isWithin } from "../numbers.ts"
 import type { Shaper } from "../shaper.ts"
 
 type Shift = "none" | "down" | "left" | "downLeft" | "cut"
@@ -62,16 +63,16 @@ const consonantOf = (code: number): number => {
   if (code === 0xe1b || code === 0xe1d || code === 0xe1f) return consonants.ascending
   if (code === 0xe0d || code === 0xe10) return consonants.removable
   if (code === 0xe0e || code === 0xe0f) return consonants.descending
-  return code >= 0xe01 && code <= 0xe2e ? consonants.plain : consonants.none
+  return isWithin(code, 0xe01, 0xe2e) ? consonants.plain : consonants.none
 }
 
 const marks = { above: 0, below: 1, tone: 2, none: 3 } as const
 const markOf = (code: number): number => {
-  if (code === 0xe31 || (code >= 0xe34 && code <= 0xe37) || code === 0xe47 || code === 0xe4d || code === 0xe4e) {
+  if (code === 0xe31 || isWithin(code, 0xe34, 0xe37) || code === 0xe47 || code === 0xe4d || code === 0xe4e) {
     return marks.above
   }
-  if (code >= 0xe38 && code <= 0xe3a) return marks.below
-  return code >= 0xe48 && code <= 0xe4c ? marks.tone : marks.none
+  if (isWithin(code, 0xe38, 0xe3a)) return marks.below
+  return isWithin(code, 0xe48, 0xe4c) ? marks.tone : marks.none
 }
 
 type Edge = readonly [shift: Shift, next: number]
@@ -118,7 +119,7 @@ const shiftMarks = (font: ShapingFont, buffer: GlyphBuffer): void => {
 /** Whether a mark sits right above a base, in Thai and in Lao. */
 const isAboveBase = (code: number): boolean => {
   const own = code & ~0x80
-  return (own >= 0xe34 && own <= 0xe37) || (own >= 0xe47 && own <= 0xe4e) || own === 0xe31 || own === 0xe3b
+  return isWithin(own, 0xe34, 0xe37) || isWithin(own, 0xe47, 0xe4e) || own === 0xe31 || own === 0xe3b
 }
 
 /** Takes Sara Am apart into Nikhahit and Sara Aa, with Nikhahit before the tone marks. */

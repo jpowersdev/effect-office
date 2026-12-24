@@ -3,15 +3,11 @@
  *
  * @internal
  */
-import {
-  type GlyphBuffer,
-  isBackward,
-  isHorizontal,
-  maxContextLength,
-  scratch
-} from "../buffer.ts"
+import * as Arr from "effect/Array"
+import { type GlyphBuffer, isBackward, isHorizontal, maxContextLength, scratch } from "../buffer.ts"
 import type { Face } from "../font.ts"
 import type { GlyphDefinitions } from "../lookupContext.ts"
+import { isWithin } from "../numbers.ts"
 import { type Bytes, i32, u16, u32 } from "../tables.ts"
 import type { AatPlan } from "./features.ts"
 import {
@@ -40,11 +36,11 @@ class Changes {
   constructor(buffer: GlyphBuffer, definitions: GlyphDefinitions) {
     this.buffer = buffer
     this.definitions = definitions
-    if (buffer.length >= 4) this.seen = new Set(buffer.info.map(({ id }) => id))
+    if (buffer.length >= 4) this.seen = new Set(Arr.map(buffer.info, ({ id }) => id))
   }
   /** Whether any glyph of the run passes. */
   some(test: (glyph: number) => boolean): boolean {
-    if (this.seen === undefined) return this.buffer.info.some(({ id }) => test(id))
+    if (this.seen === undefined) return Arr.some(this.buffer.info, ({ id }) => test(id))
     for (const id of this.seen) if (test(id)) return true
     return false
   }
@@ -101,8 +97,7 @@ const byMachine = (part: Part, machine: Machine, inPlace: boolean, transition: T
   coverage: part.coverage,
   flags: part.flags,
   machine,
-  begin: (changes, applies) =>
-    drive(machine, changes.buffer, { inPlace, applies, transition: transition(changes) })
+  begin: (changes, applies) => drive(machine, changes.buffer, { inPlace, applies, transition: transition(changes) })
 })
 
 // Rearrangement
@@ -127,7 +122,7 @@ const rearrange: Transition = ({ buffer }) => {
     const move = moves[action]!
     const left = Math.min(move >> 4, 2)
     const right = Math.min(move & 0xf, 2)
-    if (end - start < left + right || end - start > maxContextLength) return
+    if (!isWithin(end - start, left + right, maxContextLength)) return
     buffer.mergeClusters(start, next)
     buffer.mergeClusters(start, end)
     const run = buffer.info.slice(start, end)
@@ -215,7 +210,7 @@ const storeAction = 0x40000000
 const ligate = (rules: LigatureRules): Transition => (changes) => {
   const { buffer } = changes
   /** Where the glyphs that may join were written, and how many there are. */
-  const places = new Array<number>(maxComponents).fill(0)
+  const places = Arr.replicate(0, maxComponents)
   let count = 0
   const placeOf = (index: number): number => places[index % maxComponents]!
   const join = (index: number, advances: boolean): void => {
@@ -404,7 +399,7 @@ export const morphResults = (face: Face, glyphs: Iterable<number>): ReadonlyArra
     if (valueOf === undefined) return
     for (const glyph of glyphs) found.push(valueOf(glyph) ?? glyph)
   }
-  for (const { bytes, coverage } of table.chains.flatMap(({ parts }) => parts)) {
+  for (const { bytes, coverage } of Arr.flatMap(table.chains, ({ parts }) => parts)) {
     switch (coverage & 0xff) {
       case 1: {
         const start = u32(bytes, 16)
@@ -436,12 +431,11 @@ const known = new WeakMap<MorphTable, ReadonlyArray<ReadonlyArray<MorphPart>>>()
 const partsOf = (morph: MorphTable): ReadonlyArray<ReadonlyArray<MorphPart>> => {
   const found = known.get(morph)
   if (found !== undefined) return found
-  const own = morph.chains.map(({ parts }) =>
-    parts.flatMap((part) => {
+  const own = Arr.map(morph.chains, ({ parts }) =>
+    Arr.flatMap(parts, (part) => {
       const read = readPart(part, morph.isOld)
       return read === undefined ? [] : [read]
-    })
-  )
+    }))
   known.set(morph, own)
   return own
 }

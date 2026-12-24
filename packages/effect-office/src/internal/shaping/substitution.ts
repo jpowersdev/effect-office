@@ -3,9 +3,11 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { category, glyphBits, maxNesting } from "./buffer.ts"
 import { coveragesAt, readChainedContext, readContext } from "./contextLookups.ts"
 import { isAny, isGlyph, type LookupContext, skipNever, type Subtable, type Values } from "./lookupContext.ts"
+import { isWithin } from "./numbers.ts"
 import { type Bytes, type Coverage, coverageFrom, fits, i16, u16, u24, u32, uint } from "./tables.ts"
 
 export interface ReadSubtable {
@@ -26,13 +28,13 @@ const glyphOf = (values: Values, index: number): number =>
 /** Every value of a list, such as the glyphs that a glyph is replaced with. */
 const glyphsOf = (values: Values | undefined): ReadonlyArray<number> => {
   const glyphs: Array<number> = []
-  if (values !== undefined) for (let i = 0; i < values.count; i++) glyphs.push(glyphOf(values, i))
+  if (values !== undefined) { for (let i = 0; i < values.count; i++) glyphs.push(glyphOf(values, i)) }
   return glyphs
 }
 
 const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const format = u16(bytes, at)
-  if (format < 1 || format > 4) return undefined
+  if (!isWithin(format, 1, 4)) return undefined
   const wide = format > 2
   const coverage = coverageOf(bytes, at, wide)
   const wouldApply = onlyOne(coverage)
@@ -256,7 +258,11 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         const count = Math.max(u16(bytes, from + width) - 1, 0)
         const components: Values = { bytes, at: from + width + 2, count, width }
         if (from + width + 2 + count * width > bytes.length) continue
-        ligatures.push({ glyph: uint(bytes, from, width), components, second: count === 0 ? -1 : glyphOf(components, 0) })
+        ligatures.push({
+          glyph: uint(bytes, from, width),
+          components,
+          second: count === 0 ? -1 : glyphOf(components, 0)
+        })
       }
     }
     const set = offsets === undefined ? undefined : ligatures
@@ -269,11 +275,11 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
       wouldApply: (glyphs) => {
         const index = coverage!.get(glyphs[0]!)
         if (index < 0) return false
-        return setAt(index)?.some(({ components }) => {
+        return Arr.some(setAt(index) ?? [], ({ components }) => {
           if (components.count + 1 !== glyphs.length) return false
           for (let i = 0; i < components.count; i++) if (glyphOf(components, i) !== glyphs[i + 1]) return false
           return true
-        }) ?? false
+        })
       },
       apply: (context, index) => {
         const set = setAt(index)
@@ -289,7 +295,7 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
             if (skipper.skips(glyph) === skipNever) second = glyph.id
           }
         }
-        if (second < 0) return set.some((ligature) => applyLigature(context, ligature))
+        if (second < 0) return Arr.some(set, (ligature) => applyLigature(context, ligature))
         let passed = false
         let applied = false
         for (const ligature of set) {
@@ -303,7 +309,7 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         return applied
       },
       results: (_, index, has) =>
-        (setAt(index) ?? []).flatMap(({ components, glyph }) => glyphsOf(components).every(has) ? [glyph] : [])
+        Arr.flatMap(setAt(index) ?? [], ({ components, glyph }) => Arr.every(glyphsOf(components), has) ? [glyph] : [])
     }
   }
 }

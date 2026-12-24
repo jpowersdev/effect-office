@@ -7,6 +7,7 @@
 import { type Glyph, type GlyphBuffer, isBackward, isHorizontal, maxNesting, saturate, scratch } from "./buffer.ts"
 import { readChainedContext, readContext } from "./contextLookups.ts"
 import { type LookupContext, lookupFlags } from "./lookupContext.ts"
+import { isWithin } from "./numbers.ts"
 import { roundUp } from "./scale.ts"
 import type { ReadSubtable } from "./substitution.ts"
 import { type Bytes, classesFrom, type Coverage, coverageFrom, fits, i16, u16, u24, u32, uint } from "./tables.ts"
@@ -114,7 +115,7 @@ const applyValue = (
 
 const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const format = u16(bytes, at)
-  if (format < 1 || format > 4) return undefined
+  if (!isWithin(format, 1, 4)) return undefined
   const wide = format > 2
   const valueAt = at + (wide ? 6 : 4)
   const values = u16(bytes, valueAt)
@@ -267,7 +268,7 @@ interface Anchor {
 
 const anchorAt = (context: LookupContext, bytes: Bytes, at: number): Anchor | undefined => {
   const format = u16(bytes, at)
-  if (format < 1 || format > 3 || at + 6 > bytes.length) return undefined
+  if (!isWithin(format, 1, 3) || at + 6 > bytes.length) return undefined
   const x = i16(bytes, at + 2)
   const y = i16(bytes, at + 4)
   if (format !== 3 || context.definitions.delta === undefined) return { x, y }

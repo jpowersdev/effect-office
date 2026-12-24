@@ -396,7 +396,9 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
     cmap,
     tables,
     shaping: new ShapingFont(
-      new Face(new Map(Arr.map([...tables], ([tag, { length, offset }]) => [tag, bytes.subarray(offset, offset + length)])))
+      new Face(
+        new Map(Arr.map([...tables], ([tag, { length, offset }]) => [tag, bytes.subarray(offset, offset + length)]))
+      )
     ),
     directory,
     names,

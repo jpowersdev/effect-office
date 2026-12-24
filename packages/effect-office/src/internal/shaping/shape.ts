@@ -4,6 +4,7 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { positionKern, positionKerx, removeDeleted, substituteAat, track } from "./aat.ts"
 import { useLookup } from "./applyLookup.ts"
 import {
@@ -23,6 +24,7 @@ import { positions, type Stage, substitutions } from "./featureMap.ts"
 import type { ShapingFont } from "./font.ts"
 import { LookupContext } from "./lookupContext.ts"
 import { normalize } from "./normalize.ts"
+import { isWithin } from "./numbers.ts"
 import { planFor, valueInMask } from "./plan.ts"
 import { followAttachments } from "./positioning.ts"
 import { type FeatureSetting, isGlobal, type ShapePlan } from "./shaper.ts"
@@ -84,7 +86,7 @@ export const shape = (font: ShapingFont, buffer: GlyphBuffer, options: ShapeOpti
 }
 
 const inGrapheme = (_: Glyph, right: Glyph): boolean => right.isContinuation
-const isRegional = (code: number): boolean => code >= 0x1f1e6 && code <= 0x1f1ff
+const isRegional = (code: number): boolean => isWithin(code, 0x1f1e6, 0x1f1ff)
 
 const describeAll = (buffer: GlyphBuffer, mask: number): void => {
   const { info, length } = buffer
@@ -102,7 +104,7 @@ const describeAll = (buffer: GlyphBuffer, mask: number): void => {
       case category.spaceSeparator:
         continue
     }
-    if (code >= 0x1f3fb && code <= 0x1f3ff) setContinuation(buffer, glyph)
+    if (isWithin(code, 0x1f3fb, 0x1f3ff)) setContinuation(buffer, glyph)
     else if (isRegional(code)) {
       const before = i === 0 ? undefined : info[i - 1]!
       if (before !== undefined && isRegional(before.id) && !before.isContinuation) setContinuation(buffer, glyph)
@@ -115,7 +117,7 @@ const describeAll = (buffer: GlyphBuffer, mask: number): void => {
         setContinuation(buffer, next)
         i++
       }
-    } else if (code === 0xff9e || code === 0xff9f || (code >= 0xe0020 && code <= 0xe007f)) {
+    } else if (code === 0xff9e || code === 0xff9f || isWithin(code, 0xe0020, 0xe007f)) {
       setContinuation(buffer, glyph)
     } else if (code === 0x2044) buffer.scratch |= scratch.fractionSlash
   }
@@ -145,7 +147,7 @@ const ensureNativeDirection = (buffer: GlyphBuffer, script: string | undefined):
     for (const glyph of buffer.info) {
       const own = glyph.generalCategory
       if (own === category.decimalNumber || isRegional(glyph.id)) isNumber = true
-      else if (own >= category.lowercaseLetter && own <= category.uppercaseLetter) {
+      else if (isWithin(own, category.lowercaseLetter, category.uppercaseLetter)) {
         isLetter = true
         break
       }
@@ -189,7 +191,7 @@ const setMasks = (
     const { tag } = feature
     if (isGlobal(feature) || plan.map.isGlobal(tag)) continue
     // One for the whole run that comes later wins
-    if (features.some((other, k) => k > i && other.tag === tag && isGlobal(other))) continue
+    if (Arr.some(features, (other, k) => k > i && other.tag === tag && isGlobal(other))) continue
     buffer.setMasks(
       valueInMask(feature) << plan.map.shiftOf(tag),
       plan.map.maskOf(tag),
@@ -334,7 +336,11 @@ const showSelectors = (buffer: GlyphBuffer): void => {
   for (const glyph of buffer.info) {
     if (!glyph.isVariationSelector) continue
     glyph.id = notFoundSelector
-    glyph.xAdvance = glyph.yAdvance = glyph.xOffset = glyph.yOffset = 0
+    glyph.xAdvance =
+      glyph.yAdvance =
+      glyph.xOffset =
+      glyph.yOffset =
+        0
     glyph.setVariationSelector(false)
   }
 }

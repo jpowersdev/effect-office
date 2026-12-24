@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { readCharacterRuns } from "../../characterRuns.ts"
 import type { Glyph } from "../buffer.ts"
 import { indicRuns } from "../syllableData.ts"
@@ -73,7 +74,8 @@ export const indicCategoryOf = (code: number): number => {
 }
 
 /** The bits of some categories, all of which are below 32. */
-export const setOf = (...own: ReadonlyArray<number>): number => own.reduce((bits, category) => bits | (1 << category), 0)
+export const setOf = (...own: ReadonlyArray<number>): number =>
+  Arr.reduce(own, 0, (bits, category) => bits | (1 << category))
 
 export const isAmong = (value: number, set: number): boolean => value < 32 && ((1 << value) & set) !== 0
 

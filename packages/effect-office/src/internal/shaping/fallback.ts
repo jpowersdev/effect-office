@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { category, type Direction, type Glyph, type GlyphBuffer, isBackward, isHorizontal } from "./buffer.ts"
 import { scriptDirection, spaces } from "./characters.ts"
 import type { ShapingFont } from "./font.ts"
@@ -64,8 +65,11 @@ const placeByClass: ReadonlyMap<number, number> = new Map([
 
 // Thai and Lao vowels, which Unicode gives no place
 const placeByCode: ReadonlyMap<number, number> = new Map([
-  ...[0xe31, 0xe34, 0xe35, 0xe36, 0xe37, 0xe47, 0xe4c, 0xe4d, 0xe4e].map((code) => [code, places.aboveRight] as const),
-  ...[0xeb1, 0xeb4, 0xeb5, 0xeb6, 0xeb7, 0xebb, 0xecc, 0xecd].map((code) => [code, places.above] as const),
+  ...Arr.map(
+    [0xe31, 0xe34, 0xe35, 0xe36, 0xe37, 0xe47, 0xe4c, 0xe4d, 0xe4e],
+    (code) => [code, places.aboveRight] as const
+  ),
+  ...Arr.map([0xeb1, 0xeb4, 0xeb5, 0xeb6, 0xeb7, 0xebb, 0xecc, 0xecd], (code) => [code, places.above] as const),
   [0xebc, places.below]
 ])
 

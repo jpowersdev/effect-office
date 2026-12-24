@@ -4,13 +4,15 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import { readCharacterRuns } from "../../characterRuns.ts"
-import { type Glyph, type GlyphBuffer, glyphBits, isMarkCategory } from "../buffer.ts"
+import { type Glyph, glyphBits, type GlyphBuffer, isMarkCategory } from "../buffer.ts"
 import { categoryOf, putTogether } from "../characters.ts"
 import { featureFlags as flags, type FeatureMapBuilder } from "../featureMap.ts"
 import type { ShapingFont } from "../font.ts"
 import { Grammar } from "../grammar.ts"
-import { perPlan, type Shaper, type ShapePlan } from "../shaper.ts"
+import { isWithin } from "../numbers.ts"
+import { perPlan, type ShapePlan, type Shaper } from "../shaper.ts"
 import { universalRuns } from "../syllableData.ts"
 import { separateVowels } from "../vowels.ts"
 import { setForms } from "./arabic.ts"
@@ -178,12 +180,12 @@ const medial = 2
 const final = 3
 
 const planOf = perPlan(({ map, script }) => {
-  const forms = formTags.map((tag) => map.isGlobal(tag) ? 0 : map.onMask(tag))
+  const forms = Arr.map(formTags, (tag) => map.isGlobal(tag) ? 0 : map.onMask(tag))
   return {
     rphf: map.onMask("rphf"),
     joins: script !== undefined && joiningScripts.has(script),
     forms,
-    anyForm: forms.reduce((all, mask) => all | mask, 0)
+    anyForm: Arr.reduce(forms, 0, (all, mask) => all | mask)
   }
 })
 
@@ -272,10 +274,10 @@ const isHalant = (glyph: Glyph): boolean =>
   !glyph.isLigated
 
 const isAfterBase = ({ category }: Glyph): boolean =>
-  (category >= categories.VPre && category <= categories.MPre) ||
-  (category >= categories.VAbv && category <= categories.VPst) ||
-  (category >= categories.VMAbv && category <= categories.VMPst) ||
-  (category >= categories.FMAbv && category <= categories.FMPst)
+  isWithin(category, categories.VPre, categories.MPre) ||
+  isWithin(category, categories.VAbv, categories.VPst) ||
+  isWithin(category, categories.VMAbv, categories.VMPst) ||
+  isWithin(category, categories.FMAbv, categories.FMPst)
 
 const reordered: ReadonlySet<number> = new Set([
   kinds.virama,

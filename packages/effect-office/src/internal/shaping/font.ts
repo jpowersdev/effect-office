@@ -12,7 +12,16 @@ import { LayoutTable, type Varied } from "./layoutTable.ts"
 import type { GlyphDefinitions } from "./lookupContext.ts"
 import { type Extents, Scale } from "./scale.ts"
 import { type Bytes, fits, i16, tagAt, u16, u32, u8 } from "./tables.ts"
-import { type AxisValue, type Delta, mappedDelta, type Place, placeOf, pointChanges, readStore, spreadChange } from "./variations.ts"
+import {
+  type AxisValue,
+  type Delta,
+  mappedDelta,
+  type Place,
+  placeOf,
+  pointChanges,
+  readStore,
+  spreadChange
+} from "./variations.ts"
 
 /** The font of a file at an index, by the tags of its tables. */
 export const fontTables = (bytes: Bytes, index = 0): ReadonlyMap<string, Bytes> => {
@@ -360,7 +369,9 @@ export class ShapingFont {
     const x = [...points.x]
     const y = [...points.y]
     for (const change of pointChanges(gvar, glyph, x.length + pointsForMetrics, this.place)) {
-      const across = change.points === undefined ? change.x : spreadChange(points.x, points.ends, change.points, change.x)
+      const across = change.points === undefined
+        ? change.x
+        : spreadChange(points.x, points.ends, change.points, change.x)
       const up = change.points === undefined ? change.y : spreadChange(points.y, points.ends, change.points, change.y)
       for (let i = 0; i < x.length; i++) {
         x[i]! += (across[i] ?? 0) * change.part

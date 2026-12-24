@@ -4,12 +4,15 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
+import * as Str from "effect/String"
 import { arabicForms, arabicMarkPairs, arabicPairs } from "../../arabicFormsData.ts"
 import { applyLookup } from "../applyLookup.ts"
 import type { GlyphBuffer } from "../buffer.ts"
 import type { ShapingFont } from "../font.ts"
 import { makeLookup } from "../layoutTable.ts"
 import { type Lookup, LookupContext, lookupFlags } from "../lookupContext.ts"
+import { codeOf } from "../numbers.ts"
 import { perPlan, type ShapePlan } from "../shaper.ts"
 import { readSubstitution } from "../substitution.ts"
 
@@ -30,7 +33,7 @@ const windowsSignature: ReadonlyArray<readonly [code: number, glyph: number]> = 
   [0x652, 250]
 ]
 const singles = (pairs: ReadonlyArray<readonly [from: number, to: number]>): Rules =>
-  pairs.map(([from, to]) => [[from], to] as const)
+  Arr.map(pairs, ([from, to]) => [[from], to] as const)
 const windowsInitials = singles([
   [198, 162],
   [200, 4],
@@ -109,22 +112,22 @@ const windowsLamAlefs: Rules = [[[225, 199], 165], [[225, 195], 178], [[225, 194
 const windowsShaddas: Rules = [[[248, 243], 172], [[248, 245], 173], [[248, 246], 175]]
 
 const bytesOf = (values: ReadonlyArray<number>): Uint8Array =>
-  Uint8Array.from(values.flatMap((value) => [value >> 8, value & 0xff]))
+  Uint8Array.from(Arr.flatMap(values, (value) => [value >> 8, value & 0xff]))
 
 const byGlyph = (a: readonly [number, ...ReadonlyArray<unknown>], b: readonly [number, ...ReadonlyArray<unknown>]) =>
   a[0] - b[0]
 
 const singleTable = (rules: Rules): Uint8Array => {
-  const pairs = rules.map(([glyphs, to]) => [glyphs[0]!, to] as const).sort(byGlyph)
+  const pairs = Arr.map(rules, ([glyphs, to]) => [glyphs[0]!, to] as const).sort(byGlyph)
   const count = pairs.length
   return bytesOf([
     2,
     6 + count * 2,
     count,
-    ...pairs.map(([, to]) => to),
+    ...Arr.map(pairs, ([, to]) => to),
     1,
     count,
-    ...pairs.map(([from]) => from)
+    ...Arr.map(pairs, ([from]) => from)
   ])
 }
 
@@ -137,7 +140,7 @@ const ligatureTable = (rules: Rules): Uint8Array => {
   }
   const sets = [...groups].sort(byGlyph)
   const values = [1, 6 + sets.length * 2, sets.length]
-  const body = [1, sets.length, ...sets.map(([first]) => first)]
+  const body = [1, sets.length, ...Arr.map(sets, ([first]) => first)]
   const start = 6 + sets.length * 2
   for (const [, ligatures] of sets) {
     values.push(start + body.length * 2)
@@ -174,14 +177,14 @@ const createFallbacks = (plan: ShapePlan, font: ShapingFont): ReadonlyArray<Fall
     if (lookup !== undefined) fallbacks.push({ mask, lookup })
   }
   const glyphOf = (char: string): number => {
-    const glyph = char === "-" ? 0 : font.glyph(char.charCodeAt(0))
+    const glyph = char === "-" ? 0 : font.glyph(codeOf(char))
     return glyph > 0xffff ? 0 : glyph
   }
   /** Reads rules of `size` characters, the last of which stands for the others. */
   const read = (data: string, size: number) => (): Rules => {
     const rules: Array<readonly [ReadonlyArray<number>, number]> = []
     for (let i = 0; i < data.length; i += size) {
-      const glyphs = Array.from(data.slice(i, i + size), glyphOf)
+      const glyphs = Array.from(Str.slice(i, i + size)(data), glyphOf)
       const whole = glyphs.pop()!
       if (whole !== 0 && !glyphs.includes(0)) rules.push([glyphs, whole])
     }
@@ -202,7 +205,9 @@ const createFallbacks = (plan: ShapePlan, font: ShapingFont): ReadonlyArray<Fall
   add("rlig", read(triples, 4), ligature, lookupFlags.ignoreMarks)
   add("rlig", read(arabicPairs, 3), ligature, lookupFlags.ignoreMarks)
   add("rlig", read(arabicMarkPairs, 3), ligature, 0)
-  if (fallbacks.length > 0 || !windowsSignature.every(([code, glyph]) => font.glyph(code) === glyph)) return fallbacks
+  if (fallbacks.length > 0 || !Arr.every(windowsSignature, ([code, glyph]) => font.glyph(code) === glyph)) {
+    return fallbacks
+  }
 
   add("rlig", () => windowsLamAlefs, ligature, lookupFlags.ignoreMarks)
   add("init", () => windowsInitials, single, lookupFlags.ignoreMarks)

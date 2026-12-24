@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import { simplifiedArabicCodes, traditionalArabicCodes } from "./symbolData.ts"
 import { type Bytes, fits, u16, u24, u32, u8 } from "./tables.ts"
@@ -82,13 +83,14 @@ const readFormat = (bytes: Bytes, at: number): Lookup | undefined => {
 const kinds = ["3 0", "3 10", "0 6", "0 4", "3 1", "0 3", "0 2", "0 1", "0 0", "1 0"]
 
 // The characters of Mac OS Roman from 0x80 on
-const macintosh = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ" +
+const macintosh =
+  "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ" +
   "‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uf8ffÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
 
 const macCode = (code: number): number => {
   if (code < 0x80) return code
-  const index = code > 0xffff ? -1 : macintosh.indexOf(String.fromCharCode(code))
-  return index < 0 ? -1 : index + 0x80
+  const index = code > 0xffff ? Option.none() : Str.indexOf(String.fromCharCode(code))(macintosh)
+  return Option.isNone(index) ? -1 : index.value + 0x80
 }
 
 const readCodes = (runs: string): ReadonlyMap<number, number> => {

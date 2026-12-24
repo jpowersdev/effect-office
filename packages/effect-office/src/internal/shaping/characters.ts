@@ -8,8 +8,9 @@ import * as Str from "effect/String"
 import { mirrored } from "../bidi.ts"
 import { readCharacterRuns } from "../characterRuns.ts"
 import { combiningClassRuns } from "../combiningClassData.ts"
-import { newCharacterRuns, newMirrors, newScripts } from "./newCharacterData.ts"
 import { category, type Glyph, type GlyphBuffer, isMarkCategory, scratch, unicodeBits } from "./buffer.ts"
+import { newCharacterRuns, newMirrors, newScripts } from "./newCharacterData.ts"
+import { codeOf, isWithin } from "./numbers.ts"
 
 // More characters than any text but a dictionary has
 const maxKept = 16_384
@@ -18,16 +19,16 @@ const remember = <A>(find: (code: number) => A): (code: number) => A => {
   const known = new Map<number, A>()
   return (code) => {
     const own = known.get(code)
-    if (own !== undefined) return own
+    if (own !== undefined || known.has(code)) return own as A
     const found = find(code)
     if (known.size < maxKept) known.set(code, found)
     return found
   }
 }
 
-const isCharacter = (code: number): boolean => code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+const isCharacter = (code: number): boolean => code <= 0x10ffff && (!isWithin(code, 0xd800, 0xdfff))
 const charOf = (code: number): string => String.fromCodePoint(code)
-const codesOf = (text: string): Array<number> => Arr.map(Array.from(text), (char) => char.codePointAt(0)!)
+const codesOf = (text: string): Array<number> => Array.from(text, codeOf)
 
 const categoryNames = "Ll Lo Mn Lu Mc Nd Po So Sm Zs Lm Cf No Ps Pe Pd Sk Sc Me Nl Lt Pc Pi Pf Cc Co Zl Zp Cs Cn"
 const categoryOrder = "Cc Cf Cn Co Cs Ll Lm Lo Lt Lu Mc Me Mn Nd Nl No Pc Pd Pe Pf Pi Po Ps Sc Sk Sm So Zl Zp Zs"
@@ -95,7 +96,7 @@ export const combiningClassOf = (code: number): number => {
 }
 
 export const isVariationSelector = (code: number): boolean =>
-  (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef)
+  isWithin(code, 0xfe00, 0xfe0f) || isWithin(code, 0xe0100, 0xe01ef)
 
 /** Characters without a look of their own: joiners, direction marks, break hints, selectors. */
 const ignorable: ReadonlyArray<readonly [first: number, last: number]> = [
@@ -114,12 +115,12 @@ const ignorable: ReadonlyArray<readonly [first: number, last: number]> = [
   [0xe0000, 0xe0fff]
 ]
 const isIgnorable = (code: number): boolean => {
-  for (const range of ignorable) if (code >= range[0] && code <= range[1]) return true
+  for (const range of ignorable) if (isWithin(code, range[0], range[1])) return true
   return false
 }
 
 const isHidden = (code: number): boolean =>
-  code === 0x34f || (code >= 0x180b && code <= 0x180d) || code === 0x180f || (code >= 0xe0020 && code <= 0xe007f)
+  code === 0x34f || isWithin(code, 0x180b, 0x180d) || code === 0x180f || isWithin(code, 0xe0020, 0xe007f)
 
 /** The bits of `Glyph.unicode` for a character. */
 const bitsOf = remember((code): number => {
@@ -161,7 +162,8 @@ export const mirrorOf = remember((code): number =>
   newPairs.includes(code)
     ? newPairs[newPairs.indexOf(code) ^ 1]!
     : isCharacter(code)
-    ? mirrored(charOf(code)).codePointAt(0)! : code
+    ? codeOf(mirrored(charOf(code))) :
+    code
 )
 
 const uprightFrom = "\u2013\u2014\u2025\u2026\u3001\u3002\u3008\u3009\u300a\u300b\u300c\u300d\u300e\u300f\u3010\u3011" +
@@ -216,21 +218,21 @@ const starts: ReadonlyMap<number, number> = new Map([
 /** The one or two characters a character is made of. */
 export type Parts = readonly [first: number, second: number | undefined]
 
-const partsOf = remember((code): Parts | false => {
-  if (!isCharacter(code)) return false
+const partsOf = remember((code): Parts | undefined => {
+  if (!isCharacter(code)) return undefined
   const char = charOf(code)
   const whole = codesOf(Str.normalize("NFC")(char))
   if (whole.length === 1 && whole[0] !== code) return [whole[0]!, undefined]
   const parts = codesOf(Str.normalize("NFD")(char))
-  if (parts.length === 1) return false
+  if (parts.length === 1) return undefined
   const last = parts[parts.length - 1]!
   const start = starts.get(code)
   if (start !== undefined) return [start, last]
   const first = codesOf(Str.normalize("NFC")(Arr.join(Arr.map(parts.slice(0, -1), charOf), "")))
-  return first.length === 1 ? [first[0]!, last] : false
+  return first.length === 1 ? [first[0]!, last] : undefined
 })
 
-export const takeApart = (code: number): Parts | undefined => code < 0xc0 ? undefined : partsOf(code) || undefined
+export const takeApart = (code: number): Parts | undefined => code < 0xc0 ? undefined : partsOf(code)
 
 /** The character that two characters make together. */
 export const putTogether = (first: number, second: number): number | undefined => {
@@ -272,7 +274,7 @@ const shared = /^[\p{Script=Zyyy}\p{Script=Zinh}\p{Script=Zzzz}]$/u
 export const scriptOf = (code: number): string | undefined => scriptsByCode(code) || undefined
 
 const scriptsByCode = remember((code): string => {
-  if (code < 0x80) return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) ? "Latn" : ""
+  if (code < 0x80) return isWithin(code, 0x41, 0x5a) || isWithin(code, 0x61, 0x7a) ? "Latn" : ""
   if (!isCharacter(code)) return ""
   const char = charOf(code)
   if (shared.test(char)) return newScriptNames[(newCharacter(code) >> 5) - 1] ?? ""

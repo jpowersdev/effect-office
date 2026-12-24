@@ -4,7 +4,15 @@
  *
  * @internal
  */
-import { type Digest, type Direction, type Glyph, glyphBits, type GlyphBuffer, maxContextLength, maxNesting } from "./buffer.ts"
+import {
+  type Digest,
+  type Direction,
+  type Glyph,
+  glyphBits,
+  type GlyphBuffer,
+  maxContextLength,
+  maxNesting
+} from "./buffer.ts"
 import type { Scale } from "./scale.ts"
 import { type Bytes, u16, uint } from "./tables.ts"
 

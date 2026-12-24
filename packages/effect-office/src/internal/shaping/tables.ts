@@ -7,12 +7,12 @@
  * @internal
  */
 import { Digest } from "./buffer.ts"
+import { isWithin } from "./numbers.ts"
 
 export type Bytes = Uint8Array
 
 export const u8 = (bytes: Bytes, at: number): number => bytes[at] ?? 0
-export const u16 = (bytes: Bytes, at: number): number =>
-  at + 1 < bytes.length ? (bytes[at]! << 8) | bytes[at + 1]! : 0
+export const u16 = (bytes: Bytes, at: number): number => at + 1 < bytes.length ? (bytes[at]! << 8) | bytes[at + 1]! : 0
 export const i16 = (bytes: Bytes, at: number): number => (u16(bytes, at) << 16) >> 16
 export const u24 = (bytes: Bytes, at: number): number =>
   at + 2 < bytes.length ? (bytes[at]! << 16) | (bytes[at + 1]! << 8) | bytes[at + 2]! : 0
@@ -22,8 +22,7 @@ export const u32 = (bytes: Bytes, at: number): number =>
     : 0
 export const i32 = (bytes: Bytes, at: number): number => u32(bytes, at) | 0
 /** Reads a number of 2 or 3 bytes. */
-export const uint = (bytes: Bytes, at: number, width: number): number =>
-  width === 2 ? u16(bytes, at) : u24(bytes, at)
+export const uint = (bytes: Bytes, at: number, width: number): number => width === 2 ? u16(bytes, at) : u24(bytes, at)
 
 export const tagAt = (bytes: Bytes, at: number): string =>
   String.fromCharCode(u8(bytes, at), u8(bytes, at + 1), u8(bytes, at + 2), u8(bytes, at + 3))
@@ -64,7 +63,7 @@ const findRange = (
 const coverageAt = (bytes: Bytes, at: number): Coverage | undefined => {
   if (at + 4 > bytes.length) return undefined
   const format = u16(bytes, at)
-  if (format < 1 || format > 4) return undefined
+  if (!isWithin(format, 1, 4)) return undefined
   const width = format > 2 ? 3 : 2
   const records = at + 2 + width
   const count = uint(bytes, at + 2, width)
@@ -136,7 +135,7 @@ export const rememberByGlyph = (find: (glyph: number) => number): (glyph: number
 const classesAt = (bytes: Bytes, at: number): ClassOf | undefined => {
   if (at + 4 > bytes.length) return undefined
   const format = u16(bytes, at)
-  if (format < 1 || format > 4) return undefined
+  if (!isWithin(format, 1, 4)) return undefined
   const width = format > 2 ? 3 : 2
   if (format === 1 || format === 3) {
     const first = uint(bytes, at + 2, width)

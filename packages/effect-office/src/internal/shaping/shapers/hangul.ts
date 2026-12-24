@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import type { GlyphBuffer } from "../buffer.ts"
 import { describe } from "../characters.ts"
 import type { ShapingFont } from "../font.ts"
@@ -22,11 +23,11 @@ const lead = 1
 const vowel = 2
 const tail = 3
 
-const isWithin = (code: number, start: number, count: number): boolean => code >= start && code < start + count
-const isLead = (code: number): boolean => isWithin(code, 0x1100, 0x60) || isWithin(code, 0xa960, 29)
-const isVowel = (code: number): boolean => isWithin(code, 0x1160, 0x48) || isWithin(code, 0xd7b0, 23)
-const isTail = (code: number): boolean => isWithin(code, 0x11a8, 0x58) || isWithin(code, 0xd7cb, 49)
-const isModernTail = (code: number): boolean => isWithin(code, tailBase + 1, tailCount - 1)
+const inBlock = (code: number, start: number, count: number): boolean => code >= start && code < start + count
+const isLead = (code: number): boolean => inBlock(code, 0x1100, 0x60) || inBlock(code, 0xa960, 29)
+const isVowel = (code: number): boolean => inBlock(code, 0x1160, 0x48) || inBlock(code, 0xd7b0, 23)
+const isTail = (code: number): boolean => inBlock(code, 0x11a8, 0x58) || inBlock(code, 0xd7cb, 49)
+const isModernTail = (code: number): boolean => inBlock(code, tailBase + 1, tailCount - 1)
 const isTone = (code: number): boolean => code === 0x302e || code === 0x302f
 
 const isZeroWidth = (font: ShapingFont, code: number): boolean => {
@@ -72,7 +73,7 @@ const composeJamo = (font: ShapingFont, buffer: GlyphBuffer): void => {
       const count = third === 0 ? 2 : 3
       buffer.unsafeToBreak(buffer.index, buffer.index + count)
       if (
-        isWithin(code, leadBase, leadCount) && isWithin(second, vowelBase, vowelCount) &&
+        inBlock(code, leadBase, leadCount) && inBlock(second, vowelBase, vowelCount) &&
         (third === 0 || isModernTail(third))
       ) {
         const syllable = syllableBase + (code - leadBase) * perLead + (second - vowelBase) * tailCount +
@@ -91,7 +92,7 @@ const composeJamo = (font: ShapingFont, buffer: GlyphBuffer): void => {
       if (buffer.successful) buffer.mergeOutGraphemes(start, end)
       continue
     }
-    if (isWithin(code, syllableBase, syllableCount)) {
+    if (inBlock(code, syllableBase, syllableCount)) {
       const hasGlyph = font.hasGlyph(code)
       const index = code - syllableBase
       const own = index % tailCount
@@ -109,7 +110,7 @@ const composeJamo = (font: ShapingFont, buffer: GlyphBuffer): void => {
       if (!hasGlyph || isOpened) {
         const parts = [leadBase + Math.floor(index / perLead), vowelBase + Math.floor((index % perLead) / tailCount)]
         if (own !== 0) parts.push(tailBase + own)
-        if (parts.every((part) => font.hasGlyph(part))) {
+        if (Arr.every(parts, (part) => font.hasGlyph(part))) {
           buffer.replaceGlyphs(1, parts)
           let count = parts.length
           if (hasGlyph && own === 0) {

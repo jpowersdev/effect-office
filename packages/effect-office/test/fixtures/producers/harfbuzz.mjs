@@ -137,7 +137,7 @@ await Promise.all(workers)
 const left = results.flatMap((result) => result.left ?? [])
 const groups = {}
 for (const { group, packed } of results) if (group !== undefined) (groups[group] ??= []).push(packed)
-const used = [...new Set(Object.values(groups).flat().map((test) => test.font))].sort()
+const used = [...new Set(Object.values(groups).flat().map((test) => test.font))].sort((a, b) => a < b ? -1 : 1)
 const files = used.map((font) => readFileSync(`${root}/vendor/harfrust/harfrust/tests/fonts/${font}`))
 const compress = (bytes) =>
   brotliCompressSync(bytes, {

@@ -7,6 +7,8 @@
  *
  * @internal
  */
+import * as Num from "effect/Number"
+import { isWithin } from "./numbers.ts"
 
 /** What is known of the character a glyph came from, as bits of `Glyph.unicode`. */
 export const unicodeBits = {
@@ -73,7 +75,7 @@ export const category = {
   spaceSeparator: 29
 } as const
 
-export const isMarkCategory = (value: number): boolean => value >= 10 && value <= 12
+export const isMarkCategory = (value: number): boolean => isWithin(value, 10, 12)
 
 /** How marks and the glyphs they belong to share a cluster. */
 export const clusterLevel = {
@@ -108,8 +110,7 @@ export const maxSyllableLength = 64
 const maxInt = 0x7fffffff
 
 /** Adds in 32 bits, stopping at the ends of the range. */
-export const saturate = (value: number): number =>
-  value > maxInt ? maxInt : value < -maxInt - 1 ? -maxInt - 1 : value
+export const saturate = (value: number): number => value > maxInt ? maxInt : value < -maxInt - 1 ? -maxInt - 1 : value
 
 export class Glyph {
   /** The character, and once the text is mapped to the font its glyph. */
@@ -360,7 +361,7 @@ export class GlyphBuffer {
     this.successful = true
     this.out = this.info
     this.maxLength = Math.max(this.length * 512, 65536)
-    this.operations = Math.min(Math.max(this.length * 65536, 524288), 0x3fffffff)
+    this.operations = Num.clamp(this.length * 65536, { minimum: 524288, maximum: 0x3fffffff })
   }
 
   /** Counts work, and gives up when there was too much of it. */
@@ -764,10 +765,10 @@ export class GlyphBuffer {
     const first = info[start]!.cluster
     const last = info[end - 1]!.cluster
     if (!this.monotone || (cluster !== first && cluster !== last)) {
-      for (let i = start; i < end; i++) { if (info[i]!.cluster !== cluster) info[i]!.mask |= mask }
+      for (let i = start; i < end; i++) if (info[i]!.cluster !== cluster) info[i]!.mask |= mask
     } else if (cluster === first) {
       for (let i = end - 1; i >= start && info[i]!.cluster !== first; i--) info[i]!.mask |= mask
-    } else { for (let i = start; i < end && info[i]!.cluster !== last; i++) info[i]!.mask |= mask }
+    } else for (let i = start; i < end && info[i]!.cluster !== last; i++) info[i]!.mask |= mask
   }
 
   nextLigatureId(): number {

@@ -5,8 +5,8 @@
  * @internal
  */
 import { type Glyph, type GlyphBuffer, scratch, unicodeBits } from "./buffer.ts"
-import { describe, isVariationSelector, spaceKindOf } from "./characters.ts"
 import * as Characters from "./characters.ts"
+import { describe, isVariationSelector, spaceKindOf } from "./characters.ts"
 import type { ShapingFont } from "./font.ts"
 import type { ShapePlan } from "./shaper.ts"
 

@@ -3,6 +3,7 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
 import type { Glyph } from "./buffer.ts"
 import {
   isAny,
@@ -13,7 +14,19 @@ import {
   type Test,
   type Values
 } from "./lookupContext.ts"
-import { type Bytes, type ClassOf, classesFrom, type Coverage, coverageFrom, fits, noClasses, u16, u24, u32, uint } from "./tables.ts"
+import {
+  type Bytes,
+  classesFrom,
+  type ClassOf,
+  type Coverage,
+  coverageFrom,
+  fits,
+  noClasses,
+  u16,
+  u24,
+  u32,
+  uint
+} from "./tables.ts"
 
 /** A rule: the glyphs before, the ones it is about after the first, those after, and its lookups. */
 interface Rule {
@@ -186,7 +199,7 @@ const applyRules = (
     secondEnd = skipper.at + 1
   }
   if (tryAll) {
-    for (const rule of rules) { if (applyRule(context, rule, tests)) return true }
+    for (const rule of rules) if (applyRule(context, rule, tests)) return true
     return false
   }
   let unsafe = 0
@@ -221,7 +234,7 @@ const rulesWouldApply = (
   alone: boolean,
   matches: (glyph: number, value: number) => boolean
 ): boolean =>
-  set !== undefined && set.rules.some((rule) => {
+  set !== undefined && Arr.some(set.rules, (rule) => {
     if (alone && (rule.before.count > 0 || rule.after.count > 0)) return false
     const { input } = rule
     if (glyphs.length !== input.count + 1) return false
@@ -394,7 +407,7 @@ const byCoverages = (bytes: Bytes, at: number, wide: boolean, chained: boolean):
       },
       wouldApply: (glyphs, alone) =>
         (!alone || (before.values.count === 0 && after.values.count === 0)) && glyphs.length === count &&
-        glyphs.every((glyph, i) => i === 0 || input.covers(i - 1, glyph))
+        Arr.every(glyphs, (glyph, i) => i === 0 || input.covers(i - 1, glyph))
     }
   }
 }

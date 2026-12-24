@@ -4,10 +4,13 @@
  *
  * @internal
  */
+import * as Arr from "effect/Array"
+import * as Str from "effect/String"
 import { morphResults } from "./aat.ts"
 import { category, isMarkCategory } from "./buffer.ts"
 import { categoryOf, mirrorOf, putTogether, takeApart, verticalOf } from "./characters.ts"
 import type { Face } from "./font.ts"
+import { codeOf, isWithin } from "./numbers.ts"
 
 type Ranges = ReadonlyArray<readonly [first: number, last: number]>
 
@@ -26,7 +29,7 @@ const isMark = (code: number): boolean => isMarkCategory(categoryOf(code))
 const lettersOf = (code: number): ReadonlyArray<number> => {
   const parts = takeApart(code)
   if (parts === undefined) return [code]
-  return parts.flatMap((part) => part === undefined ? [] : lettersOf(part))
+  return Arr.flatMap(parts, (part) => part === undefined ? [] : lettersOf(part))
 }
 
 let wholes: ReadonlyArray<readonly [code: number, letters: ReadonlyArray<number>]> | undefined
@@ -68,26 +71,28 @@ export const charactersFor = (face: Face, characters: Iterable<number>): Readonl
     const whole = last === undefined ? undefined : putTogether(last, code)
     if (whole !== undefined) add(whole)
     last = whole ?? code
-    if (isMark(code)) for (const letter of lettersOf(code)) loose.add(letter)
+    if (isMark(code)) { for (const letter of lettersOf(code)) loose.add(letter) }
     if (code === 0x200c || code === 0x200d || isMark(code)) add(dottedCircle)
     // Spaces that fonts lack are made as wide as other characters
-    if (categoryOf(code) === category.spaceSeparator) for (const other of [0x20, 0x2c, 0x2e, 0x30]) add(other)
+    if (categoryOf(code) === category.spaceSeparator) { for (const other of [0x20, 0x2c, 0x2e, 0x30]) add(other) }
     // A line that ends at a soft hyphen shows one
-    if (code === 0x2011 || code === 0xad) for (const other of [0x2010, 0x2d]) add(other)
+    if (code === 0x2011 || code === 0xad) { for (const other of [0x2010, 0x2d]) add(other) }
     // Vowels that go on two sides of a letter
-    if (code === 0xe33) for (const other of [0xe4d, 0xe32]) add(other)
-    if (code === 0xeb3) for (const other of [0xecd, 0xeb2]) add(other)
-    if (code >= 0x17be && code <= 0x17c5) add(0x17c1)
-    if (code >= 0xe00 && code <= 0xe7f && !found.has(thaiShapes[0]![0])) addRanges(thaiShapes, () => true)
+    if (code === 0xe33) { for (const other of [0xe4d, 0xe32]) add(other) }
+    if (code === 0xeb3) { for (const other of [0xecd, 0xeb2]) add(other) }
+    if (isWithin(code, 0x17be, 0x17c5)) add(0x17c1)
+    if (isWithin(code, 0xe00, 0xe7f) && !found.has(thaiShapes[0]![0])) addRanges(thaiShapes, () => true)
   }
   if (loose.size > 0) {
     for (const [code, letters] of wholeCharacters()) {
-      if (letters.some((letter) => loose.has(letter)) && letters.every((letter) => found.has(letter))) found.add(code)
+      if (Arr.some(letters, (letter) => loose.has(letter)) && Arr.every(letters, (letter) => found.has(letter))) {
+        found.add(code)
+      }
     }
   }
   addRanges(presentation, (code) => {
-    const parts = Array.from(String.fromCharCode(code).normalize("NFKD"), (char) => char.charCodeAt(0))
-    return parts.every((part) => part === 0x20 || part === tatweel || found.has(part))
+    const parts = Array.from(Str.normalize("NFKD")(String.fromCharCode(code)), codeOf)
+    return Arr.every(parts, (part) => part === 0x20 || part === tatweel || found.has(part))
   })
   return found
 }
@@ -107,12 +112,12 @@ export const glyphsFor = (face: Face, glyphs: Iterable<number>): ReadonlySet<num
   for (let size = -1; size !== found.size && steps < maxSteps;) {
     size = found.size
     const morphed = morphResults(face, [...found])
-    if (morphed === undefined) for (let glyph = 0; glyph < glyphCount; glyph++) found.add(glyph)
+    if (morphed === undefined) { for (let glyph = 0; glyph < glyphCount; glyph++) found.add(glyph) }
     else add(morphed)
     for (let index = 0; index < (gsub?.lookupCount ?? 0) && steps < maxSteps; index++) {
       const lookup = gsub!.lookup(index)
       if (lookup === undefined) continue
-      for (const glyph of [...found]) {
+      for (const glyph of Arr.fromIterable(found)) {
         steps++
         if (!lookup.digest.has(glyph)) continue
         for (const { index: place, subtable } of lookup.startsAt(glyph)) {

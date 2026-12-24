@@ -4,8 +4,7 @@
  *
  * @internal
  */
-export const languageTags =
-  "AFR=aa SQI=aae,aat,aln,als,sq " +
+export const languageTags = "AFR=aa SQI=aae,aat,aln,als,sq " +
   "ARA=aao,abh,abv,acm,acq,acw,acx,adf,aeb,aec,afb,ajp,ajt,apc,apd,ar,arb,arq,ars,arz,auz,avl,ayh,ayl,ayn,ayp," +
   "bbz,shu,ssh ABK=ab " +
   "-=aba,afk,agw,ari,ark,bag,bau,bbr,bch,bil,bkf,bli,blt,bmb,bml,bri,brm,bsh,bti,chg,chh,crr,crt,csl,dhv,dnk," +
