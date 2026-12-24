@@ -26,7 +26,10 @@ import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import type { Bitmap } from "./Bitmap.ts"
+import type { Font } from "./Font.ts"
 import type { Hyphenator } from "./Hyphenation.ts"
+import { subsetCff } from "./internal/cffSubset.ts"
+import { loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
   type Corners,
@@ -44,11 +47,11 @@ import {
 } from "./internal/pdfBox.ts"
 import {
   builtinEncoding,
+  type EmbeddedFace,
+  embeddedFace,
   type Face,
-  glyphsOf,
   measureLine,
-  parsedFace,
-  showOperand,
+  showLine,
   standardFace,
   type StandardFontName
 } from "./internal/pdfFonts.ts"
@@ -114,7 +117,7 @@ import { hexChannels } from "./internal/render/hex.ts"
 import { renderPage as drawPage } from "./internal/render/page.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
 import { utf8Encode } from "./internal/text.ts"
-import { buildToUnicodeCmap, type ParsedFont, parseFont, subsetTrueType } from "./internal/ttf.ts"
+import { buildToUnicodeCmap, tableOf } from "./internal/ttf.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 /**
@@ -1103,6 +1106,13 @@ export interface TextStyle {
   readonly highlight?: string | undefined
   /** Space added after each character, in points; negative tightens the text. */
   readonly characterSpacing?: number | undefined
+  /**
+   * Turns OpenType features of a registered font on or off by tag, as CSS's
+   * `font-feature-settings` does: `{ tnum: true }` for figures that line up in columns,
+   * `{ smcp: true }` for small capitals, `{ liga: false }` to keep letters apart. A number
+   * above 1 picks an alternate. Of the features, the standard fonts only have `kern`.
+   */
+  readonly fontFeatures?: Readonly<Record<string, boolean | number>> | undefined
   /** Changes the case of the text before it is laid out, as CSS's `text-transform` does. */
   readonly textTransform?: "uppercase" | "lowercase" | "capitalize" | "none" | undefined
   /** Draws the text smaller, raised or lowered. */
@@ -1186,7 +1196,7 @@ export interface TextMetrics {
   readonly font: (style?: TextStyle) => FontMetrics
 }
 
-const makeTextMetrics = (parsedFonts: ReadonlyMap<string, ParsedFont>): TextMetrics => {
+const makeTextMetrics = (parsedFonts: ReadonlyMap<string, EmbeddedFace>): TextMetrics => {
   const registered = (name: string) => parsedFonts.get(name)
   const laidOut = (content: Content, options: TextLayoutOptions | undefined) => {
     const text = resolveText(content, options ?? {}, { size: 10, color: "000000" }, registered)
@@ -1214,7 +1224,7 @@ const makeTextMetrics = (parsedFonts: ReadonlyMap<string, ParsedFont>): TextMetr
     },
     font: (style) => {
       const custom = style?.font === undefined ? undefined : parsedFonts.get(style.font)
-      const face = custom === undefined ? faceOf(pickFont(style)) : parsedFace(custom)
+      const face = custom ?? faceOf(pickFont(style))
       const scale = (style?.size ?? 10) / face.unitsPerEm
       return {
         ascent: face.ascent * scale,
@@ -1267,10 +1277,10 @@ export const standardTextMetrics: TextMetrics = makeTextMetrics(new Map())
  */
 export const textMetrics = (self: Document): Effect.Effect<TextMetrics, OfficeError> =>
   Effect.gen(function*() {
-    const parsedFonts = new Map<string, ParsedFont>()
+    const parsedFonts = new Map<string, EmbeddedFace>()
     for (const [name, fontBytes] of self.fonts) {
-      const parsed = yield* parseFont(fontBytes)
-      parsedFonts.set(name, parsed)
+      const font = yield* loadFont(fontBytes)
+      parsedFonts.set(name, embeddedFace(font))
     }
     return makeTextMetrics(parsedFonts)
   })
@@ -1398,7 +1408,7 @@ const tableColumnCount = (block: Table, paddingBudget?: { remaining: number }): 
 const flowWithFonts = (
   blocks: ReadonlyArray<Block>,
   options: FlowOptions | undefined,
-  parsedFonts: ReadonlyMap<string, ParsedFont>
+  parsedFonts: ReadonlyMap<string, EmbeddedFace>
 ): ReadonlyArray<Page> => {
   const hyphenate = options?.hyphenate
   const content = hyphenate === undefined ? blocks : Arr.map(blocks, (block) => withHyphenation(block, hyphenate))
@@ -1444,7 +1454,7 @@ const marginEdges = (margin: Margin) =>
 const flowPass = (
   blocks: ReadonlyArray<Block>,
   options: FlowOptions | undefined,
-  parsedFonts: ReadonlyMap<string, ParsedFont>,
+  parsedFonts: ReadonlyMap<string, EmbeddedFace>,
   totalGuess: number
 ): { readonly pages: ReadonlyArray<Page>; readonly usesFields: boolean } => {
   const width = options?.width ?? 612
@@ -2397,7 +2407,7 @@ export interface MissingFont {
  *   when left out.
  * - `annotations` says whether to draw comments, highlights and form fields. It is on when
  *   left out.
- * - `findFont` looks for the TTF, OTF or TTC file of a font the PDF does not bring along. When
+ * - `findFont` looks for the font file, or the `Font`, of a font the PDF does not bring along. When
  *   it is left out or finds nothing, a font like Helvetica, Times or Courier stands in.
  *
  * @stability experimental
@@ -2410,7 +2420,7 @@ export interface RenderOptions<E = never, R = never> {
   readonly height?: number | undefined
   readonly background?: string | undefined
   readonly annotations?: boolean | undefined
-  readonly findFont?: ((font: MissingFont) => Effect.Effect<Uint8Array | undefined, E, R>) | undefined
+  readonly findFont?: ((font: MissingFont) => Effect.Effect<Uint8Array | Font | undefined, E, R>) | undefined
 }
 
 /**
@@ -2784,20 +2794,30 @@ export const setMetadata: {
 )
 
 /**
- * Registers a TrueType (`.ttf`) or OpenType/CFF (`.otf`) font on the document
- * under `name` so paragraphs can reference `font: name` with full Unicode
- * rendering, `/ToUnicode` text extraction, and automatic TrueType subsetting.
+ * Registers a font on the document under `name`, for text to use as `font: name`.
+ *
+ * **Details**
+ *
+ * Takes a font read with `Font.decode`, or the bytes of a font file: TTF, OTF, TTC, WOFF or
+ * WOFF2. Text in the font has its ligatures and kerning, and `fontFeatures` turns on what
+ * else it offers. The PDF gets the glyphs it uses, and text can be searched and copied
+ * whatever its characters.
+ *
+ * **Gotchas**
+ *
+ * Bytes are read when the document is measured or written, so that is when a file that is not
+ * a font fails.
  *
  * @stability experimental
  * @category editing
  * @since 0.1.0
  */
 export const registerFont: {
-  (name: string, bytes: Uint8Array): (self: Document) => Document
-  (self: Document, name: string, bytes: Uint8Array): Document
-} = dual(3, (self: Document, name: string, bytes: Uint8Array): Document => {
+  (name: string, font: Uint8Array | Font): (self: Document) => Document
+  (self: Document, name: string, font: Uint8Array | Font): Document
+} = dual(3, (self: Document, name: string, font: Uint8Array | Font): Document => {
   const nextFonts = new Map(self.fonts)
-  nextFonts.set(name, bytes)
+  nextFonts.set(name, sourceBytes(font))
   return make(
     self.items,
     self.metadata,
@@ -3561,10 +3581,10 @@ export const appendFlow: {
 } = dual(
   (args) => !Arr.isArray(args[0]),
   Effect.fnUntraced(function*(self: Document, blocks: ReadonlyArray<Block>, options?: FlowOptions) {
-    const parsedFonts = new Map<string, ParsedFont>()
+    const parsedFonts = new Map<string, EmbeddedFace>()
     for (const [name, fontBytes] of self.fonts) {
-      const parsed = yield* parseFont(fontBytes)
-      parsedFonts.set(name, parsed)
+      const font = yield* loadFont(fontBytes)
+      parsedFonts.set(name, embeddedFace(font))
     }
     const flowed = yield* Effect.try({
       try: () => flowWithFonts(blocks, options, parsedFonts),
@@ -4030,7 +4050,7 @@ const pickFont = (
 const measureText = (text: string, font: FontKey, size: number): number => measureLine(faceOf(font), text, size)
 
 /** A `TJ` operation that shows a line in a standard font, kerned. */
-const showText = (text: string, font: FontKey): string => `${showOperand(faceOf(font), text)} TJ`
+const showText = (text: string, font: FontKey): string => showLine(faceOf(font), text, 1)
 
 const hexToRgb = rgb
 
@@ -4039,8 +4059,7 @@ const num = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2)
 interface CustomFontState {
   readonly key: string
   readonly type0Id: number
-  readonly parsed: ParsedFont
-  readonly usedGlyphs: Map<number, string>
+  readonly face: EmbeddedFace
 }
 
 interface EncoderState {
@@ -4073,6 +4092,7 @@ const styleKeys = [
   "strike",
   "highlight",
   "characterSpacing",
+  "fontFeatures",
   "textTransform",
   "vertAlign",
   "hyphenate"
@@ -4133,21 +4153,21 @@ const resolveText = (
   content: Content,
   base: TextStyle,
   defaults: { readonly size: number; readonly color: string },
-  registered: (name: string) => ParsedFont | undefined
+  registered: (name: string) => EmbeddedFace | undefined
 ): ResolvedText => {
   const styleOf = (style: TextStyle, link: string | undefined): RunStyle<FontRef> => {
     const size = style.size ?? defaults.size
     if (!Number.isFinite(size) || size <= 0) throw textError(`PDF text size must be a positive number, got ${size}`)
     const spacing = style.characterSpacing ?? 0
     if (!Number.isFinite(spacing)) throw textError(`PDF character spacing must be a finite number, got ${spacing}`)
-    const parsed = style.font === undefined ? undefined : registered(style.font)
-    const font: FontRef = parsed === undefined || style.font === undefined
+    const registeredFace = style.font === undefined ? undefined : registered(style.font)
+    const font: FontRef = registeredFace === undefined || style.font === undefined
       ? { _tag: "Standard", key: pickFont(style) }
       : { _tag: "Custom", name: style.font }
     const shifted = style.vertAlign === "superscript" || style.vertAlign === "subscript"
     return {
       font,
-      face: parsed === undefined || font._tag === "Standard" ? faceOf(pickFont(style)) : parsedFace(parsed),
+      face: registeredFace ?? faceOf(pickFont(style)),
       size: shifted ? size * 0.6 : size,
       lineSize: size,
       rise: style.vertAlign === "superscript" ? size * 0.35 : style.vertAlign === "subscript" ? -size * 0.15 : 0,
@@ -4156,6 +4176,7 @@ const resolveText = (
       strike: style.strike === true,
       highlight: highlightColor(style.highlight),
       characterSpacing: spacing,
+      features: style.fontFeatures,
       link
     }
   }
@@ -4365,23 +4386,20 @@ const makeResources = (prefix: string): Resources => ({
   links: []
 })
 
-const fontResource = (state: EncoderState, res: Resources, font: FontRef, text: string): string => {
+const fontResource = (state: EncoderState, res: Resources, font: FontRef): string => {
   if (font._tag === "Standard") {
     const name = `${res.prefix}${font.key}`
     res.fonts.set(name, font)
     return name
   }
   const custom = state.customFonts.get(font.name)!
-  for (const glyph of glyphsOf(parsedFace(custom.parsed), text)) {
-    if (!custom.usedGlyphs.has(glyph.id)) custom.usedGlyphs.set(glyph.id, glyph.char)
-  }
   const name = `${res.prefix}${custom.key}`
   res.fonts.set(name, font)
   return name
 }
 
 const textWriter = (state: EncoderState, res: Resources): Writer<FontRef> => ({
-  fontName: (font, text) => fontResource(state, res, font, text)
+  fontName: (font) => fontResource(state, res, font)
 })
 
 const fontObject = (state: EncoderState, font: FontRef): number =>
@@ -4719,8 +4737,8 @@ const writeLines = (
   })
 }
 
-const registeredIn = (state: EncoderState) => (name: string): ParsedFont | undefined =>
-  state.customFonts.get(name)?.parsed
+const registeredIn = (state: EncoderState) => (name: string): EmbeddedFace | undefined =>
+  state.customFonts.get(name)?.face
 
 const drawOps = (
   state: EncoderState,
@@ -4993,28 +5011,30 @@ const finalizeCustomFont = (
   custom: CustomFontState
 ): Effect.Effect<void, OfficeError> =>
   Effect.gen(function*() {
-    const parsed = custom.parsed
+    const { font: parsed, used } = custom.face
     const scale = 1000 / parsed.unitsPerEm
     const toPdfUnits = (v: number) => Math.round(v * scale)
 
-    const usedGids = Arr.sort(Arr.fromIterable(custom.usedGlyphs.keys()), Num.Order)
+    const codes = Arr.sort([...used.keys()], Num.Order)
+    // Glyphs that stand for more than one text have codes past the last glyph
+    const extra = Arr.map(Arr.filter(codes, (code) => code >= parsed.numGlyphs), (code) => used.get(code)!.glyph)
+    const glyphs = new Set(Arr.map([...used.values()], (item) => item.glyph))
     const widthEntries: Array<PdfValue> = []
-    for (const gid of usedGids) {
-      const adv = parsed.advanceWidths[gid] ?? parsed.advanceWidths[0] ?? Math.round(parsed.unitsPerEm * 0.5)
-      widthEntries.push(gid, pdfArray([toPdfUnits(adv)]))
+    for (const code of codes) {
+      widthEntries.push(code, pdfArray([toPdfUnits(parsed.advanceWidths[used.get(code)!.glyph] ?? 0)]))
     }
 
     let fontFileKey: "FontFile2" | "FontFile3"
     let fontFileId: number
     let cidSubtype: "CIDFontType2" | "CIDFontType0"
-    let baseName = parsed.postScriptName
+    let glyphMap: PdfValue = pdfName("Identity")
+    const baseName = `EOFFCE+${parsed.postScriptName}`
 
     if (parsed.format === "truetype") {
-      const subsetBytes = subsetTrueType(parsed, new Set(usedGids))
+      const subsetBytes = subsetFont(parsed, glyphs, new Map(), false)
       const compressed = yield* deflateZlib(subsetBytes)
       fontFileKey = "FontFile2"
       cidSubtype = "CIDFontType2"
-      baseName = `EOFFCE+${parsed.postScriptName}`
       fontFileId = alloc(
         state,
         pdfStream(
@@ -5025,10 +5045,18 @@ const finalizeCustomFont = (
           compressed
         )
       )
+      if (extra.length > 0) {
+        const map = new Uint8Array((parsed.numGlyphs + extra.length) * 2)
+        const view = new DataView(map.buffer)
+        for (let glyph = 0; glyph < parsed.numGlyphs; glyph++) view.setUint16(glyph * 2, glyph)
+        for (const [i, glyph] of extra.entries()) view.setUint16((parsed.numGlyphs + i) * 2, glyph)
+        const packed = yield* deflateZlib(map)
+        glyphMap = pdfRef(alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], packed)))
+      }
     } else {
-      const cffRec = parsed.tables.get("CFF ")!
-      const cffBytes = parsed.bytes.subarray(cffRec.offset, cffRec.offset + cffRec.length)
-      const compressed = yield* deflateZlib(cffBytes)
+      const whole = tableOf(parsed, "CFF ")!
+      const cff = subsetCff(whole, parsed.numGlyphs, glyphs, extra) ?? whole
+      const compressed = yield* deflateZlib(cff)
       fontFileKey = "FontFile3"
       cidSubtype = "CIDFontType0"
       fontFileId = alloc(
@@ -5076,11 +5104,11 @@ const finalizeCustomFont = (
       ["W", pdfArray(widthEntries)]
     ]
     if (cidSubtype === "CIDFontType2") {
-      cidFontEntries.push(["CIDToGIDMap", pdfName("Identity")])
+      cidFontEntries.push(["CIDToGIDMap", glyphMap])
     }
     const cidFontId = alloc(state, pdfDict(cidFontEntries))
 
-    const cmapRaw = buildToUnicodeCmap(custom.usedGlyphs)
+    const cmapRaw = buildToUnicodeCmap(new Map(Arr.map([...used], ([code, item]) => [code, item.text] as const)))
     const cmapCompressed = yield* deflateZlib(cmapRaw)
     const toUnicodeId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], cmapCompressed))
 
@@ -5177,7 +5205,7 @@ const cellText = (
   raw: Content | TableCell | undefined,
   isHeader: boolean,
   defaultColor: string,
-  registered: (name: string) => ParsedFont | undefined
+  registered: (name: string) => EmbeddedFace | undefined
 ): ResolvedText => {
   const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
   const content: Content = raw === undefined ? "" : tc === undefined ? raw as Content : tc.text
@@ -5195,7 +5223,7 @@ const paragraphPadding = (block: Paragraph) =>
 const layoutParagraph = (
   block: Paragraph,
   width: number,
-  registered: (name: string) => ParsedFont | undefined
+  registered: (name: string) => EmbeddedFace | undefined
 ) => {
   const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, registered)
   const laid = layoutRuns(text.runs, {
@@ -5215,7 +5243,7 @@ const listIndent = 16
 const layoutListItem = (
   item: Content,
   width: number,
-  registered: (name: string) => ParsedFont | undefined
+  registered: (name: string) => EmbeddedFace | undefined
 ) => {
   const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, registered)
   return layoutRuns(text.runs, { width: width - listIndent, lineHeight: 1.35, empty: text.empty })
@@ -5223,7 +5251,7 @@ const layoutListItem = (
 
 // -- Boxes ----------------------------------------------------------------------
 
-type Registered = (name: string) => ParsedFont | undefined
+type Registered = (name: string) => EmbeddedFace | undefined
 
 /** The space a block keeps from its neighbors in a column: on a page, in a flow, in a box. */
 const spacingOf = (block: Block): { readonly before: number; readonly after: number } => {
@@ -5990,7 +6018,7 @@ const renderNewPage = (
     }
 
     const drawTextLine = (text: string, x: number, baselineY: number, font: FontKey, size: number, color: string) => {
-      const name = fontResource(state, res, { _tag: "Standard", key: font }, text)
+      const name = fontResource(state, res, { _tag: "Standard", key: font })
       ops.push(
         `BT /${name} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
           showText(text, font)
@@ -6636,13 +6664,13 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     }
     let customFontIndex = 1
     for (const [name, fontBytes] of self.fonts) {
-      const parsed = yield* parseFont(fontBytes)
+      const font = yield* loadFont(fontBytes)
+      const face = embeddedFace(font)
       const type0Id = state.nextId++
       state.customFonts.set(name, {
         key: `CF${customFontIndex++}`,
         type0Id,
-        parsed,
-        usedGlyphs: new Map()
+        face
       })
     }
     const pagesId = 2
@@ -6733,7 +6761,7 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       }
     }
     for (const custom of state.customFonts.values()) {
-      if (custom.usedGlyphs.size > 0) {
+      if (custom.face.used.size > 0) {
         yield* finalizeCustomFont(state, custom)
       }
     }

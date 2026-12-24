@@ -6,20 +6,30 @@
  */
 import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
-import * as Option from "effect/Option"
+import * as Record from "effect/Record"
 import * as Str from "effect/String"
+import { shapeText } from "./fontShape.ts"
 import { type StandardFontData, standardFontData, winAnsiEncoding } from "./pdfFontData.ts"
 import type { ParsedFont } from "./ttf.ts"
 
 /** The PostScript names of the standard 14 fonts. */
 export type StandardFontName = keyof typeof standardFontData
 
-/** One glyph of a line of text. */
+/** One glyph of a line of text. Lengths are in font units. */
 export interface Glyph {
+  /** The characters the glyph stands for: several for a ligature. */
   readonly char: string
   readonly id: number
   readonly width: number
+  /** How far the next glyph is: the width, and kerning. */
+  readonly advance: number
+  /** Where the glyph is drawn from its place on the line, for marks above and below letters. */
+  readonly dx: number
+  readonly dy: number
 }
+
+/** OpenType features to turn on or off, by tag. */
+export type Features = Readonly<Record<string, boolean | number>>
 
 /** A font the writer can measure and show text in. Metrics are in font units. */
 export interface Face {
@@ -29,8 +39,7 @@ export interface Face {
   readonly lineGap: number
   readonly capHeight: number
   readonly xHeight: number
-  readonly glyphs: (text: string) => ReadonlyArray<Glyph>
-  readonly kern: (left: Glyph, right: Glyph) => number
+  readonly glyphs: (text: string, features?: Features) => ReadonlyArray<Glyph>
   /** The glyph as a `TJ` string operand: a literal string body or hex digits. */
   readonly encode: (glyph: Glyph) => string
   readonly hex: boolean
@@ -41,8 +50,6 @@ const invisible = /[\u200b\u00ad\u2060\ufeff]/g
 
 /** Removes break hints (zero-width space, soft hyphen, word joiner) from text that will be shown. */
 export const visibleText = (text: string): string => Str.replace(invisible, "")(text)
-
-const codeOf = (char: string): number => Option.getOrElse(Str.codePointAt(0)(char), () => 0)
 
 const escapeByte = (byte: number): string =>
   byte === 0x5c || byte === 0x28 || byte === 0x29
@@ -87,7 +94,7 @@ const makeStandardFace = (name: StandardFontName): Face => {
   // Shown in place of a character the font cannot show
   const fallback = indexOf.get(ownEncoding ? " " : "?") ?? 0
   const pairs = decodeKerning(data)
-  const glyphOf = (char: string): Glyph => {
+  const glyphOf = (char: string) => {
     const mapped = char === "\u00a0" || char === "\u202f" ? " " : char
     const index = indexOf.get(mapped)
     const encodable = index !== undefined && (ownEncoding || winAnsiCode(mapped) !== undefined)
@@ -101,8 +108,15 @@ const makeStandardFace = (name: StandardFontName): Face => {
     lineGap: Math.max(0, data.bbox[3] - data.bbox[1] - (data.ascender - data.descender)),
     capHeight: data.capHeight === 0 ? data.bbox[3] : data.capHeight,
     xHeight: data.xHeight,
-    glyphs: (text) => Arr.map(Array.from(visibleText(text)), glyphOf),
-    kern: (left, right) => pairs.get(left.id * chars.length + right.id) ?? 0,
+    glyphs: (text, features) => {
+      const glyphs = Arr.map(Array.from(visibleText(text)), glyphOf)
+      const kerned = features?.["kern"] !== false && features?.["kern"] !== 0
+      return Arr.map(glyphs, (glyph, i): Glyph => {
+        const next = kerned ? glyphs[i + 1] : undefined
+        const kern = next === undefined ? 0 : pairs.get(glyph.id * chars.length + next.id) ?? 0
+        return { ...glyph, advance: glyph.width + kern, dx: 0, dy: 0 }
+      })
+    },
     encode: (glyph) => escapeByte(ownEncoding ? data.codes![glyph.id]! : winAnsiCode(glyph.char) ?? 0x3f),
     hex: false
   }
@@ -138,41 +152,80 @@ export const standardFace = (name: StandardFontName): Face => {
 
 const hex4 = (n: number): string => Str.toUpperCase(Str.padStart(4, "0")(n.toString(16)))
 
-const parsedFaces = new WeakMap<ParsedFont, Face>()
+/** A code that text in an embedded font uses, with the glyph and the characters it stands for. */
+export interface UsedCode {
+  readonly glyph: number
+  readonly text: string
+}
 
-/** The face of an embedded font; `onGlyph` hears of each glyph shown, for subsetting. */
-export const parsedFace = (font: ParsedFont): Face => {
-  const cached = parsedFaces.get(font)
-  if (cached !== undefined) return cached
-  const space = font.cmap.get(0x20) ?? 0
-  const glyphOf = (char: string): Glyph => {
-    const code = codeOf(char)
-    const id = font.cmap.get(code) ?? (code === 0xa0 || code === 0x202f ? space : 0)
-    return {
-      char,
-      id,
-      width: font.advanceWidths[id] ?? font.advanceWidths[0] ?? Math.round(font.unitsPerEm * 0.5)
-    }
-  }
-  const face: Face = {
+/** The face of an embedded font, which keeps track of what is written in it. */
+export interface EmbeddedFace extends Face {
+  readonly font: ParsedFont
+  /** What was written, by code. A code is the glyph's number, or past the last glyph. */
+  readonly used: ReadonlyMap<number, UsedCode>
+}
+
+const maxKept = 5000
+
+/**
+ * The face of an embedded font, for measuring or for writing one file.
+ *
+ * Readers get the text of a glyph from its code. A glyph can stand for different text in
+ * different places (a space and a no-break space, say), so it gets another code for each.
+ */
+export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
+  const kept = new Map<string, ReadonlyArray<Glyph>>()
+  const used = new Map<number, UsedCode>()
+  const others = new Map<string, number>()
+  let next = font.numGlyphs
+  return {
+    font,
+    used,
     unitsPerEm: font.unitsPerEm,
     ascent: font.ascent,
     descent: font.descent,
     lineGap: font.lineGap,
     capHeight: font.capHeight,
     xHeight: font.xHeight,
-    glyphs: (text) => Arr.map(Array.from(visibleText(text)), glyphOf),
-    kern: (left, right) => font.kerning(left.id, right.id),
-    encode: (glyph) => hex4(glyph.id),
+    glyphs: (text, features) => {
+      // Finding where lines break measures the same words over and over
+      const key = features === undefined
+        ? text
+        : `${text}\n${Arr.join(Arr.map(Record.toEntries(features), String), ";")}`
+      const known = kept.get(key)
+      if (known !== undefined) return known
+      const glyphs = Arr.map(shapeText(font, text, { features }), (glyph): Glyph => ({
+        char: glyph.text,
+        id: glyph.id,
+        width: font.advanceWidths[glyph.id] ?? 0,
+        advance: glyph.xAdvance,
+        dx: glyph.xOffset,
+        dy: glyph.yOffset
+      }))
+      if (kept.size >= maxKept) kept.clear()
+      kept.set(key, glyphs)
+      return glyphs
+    },
+    encode: ({ char, id }) => {
+      const own = used.get(id)
+      if (own === undefined) used.set(id, { glyph: id, text: char })
+      if (own === undefined || own.text === char) return hex4(id)
+      const key = `${id} ${char}`
+      const known = others.get(key)
+      if (known !== undefined) return hex4(known)
+      if (next > 0xffff) return hex4(id)
+      const code = next++
+      others.set(key, code)
+      used.set(code, { glyph: id, text: char })
+      return hex4(code)
+    },
     hex: true
   }
-  parsedFaces.set(font, face)
-  return face
 }
 
 /** Options shared by measuring and showing text. */
 export interface TextSpacing {
-  readonly kerning?: boolean | undefined
+  readonly features?: Features | undefined
   /** Extra space after each character, in points (`Tc`). */
   readonly characterSpacing?: number | undefined
   /**
@@ -182,45 +235,70 @@ export interface TextSpacing {
   readonly wordSpacing?: number | undefined
 }
 
-const spaces = (glyphs: ReadonlyArray<Glyph>): number => Arr.filter(glyphs, (glyph) => glyph.char === " ").length
+const spacedFeatures: Features = { liga: false, clig: false }
 
-/** The advance of each glyph in font units, kerning included. */
-const advances = (face: Face, glyphs: ReadonlyArray<Glyph>, kerning: boolean): ReadonlyArray<number> =>
-  Arr.map(glyphs, (glyph, i) => {
-    const next = glyphs[i + 1]
-    return glyph.width + (kerning && next !== undefined ? face.kern(glyph, next) : 0)
-  })
+/** The glyphs of a line. Letters set apart are not joined, as in browsers. */
+const glyphsOf = (face: Face, text: string, spacing: TextSpacing | undefined): ReadonlyArray<Glyph> =>
+  face.glyphs(
+    text,
+    (spacing?.characterSpacing ?? 0) === 0
+      ? spacing?.features
+      : spacing?.features === undefined
+      ? spacedFeatures
+      : { ...spacedFeatures, ...spacing.features }
+  )
+
+const spaces = (glyphs: ReadonlyArray<Glyph>): number => Arr.filter(glyphs, (glyph) => glyph.char === " ").length
 
 /** The width of one line of text, in points. */
 export const measureLine = (face: Face, text: string, size: number, spacing?: TextSpacing): number => {
-  const glyphs = face.glyphs(text)
-  const units = Num.sumAll(advances(face, glyphs, spacing?.kerning !== false))
+  const glyphs = glyphsOf(face, text, spacing)
+  const units = Num.sumAll(Arr.map(glyphs, (glyph) => glyph.advance))
   return (units / face.unitsPerEm) * size + glyphs.length * (spacing?.characterSpacing ?? 0) +
     (spacing?.wordSpacing === undefined ? 0 : spaces(glyphs) * spacing.wordSpacing * size / 1000)
 }
 
-/** The glyphs of a line, for subsetting an embedded font. */
-export const glyphsOf = (face: Face, text: string): ReadonlyArray<Glyph> => face.glyphs(text)
-
-/** The operand of a `TJ` operation that shows the line, kerned. */
-export const showOperand = (face: Face, text: string, spacing?: TextSpacing): string => {
-  const glyphs = face.glyphs(text)
-  const kerning = spacing?.kerning !== false
-  const parts: Array<string> = []
+/** The operations that show a line at a size, kerned. */
+export const showLine = (face: Face, text: string, size: number, spacing?: TextSpacing): string => {
+  const glyphs = glyphsOf(face, text, spacing)
+  const ops: Array<string> = []
+  let parts: Array<string> = []
   let run = ""
-  Arr.forEach(glyphs, (glyph, i) => {
-    run += face.encode(glyph)
-    const next = glyphs[i + 1]
-    const kern = kerning && next !== undefined ? face.kern(glyph, next) : 0
-    // TJ moves left by the amount, in thousandths of a text space unit
-    const adjustment = (-kern * 1000) / face.unitsPerEm -
-      (glyph.char === " " ? spacing?.wordSpacing ?? 0 : 0)
-    if (adjustment !== 0) {
-      parts.push(face.hex ? `<${run}>` : `(${run})`)
-      parts.push(String(Num.round(adjustment, 3)))
-      run = ""
+  let rise = 0
+  const endRun = () => {
+    if (run.length > 0) parts.push(face.hex ? `<${run}>` : `(${run})`)
+    run = ""
+  }
+  // TJ moves left by the amount, in thousandths of a text space unit
+  let move = 0
+  const endMove = () => {
+    const amount = Num.round(move, 3)
+    if (amount !== 0) {
+      endRun()
+      parts.push(String(amount))
     }
-  })
-  if (run.length > 0 || parts.length === 0) parts.push(face.hex ? `<${run}>` : `(${run})`)
-  return `[${Arr.join(parts, " ")}]`
+    move = 0
+  }
+  const endShow = () => {
+    endRun()
+    if (parts.length > 0) ops.push(`[${Arr.join(parts, " ")}] TJ`)
+    parts = []
+  }
+  for (const glyph of glyphs) {
+    move -= (glyph.dx * 1000) / face.unitsPerEm
+    if (glyph.dy !== rise) {
+      endMove()
+      endShow()
+      ops.push(`${Num.round((glyph.dy * size) / face.unitsPerEm, 3)} Ts`)
+      rise = glyph.dy
+    }
+    endMove()
+    run += face.encode(glyph)
+    move = ((glyph.width + glyph.dx - glyph.advance) * 1000) / face.unitsPerEm -
+      (glyph.char === " " ? spacing?.wordSpacing ?? 0 : 0)
+  }
+  endMove()
+  endShow()
+  if (rise !== 0) ops.push("0 Ts")
+  return ops.length === 0 ? "[] TJ" : Arr.join(ops, " ")
 }

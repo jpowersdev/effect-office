@@ -115,7 +115,7 @@ const cachedOutline = (
 
 // -- CFF ----------------------------------------------------------------------------
 
-type CffDict = ReadonlyMap<number, ReadonlyArray<number>>
+export type CffDict = ReadonlyMap<number, ReadonlyArray<number>>
 
 const readCffIndex = (bytes: Uint8Array, start: number): readonly [ReadonlyArray<Uint8Array>, number] => {
   const count = (bytes[start]! << 8) | bytes[start + 1]!
@@ -136,6 +136,9 @@ const readCffIndex = (bytes: Uint8Array, start: number): readonly [ReadonlyArray
   }
   return [items, base + from]
 }
+
+/** Far more than a dictionary needs, so that a damaged size does not take in the whole file. */
+const maxDictSize = 8192
 
 const readCffDict = (bytes: Uint8Array): CffDict => {
   const dict = new Map<number, ReadonlyArray<number>>()
@@ -191,19 +194,37 @@ const matrixOf = (values: ReadonlyArray<number> | undefined): Matrix | undefined
     : undefined
 
 interface PrivateDict {
+  /** The dictionary of the part of the font it belongs to, and its own entries. */
+  readonly dict: CffDict
+  readonly entries: CffDict
   readonly local: Subroutines
   readonly defaultWidth: number
   readonly nominalWidth: number
   readonly matrix: Matrix | undefined
 }
 
-export const readCff = (bytes: Uint8Array): Outlines | undefined => {
+/** The parts of a CFF font, before anything is drawn. */
+export interface CffFont {
+  readonly data: Uint8Array
+  readonly name: Uint8Array
+  readonly top: CffDict
+  readonly strings: ReadonlyArray<Uint8Array>
+  readonly global: Subroutines
+  readonly programs: ReadonlyArray<Uint8Array>
+  /** Whether glyphs go by number instead of by name. */
+  readonly isCid: boolean
+  readonly privates: ReadonlyArray<PrivateDict>
+  /** Which of `privates` each glyph uses. */
+  readonly selected: Uint8Array
+}
+
+export const parseCff = (bytes: Uint8Array): CffFont | undefined => {
   // Some files have stray bytes before the header
   let start = 0
   while (start < 16 && bytes[start] !== 1) start++
   const data = start === 0 || start === 16 ? bytes : bytes.subarray(start)
   if (data.length < 8) return undefined
-  const [, afterNames] = readCffIndex(data, data[2]!)
+  const [names, afterNames] = readCffIndex(data, data[2]!)
   const [topDicts, afterTop] = readCffIndex(data, afterNames)
   const [strings, afterStrings] = readCffIndex(data, afterTop)
   const [global] = readCffIndex(data, afterStrings)
@@ -213,19 +234,13 @@ export const readCff = (bytes: Uint8Array): Outlines | undefined => {
   if (programsAt === undefined) return undefined
   const [programs] = readCffIndex(data, programsAt)
 
-  standardStrings ??= Str.split(" ")(cffStandardStrings)
-  const known = standardStrings
-  const stringOf = (id: number): string => {
-    if (id < known.length) return known[id]!
-    const own = strings[id - known.length]
-    return own === undefined ? "" : bytesToBinaryString(own)
-  }
-
   const readPrivate = (dict: CffDict): PrivateDict => {
     const [size = 0, offset = 0] = dict.get(18) ?? []
-    const entries = readCffDict(data.subarray(offset, offset + size))
+    const entries = readCffDict(data.subarray(offset, offset + Math.min(size, maxDictSize)))
     const localAt = entries.get(19)?.[0]
     return {
+      dict,
+      entries,
       local: localAt === undefined ? [] : readCffIndex(data, offset + localAt)[0],
       defaultWidth: entries.get(20)?.[0] ?? 0,
       nominalWidth: entries.get(21)?.[0] ?? 0,
@@ -234,7 +249,6 @@ export const readCff = (bytes: Uint8Array): Outlines | undefined => {
   }
 
   const isCid = top.has(1230)
-  const topMatrix = matrixOf(top.get(1207))
   const fontDicts = isCid ? readCffIndex(data, top.get(1236)?.[0] ?? 0)[0] : []
   const privates = isCid
     ? Arr.map(fontDicts, (dict) => readPrivate(readCffDict(dict)))
@@ -250,6 +264,22 @@ export const readCff = (bytes: Uint8Array): Outlines | undefined => {
         selected.fill(data[at + 2]!, (data[at]! << 8) | data[at + 1]!, (data[at + 3]! << 8) | data[at + 4]!)
       }
     }
+  }
+
+  return { data, name: names[0] ?? new Uint8Array(0), top, strings, global, programs, isCid, privates, selected }
+}
+
+export const readCff = (bytes: Uint8Array): Outlines | undefined => {
+  const font = parseCff(bytes)
+  if (font === undefined) return undefined
+  const { data, global, isCid, privates, programs, selected, strings, top } = font
+  const topMatrix = matrixOf(top.get(1207))
+  standardStrings ??= Str.split(" ")(cffStandardStrings)
+  const known = standardStrings
+  const stringOf = (id: number): string => {
+    if (id < known.length) return known[id]!
+    const own = strings[id - known.length]
+    return own === undefined ? "" : bytesToBinaryString(own)
   }
 
   // Each glyph's name or character id. Glyph 0 is always .notdef
@@ -604,11 +634,11 @@ export const isSfnt = (bytes: Uint8Array): boolean => {
   return tag === "\u0000\u0001\u0000\u0000" || tag === "true" || tag === "OTTO" || tag === "ttcf"
 }
 
-export const readSfnt = (bytes: Uint8Array): TrueTypeOutlines | undefined => {
+export const readSfnt = (bytes: Uint8Array, start?: number): TrueTypeOutlines | undefined => {
   if (!isSfnt(bytes)) return undefined
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const collection = view.getUint32(0) === 0x74746366
-  const directory = collection ? view.getUint32(12) : 0
+  const directory = start ?? (collection ? view.getUint32(12) : 0)
   const tables = new Map<string, readonly [offset: number, length: number]>()
   const tableCount = view.getUint16(directory + 4)
   for (let i = 0; i < tableCount; i++) {

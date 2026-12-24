@@ -1,11 +1,11 @@
 ---
 title: "PDF & custom fonts"
-description: "Paginate PDFs with Pdf.flow, draw vector shapes, fill AcroForms, stamp and merge PDF 1.4/1.5+ files, extract text/images, and subset TTF/OTF fonts."
+description: "Paginate PDFs with Pdf.flow, draw vector shapes, fill AcroForms, stamp and merge PDF 1.4/1.5+ files, extract text/images, embed TTF, OTF and web fonts, and measure and outline text with Font."
 sidebar:
   order: 2
 ---
 
-[`Pdf`](/effect-office/api/pdf/) generates multi-page PDFs with layout blocks, vector drawings, outlines, and subsetted TTF/OTF fonts, and decodes, merges, stamps, rotates, crops, fills forms, and extracts text or images from PDF 1.4 and 1.5+ (`/XRef` and `/ObjStm`) files.
+[`Pdf`](/effect-office/api/pdf/) generates multi-page PDFs with layout blocks, vector drawings, outlines, and embedded TTF, OTF and web fonts, and decodes, merges, stamps, rotates, crops, fills forms, and extracts text or images from PDF 1.4 and 1.5+ (`/XRef` and `/ObjStm`) files.
 
 ## Pagination, tables, links, and drawings
 
@@ -93,9 +93,9 @@ const pages = Pdf.flow(
 
 `hyphenate` is also a text style, for a single paragraph, cell or span, and an option of the conversions to PDF, such as `Convert.htmlToPdf(html, { hyphenate: Hyphenation.english })`. `Hyphenation.english` is for American English. For other languages, give `Hyphenation.fromPatterns` the [TeX patterns](https://www.hyphenation.org/tex) of the language. Addresses, numbers, abbreviations in capitals and words that already have a hyphen are never divided.
 
-## Custom TTF and OTF fonts
+## Custom fonts
 
-`Pdf.registerFont` embeds TrueType (`.ttf`) and OpenType CFF (`.otf`) fonts. TrueType fonts are subsetted to used glyphs (including composite dependencies) with a `/ToUnicode` CMap for copy-paste and text extraction:
+`Pdf.registerFont` embeds TrueType and OpenType fonts (`.ttf`, `.otf`), the first font of a collection (`.ttc`), and web fonts (`.woff`, `.woff2`). Files stay small, because only the glyphs that the document uses go in, and the text can be searched and copied:
 
 ```ts
 import { Pdf } from "@jpowersdev/effect-office"
@@ -103,16 +103,50 @@ import { Effect, FileSystem } from "effect"
 
 const program = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
-  const fontBytes = yield* fs.readFile("/System/Library/Fonts/Supplemental/Arial.ttf")
+  const fontBytes = yield* fs.readFile("fonts/Inter-Regular.woff2")
   const doc = yield* Pdf.empty.pipe(
     Pdf.registerFont("Body", fontBytes),
     Pdf.appendFlow([
-      Pdf.paragraph("Unicode text with custom subsetted TTF: Café — naïve — 日本語", { font: "Body", size: 12 })
+      Pdf.paragraph("An efficient café — naïve or not", { font: "Body", size: 12 }),
+      Pdf.paragraph("1,204.50", { font: "Body", size: 12, fontFeatures: { tnum: true } })
     ])
   )
   return yield* Pdf.encode(doc)
 })
 ```
+
+Text gets the font's ligatures, kerning and accents, as in a browser. `fontFeatures` turns OpenType features on or off, such as `tnum` for figures of equal width, `smcp` for small capitals, or `{ liga: false }` for text without ligatures. Text with `characterSpacing` has no ligatures.
+
+## Fonts without a document
+
+[`Font`](/effect-office/api/font/) is what `Pdf` and `Pptx` read fonts with. Use it to look into a font, measure and break text, turn text into SVG paths, or make web fonts:
+
+```ts
+import { Font } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const program = (bytes: Uint8Array) =>
+  Effect.gen(function*() {
+    const font = yield* Font.decode(bytes)
+    const width = Font.measure(font, "An efficient office", { size: 16 })
+    const lines = Font.breakLines(font, "An efficient office", { size: 16, width: 90 })
+    const d = Font.path(font, "Office", { size: 32, y: 32 })
+
+    // A web font with the characters of one headline
+    const small = yield* Font.subset(font, "Quarterly report")
+    const woff2 = yield* Font.encode(small, { format: "woff2" })
+    return { family: font.family, width, lines, svg: `<path d="${d}"/>`, woff2 }
+  })
+```
+
+`Font.shape` gives the glyphs of a line with their positions, for drawing text yourself. `Font.decodeAll` reads every font of a collection. `Pdf.registerFont` and `Pptx.registerFont` take a `Font` in place of a file's bytes; for `Pptx`, web fonts have to be read with `Font.decode` first.
+
+What to expect:
+
+- Text is laid out for scripts written left to right whose letters keep their order and shape, such as Latin, Greek, Cyrillic, Chinese, Japanese and Korean. Arabic, Hebrew and the scripts of India and Southeast Asia do not come out right.
+- Variable fonts are used in their default style.
+- WOFF2 needs a runtime with brotli in `DecompressionStream` and `CompressionStream`, as Node.js 24 has. The other formats work everywhere.
+- Some fonts that come with macOS keep their ligatures and kerning in Apple's own tables, which are not read. Their text is laid out without them.
 
 ## Page images
 

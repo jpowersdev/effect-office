@@ -10,7 +10,7 @@ import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import { breakPoints, breakRanges, type LineRange } from "./lineBreak.ts"
-import { type Face, measureLine, showOperand } from "./pdfFonts.ts"
+import { type Face, type Features, measureLine, showLine } from "./pdfFonts.ts"
 
 /** How one run of text looks, with its font already chosen. `F` names the font for the writer. */
 export interface RunStyle<F> {
@@ -27,6 +27,7 @@ export interface RunStyle<F> {
   readonly strike: boolean
   readonly highlight: string | undefined
   readonly characterSpacing: number
+  readonly features: Features | undefined
   readonly link: string | undefined
 }
 
@@ -116,6 +117,7 @@ export const transformText = (
 export const measureRun = <F>(style: RunStyle<F>, text: string, wordSpacing = 0): number =>
   text.length === 0 ? 0 : measureLine(style.face, text, style.size, {
     characterSpacing: style.characterSpacing,
+    features: style.features,
     ...(wordSpacing === 0 ? {} : { wordSpacing: wordSpacing * 1000 / style.size })
   })
 
@@ -188,7 +190,7 @@ const measureRange = <F>(source: Source<F>, start: number, end: number, hyphen: 
 
 /** The spaces word spacing stretches: the glyphs the face shows as a space, as measuring and showing count them. */
 const spacesIn = <F>(style: RunStyle<F>, text: string): number =>
-  Arr.filter(style.face.glyphs(text), (glyph) => glyph.char === " ").length
+  Arr.filter(style.face.glyphs(text, style.features), (glyph) => glyph.char === " ").length
 
 const lineOf = <F>(
   source: Source<F>,
@@ -374,7 +376,7 @@ const matrixText = (m: Matrix) => Arr.join(Arr.map(m, (v, i) => i < 4 ? coeffici
 
 /** What the writer needs to show a run: its font's resource name, told of the text it shows. */
 export interface Writer<F> {
-  readonly fontName: (font: F, text: string) => string
+  readonly fontName: (font: F) => string
 }
 
 /** A link over a piece of text, as a rectangle in the frame the line was drawn in. */
@@ -415,17 +417,22 @@ export const writeLine = <F>(
   }
   for (const piece of line.pieces) {
     const { style } = piece
-    const name = writer.fontName(style.font, piece.text)
+    const name = writer.fontName(style.font)
     const at = multiply([1, 0, 0, 1, piece.x, style.rise], frame)
     const spacing = style.characterSpacing === 0 ? "" : `${num(style.characterSpacing)} Tc `
     const reset = style.characterSpacing === 0 ? "" : " 0 Tc"
-    const operand = showOperand(
+    const shown = showLine(
       style.face,
       piece.text,
-      line.wordSpacing === 0 ? {} : { wordSpacing: line.wordSpacing * 1000 / style.size }
+      style.size,
+      {
+        characterSpacing: style.characterSpacing,
+        features: style.features,
+        ...(line.wordSpacing === 0 ? {} : { wordSpacing: line.wordSpacing * 1000 / style.size })
+      }
     )
     ops.push(
-      `BT /${name} ${num(style.size)} Tf ${rgb(style.color)} rg ${spacing}${matrixText(at)} Tm ${operand} TJ${reset} ET`
+      `BT /${name} ${num(style.size)} Tf ${rgb(style.color)} rg ${spacing}${matrixText(at)} Tm ${shown}${reset} ET`
     )
     if (style.link !== undefined) links.push({ ...box(piece), url: style.link })
   }

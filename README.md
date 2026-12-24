@@ -41,7 +41,7 @@ pnpm add @jpowersdev/effect-office effect
 | [`Convert`](#convert)                  | 6 read/write, 5 read-only (+ CSV helpers)                  | `convert`, `decodeDocument`/`encodeDocument`, `HtmlTheme`                | [release-notes.ts](https://github.com/jpowersdev/effect-office/blob/main/examples/release-notes.ts)                                                                                         |
 | [`Detect`](#detect)                    | Supported formats (except CSV) + legacy Office, docs, etc. | Sniff format, MIME type, and extension from bytes or hints               | —                                                                                                                                                                                           |
 
-Also exported: `Bitmap` (pixels as PNG and JPEG files), `Opc` (low-level ZIP/OOXML package editing), `RichText` (shared styled runs), and `OfficeError` (typed errors with tagged reasons).
+Also exported: `Bitmap` (pixels as PNG and JPEG files), `Font` (read, measure, shape, outline, subset and write TTF, OTF, WOFF and WOFF2 fonts), `Opc` (low-level ZIP/OOXML package editing), `RichText` (shared styled runs), and `OfficeError` (typed errors with tagged reasons).
 
 ---
 
@@ -134,7 +134,7 @@ Pptx.nodes(deck).length // => 2
 
 ### `Pdf`
 
-Lay out paginated PDFs with rich text (spans in any font, size, color and decoration; justified and hyphenated paragraphs), flexbox-style boxes (rows, columns, padding, borders, rounded corners, repeating headers and footers with page numbers, splitting across pages, multi-column flow), vector drawings (SVG paths, gradients, images, wrapped text boxes, transforms and clipping) and custom TTF/OTF fonts (TrueType subsetted). For existing PDF 1.4/1.5+ files: extract text and images, fill or flatten AcroForms, decrypt RC4/AES-128/AES-256, stamp, reorder, and merge pages without touching their streams. Draw pages as PNG or JPEG images with `Pdf.render` and `Bitmap`, with nothing native to install.
+Lay out paginated PDFs with rich text (spans in any font, size, color and decoration; justified and hyphenated paragraphs), flexbox-style boxes (rows, columns, padding, borders, rounded corners, repeating headers and footers with page numbers, splitting across pages, multi-column flow), vector drawings (SVG paths, gradients, images, wrapped text boxes, transforms and clipping) and custom TTF, OTF, WOFF and WOFF2 fonts (subsetted, with ligatures, kerning and OpenType features). For existing PDF 1.4/1.5+ files: extract text and images, fill or flatten AcroForms, decrypt RC4/AES-128/AES-256, stamp, reorder, and merge pages without touching their streams. Draw pages as PNG or JPEG images with `Pdf.render` and `Bitmap`, with nothing native to install.
 
 ```ts import.meta.vitest name="Pdf README example"
 import { Pdf } from "@jpowersdev/effect-office"

@@ -1,0 +1,180 @@
+/**
+ * Fonts as the rest of the library uses them: read from any kind of font file, written back,
+ * and cut down to the glyphs that are used.
+ *
+ * @internal
+ */
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
+import * as Num from "effect/Number"
+import * as Predicate from "effect/Predicate"
+import type { OfficeError } from "../OfficeError.ts"
+import { subsetCff } from "./cffSubset.ts"
+import { unpackFont, writeSfnt } from "./fontFile.ts"
+import { fontDirectories, type ParsedFont, readFontOrThrow, subsetOutlines, tableOf } from "./ttf.ts"
+
+const isWebFont = (bytes: Uint8Array): boolean =>
+  bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && (bytes[3] === 0x46 || bytes[3] === 0x32)
+
+const read = (bytes: Uint8Array, directory?: number): Effect.Effect<ParsedFont, OfficeError> =>
+  Effect.try({ try: () => readFontOrThrow(bytes, directory), catch: (error) => error as OfficeError })
+
+const unpacked = new WeakMap<Uint8Array, ReadonlyArray<Uint8Array>>()
+
+/** The plain font files in a font file, unpacked once. */
+export const plainFonts = (bytes: Uint8Array): Effect.Effect<ReadonlyArray<Uint8Array>, OfficeError> => {
+  if (!isWebFont(bytes)) return Effect.succeed([bytes])
+  const known = unpacked.get(bytes)
+  return known !== undefined
+    ? Effect.succeed(known)
+    : Effect.tap(unpackFont(bytes), (fonts) => Effect.sync(() => unpacked.set(bytes, fonts)))
+}
+
+/** Every font of a file. */
+export const loadFonts = (bytes: Uint8Array): Effect.Effect<ReadonlyArray<ParsedFont>, OfficeError> =>
+  Effect.gen(function*() {
+    const fonts: Array<ParsedFont> = []
+    for (const plain of yield* plainFonts(bytes)) {
+      for (const directory of fontDirectories(plain)) {
+        const font = yield* read(plain, directory)
+        fonts.push(font)
+      }
+    }
+    return fonts
+  })
+
+/** The font of a file, or the first of several. */
+export const loadFont = (bytes: Uint8Array): Effect.Effect<ParsedFont, OfficeError> =>
+  Effect.flatMap(plainFonts(bytes), (fonts) => read(fonts[0] ?? bytes))
+
+/** All tables of a font. */
+export const tablesOf = (font: ParsedFont): ReadonlyMap<string, Uint8Array> =>
+  // A signature covers the file as it was
+  new Map(Arr.flatMap([...font.tables.keys()], (tag) => tag === "DSIG" ? [] : [[tag, tableOf(font, tag)!] as const]))
+
+const files = new WeakMap<ParsedFont, Uint8Array>()
+
+/** A font as a TTF or OTF file of its own. */
+export const fontBytes = (font: ParsedFont): Uint8Array => {
+  if (font.directory === 0) return font.bytes
+  const known = files.get(font)
+  if (known !== undefined) return known
+  const bytes = writeSfnt(tablesOf(font))
+  files.set(font, bytes)
+  return bytes
+}
+
+/** What `registerFont` takes: the bytes of a font file, or a font that was read before. */
+export const sourceBytes = (source: Uint8Array | object): Uint8Array =>
+  Predicate.isUint8Array(source) ? source : fontBytes(parsedOf(source))
+
+const values = new WeakMap<object, ParsedFont>()
+
+/** Ties a public font to what was read of its file. */
+export const link = <A extends object>(value: A, font: ParsedFont): A => {
+  values.set(value, font)
+  return value
+}
+
+export const parsedOf = (value: object): ParsedFont => values.get(value)!
+
+/** A character table for some characters, in the two forms that readers look for. */
+const writeCharacters = (characters: ReadonlyMap<number, number>): Uint8Array => {
+  const codes = Arr.sort([...characters.keys()], Num.Order)
+  // Runs where characters and glyphs both go up by one
+  const runs: Array<{ readonly start: number; end: number; readonly glyph: number }> = []
+  for (const code of codes) {
+    const glyph = characters.get(code)!
+    const last = runs[runs.length - 1]
+    if (last !== undefined && code === last.end + 1 && glyph === last.glyph + code - last.start && code !== 0x10000) {
+      last.end = code
+    } else runs.push({ start: code, end: code, glyph })
+  }
+  const basic = Arr.filter(runs, (run) => run.end < 0xffff)
+  const segments = [...basic, { start: 0xffff, end: 0xffff, glyph: 0 }]
+  const count = segments.length
+  const shortLength = 16 + count * 8
+  // A table of every character cannot be empty
+  const full = runs.length > 0
+  const start = full ? 20 : 12
+  const out = new Uint8Array(start + shortLength + (full ? 16 + runs.length * 12 : 0))
+  const view = new DataView(out.buffer)
+  view.setUint16(2, full ? 2 : 1)
+  view.setUint16(4, 3)
+  view.setUint16(6, 1)
+  view.setUint32(8, start)
+  const selector = Math.floor(Math.log2(count))
+  view.setUint16(start, 4)
+  view.setUint16(start + 2, shortLength)
+  view.setUint16(start + 6, count * 2)
+  view.setUint16(start + 8, 2 << selector)
+  view.setUint16(start + 10, selector)
+  view.setUint16(start + 12, count * 2 - (2 << selector))
+  for (const [i, run] of segments.entries()) {
+    view.setUint16(start + 14 + i * 2, run.end)
+    view.setUint16(start + 16 + count * 2 + i * 2, run.start)
+    view.setUint16(start + 16 + count * 4 + i * 2, (run.glyph - run.start) & 0xffff)
+  }
+  if (!full) return out
+  const at = start + shortLength
+  view.setUint16(12, 3)
+  view.setUint16(14, 10)
+  view.setUint32(16, at)
+  view.setUint16(at, 12)
+  view.setUint32(at + 4, 16 + runs.length * 12)
+  view.setUint32(at + 12, runs.length)
+  for (const [i, run] of runs.entries()) {
+    view.setUint32(at + 16 + i * 12, run.start)
+    view.setUint32(at + 20 + i * 12, run.end)
+    view.setUint32(at + 24 + i * 12, run.glyph)
+  }
+  return out
+}
+
+/** Tables that a font works without once it is cut down, beside those written anew. */
+const kept: ReadonlyArray<string> = ["OS/2", "cvt ", "fpgm", "gasp", "hhea", "hmtx", "maxp", "name", "prep"]
+const layoutTables: ReadonlyArray<string> = ["GDEF", "GPOS", "GSUB", "kern"]
+
+/** The version of a layout table before it said how the font varies. */
+const fixedVersion: Readonly<Record<string, number>> = { GDEF: 2, GPOS: 0, GSUB: 0 }
+
+/** A layout table without the parts for other weights and widths, once a font has only its default. */
+const withoutVariations = (tag: string, data: Uint8Array): Uint8Array => {
+  const version = fixedVersion[tag]
+  if (version === undefined || data.length < 4 || data[3]! <= version) return data
+  const copy = new Uint8Array(data)
+  copy[3] = version
+  return copy
+}
+
+/**
+ * A font with only some of its glyphs, which keep their numbers. The tables that say how the
+ * font lays out text stay when `layout` is true.
+ */
+export const subsetFont = (
+  font: ParsedFont,
+  glyphs: ReadonlySet<number>,
+  characters: ReadonlyMap<number, number>,
+  layout: boolean
+): Uint8Array => {
+  const tables = new Map<string, Uint8Array>()
+  for (const tag of layout ? [...kept, ...layoutTables] : kept) {
+    const data = tableOf(font, tag)
+    if (data !== undefined) tables.set(tag, withoutVariations(tag, data))
+  }
+  if (font.format === "truetype") { for (const [tag, data] of subsetOutlines(font, glyphs)) tables.set(tag, data) }
+  else {
+    const whole = tableOf(font, "CFF ")!
+    tables.set("CFF ", subsetCff(whole, font.numGlyphs, glyphs) ?? whole)
+    tables.set("head", tableOf(font, "head")!)
+  }
+  const post = tableOf(font, "post")
+  if (post !== undefined && post.length >= 32) {
+    // Without the names of glyphs
+    const short = post.slice(0, 32)
+    short.set([0, 3, 0, 0])
+    tables.set("post", short)
+  }
+  tables.set("cmap", writeCharacters(characters))
+  return writeSfnt(tables)
+}

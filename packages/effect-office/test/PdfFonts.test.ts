@@ -3,7 +3,7 @@ import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
 import * as Str from "effect/String"
 import { breakLines } from "../src/internal/lineBreak.ts"
-import { showOperand, standardFace } from "../src/internal/pdfFonts.ts"
+import { showLine, standardFace } from "../src/internal/pdfFonts.ts"
 import * as Pdf from "../src/Pdf.ts"
 import { buildMinimalTtf } from "./utils.ts"
 
@@ -23,11 +23,11 @@ describe("standard font metrics", () => {
   })
 
   it("writes kerning into the text it shows", () => {
-    assert.strictEqual(showOperand(standardFace("Helvetica"), "AVo"), "[(A) 70 (V) 80 (o)]")
+    assert.strictEqual(showLine(standardFace("Helvetica"), "AVo", 10), "[(A) 70 (V) 80 (o)] TJ")
   })
 
   it("writes a bullet as its own WinAnsi code, not one of the unused codes", () => {
-    assert.strictEqual(showOperand(standardFace("Helvetica"), "a • b"), "[(a \\225 b)]")
+    assert.strictEqual(showLine(standardFace("Helvetica"), "a • b", 10), "[(a \\225 b)] TJ")
   })
 
   it("reads a font's vertical metrics at a size", () => {

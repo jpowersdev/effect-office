@@ -36,6 +36,9 @@ sed "s#FONTS_DIR#file://$fonts#g" chrome.html > "$tools/chrome.html"
 "${GS:-gs}" -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -o "$out/pdf/ghostscript.pdf" ghostscript.ps
 swift quartz.swift "$out/pdf/quartz.pdf" "$fonts/NotoSans_400Regular.ttf" "$fonts/NotoSans_700Bold.ttf"
 
+# Fonts, with the layout HarfBuzz gives them
+"$py" fonts.py "$out/fonts"
+
 # XLSX (SheetJS writes JavaScript dates in local time, so run it in UTC)
 TZ=UTC node xlsx.cjs "$out/xlsx"
 "$py" xlsx.py "$out/xlsx"

@@ -6,6 +6,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as fs from "node:fs"
+import { loadFont, subsetFont } from "../src/internal/fontSource.ts"
 import {
   aesCbcEncryptNoPad,
   computeEncryptionKey,
@@ -29,7 +30,6 @@ import {
   type PdfValue,
   writePdf
 } from "../src/internal/pdfObjects.ts"
-import { parseFont, subsetTrueType } from "../src/internal/ttf.ts"
 import { OfficeError } from "../src/OfficeError.ts"
 import * as Pdf from "../src/Pdf.ts"
 import { buildMinimalTtf } from "./utils.ts"
@@ -232,9 +232,9 @@ it.effect("embeds custom TrueType fonts with subsetting and Unicode ToUnicode ex
     const codePoints = Arr.dedupe(Arr.map(chars, (c) => c.codePointAt(0)!))
     const fontBytes = buildMinimalTtf(codePoints)
 
-    const parsed = yield* parseFont(fontBytes)
+    const parsed = yield* loadFont(fontBytes)
     assert.strictEqual(parsed.postScriptName, "TestSans")
-    const subset = subsetTrueType(parsed, new Set([1, 2]))
+    const subset = subsetFont(parsed, new Set([1, 2]), new Map(), false)
     assert.isBelow(subset.length, fontBytes.length)
 
     const doc = Pdf.empty.pipe(
