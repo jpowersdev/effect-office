@@ -10,7 +10,7 @@ import * as Num from "effect/Number"
 import * as Predicate from "effect/Predicate"
 import type { OfficeError } from "../OfficeError.ts"
 import { subsetCff } from "./cffSubset.ts"
-import { type ColorFont, colorFontOf, colorParts } from "./colorGlyphs/colorFont.ts"
+import { type ColorFont, colorFontOf, colorParts, hasColors } from "./colorGlyphs/colorFont.ts"
 import { unpackFont, writeSfnt } from "./fontFile.ts"
 import { placeFont } from "./fontInstance.ts"
 import { placeLayout } from "./layoutInstance.ts"
@@ -20,8 +20,23 @@ import { fontDirectories, type ParsedFont, readFontOrThrow, subsetOutlines, tabl
 const isWebFont = (bytes: Uint8Array): boolean =>
   bytes[0] === 0x77 && bytes[1] === 0x4f && bytes[2] === 0x46 && (bytes[3] === 0x46 || bytes[3] === 0x32)
 
+/** Reads a plain font file, where an effect cannot be used. */
+export const readPlainFont = (bytes: Uint8Array, directory?: number): ParsedFont => {
+  const font = readFontOrThrow(bytes, directory)
+  if (!hasColors(font) || font.shaping.colorBox !== undefined) return font
+  const boxes = new Map<number, ReturnType<NonNullable<ParsedFont["shaping"]["colorBox"]>>>()
+  font.shaping.colorBox = (glyph) => {
+    if (boxes.has(glyph)) return boxes.get(glyph)
+    const box = colorsOf(font).boxOf(glyph)
+    const placed = box === undefined ? undefined : { xMin: box.x0, yMin: box.y0, xMax: box.x1, yMax: box.y1 }
+    boxes.set(glyph, placed)
+    return placed
+  }
+  return font
+}
+
 const read = (bytes: Uint8Array, directory?: number): Effect.Effect<ParsedFont, OfficeError> =>
-  Effect.try({ try: () => readFontOrThrow(bytes, directory), catch: (error) => error as OfficeError })
+  Effect.try({ try: () => readPlainFont(bytes, directory), catch: (error) => error as OfficeError })
 
 const unpacked = new WeakMap<Uint8Array, ReadonlyArray<Uint8Array>>()
 
@@ -109,11 +124,11 @@ export const colorsOf = (font: ParsedFont): ColorFont => colorFontOf(font, () =>
 
 /** The same font with some of its tables replaced. */
 export const withTables = (font: ParsedFont, tables: ReadonlyMap<string, Uint8Array>): ParsedFont =>
-  readFontOrThrow(writeSfnt(new Map([...tablesOf(font), ...tables])))
+  readPlainFont(writeSfnt(new Map([...tablesOf(font), ...tables])))
 
 /** The font at a place in its design space, as a plain one. */
 export const instanceOf = (font: ParsedFont, values: Readonly<Record<string, number>>): ParsedFont =>
-  readFontOrThrow(writeSfnt(placeFont(font, values)))
+  readPlainFont(writeSfnt(placeFont(font, values)))
 
 const values = new WeakMap<object, ParsedFont>()
 

@@ -8,12 +8,12 @@ import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import type { OfficeError } from "../../OfficeError.ts"
-import { Path } from "../render/geometry.ts"
+import { type Box, Path } from "../render/geometry.ts"
 import type { Outlines } from "../render/outlines.ts"
 import { i16 } from "../shaping/tables.ts"
 import type { ParsedFont } from "../ttf.ts"
 import { colrGlyphs, readColr, writeColr } from "./colr.ts"
-import { type Color, type Paint, solid } from "./paint.ts"
+import { around, boundsOf, type Color, type Paint, solid } from "./paint.ts"
 import { readPalettes } from "./palettes.ts"
 import { type Pictures, readCbdt, readSbix, subsetCbdt, subsetSbix } from "./pictures.ts"
 import { readSvgGlyphs, subsetSvg } from "./svgGlyphs.ts"
@@ -23,10 +23,14 @@ export interface ColorFont {
   readonly has: (glyph: number) => boolean
   /** What a glyph is made of, when `text` is the color of the text; its outline if it has no more. */
   readonly read: (glyph: number, text: Color) => Effect.Effect<ReadonlyArray<Paint>, OfficeError>
+  /** The box around a glyph made of layers or a picture; that of a drawing is not known before it is read. */
+  readonly boxOf: (glyph: number) => Box | undefined
 }
 
 /** The entry of a palette that stands for the color of the text. */
 const textEntry = 0xffff
+
+const black: Color = { red: 0, green: 0, blue: 0, alpha: 1 }
 
 const colorFonts = new WeakMap<ParsedFont, ColorFont>()
 
@@ -78,24 +82,44 @@ const readColorFont = (font: ParsedFont, outlines: () => Outlines | undefined): 
     return path
   }
 
+  const layersOf = (glyph: number, text: Color): ReadonlyArray<Paint> | undefined =>
+    colr?.read(glyph, {
+      outline,
+      page: {
+        x0: 0 - unitsPerEm,
+        y0: 0 - unitsPerEm,
+        x1: (font.advanceWidths[glyph] ?? 0) + unitsPerEm,
+        y1: unitsPerEm * 2
+      },
+      color: (entry, alpha) => {
+        const color = entry === textEntry ? text : palette[entry] ?? text
+        return { ...color, alpha: color.alpha * Num.clamp(alpha, { minimum: 0, maximum: 1 }) }
+      }
+    })
+
   return {
+    boxOf: (glyph) => {
+      if (colr?.has(glyph) === true) {
+        const clip = colr.clipOf(glyph)
+        if (clip !== undefined) return clip
+        const layers = colr.layersOf(glyph)
+        // The boxes the font gives for the outlines, as HarfBuzz takes them
+        return layers.length === 0
+          ? boundsOf(layersOf(glyph, black) ?? [])
+          : around(Arr.flatMap(layers, (layer) => {
+            const box = font.shaping.outlineBox(layer)
+            return box === undefined || (box.xMin === box.xMax && box.yMin === box.yMax)
+              ? []
+              : [{ x0: box.xMin, y0: box.yMin, x1: box.xMax, y1: box.yMax }]
+          }))
+      }
+      const picture = pictures?.read(glyph)
+      return picture === undefined ? undefined : boundsOf([picture])
+    },
     has: (glyph) => colr?.has(glyph) === true || svg?.has(glyph) === true || pictures?.has(glyph) === true,
     read: (glyph, text) =>
       Effect.gen(function*() {
-        const page = {
-          x0: 0 - unitsPerEm,
-          y0: 0 - unitsPerEm,
-          x1: (font.advanceWidths[glyph] ?? 0) + unitsPerEm,
-          y1: unitsPerEm * 2
-        }
-        const layers = colr?.read(glyph, {
-          outline,
-          page,
-          color: (entry, alpha) => {
-            const color = entry === textEntry ? text : palette[entry] ?? text
-            return { ...color, alpha: color.alpha * Num.clamp(alpha, { minimum: 0, maximum: 1 }) }
-          }
-        })
+        const layers = layersOf(glyph, text)
         if (layers !== undefined) return layers
         const drawn = svg === undefined
           ? undefined

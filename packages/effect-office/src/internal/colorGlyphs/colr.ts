@@ -276,6 +276,10 @@ export interface ColorSource {
 export const readColr = (colr: Uint8Array): {
   readonly has: (glyph: number) => boolean
   readonly read: (glyph: number, source: ColorSource) => ReadonlyArray<Paint> | undefined
+  /** The glyphs that the layers of a glyph in the older form are the outlines of. */
+  readonly layersOf: (glyph: number) => ReadonlyArray<number>
+  /** The box the font gives for a glyph. */
+  readonly clipOf: (glyph: number) => Box | undefined
 } => {
   const parts = partsOf(colr)
 
@@ -420,6 +424,13 @@ export const readColr = (colr: Uint8Array): {
   }
 
   return {
+    clipOf,
+    layersOf: (glyph) => {
+      const [first, count] = layersAt(colr, parts, glyph) ?? [0, 0]
+      return paintAt(colr, parts, glyph) !== undefined || count === 0
+        ? []
+        : Arr.makeBy(count, (i) => u16(colr, parts.layers + (first + i) * 4))
+    },
     has: (glyph) => paintAt(colr, parts, glyph) !== undefined || layersAt(colr, parts, glyph) !== undefined,
     read: (glyph, source) => {
       const start = paintAt(colr, parts, glyph)

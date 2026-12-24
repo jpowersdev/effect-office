@@ -103,6 +103,29 @@ describe("Pdf rich text", () => {
       assert.strictEqual(page!.lines.length, 1)
     }))
 
+  it.effect("keeps highlights and lines straight where a list of fonts changes font", () =>
+    Effect.gen(function*() {
+      const doc = drawn([{
+        op: "text",
+        text: "see \u2713",
+        x: 0,
+        y: 50,
+        highlight: "FFFF00",
+        strike: true,
+        font: ["serif", "dingbats"]
+      }])
+      const content = yield* contentOf(doc)
+      const boxes = Arr.map(Arr.fromIterable(content.matchAll(/(\S+) (\S+) re f/g)), ([, width, height]) => [
+        Number(width) > 0,
+        height
+      ])
+      assert.strictEqual(boxes.length, 4)
+      assert.deepStrictEqual(boxes[0], boxes[1])
+      assert.deepStrictEqual(boxes[2], boxes[3])
+      const rises = Arr.map(Arr.fromIterable(content.matchAll(/ (\S+) \S+ \S+ re f/g)), ([, y]) => y)
+      assert.deepStrictEqual([rises[0], rises[2]], [rises[1], rises[3]])
+    }))
+
   it.effect("makes a span's link cover just that span", () =>
     Effect.gen(function*() {
       const doc = yield* flowed([

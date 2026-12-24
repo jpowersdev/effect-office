@@ -239,24 +239,39 @@ const program = (variableFont: Uint8Array) =>
 
 `font.axes` says what can be changed and how far, and `font.instances` lists the styles the font has names for, with their values. A value outside of an axis fails instead of being moved to the nearest one.
 
+### Several fonts for one text
+
+No font has every character. A list in `font` says where to look: each letter comes from the first font that has it. The standard fonts can be in the list too:
+
+```ts
+import { Pdf } from "@jpowersdev/effect-office"
+
+const names = Pdf.paragraph("Mia Chen, 陳美雅, مريم حداد", { font: ["sans", "Chinese", "Arabic"], size: 12 })
+```
+
+- Emoji come from the first font that has them in color. A sign that can be either, such as ❤ or ©, comes from the first font that has it, unless it is written as an emoji, with the character U+FE0F after it.
+- The height of a highlight, and where underlines go, are those of the first font, so they stay straight.
+- `Font.runs` divides a text the same way, for text you draw yourself.
+
 ### Color fonts and emoji
 
 Glyphs with colors of their own, as emoji have, keep them in PDFs, in page images and as SVG. All four kinds of color font work: layers and gradients (`COLR`), pictures (`sbix` and `CBDT`) and SVG drawings. Emoji of several characters, such as flags, families and skin tones, become one glyph when the font has it.
 
-Text takes its glyphs from one font, so give emoji a span in the emoji font:
+Register an emoji font and put it in the list after the font for text:
 
 ```ts
 import { Effect } from "effect"
 import { Font, Pdf } from "@jpowersdev/effect-office"
 
-const program = (emojiFont: Uint8Array) =>
+const program = (textFont: Uint8Array, emojiFont: Uint8Array) =>
   Effect.gen(function* () {
     const emoji = yield* Font.decode(emojiFont)
     const doc = Pdf.empty.pipe(
+      Pdf.registerFont("Body", textFont),
       Pdf.registerFont("Emoji", emoji),
       Pdf.append([
         Pdf.page([
-          Pdf.paragraph(["All shifts are filled ", { text: "🎉", font: "Emoji" }])
+          Pdf.paragraph("All shifts are filled 🎉", { font: ["Body", "Emoji"] })
         ])
       ])
     )

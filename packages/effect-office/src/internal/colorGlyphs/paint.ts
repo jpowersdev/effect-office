@@ -160,7 +160,8 @@ export const boxPath = ({ x0, x1, y0, y1 }: Box): Path => {
   return path
 }
 
-const around = (boxes: ReadonlyArray<Box>): Box | undefined =>
+/** The box around some boxes. */
+export const around = (boxes: ReadonlyArray<Box>): Box | undefined =>
   !Arr.isReadonlyArrayNonEmpty(boxes) ? undefined : Arr.reduce(boxes, boxes[0], (a, b) => ({
     x0: Math.min(a.x0, b.x0),
     y0: Math.min(a.y0, b.y0),

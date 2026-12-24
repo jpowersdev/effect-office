@@ -31,7 +31,8 @@ import { writePalette } from "./internal/colorGlyphs/palettes.ts"
 import { hexOf, markupWriter } from "./internal/colorGlyphs/svgPaint.ts"
 import { writeWoff, writeWoff2 } from "./internal/fontFile.ts"
 import { readVariations } from "./internal/fontInstance.ts"
-import { featuresOf, type ShapedGlyph, shapeText } from "./internal/fontShape.ts"
+import { divideByFont } from "./internal/fontList.ts"
+import { featuresOf, hasText, type ShapedGlyph, shapeText } from "./internal/fontShape.ts"
 import {
   colorsOf,
   drawableFont,
@@ -42,6 +43,7 @@ import {
   loadFonts,
   outlinesOf,
   parsedOf,
+  readPlainFont,
   subsetFont,
   tablesOf,
   withTables
@@ -51,7 +53,7 @@ import { applyX, applyY, cubicTo, lineTo, type Matrix, moveTo, multiply } from "
 import type { Outlines } from "./internal/render/outlines.ts"
 import { charactersFor, glyphsFor } from "./internal/shaping/closure.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
-import { allNames, fontError, type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
+import { allNames, fontError, type ParsedFont } from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 const TypeId = "~effect-office/Font"
@@ -625,6 +627,57 @@ export const measure: {
 })
 
 /**
+ * Divides text into runs by the font each letter comes from, for text that no single font has.
+ *
+ * **Details**
+ *
+ * Each letter comes from the first font of the list that has it, with its marks, and one that none
+ * has from the first font. Emoji come from the first font that has them in color, unless they are
+ * written as plain signs (with U+FE0E). The runs are in the order the text is read, and together they
+ * are the whole text.
+ *
+ * **Gotchas**
+ *
+ * Fonts for emoji often have digits and a space of their own, so put them after the font for text.
+ *
+ * **Example** (Measuring text with emoji in it)
+ *
+ * ```ts
+ * import { Array } from "effect"
+ * import { Font } from "@jpowersdev/effect-office"
+ *
+ * const widthOf = (text: Font.Font, emoji: Font.Font, message: string): number =>
+ *   Array.reduce(
+ *     Font.runs([text, emoji], message),
+ *     0,
+ *     (width, run) => width + Font.measure(run.font, run.text, { size: 12 })
+ *   )
+ * ```
+ *
+ * @see svg to draw each run
+ * @stability experimental
+ * @category splitting
+ * @since 0.13.0
+ */
+export const runs: {
+  (text: string): (
+    self: Arr.NonEmptyReadonlyArray<Font>
+  ) => ReadonlyArray<{ readonly font: Font; readonly text: string }>
+  (self: Arr.NonEmptyReadonlyArray<Font>, text: string): ReadonlyArray<{ readonly font: Font; readonly text: string }>
+} = dual(2, (self: Arr.NonEmptyReadonlyArray<Font>, text: string) => {
+  const fonts = Arr.map(self, (font) => {
+    const parsed = parsedOf(font)
+    const colors = colorsOf(parsed)
+    return {
+      font,
+      has: (text: string) => hasText(parsed, text),
+      isColored: (text: string) => Arr.some(shapeText(parsed, text), (glyph) => colors.has(glyph.id))
+    }
+  })
+  return Arr.map(divideByFont(fonts, text), (run) => ({ font: run.font.font, text: run.text }))
+})
+
+/**
  * Breaks text into lines no wider than `width`, as paragraphs in a PDF are broken.
  *
  * **Details**
@@ -925,7 +978,7 @@ export const subset: {
     const colors = new Map([...cut.colors, ...drawings])
     return yield* Effect.try({
       try: () =>
-        fromParsed(readFontOrThrow(subsetFont(cut.parsed, cut.glyphs, cut.characters, true, cut.variants, colors))),
+        fromParsed(readPlainFont(subsetFont(cut.parsed, cut.glyphs, cut.characters, true, cut.variants, colors))),
       catch: cutError
     })
   }))

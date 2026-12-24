@@ -4,8 +4,6 @@ Directions for `@jpowersdev/effect-office` and its companion CLI. Unscheduled an
 
 ## Next
 
-- **The rest of `Font`** — `Font` and `Pdf` lay out text of every script as HarfBuzz does, across the page and down it, in any weight or width of a variable font, with emoji and other glyphs in their colors. Still to come:
-  - A list of fonts for one text, so that emoji or another script in it come from a second font.
 - **Slide rendering** — pure-TS `Pptx` and `Odp` to SVG rendering with slide masters, themes, preset shapes, and text drawn with `Font`.
 - **UI viewers (`@jpowersdev/effect-office/ui`)** — host-agnostic `effect/ui` viewers and editors for prose, workbooks, slides, email, calendars, and contacts on a tree-shakeable subpath export.
 

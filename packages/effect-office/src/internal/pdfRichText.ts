@@ -21,6 +21,13 @@ import { invert } from "./render/geometry.ts"
 export interface RunStyle<F> {
   readonly font: F
   readonly face: Face
+  /**
+   * The first font of the list this one was chosen from. The box of the text and the lines on it go by it, so
+   * that they do not jump where the font changes.
+   */
+  readonly mainFace: Face
+  /** The same style in the font of the list that has a text; left out when there is only one font. */
+  readonly inFontFor?: ((text: string) => RunStyle<F>) | undefined
   /** The size glyphs are drawn at, in points (smaller for superscript and subscript). */
   readonly size: number
   /** The size the line height is worked out from. */
@@ -148,9 +155,11 @@ const measureRun = <F>(style: RunStyle<F>, text: string, run?: TextRun, wordSpac
       ...(wordSpacing === 0 ? {} : { wordSpacing: wordSpacing * 1000 / style.size })
     })
 
-const ellipsisFor = <F>(style: RunStyle<F>): string => {
-  const [glyph] = style.face.glyphs("\u2026")
-  return glyph !== undefined && glyph.char === "\u2026" && glyph.id !== 0 ? "\u2026" : "..."
+const styleFor = <F>(style: RunStyle<F>, text: string): RunStyle<F> => style.inFontFor?.(text) ?? style
+
+const ellipsisFor = <F>(last: RunStyle<F>): Suffix<F> => {
+  const style = styleFor(last, "\u2026")
+  return style.face.has("\u2026") ? { text: "\u2026", style } : { text: "...", style: styleFor(last, ".") }
 }
 
 interface Source<F> {
@@ -262,7 +271,7 @@ const piecesOf = <F>(
       pieces.push({ text, style, level, run })
     }
   }
-  if (hyphen && end > start) append("-", styles[styleOf[end - 1]!]!, levels?.[end - 1 - start] ?? 0)
+  if (hyphen && end > start) append("-", styleFor(styles[styleOf[end - 1]!]!, "-"), levels?.[end - 1 - start] ?? 0)
   if (suffix !== undefined) append(suffix.text, suffix.style, baseAt(source, start))
   return pieces
 }
@@ -418,7 +427,7 @@ export const fitLines = <F>(
     const available = widthOf(count - 1)
     let end = range.end
     const fitsWith = (e: number) =>
-      measureRange(source, range.start, e, false) + measureRun(lastStyle, mark) <= available
+      measureRange(source, range.start, e, false) + measureRun(mark.style, mark.text) <= available
     while (end > range.start && !fitsWith(end)) end--
     while (end > range.start && (source.chars[end - 1] === " " || invisible.has(source.chars[end - 1]!))) end--
     const shortened = lineOf(
@@ -427,7 +436,7 @@ export const fitLines = <F>(
       options,
       count === 1 ? options.indent ?? 0 : 0,
       available,
-      { text: mark, style: lastStyle }
+      mark
     )
     lines = [...Arr.take(lines, count - 1), shortened]
   }
@@ -507,7 +516,7 @@ export const writeLine = <F>(
   const ops: Array<string> = []
   const links: Array<TextLink> = []
   const box = (piece: Piece<F>) => {
-    const { face, size, vertical } = piece.style
+    const { mainFace: face, size, vertical } = piece.style
     const middle = vertical === undefined ? 0 : middleOf(face)
     const top = ((face.ascent - middle) / face.unitsPerEm) * size
     const bottom = ((face.descent - middle) / face.unitsPerEm) * size
@@ -549,14 +558,15 @@ export const writeLine = <F>(
     const { style } = piece
     if (!style.underline && !style.strike) continue
     const thickness = Math.max(0.5, style.size / 18)
-    const xHeight = style.face.xHeight > 0 ? style.face.xHeight / style.face.unitsPerEm : 0.5
+    const { mainFace } = style
+    const xHeight = mainFace.xHeight > 0 ? mainFace.xHeight / mainFace.unitsPerEm : 0.5
     const marks: Array<number> = []
     if (style.vertical === undefined) {
       if (style.underline) marks.push(style.rise - style.size * 0.12)
       if (style.strike) marks.push(style.rise + style.size * xHeight * 0.5)
     } else {
       // On the right of the letters, or under them where the whole line lies on its side
-      const under = 0 - middleOf(style.face) / style.face.unitsPerEm - 0.12
+      const under = 0 - middleOf(mainFace) / mainFace.unitsPerEm - 0.12
       if (style.underline) marks.push(style.rise + style.size * (style.vertical === "sideways" ? under : 0.56))
       if (style.strike) marks.push(style.rise)
     }

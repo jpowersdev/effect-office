@@ -233,6 +233,38 @@ describe("glyphs in color", () => {
     }))
 })
 
+describe("vertical text", () => {
+  it.effect("hangs glyphs from the tops of their layers and pictures, as HarfBuzz does", () =>
+    Effect.gen(function*() {
+      const shape = Effect.fnUntraced(function*(name: string, text: string) {
+        const font = yield* fontOf(name)
+        const glyphs = Font.shape(font, text, { writingMode: "vertical-rl", textOrientation: "upright" })
+        return Arr.map(glyphs, ({ xOffset, yAdvance, yOffset }) => [xOffset, yOffset, yAdvance])
+      })
+      const shown = yield* Effect.all([
+        shape("color-sbix.ttf", "a"),
+        shape("color-cbdt.ttf", "a"),
+        shape("color-layers.ttf", "O"),
+        shape("color-paint.ttf", "a")
+      ], { concurrency: 1 })
+      assert.deepStrictEqual(shown, [
+        [[-450, -800, -1000]],
+        [[-450, -800, -1000]],
+        [[-450, -850, -1000]],
+        [[-450, -850, -1000]]
+      ])
+    }))
+
+  it.effect("keeps the parts of an emoji together", () =>
+    Effect.gen(function*() {
+      const font = yield* fontOf("color-sbix.ttf")
+      const sideways = (text: string) =>
+        Arr.map(Font.shape(font, text, { writingMode: "vertical-rl" }), (glyph) => glyph.sideways)
+      assert.deepStrictEqual(sideways("\u27a1"), [true])
+      assert.deepStrictEqual(sideways("\u{1f3c3}\u200d\u27a1"), [false, false])
+    }))
+})
+
 describe("svg", () => {
   it.effect("draws layers in their colors, and the rest in the color of the text", () =>
     Effect.gen(function*() {
