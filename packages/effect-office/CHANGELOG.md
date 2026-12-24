@@ -1,5 +1,32 @@
 # @jpowersdev/effect-office
 
+## 0.12.0
+
+### Minor Changes
+
+- [#52](https://github.com/jpowersdev/effect-office/pull/52) [`56a0c91`](https://github.com/jpowersdev/effect-office/commit/56a0c9159c82b92d5561b06871872b23f2a48910) Thanks [@jpowersdev](https://github.com/jpowersdev)! - `Font`, and text in PDFs, puts accents on letters by their shapes when a font does not say where they go. Letters of connected scripts join at the height the font gives them (`curs`).
+
+- [#50](https://github.com/jpowersdev/effect-office/pull/50) [`5af880c`](https://github.com/jpowersdev/effect-office/commit/5af880c2efc4f29895a53b1ca9f658203cf764f6) Thanks [@jpowersdev](https://github.com/jpowersdev)! - A `Font` module reads, measures and writes fonts, and text in PDFs is laid out as browsers do it:
+  
+  - `Font.decode` reads `.ttf`, `.otf`, `.ttc`, `.woff` and `.woff2` files. `Font.shape` lays out a line with the font's ligatures, kerning, accents and optional features, `Font.measure` and `Font.breakLines` measure and break text, `Font.path` turns text into SVG path data, and `Font.subset` and `Font.encode` write smaller fonts and web fonts.
+  - `Pdf.registerFont` takes web fonts and font collections, and `Pdf.registerFont`, `Pptx.registerFont` and the `findFont` option of `Pdf.render` take a `Font`.
+  - Text in a font registered with `Pdf.registerFont` uses the font's ligatures and places accents where the font says, so its widths and line breaks can change a little. The `fontFeatures` text style turns OpenType features on and off, such as `{ liga: false }`.
+  - Fonts with cubic outlines (`.otf`) are cut down to the glyphs a PDF uses, as TrueType fonts already were.
+  - Characters that share a glyph, such as a space and a no-break space, stay apart when the text of a PDF is copied or extracted.
+
+- [#53](https://github.com/jpowersdev/effect-office/pull/53) [`9c8d442`](https://github.com/jpowersdev/effect-office/commit/9c8d44211e9713f8777a2ca94ba119f74c41bc76) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Text of every script, and text from right to left:
+  
+  - `Font`, and text in PDFs in a registered font, lay out Arabic, Hebrew, the scripts of India and Southeast Asia and all others as HarfBuzz does, checked against HarfBuzz's own tests. Fonts that use Apple's layout tables are laid out with them.
+  - Lines that mix directions follow the Unicode bidirectional algorithm. `Font.shape` gives glyphs from left to right as they are seen, and takes a `direction`.
+  - PDF paragraphs, list items and table cells that start with a Hebrew or Arabic letter run from right to left and start on the right, unless `align` says otherwise. `direction` sets this for a page, a flow, a paragraph, a list, a table, a cell or drawn text, and `rightToLeft` for a box. With `"rtl"`, tables have their first column on the right and bullets go on the right.
+  - `characterSpacing` goes after letters, no longer after each accent, and joined scripts such as Arabic get none.
+  - `Pdf.text`, `Pdf.extractText` and `Pdf.textContent` give Hebrew and Arabic in the order they are read, with plain letters in place of presentation forms. They use the `/ActualText` of a file where it has one.
+  - `Pdf.TextMetrics` lines say their `direction`.
+
+### Patch Changes
+
+- [#54](https://github.com/jpowersdev/effect-office/pull/54) [`48deaf5`](https://github.com/jpowersdev/effect-office/commit/48deaf5cdf09543f72237b4c5e55ea45b072dfcf) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Text in scripts whose fonts have many rules, such as Arabic, Hindi and Urdu, is laid out faster. Which rules start at which glyphs is worked out once for each font instead of tried on every line. A damaged font that asks for more work than is allowed no longer makes text layout crash.
+
 ## 0.11.0
 
 ### Minor Changes
