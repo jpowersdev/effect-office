@@ -47,6 +47,8 @@ swift quartz.swift "$out/pdf/quartz.pdf" "$fonts/NotoSans_400Regular.ttf" "$font
 
 # Fonts, with the layout HarfBuzz gives them
 "$py" fonts.py "$out/fonts"
+"$py" variable_fonts.py "$out/fonts"
+"$py" color_fonts.py "$out/fonts"
 
 # XLSX (SheetJS writes JavaScript dates in local time, so run it in UTC)
 TZ=UTC node xlsx.cjs "$out/xlsx"

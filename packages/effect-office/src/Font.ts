@@ -22,28 +22,36 @@ import { dual } from "effect/Function"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
+import * as Rec from "effect/Record"
 import * as Str from "effect/String"
 import type { Hyphenator } from "./Hyphenation.ts"
+import { hasColors, palettesOf, readTextColor, subsetColors, subsetDrawings } from "./internal/colorGlyphs/colorFont.ts"
+import type { Color } from "./internal/colorGlyphs/paint.ts"
+import { writePalette } from "./internal/colorGlyphs/palettes.ts"
+import { hexOf, markupWriter } from "./internal/colorGlyphs/svgPaint.ts"
 import { writeWoff, writeWoff2 } from "./internal/fontFile.ts"
 import { readVariations } from "./internal/fontInstance.ts"
 import { featuresOf, type ShapedGlyph, shapeText } from "./internal/fontShape.ts"
 import {
+  colorsOf,
   drawableFont,
   fontBytes,
   instanceOf,
   link,
   loadFont,
   loadFonts,
+  outlinesOf,
   parsedOf,
   subsetFont,
-  tablesOf
+  tablesOf,
+  withTables
 } from "./internal/fontSource.ts"
 import { breakLines as breakText } from "./internal/lineBreak.ts"
-import { applyX, applyY, cubicTo, lineTo, type Matrix, moveTo } from "./internal/render/geometry.ts"
-import { type Outlines, readSfnt } from "./internal/render/outlines.ts"
+import { applyX, applyY, cubicTo, lineTo, type Matrix, moveTo, multiply } from "./internal/render/geometry.ts"
+import type { Outlines } from "./internal/render/outlines.ts"
 import { charactersFor, glyphsFor } from "./internal/shaping/closure.ts"
 import { addSoftHyphens } from "./internal/softHyphens.ts"
-import { fontError, type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
+import { allNames, fontError, type ParsedFont, readFontOrThrow } from "./internal/ttf.ts"
 import { OfficeError, Unsupported } from "./OfficeError.ts"
 
 const TypeId = "~effect-office/Font"
@@ -90,6 +98,29 @@ export interface Font {
     readonly name: string
     readonly values: Readonly<Record<string, number>>
   }>
+  /** Whether the font has glyphs with colors of their own, as emoji have. */
+  readonly hasColors: boolean
+  /** The sets of colors a font has for its glyphs, of which the first is used; empty for most fonts. */
+  readonly palettes: ReadonlyArray<Palette>
+}
+
+/**
+ * A set of colors that a font has for its glyphs.
+ *
+ * **Details**
+ *
+ * Colors are hex digits, as in `"0F766E"`, with two more for how opaque they are where they are not
+ * fully: `"0F766E80"`. `background` says what the font means the colors to be shown on, when it does.
+ *
+ * @see recolor to write with one of them, or with colors of your own
+ * @stability experimental
+ * @category models
+ * @since 0.13.0
+ */
+export interface Palette {
+  readonly name: string | undefined
+  readonly colors: ReadonlyArray<string>
+  readonly background: "light" | "dark" | "any" | undefined
 }
 
 /**
@@ -223,6 +254,17 @@ export interface TextOptions extends ShapeOptions {
   readonly characterSpacing?: number | undefined
 }
 
+const readPalettesOf = (parsed: ParsedFont): ReadonlyArray<Palette> => {
+  const palettes = palettesOf(parsed)
+  if (palettes.length === 0) return []
+  const names = allNames(parsed)
+  return Arr.map(palettes, ({ colors, dark, light, name }) => ({
+    name: name === undefined ? undefined : names.get(name),
+    colors: Arr.map(colors, hexOf),
+    background: light && dark ? "any" : light ? "light" : dark ? "dark" : undefined
+  }))
+}
+
 const fromParsed = (parsed: ParsedFont): Font => {
   const { axes, styles } = readVariations(parsed)
   return link({
@@ -242,8 +284,19 @@ const fromParsed = (parsed: ParsedFont): Font => {
     glyphCount: parsed.numGlyphs,
     features: featuresOf(parsed),
     axes,
-    instances: Arr.map(styles, ({ name, values }) => ({ name, values }))
+    instances: Arr.map(styles, ({ name, values }) => ({ name, values })),
+    hasColors: hasColors(parsed),
+    palettes: readPalettesOf(parsed)
   }, parsed)
+}
+
+const unsupported = (message: string): OfficeError => OfficeError.make({ reason: Unsupported.make({ message }) })
+
+const colorFrom = (text: string): Effect.Effect<Color, OfficeError> => {
+  const color = readTextColor(text)
+  return color === undefined
+    ? Effect.fail(unsupported(`"${text}" is not a color: write it as hex digits, such as "0F766E"`))
+    : Effect.succeed(color)
 }
 
 /**
@@ -353,6 +406,83 @@ export const instance: {
   2,
   (self: Font, values: Readonly<Record<string, number>>): Effect.Effect<Font, OfficeError> =>
     Effect.try({ try: () => fromParsed(instanceOf(parsedOf(self), values)), catch: fontError })
+)
+
+/**
+ * Gives a font whose glyphs have other colors: those of another of its palettes, or your own.
+ *
+ * **Details**
+ *
+ * `palette` is the place of one in the `palettes` of the font, the first when left out. `colors` are
+ * by their place in that palette, as hex digits like `"0F766E"`, with two more digits for how opaque
+ * a color is. The result has those colors as its only palette. Fails with an `OfficeError` when the
+ * font does not have the palette or the color, or when a color cannot be read.
+ *
+ * **Gotchas**
+ *
+ * Emoji that are pictures, as in Apple's font, have no palettes and keep their colors.
+ *
+ * **Example** (Writing in the colors of a brand)
+ *
+ * ```ts
+ * import { Font } from "@jpowersdev/effect-office"
+ *
+ * const inBrandColors = (font: Font.Font) => Font.recolor(font, { colors: { 0: "0F766E", 1: "F59E0B" } })
+ * ```
+ *
+ * @see Font for `palettes`, which say what a font has
+ * @stability experimental
+ * @category converting
+ * @since 0.13.0
+ */
+export const recolor: {
+  (
+    options: {
+      readonly palette?: number | undefined
+      readonly colors?: Readonly<Record<number, string>> | undefined
+    }
+  ): (self: Font) => Effect.Effect<Font, OfficeError>
+  (
+    self: Font,
+    options: {
+      readonly palette?: number | undefined
+      readonly colors?: Readonly<Record<number, string>> | undefined
+    }
+  ): Effect.Effect<Font, OfficeError>
+} = dual(
+  2,
+  (
+    self: Font,
+    options: {
+      readonly palette?: number | undefined
+      readonly colors?: Readonly<Record<number, string>> | undefined
+    }
+  ): Effect.Effect<Font, OfficeError> =>
+    Effect.gen(function*() {
+      const parsed = parsedOf(self)
+      const palettes = palettesOf(parsed)
+      const place = options.palette ?? 0
+      const palette = palettes[place]
+      if (palette === undefined) {
+        return yield* unsupported(
+          palettes.length === 0
+            ? "The font has no palettes"
+            : `The font has no palette ${place}, only 0 to ${palettes.length - 1}`
+        )
+      }
+      const colors = [...palette.colors]
+      for (const [key, value] of Rec.toEntries(options.colors ?? {})) {
+        const entry = Number(key)
+        if (colors[entry] === undefined) {
+          return yield* unsupported(`The palette of the font has no color ${key}, only 0 to ${colors.length - 1}`)
+        }
+        colors[entry] = yield* colorFrom(value)
+      }
+      return yield* Effect.try({
+        try: () => fromParsed(withTables(parsed, new Map([["CPAL", writePalette(colors)]]))),
+        catch: fontError
+      })
+    })
 )
 
 /**
@@ -539,23 +669,49 @@ export const breakLines: {
     )
 )
 
-const outlines = new WeakMap<ParsedFont, Outlines>()
+const shown = (value: number): string => String(Num.round(value, 3) + 0)
 
-const outlinesOf = (font: ParsedFont): Outlines | undefined => {
-  const known = outlines.get(font)
-  if (known !== undefined) return known
-  try {
-    const drawn = drawableFont(font)
-    const read = readSfnt(drawn.bytes, drawn.directory)
-    if (read !== undefined) outlines.set(font, read)
-    return read
-  } catch {
-    // A font cut short reads past its end
-    return undefined
-  }
+/** The glyphs of a line, each with where it goes from text space, where the size is 1 and y goes up. */
+const placesOf = (
+  self: Font,
+  text: string,
+  options: TextOptions & { readonly x?: number | undefined; readonly y?: number | undefined }
+): ReadonlyArray<{ readonly glyph: ShapedGlyph; readonly place: Matrix }> => {
+  const { size } = options
+  const scale = size / self.unitsPerEm
+  let x = options.x ?? 0
+  let y = options.y ?? 0
+  const isVertical = options.writingMode !== undefined && options.writingMode !== "horizontal-tb"
+  return Arr.map(laidOut(self, text, options), (glyph) => {
+    const left = x + glyph.xOffset * scale
+    const top = y - glyph.yOffset * scale
+    const spacing = glyph.endsLetter ? options.characterSpacing ?? 0 : 0
+    x += glyph.xAdvance * scale + (isVertical ? 0 : spacing)
+    y += (isVertical ? spacing : 0) - glyph.yAdvance * scale
+    return { glyph, place: glyph.sideways ? [0, size, size, 0, left, top] : [size, 0, 0, 0 - size, left, top] }
+  })
 }
 
-const shown = (value: number): string => String(Num.round(value, 3) + 0)
+/** The outline of a glyph at its place, as path data. */
+const drawn = (font: Outlines | undefined, glyph: number, place: Matrix): string => {
+  if (font === undefined) return ""
+  const matrix = multiply(font.matrix, place)
+  const { commands, points } = font.outline(glyph)
+  const out: Array<string> = []
+  let at = 0
+  const next = (): string => {
+    const px = points[at++]!
+    const py = points[at++]!
+    return `${shown(applyX(matrix, px, py))} ${shown(applyY(matrix, px, py))}`
+  }
+  for (const command of commands) {
+    if (command === moveTo) out.push(`M${next()}`)
+    else if (command === lineTo) out.push(`L${next()}`)
+    else if (command === cubicTo) out.push(`C${next()} ${next()} ${next()}`)
+    else out.push("Z")
+  }
+  return Arr.join(out, "")
+}
 
 /**
  * Draws one line of text as SVG path data, for text that has to look the same without the font.
@@ -603,39 +759,105 @@ export const path: {
   options: TextOptions & { readonly x?: number | undefined; readonly y?: number | undefined }
 ): string => {
   const font = outlinesOf(parsedOf(self))
-  if (font === undefined) return ""
-  const scale = options.size / self.unitsPerEm
-  const out: Array<string> = []
-  let x = options.x ?? 0
-  let y = options.y ?? 0
-  const isVertical = options.writingMode !== undefined && options.writingMode !== "horizontal-tb"
-  for (const glyph of laidOut(self, text, options)) {
-    const [a, b, c, d, e, f] = font.matrix
-    const { size } = options
-    const left = x + glyph.xOffset * scale
-    const top = y - glyph.yOffset * scale
-    const place: Matrix = glyph.sideways
-      ? [b * size, a * size, d * size, c * size, f * size + left, e * size + top]
-      : [a * size, -b * size, c * size, -d * size, e * size + left, -f * size + top]
-    const { commands, points } = font.outline(glyph.id)
-    let at = 0
-    const next = (): string => {
-      const px = points[at++]!
-      const py = points[at++]!
-      return `${shown(applyX(place, px, py))} ${shown(applyY(place, px, py))}`
-    }
-    for (const command of commands) {
-      if (command === moveTo) out.push(`M${next()}`)
-      else if (command === lineTo) out.push(`L${next()}`)
-      else if (command === cubicTo) out.push(`C${next()} ${next()} ${next()}`)
-      else out.push("Z")
-    }
-    const spacing = glyph.endsLetter ? options.characterSpacing ?? 0 : 0
-    x += glyph.xAdvance * scale + (isVertical ? 0 : spacing)
-    y += (isVertical ? spacing : 0) - glyph.yAdvance * scale
-  }
-  return Arr.join(out, "")
+  return Arr.join(Arr.map(placesOf(self, text, options), ({ glyph, place }) => drawn(font, glyph.id, place)), "")
 })
+
+/**
+ * Draws one line of text as SVG elements, with the colors that emoji and other glyphs have.
+ *
+ * **Details**
+ *
+ * The result goes inside an `<svg>` element. The baseline starts at `x` and `y`, as for `path`, and y
+ * goes down the page. `color` is for the glyphs without colors of their own, as hex digits like
+ * `"0F766E"`; they are black when it is left out. Text without a mark gives an empty string. Fails
+ * with an `OfficeError` when the color cannot be read.
+ *
+ * Gradients and masks have names that are made from what is in them, so several results can be in one
+ * document.
+ *
+ * **Gotchas**
+ *
+ * Text drawn as shapes cannot be searched, selected or read aloud.
+ *
+ * **Example** (Showing emoji in an SVG)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Font } from "@jpowersdev/effect-office"
+ *
+ * const badge = Effect.fnUntraced(function*(font: Font.Font, text: string) {
+ *   const width = Font.measure(font, text, { size: 24 })
+ *   const drawn = yield* Font.svg(font, text, { size: 24, y: 24, color: "334155" })
+ *   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="32">${drawn}</svg>`
+ * })
+ * ```
+ *
+ * @see path for the outlines alone
+ * @stability experimental
+ * @category converting
+ * @since 0.13.0
+ */
+export const svg: {
+  (
+    text: string,
+    options: TextOptions & {
+      readonly x?: number | undefined
+      readonly y?: number | undefined
+      readonly color?: string | undefined
+    }
+  ): (self: Font) => Effect.Effect<string, OfficeError>
+  (
+    self: Font,
+    text: string,
+    options: TextOptions & {
+      readonly x?: number | undefined
+      readonly y?: number | undefined
+      readonly color?: string | undefined
+    }
+  ): Effect.Effect<string, OfficeError>
+} = dual(
+  3,
+  Effect.fnUntraced(function*(
+    self: Font,
+    text: string,
+    options: TextOptions & {
+      readonly x?: number | undefined
+      readonly y?: number | undefined
+      readonly color?: string | undefined
+    }
+  ) {
+    const parsed = parsedOf(self)
+    const color = yield* colorFrom(options.color ?? "000000")
+    const colors = colorsOf(parsed)
+    const writer = markupWriter()
+    const out: Array<string> = []
+    // Glyphs of one color are a single path
+    let plain = ""
+    const endPlain = () => {
+      if (plain !== "") out.push(writer.path(plain, color))
+      plain = ""
+    }
+    for (const { glyph, place } of placesOf(self, text, options)) {
+      if (!colors.has(glyph.id)) {
+        plain += drawn(outlinesOf(parsed), glyph.id, place)
+        continue
+      }
+      endPlain()
+      const paints = yield* colors.read(glyph.id, color)
+      const markup = writer.write(paints)
+      const unit = 1 / self.unitsPerEm
+      const [a, b, c, d, e, f] = place
+      if (markup !== "") out.push(writer.moved(markup, [a * unit, b * unit, c * unit, d * unit, e, f]))
+    }
+    endPlain()
+    return `${writer.definitions()}${Arr.join(out, "")}`
+  })
+)
+
+const cutError = (cause: unknown): OfficeError =>
+  Predicate.isTagged(cause, "OfficeError")
+    ? cause as OfficeError
+    : OfficeError.make({ reason: Unsupported.make({ message: `The font cannot be cut down: ${String(cause)}` }) })
 
 /**
  * Cuts a font down to the characters of a text, for a smaller file to send along with it.
@@ -650,6 +872,7 @@ export const path: {
  *
  * - Fonts in a PDF are cut down as it is written, so there is no need to do it before.
  * - A variable font keeps only its default style. Take the `instance` you want first.
+ * - The emoji font of Apple stays large, as the rules it has for joining emoji reach most of its glyphs.
  * - Check that the font's license allows it: some forbid changed copies.
  *
  * **Example** (Making a web font for a heading)
@@ -671,30 +894,38 @@ export const subset: {
   (text: string): (self: Font) => Effect.Effect<Font, OfficeError>
   (self: Font, text: string): Effect.Effect<Font, OfficeError>
 } = dual(2, (self: Font, text: string): Effect.Effect<Font, OfficeError> =>
-  Effect.try({
-    try: () => {
-      const parsed = parsedOf(self)
-      const { face } = parsed.shaping
-      const characters = new Map<number, number>()
-      const glyphs = new Set<number>([0])
-      const variants = new Map<number, Map<number, number>>()
-      const add = (glyph: number): boolean => glyph !== 0 && glyph < parsed.numGlyphs && glyphs.add(glyph) !== undefined
-      const codes = Arr.map(Array.from(text), (char) => Option.getOrElse(Str.codePointAt(0)(char), () => 0))
-      for (let i = 1; i < codes.length; i++) {
-        const [code, selector] = [codes[i - 1]!, codes[i]!]
-        const variant = face.characters.variant(code, selector)
-        if (add(variant)) {
-          variants.set(selector, (variants.get(selector) ?? new Map<number, number>()).set(code, variant))
+  Effect.gen(function*() {
+    const cut = yield* Effect.try({
+      try: () => {
+        const parsed = drawableFont(parsedOf(self))
+        const { face } = parsed.shaping
+        const characters = new Map<number, number>()
+        const glyphs = new Set<number>([0])
+        const variants = new Map<number, Map<number, number>>()
+        const add = (glyph: number): boolean =>
+          glyph !== 0 && glyph < parsed.numGlyphs && glyphs.add(glyph) !== undefined
+        const codes = Arr.map(Array.from(text), (char) => Option.getOrElse(Str.codePointAt(0)(char), () => 0))
+        for (let i = 1; i < codes.length; i++) {
+          const [code, selector] = [codes[i - 1]!, codes[i]!]
+          const variant = face.characters.variant(code, selector)
+          if (add(variant)) {
+            variants.set(selector, (variants.get(selector) ?? new Map<number, number>()).set(code, variant))
+          }
         }
-      }
-      for (const code of charactersFor(face, codes)) {
-        const glyph = face.characters.glyph(code)
-        if (add(glyph)) characters.set(code, glyph)
-      }
-      return fromParsed(readFontOrThrow(subsetFont(parsed, glyphsFor(face, glyphs), characters, true, variants)))
-    },
-    catch: (cause) =>
-      Predicate.isTagged(cause, "OfficeError")
-        ? cause as OfficeError
-        : OfficeError.make({ reason: Unsupported.make({ message: `The font cannot be cut down: ${String(cause)}` }) })
+        for (const code of charactersFor(face, codes)) {
+          const glyph = face.characters.glyph(code)
+          if (add(glyph)) characters.set(code, glyph)
+        }
+        const wanted = glyphsFor(face, glyphs)
+        return { parsed, characters, variants, glyphs: wanted, colors: subsetColors(parsed, wanted) }
+      },
+      catch: cutError
+    })
+    const drawings = yield* subsetDrawings(cut.parsed, cut.glyphs)
+    const colors = new Map([...cut.colors, ...drawings])
+    return yield* Effect.try({
+      try: () =>
+        fromParsed(readFontOrThrow(subsetFont(cut.parsed, cut.glyphs, cut.characters, true, cut.variants, colors))),
+      catch: cutError
+    })
   }))

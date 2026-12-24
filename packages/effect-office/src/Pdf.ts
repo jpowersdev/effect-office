@@ -29,8 +29,11 @@ import type { Bitmap } from "./Bitmap.ts"
 import type { Font, TextOrientation, WritingMode } from "./Font.ts"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { subsetCff } from "./internal/cffSubset.ts"
+import { hasColors } from "./internal/colorGlyphs/colorFont.ts"
+import { boundsOf, scaled } from "./internal/colorGlyphs/paint.ts"
+import { paintWriter } from "./internal/colorGlyphs/pdfPaint.ts"
 import { middleOf } from "./internal/fontShape.ts"
-import { drawableFont, loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
+import { colorsOf, drawableFont, loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
   type Corners,
@@ -49,6 +52,7 @@ import {
 } from "./internal/pdfBox.ts"
 import {
   builtinEncoding,
+  coloredFontSize,
   type EmbeddedFace,
   embeddedFace,
   type Face,
@@ -1389,7 +1393,7 @@ export const textMetrics = (self: Document): Effect.Effect<TextMetrics, OfficeEr
     const parsedFonts = new Map<string, EmbeddedFace>()
     for (const [name, fontBytes] of self.fonts) {
       const font = yield* loadFont(fontBytes)
-      parsedFonts.set(name, embeddedFace(font))
+      parsedFonts.set(name, embeddedFace(font, hasColors(font) ? colorsOf(font) : undefined))
     }
     return makeTextMetrics(parsedFonts)
   })
@@ -2938,6 +2942,7 @@ export const setMetadata: {
  *   a font fails.
  * - A variable font is used in its default style. `Font.instance` gives its other weights and
  *   widths, each to be registered under a name of its own.
+ * - Text takes its glyphs from one font. Emoji keep their colors, in a span with the emoji font.
  *
  * @stability experimental
  * @category editing
@@ -3715,7 +3720,7 @@ export const appendFlow: {
     const parsedFonts = new Map<string, EmbeddedFace>()
     for (const [name, fontBytes] of self.fonts) {
       const font = yield* loadFont(fontBytes)
-      parsedFonts.set(name, embeddedFace(font))
+      parsedFonts.set(name, embeddedFace(font, hasColors(font) ? colorsOf(font) : undefined))
     }
     const flowed = yield* Effect.try({
       try: () => flowWithFonts(blocks, options, parsedFonts),
@@ -4180,9 +4185,6 @@ const pickFont = (
 
 const measureText = (text: string, font: FontKey, size: number): number => measureLine(faceOf(font), text, size)
 
-/** A `TJ` operation that shows a line in a standard font, kerned. */
-const showText = (text: string, font: FontKey): string => showLine(faceOf(font), text, 1)
-
 const hexToRgb = rgb
 
 const num = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2)
@@ -4192,6 +4194,8 @@ interface CustomFontState {
   readonly type0Id: number
   /** The font whose text goes down, once there is some. */
   verticalId: number | undefined
+  /** The fonts for glyphs in color. */
+  readonly coloredIds: Array<number>
   readonly face: EmbeddedFace
 }
 
@@ -4210,7 +4214,13 @@ interface EncoderState {
 
 type FontRef =
   | { readonly _tag: "Standard"; readonly key: FontKey }
-  | { readonly _tag: "Custom"; readonly name: string; readonly goesDown?: boolean | undefined }
+  | {
+    readonly _tag: "Custom"
+    readonly name: string
+    readonly goesDown?: boolean | undefined
+    /** Which of the fonts for glyphs in color. */
+    readonly colored?: number | undefined
+  }
 
 const spansOf = (content: Content): ReadonlyArray<Span> => {
   const parts: ReadonlyArray<string | Span> = typeof content === "string" || "_tag" in content ? [content] : content
@@ -4643,19 +4653,22 @@ const fontResource = (state: EncoderState, res: Resources, font: FontRef): strin
     return name
   }
   const custom = state.customFonts.get(font.name)!
-  const name = `${res.prefix}${custom.key}${font.goesDown === true ? "V" : ""}`
+  const form = font.colored !== undefined ? `C${font.colored}` : font.goesDown === true ? "V" : ""
+  const name = `${res.prefix}${custom.key}${form}`
   res.fonts.set(name, font)
   return name
 }
 
-const textWriter = (state: EncoderState, res: Resources): Writer<FontRef> => ({
-  fontName: (font, goesDown) =>
-    fontResource(state, res, goesDown && font._tag === "Custom" ? { ...font, goesDown } : font)
+const textWriter = (state: EncoderState, res: Resources, opacity: number): Writer<FontRef> => ({
+  opacity: Num.round(Num.clamp(opacity, { minimum: 0, maximum: 1 }), 3),
+  fontName: (font, goesDown, colored) =>
+    fontResource(state, res, font._tag === "Custom" ? { ...font, goesDown, colored } : font)
 })
 
 const fontObject = (state: EncoderState, font: FontRef): number => {
   if (font._tag === "Standard") return ensureFont(state, font.key)
   const custom = state.customFonts.get(font.name)!
+  if (font.colored !== undefined) return custom.coloredIds[font.colored] ??= state.nextId++
   if (font.goesDown !== true) return custom.type0Id
   custom.verticalId ??= state.nextId++
   return custom.verticalId
@@ -4980,12 +4993,13 @@ const writeLines = (
   res: Resources,
   ctm: Matrix,
   lines: ReadonlyArray<Line<FontRef>>,
-  lineFrame: (line: Line<FontRef>, index: number) => Matrix
+  lineFrame: (line: Line<FontRef>, index: number) => Matrix,
+  opacity = 1
 ): ReadonlyArray<string> => {
-  const writer = textWriter(state, res)
+  const writer = textWriter(state, res, opacity)
   return Arr.flatMap(lines, (line, i) => {
     const frame = lineFrame(line, i)
-    const written = writeLine(line, frame, writer)
+    const written = writeLine(line, frame, writer, ctm)
     for (const link of written.links) {
       res.links.push({ rect: pageRect(multiply(frame, ctm), link.x, link.y, link.width, link.height), url: link.url })
     }
@@ -5046,7 +5060,7 @@ const drawOp = (
           return op.writingMode === undefined || !isVertical(op.writingMode)
             ? multiply([1, 0, 0, 1, dx, -down], origin)
             : multiply([0, -1, 1, 0, op.writingMode === "vertical-rl" ? -down : down, -dx], origin)
-        })
+        }, op.opacity)
         const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
         return Arr.join(["q", ...(gs === undefined ? [] : [`/${gs} gs`]), ...lines, "Q"], " ")
       }
@@ -5077,7 +5091,7 @@ const drawOp = (
           }
           const x = op.x + start
           return frame.flipped ? [1, 0, 0, -1, x, op.y + baseline] : [1, 0, 0, 1, x, op.y + op.height - baseline]
-        })
+        }, op.opacity)
         const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
         return Arr.join(["q", ...(gs === undefined ? [] : [`/${gs} gs`]), ...lines, "Q"], " ")
       }
@@ -5408,6 +5422,86 @@ const finalizeCustomFont = (
     written(custom.type0Id, "Identity-H")
     if (custom.verticalId !== undefined) written(custom.verticalId, "Identity-V")
   })
+
+/** Writes the fonts of glyphs in color, whose glyphs are small drawings (Type 3). */
+const writeColoredFonts = Effect.fnUntraced(function*(
+  state: EncoderState,
+  { coloredIds, face: { font, usedColors } }: CustomFontState
+) {
+  if (usedColors.length === 0) return
+  const colors = colorsOf(font)
+  const stream = Effect.fnUntraced(function*(
+    entries: ReadonlyArray<readonly [string, PdfValue]>,
+    data: Uint8Array
+  ) {
+    const packed = yield* deflateZlib(data)
+    return alloc(state, pdfStream([...entries, ["Filter", pdfName("FlateDecode")]], packed))
+  })
+  const resources = state.nextId++
+  const writer = paintWriter({
+    add: (value) => alloc(state, value),
+    stream,
+    picture: (bytes) => ensureImage(state, bytes),
+    resources
+  })
+  // Numbers in a file have too few digits for the size of a unit, so units are a thousandth of the text
+  const scale = 1000 / font.unitsPerEm
+  const widthOf = (glyph: number): number => Num.round((font.advanceWidths[glyph] ?? 0) * scale, 4)
+  // The same drawing for text of every color, unless it takes that color
+  const drawings = new Map<string, number>()
+  for (const [index, codes] of Arr.chunksOf(usedColors, coloredFontSize).entries()) {
+    const id = coloredIds[index]
+    if (id === undefined) continue
+    const box = { x0: 0, y0: 0, x1: 0, y1: 0 }
+    const programs: Array<readonly [string, PdfValue]> = []
+    for (const [code, { color, glyph, opacity }] of codes.entries()) {
+      const [red = 0, green = 0, blue = 0] = Arr.map(colorComponents(color), (part) => part * 255)
+      const read = yield* colors.read(glyph, { red, green, blue, alpha: 1 })
+      const paints = scaled(read, scale)
+      const bounds = boundsOf(paints)
+      if (bounds !== undefined) {
+        box.x0 = Math.min(box.x0, Math.floor(bounds.x0))
+        box.y0 = Math.min(box.y0, Math.floor(bounds.y0))
+        box.x1 = Math.max(box.x1, Math.ceil(bounds.x1))
+        box.y1 = Math.max(box.y1, Math.ceil(bounds.y1))
+      }
+      const painted = yield* writer.write(paints, opacity)
+      const content = `${widthOf(glyph)} 0 d0\n${painted}`
+      let drawing = drawings.get(content)
+      if (drawing === undefined) {
+        drawing = yield* stream([], utf8Encode(content))
+        drawings.set(content, drawing)
+      }
+      programs.push([`g${code}`, pdfRef(drawing)])
+    }
+    const texts = yield* deflateZlib(
+      buildToUnicodeCmap(new Map(Arr.map(codes, ({ text }, code) => [code, text] as const)), 1)
+    )
+    state.objects.set(
+      id,
+      pdfDict([
+        ["Type", pdfName("Font")],
+        ["Subtype", pdfName("Type3")],
+        ["FontBBox", pdfArray([box.x0, box.y0, box.x1, box.y1])],
+        ["FontMatrix", pdfArray([0.001, 0, 0, 0.001, 0, 0])],
+        ["CharProcs", pdfDict(programs)],
+        [
+          "Encoding",
+          pdfDict([
+            ["Type", pdfName("Encoding")],
+            ["Differences", pdfArray([0, ...Arr.map(codes, (_, code) => pdfName(`g${code}`))])]
+          ])
+        ],
+        ["FirstChar", 0],
+        ["LastChar", codes.length - 1],
+        ["Widths", pdfArray(Arr.map(codes, ({ glyph }) => widthOf(glyph)))],
+        ["Resources", pdfRef(resources)],
+        ["ToUnicode", pdfRef(alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], texts)))]
+      ])
+    )
+  }
+  state.objects.set(resources, writer.resources())
+})
 
 const encodePdfUri = (url: string): string => {
   let ascii = true
@@ -6410,8 +6504,8 @@ const renderNewPage = (
     const drawTextLine = (text: string, x: number, baselineY: number, font: FontKey, size: number, color: string) => {
       const name = fontResource(state, res, { _tag: "Standard", key: font })
       ops.push(
-        `BT /${name} ${num(size)} Tf ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
-          showText(text, font)
+        `BT ${hexToRgb(color)} rg 1 0 0 1 ${num(x)} ${num(baselineY)} Tm ${
+          showLine(faceOf(font), text, size, { color, opacity: 1, pick: () => `/${name} ${num(size)} Tf` })
         } ET`
       )
     }
@@ -7098,12 +7192,13 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
     let customFontIndex = 1
     for (const [name, fontBytes] of self.fonts) {
       const font = yield* loadFont(fontBytes)
-      const face = embeddedFace(font)
+      const face = embeddedFace(font, hasColors(font) ? colorsOf(font) : undefined)
       const type0Id = state.nextId++
       state.customFonts.set(name, {
         key: `CF${customFontIndex++}`,
         type0Id,
         verticalId: undefined,
+        coloredIds: [],
         face
       })
     }
@@ -7195,9 +7290,8 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       }
     }
     for (const custom of state.customFonts.values()) {
-      if (custom.face.used.size > 0) {
-        yield* finalizeCustomFont(state, custom)
-      }
+      if (custom.face.used.size > 0) yield* finalizeCustomFont(state, custom)
+      yield* writeColoredFonts(state, custom)
     }
 
     const outlinesId = buildOutlines(state, self.outlines, pageIds)

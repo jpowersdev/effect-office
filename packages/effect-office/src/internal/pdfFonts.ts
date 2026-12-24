@@ -14,6 +14,7 @@ import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { mirrored } from "./bidi.ts"
+import type { ColorFont } from "./colorGlyphs/colorFont.ts"
 import { middleOf, shapeText, type TextOrientation, type TextRun } from "./fontShape.ts"
 import { type StandardFontData, standardFontData, winAnsiEncoding } from "./pdfFontData.ts"
 import { orientationOf } from "./shaping/orientation.ts"
@@ -41,10 +42,18 @@ export interface Glyph {
   readonly upright: boolean
   /** Whether space between letters goes after the glyph. */
   readonly endsLetter: boolean
+  /** Whether the glyph has colors of its own, and so is written in a font apart. */
+  readonly colored: boolean
 }
 
 /** OpenType features to turn on or off, by tag. */
 export type Features = Readonly<Record<string, boolean | number>>
+
+/** The color of text, and how opaque it is from 0 to 1. */
+export interface Ink {
+  readonly color: string
+  readonly opacity: number
+}
 
 /** A font the writer can measure and show text in. Metrics are in font units. */
 export interface Face {
@@ -67,6 +76,11 @@ export interface Face {
   /** The glyph as a `TJ` string operand: a literal string body or hex digits. */
   readonly encode: (glyph: Glyph) => string
   readonly hex: boolean
+  /**
+   * A glyph with colors of its own in text of a color: which of the fonts made for such glyphs it
+   * is in, and its code there.
+   */
+  readonly encodeColored: (glyph: Glyph, ink: Ink) => readonly [font: number, code: string]
 }
 
 // Characters that only guide line breaking, joining and direction; they never show.
@@ -150,11 +164,12 @@ const makeStandardFace = (name: StandardFontName): Face => {
       return Arr.map(glyphs, (glyph, i): Glyph => {
         const next = kerned && !glyph.upright ? glyphs[i + 1] : undefined
         const kern = next === undefined || next.upright ? 0 : pairs.get(glyph.id * chars.length + next.id) ?? 0
-        return { ...glyph, advance: glyph.width + kern, dx: 0, dy: 0, endsLetter: true }
+        return { ...glyph, advance: glyph.width + kern, dx: 0, dy: 0, endsLetter: true, colored: false }
       })
     },
     encode: (glyph) => escapeByte(ownEncoding ? data.codes![glyph.id]! : winAnsiCode(glyph.char) ?? 0x3f),
-    hex: false
+    hex: false,
+    encodeColored: (glyph) => [0, escapeByte(glyph.id)]
   }
 }
 
@@ -186,13 +201,19 @@ export const standardFace = (name: StandardFontName): Face => {
   return face
 }
 
-const hex4 = (n: number): string => Str.toUpperCase(Str.padStart(4, "0")(n.toString(16)))
+const hex = (n: number, digits: number): string => Str.toUpperCase(Str.padStart(digits, "0")(n.toString(16)))
 
 /** A code that text in an embedded font uses, with the glyph and the characters it stands for. */
 export interface UsedCode {
   readonly glyph: number
   readonly text: string
 }
+
+/** A glyph with colors of its own that text uses, with the color of that text. */
+export interface UsedColor extends UsedCode, Ink {}
+
+/** How many glyphs a font made for glyphs in color holds. */
+export const coloredFontSize = 256
 
 /** The face of an embedded font, which keeps track of what is written in it. */
 export interface EmbeddedFace extends Face {
@@ -201,6 +222,8 @@ export interface EmbeddedFace extends Face {
   readonly used: ReadonlyMap<number, UsedCode>
   /** The codes among them of glyphs that stand upright in vertical text. */
   readonly usedUpright: ReadonlySet<number>
+  /** The glyphs in color that were written, in fonts of `coloredFontSize` one after the other. */
+  readonly usedColors: ReadonlyArray<UsedColor>
 }
 
 const maxKept = 5000
@@ -211,11 +234,15 @@ const maxKept = 5000
  * Readers get the text of a glyph from its code. A glyph can stand for different text in
  * different places (a space and a no-break space, say), so it gets another code for each.
  */
-export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
+export const embeddedFace = (font: ParsedFont, colors: ColorFont | undefined): EmbeddedFace => {
   const kept = new Map<string, ReadonlyArray<Glyph>>()
   const used = new Map<number, UsedCode>()
   const usedUpright = new Set<number>()
   const others = new Map<string, number>()
+  const usedColors: Array<UsedColor> = []
+  const colorCodes = new Map<string, number>()
+  // Glyphs of a font without outlines have nowhere else to go
+  const isColored = (glyph: number): boolean => font.format === "none" || colors?.has(glyph) === true
   const { shaping } = font
   const middle = middleOf(font)
   let next = font.numGlyphs
@@ -223,6 +250,7 @@ export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
     font,
     used,
     usedUpright,
+    usedColors,
     unitsPerEm: font.unitsPerEm,
     ascent: font.ascent,
     descent: font.descent,
@@ -247,12 +275,23 @@ export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
       const glyphs = Arr.map(shapeText(font, text, options, run), (glyph): Glyph => {
         const { endsLetter, id, sideways, text: char, xAdvance, xOffset, yAdvance, yOffset } = glyph
         const width = font.advanceWidths[id] ?? 0
+        const colored = isColored(id)
         if (vertical === undefined) {
-          return { char, id, width, advance: xAdvance, dx: xOffset, dy: yOffset, upright: false, endsLetter }
+          return { char, id, width, advance: xAdvance, dx: xOffset, dy: yOffset, upright: false, endsLetter, colored }
         }
         const advance = 0 - yAdvance
         if (sideways) {
-          return { char, id, width, advance, dx: 0 - yOffset, dy: xOffset + middle, upright: false, endsLetter }
+          return {
+            char,
+            id,
+            width,
+            advance,
+            dx: 0 - yOffset,
+            dy: xOffset + middle,
+            upright: false,
+            endsLetter,
+            colored
+          }
         }
         const [x, y] = shaping.vOrigin(id)
         return {
@@ -260,10 +299,12 @@ export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
           id,
           width: 0 - shaping.vAdvance(id),
           advance,
-          dx: xOffset + x,
-          dy: yOffset + y,
+          // Fonts for glyphs in color have no form for vertical text
+          dx: colored ? xOffset : xOffset + x,
+          dy: colored ? yOffset : yOffset + y,
           upright: true,
-          endsLetter
+          endsLetter,
+          colored
         }
       })
       if (kept.size >= maxKept) kept.clear()
@@ -286,9 +327,18 @@ export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
       }
       const code = codeOf()
       if (upright) usedUpright.add(code)
-      return hex4(code)
+      return hex(code, 4)
     },
-    hex: true
+    hex: true,
+    encodeColored: ({ char, id }, { color, opacity }) => {
+      const key = `${id} ${color} ${opacity} ${char}`
+      let at = colorCodes.get(key)
+      if (at === undefined) {
+        at = usedColors.push({ glyph: id, text: char, color, opacity }) - 1
+        colorCodes.set(key, at)
+      }
+      return [Math.floor(at / coloredFontSize), hex(at % coloredFontSize, 2)]
+    }
   }
 }
 
@@ -306,6 +356,12 @@ export interface TextSpacing {
    * works for one-byte fonts, so showing text writes it as a `TJ` adjustment instead.
    */
   readonly wordSpacing?: number | undefined
+}
+
+/** What text is written with. */
+export interface Pen extends Ink {
+  /** The operation that picks the font, or one of those made for its glyphs in color. */
+  readonly pick: (colored: number | undefined) => string
 }
 
 const spacedFeatures: Features = { liga: false, clig: false }
@@ -343,8 +399,8 @@ const measureGlyphs = (
 }
 
 /** The operations that show a line at a size, kerned and spaced. */
-export const showLine = (face: Face, text: string, size: number, spacing?: TextSpacing): string =>
-  showGlyphs(face, glyphsOf(face, text, spacing), size, spacing)
+export const showLine = (face: Face, text: string, size: number, pen: Pen, spacing?: TextSpacing): string =>
+  showGlyphs(face, glyphsOf(face, text, spacing), size, pen, spacing)
 
 /** Part of a vertical line whose glyphs stand the same way. */
 export interface VerticalPart {
@@ -363,25 +419,31 @@ export const showVertical = (
   face: Face,
   text: string,
   size: number,
+  pen: Pen,
   spacing: TextSpacing
 ): ReadonlyArray<VerticalPart> => {
   const parts: Array<VerticalPart> = []
   const scale = size / face.unitsPerEm
   let x = 0
   const glyphs = glyphsOf(face, text, spacing)
-  const isSame = (a: Glyph, b: Glyph): boolean => a.upright === b.upright && (!a.upright || (face.hex && a.dx === b.dx))
+  const isSame = (a: Glyph, b: Glyph): boolean =>
+    a.upright === b.upright && (!a.upright || (face.hex && !a.colored && !b.colored && a.dx === b.dx))
   const groups = Arr.isReadonlyArrayNonEmpty(glyphs) ? Arr.groupWith(glyphs, isSame) : []
   for (const part of groups) {
     const first = part[0]
     if (!first.upright) {
       const y = 0 - middleOf(face) * scale
-      parts.push({ upright: false, x, y, goesDown: false, shown: showGlyphs(face, part, size, spacing) })
+      parts.push({ upright: false, x, y, goesDown: false, shown: showGlyphs(face, part, size, pen, spacing) })
+    } else if (first.colored) {
+      const [font, code] = face.encodeColored(first, pen)
+      const shown = `${pen.pick(font)} <${code}> Tj`
+      parts.push({ upright: true, x: x - first.dy * scale, y: first.dx * scale, goesDown: false, shown })
     } else if (face.hex) {
       parts.push({ upright: true, x, y: first.dx * scale, goesDown: true, shown: showDown(face, part, size, spacing) })
     } else {
       // The standard fonts have no form for vertical text
       const width = face.glyphs(first.char)[0]?.width ?? 0
-      const shown = `[(${face.encode(first)})] TJ`
+      const shown = `${pen.pick(undefined)} [(${face.encode(first)})] TJ`
       parts.push({ upright: true, x: x + face.ascent * scale, y: 0 - width * scale / 2, goesDown: false, shown })
     }
     x += measureGlyphs(face, part, size, spacing)
@@ -416,6 +478,7 @@ const showGlyphs = (
   face: Face,
   glyphs: ReadonlyArray<Glyph>,
   size: number,
+  pen: Pen,
   spacing: TextSpacing | undefined
 ): string => {
   const ops: Array<string> = []
@@ -443,7 +506,14 @@ const showGlyphs = (
     if (parts.length > 0) ops.push(`[${Arr.join(parts, " ")}] TJ`)
     parts = []
   }
+  let picked: number | undefined | null = null
   for (const glyph of glyphs) {
+    const [font, code] = glyph.colored ? face.encodeColored(glyph, pen) : [undefined, face.encode(glyph)]
+    if (font !== picked) {
+      endShow()
+      ops.push(pen.pick(font))
+      picked = font
+    }
     move -= (glyph.dx * 1000) / face.unitsPerEm
     if (glyph.dy !== rise) {
       endMove()
@@ -452,14 +522,14 @@ const showGlyphs = (
       rise = glyph.dy
     }
     endMove()
-    run += face.encode(glyph)
+    run += code
     move = ((glyph.width + glyph.dx - glyph.advance) * 1000) / face.unitsPerEm -
       (glyph.char === " " ? spacing?.wordSpacing ?? 0 : 0) + (glyph.endsLetter ? 0 : (spaced * 1000) / size)
   }
   endMove()
   endShow()
   if (rise !== 0) ops.push("0 Ts")
-  const shown = ops.length === 0 ? "[] TJ" : Arr.join(ops, " ")
+  const shown = Arr.join(ops, " ")
   if (spaced === 0) return shown
   const amount = Number.isInteger(spaced) ? String(spaced) : spaced.toFixed(2)
   return `${amount} Tc ${shown} 0 Tc`

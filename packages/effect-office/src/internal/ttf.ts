@@ -18,7 +18,8 @@ export type Variants = ReadonlyMap<number, ReadonlyMap<number, number>>
 
 export interface ParsedFont {
   readonly bytes: Uint8Array
-  readonly format: "truetype" | "cff"
+  /** What the letters are drawn from; `"none"` for a font that only has glyphs in color. */
+  readonly format: "truetype" | "cff" | "none"
   readonly postScriptName: string
   readonly unitsPerEm: number
   readonly bbox: readonly [number, number, number, number]
@@ -331,10 +332,12 @@ const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
   if (head === undefined || hhea === undefined || maxp === undefined || hmtx === undefined) {
     throw unsupported("Font is missing required head/hhea/maxp/hmtx tables")
   }
-  const format: "truetype" | "cff" = tables.has("glyf") && tables.has("loca")
+  const format: ParsedFont["format"] = tables.has("glyf") && tables.has("loca")
     ? "truetype"
     : tables.has("CFF ") || tables.has("CFF2")
     ? "cff"
+    : tables.has("CBDT") || tables.has("sbix") || tables.has("SVG ")
+    ? "none"
     : noOutlines()
 
   const unitsPerEm = view.getUint16(head.offset + 18) || 1000
