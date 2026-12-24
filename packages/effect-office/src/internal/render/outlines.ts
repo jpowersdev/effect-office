@@ -153,7 +153,8 @@ const readCffDict = (bytes: Uint8Array): CffDict => {
   let at = 0
   while (at < bytes.length) {
     const b = bytes[at++]!
-    if (b <= 21) {
+    // 22 and 24 are only in CFF2, as is 23, which makes the numbers before it vary
+    if (b <= 24 && b !== 23) {
       dict.set(b === 12 ? 1200 + bytes[at++]! : b, operands)
       operands = []
     } else if (b === 28) {

@@ -128,6 +128,18 @@ const readOutline = (glyf: Bytes, start: number, end: number): Outline | undefin
   return { ends, x, y }
 }
 
+type Line = readonly [ascender: number, descender: number]
+
+/** How far lines reach above and below the baseline, from the first place that says. */
+const readLine = (hhea: Bytes | undefined, os2: Bytes | undefined): Line => {
+  const usual: Line = hhea === undefined ? [0, 0] : [i16(hhea, 4), i16(hhea, 6)]
+  if (os2 === undefined || os2.length < 78) return usual
+  const typographic: Line = [i16(os2, 68), i16(os2, 70)]
+  if ((u16(os2, 62) & 0x80) !== 0) return typographic
+  if (usual[0] !== 0 || usual[1] !== 0) return usual
+  return typographic[0] !== 0 || typographic[1] !== 0 ? typographic : [u16(os2, 74), 0 - u16(os2, 76)]
+}
+
 export interface FontOptions {
   /** How many units an em has across and down. By default as many as in the font. */
   readonly size?: readonly [x: number, y: number] | undefined
@@ -156,12 +168,9 @@ export class ShapingFont {
     this.definitions = face.definitions.at(this.place)
     // Rules may also depend on the default place
     this.varied = { place: this.place ?? [], delta: this.definitions.delta }
-    const hhea = tables.get("hhea")
-    const os2 = tables.get("OS/2")
-    const typographic = os2 !== undefined && os2.length >= 72 && (u16(os2, 62) & 0x80) !== 0
-    const line = typographic ? [i16(os2, 68), i16(os2, 70)] : hhea === undefined ? [0, 0] : [i16(hhea, 4), i16(hhea, 6)]
-    this.ascender = line[0]! + this.metricDelta("hasc")
-    this.descender = line[1]! + this.metricDelta("hdsc")
+    const line = readLine(tables.get("hhea"), tables.get("OS/2"))
+    this.ascender = line[0] + this.metricDelta("hasc")
+    this.descender = line[1] + this.metricDelta("hdsc")
   }
 
   private readonly stores = new Map<string, Delta>()
@@ -340,11 +349,12 @@ export class ShapingFont {
       if (i16(glyf, start) === 0) return emptyBox
       // As in HarfBuzz, `hmtx` says where the ink starts
       const xMin = this.sideBearing(glyph)
+      const [bottom, top] = [i16(glyf, start + 4), i16(glyf, start + 8)]
       return {
         xMin,
-        yMin: i16(glyf, start + 4),
-        xMax: xMin + i16(glyf, start + 6) - i16(glyf, start + 2),
-        yMax: i16(glyf, start + 8)
+        yMin: Math.min(bottom, top),
+        xMax: xMin + Math.abs(i16(glyf, start + 6) - i16(glyf, start + 2)),
+        yMax: Math.max(bottom, top)
       }
     }
     const x = [...points.x]
