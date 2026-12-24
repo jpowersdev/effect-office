@@ -267,14 +267,17 @@ export class LookupContext {
     return (this.followerAt ?? -1) + 1
   }
   private findFollower(): number {
-    if (this.perSyllable && !this.positioning) return -1
-    const { buffer, definitions, props } = this
+    const { buffer, definitions, positioning, props } = this
     const { index, info, length } = buffer
+    const syllable = !positioning && this.perSyllable ? info[index]!.syllable : 0
     for (let at = index + 1; at < length; at++) {
       const glyph = info[at]!
+      if (syllable !== 0 && glyph.syllable !== syllable) return -1
       if (!isSeen(definitions, glyph, props)) continue
       if (at - index > 32) buffer.charge((at - index) >> 5)
-      return glyph.isIgnorable ? -1 : at
+      const mayPass = glyph.isIgnorable &&
+        (positioning || (!glyph.isHidden && (this.autoNonJoiner || !glyph.isNonJoiner)))
+      return mayPass ? -1 : at
     }
     return -1
   }

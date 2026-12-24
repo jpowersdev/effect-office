@@ -11,8 +11,8 @@ import * as Arr from "effect/Array"
 import type { LookupUse } from "./applyLookup.ts"
 import type { Direction, GlyphBuffer } from "./buffer.ts"
 import type { ShapingFont } from "./font.ts"
-import { LookupIndex } from "./lookupIndex.ts"
 import type { ChosenScript, LayoutTable, Varied } from "./layoutTable.ts"
+import { LookupIndex } from "./lookupIndex.ts"
 import type { ShapePlan } from "./shaper.ts"
 import { type RunTags, tagsFor } from "./tags.ts"
 
@@ -256,8 +256,7 @@ export class FeatureMapBuilder {
     const indexOf = (table: TableIndex): () => LookupIndex => {
       const { glyphCount, tables } = this
       let index: LookupIndex | undefined
-      return () =>
-        index ??= new LookupIndex(Arr.map(slots[table], (own) => tables[table]?.lookup(own)), glyphCount)
+      return () => index ??= new LookupIndex(Arr.map(slots[table], (own) => tables[table]?.lookup(own)), glyphCount)
     }
     return new FeatureMap({
       globalMask,

@@ -518,6 +518,8 @@ export class GlyphBuffer {
     if (!this.charge(this.length - this.index)) return false
     if (this.out === this.info) this.out = this.info.slice(0, this.outLength)
     for (let i = this.length - 1; i >= this.index; i--) this.info[i + count] = this.info[i]!
+    // The gap this leaves shows if there is no work left to fill it
+    for (let i = this.length; i < this.index + count; i++) this.info[i] = new Glyph(0, 0)
     this.length += count
     this.index += count
     return true

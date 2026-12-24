@@ -62,6 +62,8 @@ const rightToLeftText =
 
 // Characters that say where lines break and which way text runs, which are no part of what it says
 const guides = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/gu
+/** What a text says, without the characters that only guide how it is laid out. */
+const spoken = (text: string): string => text.length === 1 && text < "\u00ad" ? text : Str.replace(guides, "")(text)
 
 /** Scripts whose letters join, so that space between them would tear words apart. */
 const cursive: ReadonlySet<string> = new Set(["Arab", "Mand", "Mong", "Nkoo", "Phag", "Rohg", "Syrc"])
@@ -152,6 +154,9 @@ export const shapeText = (
       while (cluster > start && continues(codes[cluster]!)) cluster--
       return cluster
     }
+    // Most glyphs stand for one character
+    const textOf = (from: number, to: number): string =>
+      to === from + 1 ? chars[from]! : Arr.join(chars.slice(from, to), "")
     const joins = script !== undefined && cursive.has(script)
     const shown: Array<ShapedGlyph> = []
     let next = end
@@ -167,9 +172,7 @@ export const shapeText = (
       shown.push({
         id: isMissing ? 0 : id,
         // What was left out at the start goes with the first glyph
-        text: isFirst
-          ? Str.replace(guides, "")(Arr.join(chars.slice(i === length - 1 ? start : cluster, next), ""))
-          : "",
+        text: isFirst ? spoken(textOf(i === length - 1 ? start : cluster, next)) : "",
         xAdvance: isMissing ? font.advanceWidths[0] ?? 0 : xAdvance,
         xOffset,
         yOffset,

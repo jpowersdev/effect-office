@@ -194,7 +194,9 @@ const readPairs = (bytes: Bytes, at: number, wide: boolean): ReadSubtable => {
     if (seconds.has(index)) return seconds.get(index)
     const count = uint(bytes, set, width)
     const isKept = count <= maxKeptPairs && fits(bytes, set + width, count, size)
-    const own = isKept ? Int32Array.from({ length: count }, (_, i) => uint(bytes, set + width + i * size, width)) : undefined
+    const own = isKept
+      ? Int32Array.from({ length: count }, (_, i) => uint(bytes, set + width + i * size, width))
+      : undefined
     seconds.set(index, own)
     return own
   }
