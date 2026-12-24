@@ -124,15 +124,26 @@ Text of every script is laid out with the rules of its font, with the same resul
 A paragraph that starts with a Hebrew or Arabic letter runs from right to left and starts at the right margin. For a page in Hebrew or Arabic, set the direction once:
 
 ```ts
+import { Array, Effect } from "effect"
 import { Pdf } from "@jpowersdev/effect-office"
 
-const pages = Pdf.flow(
-  [
-    Pdf.paragraph("דוח שבועי של יחידה 4B", { font: "Hebrew", size: 14 }),
-    Pdf.table([["שם", "שעות"], ["דנה", "36.5"]], { header: true })
-  ],
-  { direction: "rtl" }
-)
+declare const hebrewFont: Uint8Array
+
+const he = (text: string) => Pdf.span(text, { font: "Hebrew" })
+
+const bytes = Effect.gen(function* () {
+  const doc = yield* Pdf.empty.pipe(
+    Pdf.registerFont("Hebrew", hebrewFont),
+    Pdf.appendFlow(
+      [
+        Pdf.paragraph([he("דוח שבועי של יחידה "), Pdf.span("4B")], { size: 14 }),
+        Pdf.table([Array.map(["שם", "שעות"], he), [he("דנה"), "36.5"]], { header: true })
+      ],
+      { direction: "rtl" }
+    )
+  )
+  return yield* Pdf.encode(doc)
+})
 ```
 
 With `direction: "rtl"`, tables have their first column on the right, bullets and numbers go on the right, rows of boxes start there, and columns of text follow from right to left. Paragraphs, lists, tables, cells and drawn text also take a `direction` of their own, and boxes take `rightToLeft`. Words and numbers of the other direction inside a line run their own way.

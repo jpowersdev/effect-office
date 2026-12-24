@@ -32,6 +32,12 @@ const glyphsOf = (values: Values | undefined): ReadonlyArray<number> => {
   return glyphs
 }
 
+/** Whether every value of a list passes, stopping at the first that does not: damaged fonts have very long lists. */
+const hasEach = (values: Values, has: (glyph: number) => boolean): boolean => {
+  for (let i = 0; i < values.count; i++) if (!has(glyphOf(values, i))) return false
+  return true
+}
+
 const readSingle = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const format = u16(bytes, at)
   if (!isWithin(format, 1, 4)) return undefined
@@ -309,7 +315,7 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         return applied
       },
       results: (_, index, has) =>
-        Arr.flatMap(setAt(index) ?? [], ({ components, glyph }) => Arr.every(glyphsOf(components), has) ? [glyph] : [])
+        Arr.flatMap(setAt(index) ?? [], ({ components, glyph }) => hasEach(components, has) ? [glyph] : [])
     }
   }
 }
