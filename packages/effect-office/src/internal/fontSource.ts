@@ -180,7 +180,11 @@ const layoutTables: ReadonlyArray<string> = [
   "ltag",
   "mort",
   "morx",
-  "trak"
+  "trak",
+  // How far letters go, and where they hang from, in vertical text
+  "vhea",
+  "vmtx",
+  "VORG"
 ]
 
 /** The version of a layout table before it said how the font varies. */

@@ -306,6 +306,12 @@ const runsOf = (placed: ReadonlyArray<Placed>): ReadonlyArray<PlacedRun> => {
   return runs
 }
 
+const mongolian = /[\u1800-\u18af\ua840-\ua877]/
+
+/** Whether most text that goes down the page is of a script whose lines follow each other to the right. */
+const goesRight = (runs: ReadonlyArray<PlacedRun>): boolean =>
+  Arr.filter(runs, ({ run }) => mongolian.test(run.text)).length * 2 > runs.length
+
 interface RunLine {
   readonly angle: number
   readonly runs: ReadonlyArray<PlacedRun>
@@ -319,10 +325,12 @@ const linesOf = (runs: ReadonlyArray<PlacedRun>): ReadonlyArray<RunLine> => {
   return Arr.flatMap(ordered, (angle) => {
     const radians = angle * Math.PI / 180
     const along = [Math.cos(radians), -Math.sin(radians)] as const
-    const down = [-along[1], along[0]] as const
+    const across = Arr.filter(runs, ({ run }) => run.angle === angle)
+    const side = angle === -90 && goesRight(across) ? -1 : 1
+    const down = [-along[1] * side, along[0] * side] as const
     const alongOf = ({ run }: PlacedRun) => run.baseline[0] * along[0] + run.baseline[1] * along[1]
     const downOf = ({ run }: PlacedRun) => run.baseline[0] * down[0] + run.baseline[1] * down[1]
-    const sorted = Arr.sort(Arr.filter(runs, ({ run }) => run.angle === angle), Order.mapInput(Num.Order, downOf))
+    const sorted = Arr.sort(across, Order.mapInput(Num.Order, downOf))
     const groups: Array<Array<PlacedRun>> = []
     let group: Array<PlacedRun> = []
     let baseline = 0

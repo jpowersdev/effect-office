@@ -9,10 +9,10 @@
 import * as Arr from "effect/Array"
 import * as Num from "effect/Number"
 import * as Str from "effect/String"
-import { type Bidi, bidiClass, lineLevels, resolveBidi, visualOrder } from "./bidi.ts"
-import { contextLength, type TextRun } from "./fontShape.ts"
+import { type Bidi, bidiClass, bidiClassNamed, lineLevels, resolveBidi, visualOrder } from "./bidi.ts"
+import { contextLength, middleOf, type TextOrientation, type TextRun } from "./fontShape.ts"
 import { breakPoints, breakRanges, type LineRange } from "./lineBreak.ts"
-import { type Face, type Features, measureLine, showLine } from "./pdfFonts.ts"
+import { type Face, type Features, measureLine, showLine, showVertical } from "./pdfFonts.ts"
 import { hasRightToLeft } from "./pdfReadingOrder.ts"
 
 /** How one run of text looks, with its font already chosen. `F` names the font for the writer. */
@@ -32,6 +32,10 @@ export interface RunStyle<F> {
   readonly characterSpacing: number
   readonly features: Features | undefined
   readonly link: string | undefined
+  /** How letters stand, when lines run down the page. */
+  readonly vertical: TextOrientation | undefined
+  /** Whether the text is written across a vertical line, in the space of one letter. */
+  readonly combined: boolean
 }
 
 export interface Run<F> {
@@ -128,14 +132,19 @@ export const transformText = (
   }
 }
 
-/** The width of `text` in a run's style. */
+/** How far `text` goes along the line in a run's style. */
 const measureRun = <F>(style: RunStyle<F>, text: string, run?: TextRun, wordSpacing = 0): number =>
-  text.length === 0 ? 0 : measureLine(style.face, text, style.size, {
-    characterSpacing: style.characterSpacing,
-    features: style.features,
-    run,
-    ...(wordSpacing === 0 ? {} : { wordSpacing: wordSpacing * 1000 / style.size })
-  })
+  text.length === 0 ?
+    0 :
+    style.combined ?
+    style.size + style.characterSpacing :
+    measureLine(style.face, text, style.size, {
+      characterSpacing: style.characterSpacing,
+      features: style.features,
+      run,
+      vertical: style.vertical,
+      ...(wordSpacing === 0 ? {} : { wordSpacing: wordSpacing * 1000 / style.size })
+    })
 
 const ellipsisFor = <F>(style: RunStyle<F>): string => {
   const [glyph] = style.face.glyphs("\u2026")
@@ -162,17 +171,24 @@ const sourceOf = <F>(
       styleOf.push(index)
     }
   })
-  return { chars, styles: Arr.map(runs, (run) => run.style), styleOf, bidi: bidiOf(chars, runs, options) }
+  return { chars, styles: Arr.map(runs, (run) => run.style), styleOf, bidi: bidiOf(chars, styleOf, runs, options) }
 }
+
+const leftToRight = bidiClassNamed("L")
 
 const bidiOf = <F>(
   chars: ReadonlyArray<string>,
+  styleOf: ReadonlyArray<number>,
   runs: ReadonlyArray<Run<F>>,
   { direction, starts }: Pick<LayoutOptions<F>, "direction" | "starts">
 ): Bidi | undefined => {
   const first = direction ?? starts
   if (first !== "rtl" && !Arr.some(runs, (run) => hasRightToLeft(run.text))) return undefined
-  const kinds = Arr.map(chars, bidiClass)
+  // Letters on top of each other are read from the top, whatever their script
+  const kinds = Arr.map(
+    chars,
+    (char, i) => char !== "\n" && runs[styleOf[i]!]!.style.vertical === "upright" ? leftToRight : bidiClass(char)
+  )
   const base = (asked: "ltr" | "rtl" | undefined) => asked === undefined ? undefined : asked === "rtl" ? 1 : 0
   if (direction !== undefined || starts === undefined) return resolveBidi(kinds, chars, base(direction))
   // The first paragraph has its direction, and those after it find their own
@@ -258,7 +274,9 @@ const measureRange = <F>(source: Source<F>, start: number, end: number, hyphen: 
 
 /** The spaces word spacing stretches: the glyphs the face shows as a space, as measuring and showing count them. */
 const spacesIn = <F>({ run, style, text }: Part<F>): number =>
-  Arr.filter(style.face.glyphs(text, style.features, run), (glyph) => glyph.char === " ").length
+  style.combined
+    ? 0
+    : Arr.filter(style.face.glyphs(text, style.features, run, style.vertical), (glyph) => glyph.char === " ").length
 
 const lineOf = <F>(
   source: Source<F>,
@@ -293,13 +311,15 @@ const lineOf = <F>(
   const lineSize = sizeStyle !== undefined
     ? sizeStyle.lineSize
     : Arr.reduce(raw, 0, (largest, piece) => Math.max(largest, piece.style.lineSize))
+  const height = lineSize * options.lineHeight
   return {
     pieces,
     text: Arr.join(Arr.map(raw, (piece) => piece.text), ""),
     rightToLeft: baseAt(source, range.start) === 1,
     width: x,
-    height: lineSize * options.lineHeight,
-    baseline: lineSize * 0.85,
+    height,
+    // Vertical lines run down the middle of their letters
+    baseline: options.empty.vertical === undefined ? lineSize * 0.85 : height / 2,
     indent,
     wordSpacing,
     last: range.last,
@@ -449,7 +469,8 @@ const matrixText = (m: Matrix) => Arr.join(Arr.map(m, (v, i) => i < 4 ? coeffici
 
 /** What the writer needs to show a run: its font's resource name, told of the text it shows. */
 export interface Writer<F> {
-  readonly fontName: (font: F) => string
+  /** With `goesDown`, the name of the font in its form for vertical text. */
+  readonly fontName: (font: F, goesDown: boolean) => string
 }
 
 /** A link over a piece of text, as a rectangle in the frame the line was drawn in. */
@@ -464,7 +485,8 @@ export interface TextLink {
 /**
  * Writes one line with its baseline starting at the origin of `frame`, a matrix from line
  * space (x along the baseline, y up) to the space the operations run in. Highlights go
- * behind the text, then the text, then underlines and strikethroughs.
+ * behind the text, then the text, then underlines and strikethroughs. A vertical line is
+ * written the same way turned a quarter to the right, and its frame does the turning.
  */
 export const writeLine = <F>(
   line: Line<F>,
@@ -474,9 +496,10 @@ export const writeLine = <F>(
   const ops: Array<string> = []
   const links: Array<TextLink> = []
   const box = (piece: Piece<F>) => {
-    const { face, size } = piece.style
-    const top = (face.ascent / face.unitsPerEm) * size
-    const bottom = (face.descent / face.unitsPerEm) * size
+    const { face, size, vertical } = piece.style
+    const middle = vertical === undefined ? 0 : middleOf(face)
+    const top = ((face.ascent - middle) / face.unitsPerEm) * size
+    const bottom = ((face.descent - middle) / face.unitsPerEm) * size
     return { x: piece.x, y: piece.style.rise + bottom, width: piece.width, height: top - bottom }
   }
   const framed = (body: string) =>
@@ -490,7 +513,12 @@ export const writeLine = <F>(
   }
   for (const piece of line.pieces) {
     const { style } = piece
-    const name = writer.fontName(style.font)
+    if (style.link !== undefined) links.push({ ...box(piece), url: style.link })
+    if (style.vertical !== undefined) {
+      ops.push(writeVertical(piece, line.wordSpacing, frame, writer))
+      continue
+    }
+    const name = writer.fontName(style.font, false)
     const at = multiply([1, 0, 0, 1, piece.x, style.rise], frame)
     const shown = showLine(
       style.face,
@@ -504,7 +532,6 @@ export const writeLine = <F>(
       }
     )
     ops.push(`BT /${name} ${num(style.size)} Tf ${rgb(style.color)} rg ${matrixText(at)} Tm ${shown} ET`)
-    if (style.link !== undefined) links.push({ ...box(piece), url: style.link })
   }
   for (const piece of line.pieces) {
     const { style } = piece
@@ -512,8 +539,15 @@ export const writeLine = <F>(
     const thickness = Math.max(0.5, style.size / 18)
     const xHeight = style.face.xHeight > 0 ? style.face.xHeight / style.face.unitsPerEm : 0.5
     const marks: Array<number> = []
-    if (style.underline) marks.push(style.rise - style.size * 0.12)
-    if (style.strike) marks.push(style.rise + style.size * xHeight * 0.5)
+    if (style.vertical === undefined) {
+      if (style.underline) marks.push(style.rise - style.size * 0.12)
+      if (style.strike) marks.push(style.rise + style.size * xHeight * 0.5)
+    } else {
+      // On the right of the letters, or under them where the whole line lies on its side
+      const under = 0 - middleOf(style.face) / style.face.unitsPerEm - 0.12
+      if (style.underline) marks.push(style.rise + style.size * (style.vertical === "sideways" ? under : 0.56))
+      if (style.strike) marks.push(style.rise)
+    }
     for (const y of marks) {
       ops.push(
         framed(
@@ -523,6 +557,37 @@ export const writeLine = <F>(
     }
   }
   return { ops, links }
+}
+
+/** Writes a piece of a vertical line, in parts that stand upright and parts that lie on their side. */
+const writeVertical = <F>(piece: Piece<F>, wordSpacing: number, frame: Matrix, writer: Writer<F>): string => {
+  const { run, style, text, x } = piece
+  const { face, features, rise, size } = style
+  const out = [`BT ${rgb(style.color)} rg`]
+  const show = (goesDown: boolean, at: Matrix, shown: string) =>
+    out.push(`/${writer.fontName(style.font, goesDown)} ${num(size)} Tf ${matrixText(multiply(at, frame))} Tm ${shown}`)
+  if (style.combined) {
+    const width = measureLine(face, text, size, { features })
+    const scale = width > size ? size / width : 1
+    const down = x + size / 2 + middleOf(face) / face.unitsPerEm * size
+    show(false, [0, scale, -1, 0, down, rise - width * scale / 2], showLine(face, text, size, { features }))
+  } else {
+    const spacing = {
+      characterSpacing: style.characterSpacing,
+      features,
+      run,
+      vertical: style.vertical,
+      ...(wordSpacing === 0 ? {} : { wordSpacing: wordSpacing * 1000 / size })
+    }
+    for (const part of showVertical(face, text, size, spacing)) {
+      show(
+        part.goesDown,
+        part.upright ? [0, 1, -1, 0, x + part.x, rise + part.y] : [1, 0, 0, 1, x + part.x, rise + part.y],
+        part.shown
+      )
+    }
+  }
+  return `${Arr.join(out, " ")} ET`
 }
 
 /**

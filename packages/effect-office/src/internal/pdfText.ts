@@ -47,6 +47,7 @@ import {
   readPage,
   type Seen
 } from "./pdfReadingOrder.ts"
+import { joinUpright } from "./pdfUpright.ts"
 import { bytesToBinaryString, utf16beDecode, winAnsiDecode } from "./text.ts"
 
 // -- Matrices ---------------------------------------------------------------
@@ -926,6 +927,9 @@ const standFor = (glyphs: ReadonlyArray<Glyph>, actual: string): ReadonlyArray<G
   const withText = Arr.filter(glyphs, (glyph) => glyph.text.length > 0)
   const text = typedText(actual)
   const first = glyphs[0]
+  // Chrome says what a space is only here, not in the font
+  const isUnknown = Arr.every(withText, (glyph) => /^[\u0001-\u001f]+$/.test(glyph.text))
+  if (first !== undefined && isUnknown && /^\s+$/.test(text)) return [{ ...first, text: " " }]
   // A hyphen at the end of a line stands for a soft one: keep what the page shows
   if (first === undefined || withoutSpace(Str.replaceAll("\u00ad", "")(text)).length === 0) return withText
   const drawn = Arr.map(glyphs, (glyph) => drawnAt(glyph, typedText(glyph.text)))
@@ -1053,12 +1057,32 @@ export const interpretPage = (
             const m = multiply(tm, state.ctm)
             const trm = multiply([fontSize * scale, 0, 0, fontSize, 0, rise], m)
             const glyphWidth = font.width(code) * fontSize * scale
-            const spacing = (charSpacing + (length === 1 && code === 32 ? wordSpacing : 0)) * scale
+            const extra = charSpacing + (length === 1 && code === 32 ? wordSpacing : 0)
+            const down = font.glyphs._tag === "Composite" ? font.glyphs.vertical?.(code) : undefined
+            const spacing = down === undefined ? extra * scale : -extra
             const advance = glyphWidth + spacing
             // Some programs map a glyph that is only part of a letter to U+0000
             const text = Str.replaceAll("\u0000", "")(font.text(code))
             if (glyphs.length + images.length + formCount > maxPageItems) return
-            if (text.length > 0 || replacements > 0) {
+            if ((text.length > 0 || replacements > 0) && down !== undefined) {
+              // Described as if the line lay on its side, like the letters that do: see `pdfUpright`
+              const middle = (font.width(code) / 2 - down.x) * fontSize * scale
+              const x = middle - (font.ascent + font.descent) / 2 * fontSize
+              const end = down.advance * fontSize
+              glyphs.push({
+                text,
+                x: m[4] + x * m[0] + rise * m[2],
+                y: m[5] + x * m[1] + rise * m[3],
+                endX: m[4] + x * m[0] + (rise + end) * m[2],
+                endY: m[5] + x * m[1] + (rise + end) * m[3],
+                upX: fontSize * m[0],
+                upY: fontSize * m[1],
+                spacing: Math.max(0, spacing) * Math.hypot(m[2], m[3]),
+                size: Math.hypot(trm[2], trm[3]),
+                widthsKnown: font.widthsKnown,
+                font
+              })
+            } else if (text.length > 0 || replacements > 0) {
               glyphs.push({
                 text,
                 x: trm[4],
@@ -1073,7 +1097,8 @@ export const interpretPage = (
                 font
               })
             }
-            tm = multiply([1, 0, 0, 1, advance, 0], tm)
+            const step = down === undefined ? [advance, 0] as const : [0, down.advance * fontSize + extra] as const
+            tm = multiply([1, 0, 0, 1, ...step], tm)
           }
         }
 
@@ -1189,7 +1214,10 @@ export const interpretPage = (
                   if (item._tag === "Bytes") {
                     show(item.bytes)
                   } else if (item._tag === "Number") {
-                    tm = multiply([1, 0, 0, 1, (-item.value / 1000) * state.text.fontSize * state.text.scale, 0], tm)
+                    const { font, fontSize, scale } = state.text
+                    const amount = (-item.value / 1000) * fontSize
+                    const goesDown = font.glyphs._tag === "Composite" && font.glyphs.vertical !== undefined
+                    tm = multiply([1, 0, 0, 1, goesDown ? 0 : amount * scale, goesDown ? amount : 0], tm)
                   }
                 }
               }
@@ -1272,7 +1300,7 @@ export const interpretPage = (
       new Set()
     )
     // Marked content that never ends leaves glyphs without text
-    return { glyphs: Arr.filter(glyphs, (glyph) => glyph.text.length > 0), images }
+    return { glyphs: joinUpright(Arr.filter(glyphs, (glyph) => glyph.text.length > 0)), images }
   })
 
 // -- Plain text ------------------------------------------------------------------

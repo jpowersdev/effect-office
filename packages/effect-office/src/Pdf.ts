@@ -26,9 +26,10 @@ import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import type { Bitmap } from "./Bitmap.ts"
-import type { Font } from "./Font.ts"
+import type { Font, TextOrientation, WritingMode } from "./Font.ts"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { subsetCff } from "./internal/cffSubset.ts"
+import { middleOf } from "./internal/fontShape.ts"
 import { loadFont, sourceBytes, subsetFont } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
@@ -43,7 +44,8 @@ import {
   type Measure as BoxMeasure,
   resolveLength,
   type Split as BoxSplit,
-  split as splitBox
+  split as splitBox,
+  type Turned
 } from "./internal/pdfBox.ts"
 import {
   builtinEncoding,
@@ -111,6 +113,7 @@ import {
   viewTransform,
   visibleBox
 } from "./internal/pdfTextLayout.ts"
+import { type Area, areaMatrix, isVertical, turnBox, turnEdges } from "./internal/pdfVertical.ts"
 import { invert } from "./internal/render/geometry.ts"
 import type { DrawableFont, FindFont } from "./internal/render/glyphs.ts"
 import { hexChannels } from "./internal/render/hex.ts"
@@ -476,6 +479,10 @@ export type ClipShape = Extract<DrawOp, { readonly op: "rect" | "circle" | "elli
  * - `textBox` wraps text inside the box at `x`, `y`, `width`, `height`. Text that does not
  *   fit shows past the box unless `overflow` is `"clip"` (lines that don't fit are left
  *   out) or `"ellipsis"` (as `"clip"`, ending the last line with "…").
+ * - With a vertical `writingMode`, `text` starts at `x`, `y` and goes down with its middle on
+ *   `x` (or ends there, or is centered on it, with `align`). In a `textBox`, `align` then
+ *   places lines between the top (`"left"`) and the bottom (`"right"`), and `valign` places
+ *   them between the side the first line is on (`"top"`) and the other (`"bottom"`).
  * - `image` draws a PNG or JPEG in a box: stretched to it (`"fill"`), inside it keeping its
  *   shape (`"contain"`, the default), or covering it and cropped (`"cover"`).
  * - `link` makes an area clickable: a URL, or `"#page:N"` for a page of the document.
@@ -535,6 +542,8 @@ export type DrawOp =
     readonly lineHeight?: number | undefined
     /** Which way the text runs; left out, its first letter decides. */
     readonly direction?: "ltr" | "rtl" | undefined
+    /** Whether lines run across or down the page; across when left out. */
+    readonly writingMode?: WritingMode | undefined
     readonly opacity?: number | undefined
   } & TextStyle)
   | ({
@@ -551,6 +560,8 @@ export type DrawOp =
     readonly overflow?: "visible" | "clip" | "ellipsis" | undefined
     /** Which way the text runs; left out, its first letter decides. */
     readonly direction?: "ltr" | "rtl" | undefined
+    /** Whether lines run across or down the page; across when left out. */
+    readonly writingMode?: WritingMode | undefined
     readonly opacity?: number | undefined
   } & TextStyle)
   | {
@@ -672,6 +683,13 @@ export interface Box {
    * does when left out.
    */
   readonly rightToLeft?: boolean | undefined
+  /**
+   * Whether the lines in the box run across the page or down it; as those around it when left
+   * out. A box whose lines run another way than those around it stays on one page. If the lines
+   * are vertical in it and not around it, `height` is how far down they go. Left out, they are as
+   * long as their text, and no longer than the page has room for.
+   */
+  readonly writingMode?: WritingMode | undefined
   /** How children are placed along the main axis when there is room left. */
   readonly justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly" | undefined
   /** How children are placed across the main axis; `"stretch"` when left out. */
@@ -871,6 +889,7 @@ export interface Page {
   readonly margin: Margin
   readonly blocks: ReadonlyArray<Block>
   readonly footer?: string | undefined
+  readonly writingMode?: WritingMode | undefined
   readonly rotation?: number | undefined
   readonly cropBox?: readonly [number, number, number, number] | undefined
   readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
@@ -900,6 +919,11 @@ export interface FlowOptions {
   readonly hyphenate?: Hyphenator | undefined
   /** Which way the page is read; see `page`. Columns go from right to left with `"rtl"`. */
   readonly direction?: "ltr" | "rtl" | undefined
+  /**
+   * Whether lines run across the page or down it; see `page`. The columns of a vertical page are
+   * one above the other.
+   */
+  readonly writingMode?: WritingMode | undefined
 }
 
 /** A stamp and the page as it was shown when it was stamped. */
@@ -1011,6 +1035,31 @@ export const empty: Document = make([])
  * drawings keep to the right. Left out, each paragraph runs as its first letter says, and
  * tables and boxes from left to right.
  *
+ * `writingMode` makes lines run down the page, from right to left (`"vertical-rl"`, as in Chinese
+ * and Japanese) or from left to right (`"vertical-lr"`, as in Mongolian). Blocks then follow each
+ * other in that direction too: what is above and below on other pages is to the sides, the rows of
+ * a table stand next to each other, and the children of a `"row"` box are one below the other.
+ * `align: "left"` is the top of the page and `"right"` the bottom. Widths and heights, margins and
+ * what boxes say of their sides are about the page as it is seen. Images, drawings and the
+ * footer stay as they are. Letters need a registered font that has them; `textOrientation` and
+ * `combineUpright` say how they stand.
+ *
+ * **Example** (A vertical page)
+ *
+ * ```ts import.meta.vitest
+ * import { Pdf } from "@jpowersdev/effect-office"
+ *
+ * const page = Pdf.page([
+ *   Pdf.paragraph([
+ *     Pdf.span("平成"),
+ *     Pdf.span("31", { combineUpright: true }),
+ *     Pdf.span("年")
+ *   ], { font: "Mincho" })
+ * ], { writingMode: "vertical-rl" })
+ *
+ * page.writingMode // => "vertical-rl"
+ * ```
+ *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
@@ -1026,6 +1075,7 @@ export const page = (
     readonly cropBox?: readonly [number, number, number, number] | undefined
     readonly annotations?: ReadonlyArray<LinkAnnotation> | undefined
     readonly direction?: "ltr" | "rtl" | undefined
+    readonly writingMode?: WritingMode | undefined
   }
 ): Page => ({
   _tag: "Page",
@@ -1034,6 +1084,7 @@ export const page = (
   margin: options?.margin ?? 54,
   blocks: Arr.map(blocks, (block) => withDirection(block, options?.direction)),
   ...(options?.footer === undefined ? {} : { footer: options.footer }),
+  ...(options?.writingMode === undefined ? {} : { writingMode: options.writingMode }),
   ...(options?.rotation === undefined ? {} : { rotation: options.rotation }),
   ...(options?.cropBox === undefined ? {} : { cropBox: options.cropBox }),
   ...(options?.annotations === undefined ? {} : { annotations: options.annotations })
@@ -1164,6 +1215,13 @@ export interface TextStyle {
    * capital after the first letter stay whole.
    */
   readonly hyphenate?: Hyphenator | false | undefined
+  /** How letters stand in vertical lines; `"mixed"` when left out. */
+  readonly textOrientation?: TextOrientation | undefined
+  /**
+   * Writes the text across a vertical line, in the space of one letter, as the two digits of a
+   * day are written in Japanese. Text wider than that is squeezed. In other lines it does nothing.
+   */
+  readonly combineUpright?: boolean | undefined
 }
 
 /**
@@ -1183,6 +1241,8 @@ export interface TextLayoutOptions extends TextStyle {
   readonly indent?: number | undefined
   /** Which way the text runs; left out, the first letter of each paragraph decides. */
   readonly direction?: "ltr" | "rtl" | undefined
+  /** Whether lines run across or down the page. Widths are along the lines and heights across them. */
+  readonly writingMode?: WritingMode | undefined
 }
 
 /**
@@ -1244,9 +1304,9 @@ export interface TextMetrics {
 }
 
 const makeTextMetrics = (parsedFonts: ReadonlyMap<string, EmbeddedFace>): TextMetrics => {
-  const registered = (name: string) => parsedFonts.get(name)
   const laidOut = (content: Content, options: TextLayoutOptions | undefined) => {
-    const text = resolveText(content, options ?? {}, { size: 10, color: "000000" }, registered)
+    const setting = makeSetting((name) => parsedFonts.get(name), options?.writingMode)
+    const text = resolveText(content, options ?? {}, { size: 10, color: "000000" }, setting)
     return layoutRuns(text.runs, {
       width: options?.width,
       indent: options?.indent,
@@ -1461,7 +1521,11 @@ const flowWithFonts = (
 ): ReadonlyArray<Page> => {
   const hyphenate = options?.hyphenate
   const directed = Arr.map(blocks, (block) => withDirection(block, options?.direction))
-  const content = hyphenate === undefined ? directed : Arr.map(directed, (block) => withHyphenation(block, hyphenate))
+  const mode = options?.writingMode ?? "horizontal-tb"
+  const content = Arr.map(
+    hyphenate === undefined ? directed : Arr.map(directed, (block) => withHyphenation(block, hyphenate)),
+    (block) => turnBlock(block, mode, false)
+  )
   // Page counts are laid out with a guess at the total, then again with the total found
   let guess = 1
   for (let attempt = 0;; attempt++) {
@@ -1501,16 +1565,20 @@ const marginEdges = (margin: Margin) =>
     ? { top: margin, right: margin, bottom: margin, left: margin }
     : { top: margin.top ?? 54, right: margin.right ?? 54, bottom: margin.bottom ?? 54, left: margin.left ?? 54 }
 
+/** Divides blocks that are turned for the way lines run into pages, whose blocks are as seen again. */
 const flowPass = (
   blocks: ReadonlyArray<Block>,
   options: FlowOptions | undefined,
   parsedFonts: ReadonlyMap<string, EmbeddedFace>,
   totalGuess: number
 ): { readonly pages: ReadonlyArray<Page>; readonly usesFields: boolean } => {
-  const width = options?.width ?? 612
-  const height = options?.height ?? 792
+  const mode = options?.writingMode ?? "horizontal-tb"
+  const pageWidth = options?.width ?? 612
+  const pageHeight = options?.height ?? 792
   const margin = options?.margin ?? 54
-  const edges = marginEdges(margin)
+  // Along the lines, and across them
+  const [width, height] = isVertical(mode) ? [pageHeight, pageWidth] : [pageWidth, pageHeight]
+  const edges = turnEdges(marginEdges(margin), mode)
   const columns = options?.columns ?? 1
   if (!Number.isInteger(columns) || columns < 1 || columns > 64) {
     throw textError(`PDF flow columns must be a whole number from 1 to 64, got ${columns}`)
@@ -1526,8 +1594,8 @@ const flowPass = (
     throw textError(`PDF flow has no room for ${columns} columns ${columnGap} pt apart in ${pageContentWidth} pt`)
   }
   const bottomLimit = edges.bottom
-  const registered = (name: string) => parsedFonts.get(name)
-  const engine = engineOf(registered)
+  const setting = makeSetting((name) => parsedFonts.get(name), mode, roomOf(pageWidth, pageHeight, margin))
+  const engine = engineOf(setting)
 
   const pagesOut: Array<FlowedPage> = []
   const fixedTop: Array<Box> = []
@@ -1554,7 +1622,7 @@ const flowPass = (
 
   /** Puts a fixed box at the top of the page, above the columns. */
   const placeTop = (box: Box) => {
-    const filled = fill(box)
+    const filled = withHeights(engine, fill(box), pageContentHeight)
     const space = spacingOf(filled)
     const root = rootGeometry(engine, filled, pageContentWidth, pageContentHeight)
     pageTop.push(filled)
@@ -1604,10 +1672,7 @@ const flowPass = (
 
   const flowBox = (box: Box) => {
     if (box.breakBefore === true && (placed > 0 || columnIndex > 0)) finishPage()
-    // A height in percent is of the page's content area
-    let piece: Box | undefined = typeof box.height === "string"
-      ? { ...box, height: resolveLength(engine.measure, box.height, pageContentHeight, "height") }
-      : box
+    let piece: Box | undefined = withHeights(engine, box, pageContentHeight)
     while (piece !== undefined) {
       const space = spacingOf(piece)
       const before = placed === 0 ? 0 : space.before
@@ -1648,7 +1713,7 @@ const flowPass = (
         const pad = paragraphPadding(block)
         const spaceBefore = placed === 0 ? 0 : (block.spaceBefore ?? 0)
         const spaceAfter = block.spaceAfter ?? 7
-        const { text, laid } = layoutParagraph(block, contentWidth, registered)
+        const { text, laid } = layoutParagraph(block, contentWidth, setting)
         const boxHeight = laid.height + pad.y * 2
 
         if (y - spaceBefore - boxHeight >= bottomLimit) {
@@ -1719,7 +1784,7 @@ const flowPass = (
 
         for (let i = 0; i < block.items.length; i++) {
           const item = block.items[i]!
-          const itemHeight = layoutListItem(block, item, contentWidth, registered).height + 3
+          const itemHeight = layoutListItem(block, item, contentWidth, setting).height + 3
           if (y - itemHeight < bottomLimit && (placed > 0 || chunk.length > 0)) {
             flushListChunk()
             flushPage()
@@ -1738,7 +1803,7 @@ const flowPass = (
         const rest = tableParts(block)
         let piece: Table | undefined = rest.take(undefined)
         while (piece !== undefined) {
-          const result: TableSplit | undefined = splitTable(piece, widths, registered, {
+          const result: TableSplit | undefined = splitTable(piece, widths, setting, {
             available: y - bottomLimit,
             page: columnTop - bottomLimit,
             force: placed === 0
@@ -1760,11 +1825,7 @@ const flowPass = (
         break
       }
       case "Image": {
-        const info = inspectImage(block.bytes)
-        const imgW = block.width ?? (block.height === undefined
-          ? Math.min(contentWidth, info.width * 0.75)
-          : block.height * (info.width / info.height))
-        const imgH = block.height ?? imgW * (info.height / info.width)
+        const imgH = imageSize(block, contentWidth, mode).height
         const spaceAfter = block.spaceAfter ?? 10
         if (y - imgH < bottomLimit && placed > 0) flushPage()
         place(block)
@@ -1781,9 +1842,10 @@ const flowPass = (
       }
       case "Drawing": {
         const spaceAfter = block.spaceAfter ?? 10
-        if (y - block.height < bottomLimit && placed > 0) flushPage()
+        const { height } = drawingSize(block, mode)
+        if (y - height < bottomLimit && placed > 0) flushPage()
         place(block)
-        y -= block.height + spaceAfter
+        y -= height + spaceAfter
         break
       }
       case "Box": {
@@ -1851,10 +1913,11 @@ const flowPass = (
           },
           width: contentWidth
         }))
-    return page([...out.top, ...body, ...out.overlay], {
-      width,
-      height,
+    return page(Arr.map([...out.top, ...body, ...out.overlay], (block) => turnBlock(block, mode, true)), {
+      width: pageWidth,
+      height: pageHeight,
       margin,
+      writingMode: options?.writingMode,
       ...(footer === undefined ? {} : { footer })
     })
   })
@@ -2239,6 +2302,9 @@ export interface TextGlyph {
  * `glyphs` lists the characters actually drawn. Both are in the order they are read, so in
  * Hebrew and Arabic the first glyph is the rightmost, and marks are part of their letter.
  *
+ * Vertical text has angle -90, both the letters that stand upright in it and those that lie on
+ * their side. Digits written across the line in the space of one letter are one glyph of it.
+ *
  * @stability experimental
  * @category models
  * @since 0.6.0
@@ -2279,7 +2345,8 @@ export interface TextLine {
 
 /**
  * The positioned text of one page: its runs in the order the page draws them, and the
- * same runs grouped into lines from top to bottom.
+ * same runs grouped into lines from top to bottom. Vertical lines go from right to left, or
+ * from left to right in Mongolian.
  *
  * @stability experimental
  * @category models
@@ -4121,6 +4188,8 @@ const num = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2)
 interface CustomFontState {
   readonly key: string
   readonly type0Id: number
+  /** The font whose text goes down, once there is some. */
+  verticalId: number | undefined
   readonly face: EmbeddedFace
 }
 
@@ -4137,7 +4206,9 @@ interface EncoderState {
 
 // -- Rich text ----------------------------------------------------------------
 
-type FontRef = { readonly _tag: "Standard"; readonly key: FontKey } | { readonly _tag: "Custom"; readonly name: string }
+type FontRef =
+  | { readonly _tag: "Standard"; readonly key: FontKey }
+  | { readonly _tag: "Custom"; readonly name: string; readonly goesDown?: boolean | undefined }
 
 const spansOf = (content: Content): ReadonlyArray<Span> => {
   const parts: ReadonlyArray<string | Span> = typeof content === "string" || "_tag" in content ? [content] : content
@@ -4157,7 +4228,9 @@ const styleKeys = [
   "fontFeatures",
   "textTransform",
   "vertAlign",
-  "hyphenate"
+  "hyphenate",
+  "textOrientation",
+  "combineUpright"
 ] as const
 
 /** The style of `over`, with what it leaves out taken from `base`. */
@@ -4199,6 +4272,68 @@ const highlightColor = (value: string | undefined): string | undefined => {
   return highlightNames[Str.toLowerCase(value)]
 }
 
+/** The size of the part of a page inside its margins. */
+interface Room {
+  readonly width: number
+  readonly height: number
+}
+
+const roomOf = (width: number, height: number, margin: Margin): Room => {
+  const { bottom, left, right, top } = marginEdges(margin)
+  return { width: Math.max(0, width - left - right), height: Math.max(0, height - top - bottom) }
+}
+
+/** What blocks are laid out with: the fonts there are, and how lines run. */
+interface Setting {
+  readonly face: (name: string) => EmbeddedFace | undefined
+  readonly mode: WritingMode
+  /** The room on the page, which lines are no longer than when nothing else decides. */
+  readonly room: Room | undefined
+  /** The settings for lines that run another way, on the same page. */
+  readonly others: Map<WritingMode, Setting>
+}
+
+const makeSetting = (
+  face: Setting["face"],
+  mode: WritingMode = "horizontal-tb",
+  room?: Room,
+  others: Map<WritingMode, Setting> = new Map()
+): Setting => {
+  const setting: Setting = { face, mode, room, others }
+  others.set(mode, setting)
+  return setting
+}
+
+const settingFor = (setting: Setting, mode: WritingMode): Setting =>
+  setting.others.get(mode) ?? makeSetting(setting.face, mode, setting.room, setting.others)
+
+/** A block as it is laid out for lines that run one way, or `back` as it is seen on the page. */
+const turnBlock = (block: Block, mode: WritingMode, back: boolean): Block => {
+  if (!isVertical(mode)) return block
+  switch (block._tag) {
+    case "Box": {
+      const turned = turnBox(block, mode, back) as Box
+      // A box whose lines run another way has children of its own kind
+      return block.writingMode !== undefined && block.writingMode !== mode
+        ? turned
+        : { ...turned, children: Arr.map(block.children, (child) => turnBlock(child, mode, back)) }
+    }
+    case "Table":
+      return Arr.some(cellBlocks(block), (blocks) => blocks.length > 0)
+        ? {
+          ...block,
+          rows: Arr.map(block.rows, (row) =>
+            Arr.map(row, (c) =>
+              isTableCell(c) && c.blocks !== undefined
+                ? { ...c, blocks: Arr.map(c.blocks, (child) => turnBlock(child, mode, back)) }
+                : c))
+        }
+        : block
+    default:
+      return block
+  }
+}
+
 interface ResolvedText {
   readonly runs: ReadonlyArray<Run<FontRef>>
   /** Each run as a span, with its whole style and its text already transformed and hyphenated. */
@@ -4215,31 +4350,37 @@ const resolveText = (
   content: Content,
   base: TextStyle,
   defaults: { readonly size: number; readonly color: string },
-  registered: (name: string) => EmbeddedFace | undefined
+  setting: Setting
 ): ResolvedText => {
   const styleOf = (style: TextStyle, link: string | undefined): RunStyle<FontRef> => {
     const size = style.size ?? defaults.size
     if (!Number.isFinite(size) || size <= 0) throw textError(`PDF text size must be a positive number, got ${size}`)
     const spacing = style.characterSpacing ?? 0
     if (!Number.isFinite(spacing)) throw textError(`PDF character spacing must be a finite number, got ${spacing}`)
-    const registeredFace = style.font === undefined ? undefined : registered(style.font)
+    const registeredFace = style.font === undefined ? undefined : setting.face(style.font)
     const font: FontRef = registeredFace === undefined || style.font === undefined
       ? { _tag: "Standard", key: pickFont(style) }
       : { _tag: "Custom", name: style.font }
     const shifted = style.vertAlign === "superscript" || style.vertAlign === "subscript"
+    const face = registeredFace ?? faceOf(pickFont(style))
+    // Vertical lines keep the middles of letters together, and these stay on the baseline of the rest
+    const middle = shifted && isVertical(setting.mode) ? middleOf(face) / face.unitsPerEm * size * 0.4 : 0
     return {
       font,
-      face: registeredFace ?? faceOf(pickFont(style)),
+      face,
       size: shifted ? size * 0.6 : size,
       lineSize: size,
-      rise: style.vertAlign === "superscript" ? size * 0.35 : style.vertAlign === "subscript" ? -size * 0.15 : 0,
+      rise: (style.vertAlign === "superscript" ? size * 0.35 : style.vertAlign === "subscript" ? -size * 0.15 : 0) -
+        middle,
       color: style.color ?? defaults.color,
       underline: style.underline === true,
       strike: style.strike === true,
       highlight: highlightColor(style.highlight),
       characterSpacing: spacing,
       features: style.fontFeatures,
-      link
+      link,
+      vertical: isVertical(setting.mode) ? style.textOrientation ?? "mixed" : undefined,
+      combined: isVertical(setting.mode) && style.combineUpright === true
     }
   }
   let previous: string | undefined
@@ -4500,17 +4641,23 @@ const fontResource = (state: EncoderState, res: Resources, font: FontRef): strin
     return name
   }
   const custom = state.customFonts.get(font.name)!
-  const name = `${res.prefix}${custom.key}`
+  const name = `${res.prefix}${custom.key}${font.goesDown === true ? "V" : ""}`
   res.fonts.set(name, font)
   return name
 }
 
 const textWriter = (state: EncoderState, res: Resources): Writer<FontRef> => ({
-  fontName: (font) => fontResource(state, res, font)
+  fontName: (font, goesDown) =>
+    fontResource(state, res, goesDown && font._tag === "Custom" ? { ...font, goesDown } : font)
 })
 
-const fontObject = (state: EncoderState, font: FontRef): number =>
-  font._tag === "Standard" ? ensureFont(state, font.key) : state.customFonts.get(font.name)!.type0Id
+const fontObject = (state: EncoderState, font: FontRef): number => {
+  if (font._tag === "Standard") return ensureFont(state, font.key)
+  const custom = state.customFonts.get(font.name)!
+  if (font.goesDown !== true) return custom.type0Id
+  custom.verticalId ??= state.nextId++
+  return custom.verticalId
+}
 
 /** The graphics state for an opacity, or none when fully opaque. */
 const opacityResource = (state: EncoderState, res: Resources, fill: number, stroke: number): string | undefined => {
@@ -4844,8 +4991,8 @@ const writeLines = (
   })
 }
 
-const registeredIn = (state: EncoderState) => (name: string): EmbeddedFace | undefined =>
-  state.customFonts.get(name)?.face
+const settingIn = (state: EncoderState, mode: WritingMode | undefined, room?: Room): Setting =>
+  makeSetting((name) => state.customFonts.get(name)?.face, mode, room)
 
 const drawOps = (
   state: EncoderState,
@@ -4877,7 +5024,7 @@ const drawOp = (
         return Arr.join(parts, " ")
       }
       case "text": {
-        const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, registeredIn(state))
+        const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, settingIn(state, op.writingMode))
         const laid = layoutRuns(text.runs, {
           lineHeight: op.lineHeight ?? 1.35,
           direction: op.direction,
@@ -4887,22 +5034,26 @@ const drawOp = (
         const cos = Math.cos(radians)
         const sin = Math.sin(radians)
         const origin: Matrix = frame.flipped ? [cos, sin, sin, -cos, op.x, op.y] : [cos, sin, -sin, cos, op.x, op.y]
-        // The first baseline sits at x, y; later lines go down from it
+        // The first baseline sits at x, y; later lines go down from it, or to a side
         const first = laid.lines[0]!
         let top = 0
         const lines = writeLines(state, res, frame.ctm, laid.lines, (line) => {
           const down = top + line.baseline - first.baseline
           top += line.height
           const dx = op.align === "right" ? -line.width : op.align === "center" ? -line.width / 2 : 0
-          return multiply([1, 0, 0, 1, dx, -down], origin)
+          return op.writingMode === undefined || !isVertical(op.writingMode)
+            ? multiply([1, 0, 0, 1, dx, -down], origin)
+            : multiply([0, -1, 1, 0, op.writingMode === "vertical-rl" ? -down : down, -dx], origin)
         })
         const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
         return Arr.join(["q", ...(gs === undefined ? [] : [`/${gs} gs`]), ...lines, "Q"], " ")
       }
       case "textBox": {
-        const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, registeredIn(state))
+        const text = resolveText(op.text, op, { size: 10, color: "0F172A" }, settingIn(state, op.writingMode))
+        const isDown = op.writingMode !== undefined && isVertical(op.writingMode)
+        const [along, across] = isDown ? [op.height, op.width] : [op.width, op.height]
         const options = {
-          width: op.width,
+          width: along,
           lineHeight: op.lineHeight ?? 1.35,
           align: op.align,
           direction: op.direction,
@@ -4910,14 +5061,19 @@ const drawOp = (
         }
         const all = layoutRuns(text.runs, options)
         const laid = op.overflow === "clip" || op.overflow === "ellipsis"
-          ? fitLines(text.runs, all, options, op.height, op.overflow === "ellipsis")
+          ? fitLines(text.runs, all, options, across, op.overflow === "ellipsis")
           : all
         const share = op.valign === "middle" ? 0.5 : op.valign === "bottom" ? 1 : 0
-        let down = (op.height - laid.height) * share
+        let down = (across - laid.height) * share
         const lines = writeLines(state, res, frame.ctm, laid.lines, (line) => {
           const baseline = down + line.baseline
           down += line.height
-          const x = op.x + alignOffset(line, op.width, op.align)
+          const start = alignOffset(line, along, op.align)
+          if (isDown) {
+            const middle = op.x + (op.writingMode === "vertical-rl" ? op.width - baseline : baseline)
+            return frame.flipped ? [0, 1, 1, 0, middle, op.y + start] : [0, -1, 1, 0, middle, op.y + op.height - start]
+          }
+          const x = op.x + start
           return frame.flipped ? [1, 0, 0, -1, x, op.y + baseline] : [1, 0, 0, 1, x, op.y + op.height - baseline]
         })
         const gs = opacityResource(state, res, op.opacity ?? 1, op.opacity ?? 1)
@@ -4970,19 +5126,19 @@ const drawOp = (
     }
   })
 
-/** Draws a drawing block whose box has its bottom left at `x`, `bottom` on the page. */
+/** Draws a drawing block in the space `place` leads from, which `frame` leads to the page from. */
 const drawingOps = (
   state: EncoderState,
   res: Resources,
   block: Drawing,
-  x: number,
-  bottom: number
+  place: Matrix,
+  frame: Matrix
 ): Effect.Effect<string, OfficeError> => {
   const flipped = block.origin === "top-left"
-  const ctm: Matrix = flipped ? [1, 0, 0, -1, x, bottom + block.height] : [1, 0, 0, 1, x, bottom]
+  const own = flipped ? multiply([1, 0, 0, -1, 0, block.height], place) : place
   return Effect.map(
-    drawOps(state, res, block.ops, { ctm, flipped }),
-    (ops) => Arr.join([`q ${matrixOps(ctm)} cm`, ...ops, "Q"], "\n")
+    drawOps(state, res, block.ops, { ctm: multiply(own, frame), flipped }),
+    (ops) => Arr.join([`q ${matrixOps(own)} cm`, ...ops, "Q"], "\n")
   )
 }
 
@@ -5123,7 +5279,7 @@ const finalizeCustomFont = (
   custom: CustomFontState
 ): Effect.Effect<void, OfficeError> =>
   Effect.gen(function*() {
-    const { font: parsed, used } = custom.face
+    const { font: parsed, used, usedUpright } = custom.face
     const scale = 1000 / parsed.unitsPerEm
     const toPdfUnits = (v: number) => Math.round(v * scale)
 
@@ -5215,6 +5371,16 @@ const finalizeCustomFont = (
       ["DW", toPdfUnits(parsed.advanceWidths[0] ?? Math.round(parsed.unitsPerEm * 0.5))],
       ["W", pdfArray(widthEntries)]
     ]
+    if (usedUpright.size > 0) {
+      const { shaping } = parsed
+      const upright = Arr.sort(Arr.fromIterable(usedUpright), Num.Order)
+      const entries = Arr.flatMap(upright, (code): ReadonlyArray<PdfValue> => {
+        const { glyph } = used.get(code)!
+        const [x, y] = shaping.vOrigin(glyph)
+        return [code, pdfArray(Arr.map([shaping.vAdvance(glyph), x, y], (value) => Num.round(value * scale, 3)))]
+      })
+      cidFontEntries.push(["W2", pdfArray(entries)])
+    }
     if (cidSubtype === "CIDFontType2") {
       cidFontEntries.push(["CIDToGIDMap", glyphMap])
     }
@@ -5224,17 +5390,20 @@ const finalizeCustomFont = (
     const cmapCompressed = yield* deflateZlib(cmapRaw)
     const toUnicodeId = alloc(state, pdfStream([["Filter", pdfName("FlateDecode")]], cmapCompressed))
 
-    state.objects.set(
-      custom.type0Id,
-      pdfDict([
-        ["Type", pdfName("Font")],
-        ["Subtype", pdfName("Type0")],
-        ["BaseFont", pdfName(baseName)],
-        ["Encoding", pdfName("Identity-H")],
-        ["DescendantFonts", pdfArray([pdfRef(cidFontId)])],
-        ["ToUnicode", pdfRef(toUnicodeId)]
-      ])
-    )
+    const written = (id: number, encoding: "Identity-H" | "Identity-V") =>
+      state.objects.set(
+        id,
+        pdfDict([
+          ["Type", pdfName("Font")],
+          ["Subtype", pdfName("Type0")],
+          ["BaseFont", pdfName(baseName)],
+          ["Encoding", pdfName(encoding)],
+          ["DescendantFonts", pdfArray([pdfRef(cidFontId)])],
+          ["ToUnicode", pdfRef(toUnicodeId)]
+        ])
+      )
+    written(custom.type0Id, "Identity-H")
+    if (custom.verticalId !== undefined) written(custom.verticalId, "Identity-V")
   })
 
 const encodePdfUri = (url: string): string => {
@@ -5317,12 +5486,12 @@ const cellText = (
   raw: Content | TableCell | undefined,
   isHeader: boolean,
   defaultColor: string,
-  registered: (name: string) => EmbeddedFace | undefined
+  setting: Setting
 ): ResolvedText => {
   const tc = raw !== undefined && isTableCell(raw) ? raw : undefined
   const content: Content = raw === undefined ? "" : tc === undefined ? raw as Content : tc.text
   const base: TextStyle = tc === undefined ? { bold: isHeader } : { ...tc, bold: tc.bold ?? isHeader }
-  return resolveText(content, base, { size: tableTextSize, color: defaultColor }, registered)
+  return resolveText(content, base, { size: tableTextSize, color: defaultColor }, setting)
 }
 
 const isTableCell = (cell: Content | TableCell): cell is TableCell =>
@@ -5335,9 +5504,9 @@ const paragraphPadding = (block: Paragraph) =>
 const layoutParagraph = (
   block: Paragraph,
   width: number,
-  registered: (name: string) => EmbeddedFace | undefined
+  setting: Setting
 ) => {
-  const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, registered)
+  const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, setting)
   const laid = layoutRuns(text.runs, {
     width: width - paragraphPadding(block).x * 2,
     indent: block.indent,
@@ -5358,9 +5527,9 @@ const layoutListItem = (
   block: List,
   item: Content,
   width: number,
-  registered: (name: string) => EmbeddedFace | undefined
+  setting: Setting
 ) => {
-  const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, registered)
+  const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, setting)
   return layoutRuns(text.runs, {
     width: width - listIndent,
     lineHeight: 1.35,
@@ -5370,8 +5539,6 @@ const layoutListItem = (
 }
 
 // -- Boxes ----------------------------------------------------------------------
-
-type Registered = (name: string) => EmbeddedFace | undefined
 
 /** The space a block keeps from its neighbors in a column: on a page, in a flow, in a box. */
 const spacingOf = (block: Block): { readonly before: number; readonly after: number } => {
@@ -5392,14 +5559,23 @@ const spacingOf = (block: Block): { readonly before: number; readonly after: num
   }
 }
 
-/** The size an image is drawn at, no wider than `width` unless it was given a size. */
-const imageSize = (block: Image, width: number) => {
+/** The width and height of something on the page as they are laid out: along the lines, and across them. */
+const turnSize = ({ height, width }: Room, mode: WritingMode): Room =>
+  isVertical(mode) ? { width: height, height: width } : { width, height }
+
+/** The size an image is laid out at, no longer than the lines are unless it was given a size. */
+const imageSize = (block: Image, length: number, mode: WritingMode): Room => {
   const info = inspectImage(block.bytes)
-  const w = block.width ?? (block.height === undefined
-    ? Math.min(width, info.width * 0.75)
-    : block.height * (info.width / info.height))
-  return { width: w, height: block.height ?? w * (info.height / info.width) }
+  if (block.width !== undefined || block.height !== undefined) {
+    const width = block.width ?? block.height! * (info.width / info.height)
+    return turnSize({ width, height: block.height ?? width * (info.height / info.width) }, mode)
+  }
+  const natural = turnSize(info, mode)
+  const along = Math.min(length, natural.width * 0.75)
+  return { width: along, height: along * (natural.height / natural.width) }
 }
+
+const drawingSize = (block: Drawing, mode: WritingMode): Room => turnSize(block, mode)
 
 const tableWidths = (block: Table, width: number, budget?: { remaining: number }): ReadonlyArray<number> => {
   const cols = tableColumnCount(block, budget)
@@ -5465,7 +5641,7 @@ const inCell = (block: Block, style: TextStyle, align: LaidCell["align"]): Block
 const layTable = (
   block: Table,
   widths: ReadonlyArray<number>,
-  registered: Registered,
+  setting: Setting,
   limit: number = Number.POSITIVE_INFINITY,
   least = 0
 ): LaidTable => {
@@ -5486,10 +5662,10 @@ const layTable = (
     if (tc?.blocks !== undefined) {
       const style = mergeStyle({ size: tableTextSize, color, bold: isHeader }, tc)
       const box = cellBox(Arr.map(tc.blocks, (child) => inCell(child, style, tc.align)))
-      const contentHeight = layout(engineOf(registered), box, inner, undefined).height
+      const contentHeight = layout(engineOf(setting), box, inner, undefined).height
       return { ...cell, x, width, isHeader, align, content: { _tag: "Blocks", box }, contentHeight }
     }
-    const text = cellText(cell.raw, isHeader, color, registered)
+    const text = cellText(cell.raw, isHeader, color, setting)
     const laid = layoutRuns(text.runs, {
       width: inner,
       lineHeight: tableLineHeight,
@@ -5552,14 +5728,14 @@ const layTable = (
   return { headerRows, heights, rows }
 }
 
-const tableHeight = (block: Table, width: number, registered: Registered): number =>
-  Num.sumAll(layTable(block, tableWidths(block, width), registered).heights)
+const tableHeight = (block: Table, width: number, setting: Setting): number =>
+  Num.sumAll(layTable(block, tableWidths(block, width), setting).heights)
 
 /**
  * The width a table needs so nothing wraps (`max`), or so no word breaks. Columns without a
  * set width are each drawn an equal part of the table, so the widest one decides.
  */
-const tableIntrinsic = (block: Table, registered: Registered, max: boolean): number => {
+const tableIntrinsic = (block: Table, setting: Setting, max: boolean): number => {
   const cols = tableColumnCount(block)
   const natural = Arr.makeBy(cols, () => 0)
   const headerRows = headerRowCount(block)
@@ -5570,12 +5746,12 @@ const tableIntrinsic = (block: Table, registered: Registered, max: boolean): num
       if (cell.raw !== undefined && isTableCell(cell.raw) && cell.raw.blocks !== undefined) {
         const style = mergeStyle({ size: tableTextSize, bold: row < headerRows }, cell.raw)
         const box = cellBox(Arr.map(cell.raw.blocks, (child) => inCell(child, style, undefined)))
-        const engine = engineOf(registered)
+        const engine = engineOf(setting)
         const width = max ? engine.maxContent(box) : engine.minContent(box)
         natural[cell.column] = Math.max(natural[cell.column]!, Math.max(20, width) + tablePadX * 2)
         continue
       }
-      const text = cellText(cell.raw, row < headerRows, "1E293B", registered)
+      const text = cellText(cell.raw, row < headerRows, "1E293B", setting)
       const width = max
         ? layoutRuns(text.runs, { lineHeight: tableLineHeight, empty: text.empty }).width
         : minContentWidth(text.runs)
@@ -5589,47 +5765,47 @@ const tableIntrinsic = (block: Table, registered: Registered, max: boolean): num
   return Math.max(widest * cols, setWidth * cols / Math.max(1, setCount))
 }
 
-const leafHeight = (block: Block, width: number, registered: Registered): number => {
+const leafHeight = (block: Block, width: number, setting: Setting): number => {
   switch (block._tag) {
     case "Paragraph":
-      return layoutParagraph(block, width, registered).laid.height + paragraphPadding(block).y * 2
+      return layoutParagraph(block, width, setting).laid.height + paragraphPadding(block).y * 2
     case "List":
-      return Num.sumAll(Arr.map(block.items, (item) => layoutListItem(block, item, width, registered).height)) +
+      return Num.sumAll(Arr.map(block.items, (item) => layoutListItem(block, item, width, setting).height)) +
         3 * Math.max(0, block.items.length - 1)
     case "Table":
-      return tableHeight(block, width, registered)
+      return tableHeight(block, width, setting)
     case "Image":
-      return imageSize(block, width).height
+      return imageSize(block, width, setting.mode).height
     case "Drawing":
-      return block.height
+      return drawingSize(block, setting.mode).height
     case "Rule":
     case "Box":
       return 0
   }
 }
 
-const leafIntrinsic = (block: Block, registered: Registered, max: boolean): number => {
+const leafIntrinsic = (block: Block, setting: Setting, max: boolean): number => {
   switch (block._tag) {
     case "Paragraph": {
       const pad = paragraphPadding(block).x * 2
-      if (max) return layoutParagraph(block, Number.POSITIVE_INFINITY, registered).laid.width + pad
-      const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, registered)
+      if (max) return layoutParagraph(block, Number.POSITIVE_INFINITY, setting).laid.width + pad
+      const text = resolveText(block.text, block, { size: 10, color: "1E293B" }, setting)
       return minContentWidth(text.runs, block.indent ?? 0) + pad
     }
     case "List":
       return Arr.reduce(block.items, 0, (widest, item) => {
-        const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, registered)
+        const text = resolveText(item, {}, { size: listTextSize, color: "1E293B" }, setting)
         const width = max
           ? layoutRuns(text.runs, { lineHeight: 1.35, empty: text.empty }).width
           : minContentWidth(text.runs)
         return Math.max(widest, width + listIndent)
       })
     case "Table":
-      return tableIntrinsic(block, registered, max)
+      return tableIntrinsic(block, setting, max)
     case "Image":
-      return imageSize(block, Number.POSITIVE_INFINITY).width
+      return imageSize(block, Number.POSITIVE_INFINITY, setting.mode).width
     case "Drawing":
-      return block.width
+      return drawingSize(block, setting.mode).width
     case "Rule":
     case "Box":
       return 0
@@ -5641,10 +5817,10 @@ const splitParagraph = (
   width: number,
   available: number,
   force: boolean,
-  registered: Registered
+  setting: Setting
 ): BoxSplit | undefined => {
   const pad = paragraphPadding(block)
-  const { laid, text } = layoutParagraph(block, width, registered)
+  const { laid, text } = layoutParagraph(block, width, setting)
   const lines = laid.lines
   let count = 0
   let height = 0
@@ -5679,12 +5855,12 @@ const splitList = (
   width: number,
   available: number,
   force: boolean,
-  registered: Registered
+  setting: Setting
 ): BoxSplit | undefined => {
   let count = 0
   let used = 0
   for (const item of block.items) {
-    const height = layoutListItem(block, item, width, registered).height + (count === 0 ? 0 : 3)
+    const height = layoutListItem(block, item, width, setting).height + (count === 0 ? 0 : 3)
     if (used + height > available + 1e-6) break
     used += height
     count++
@@ -5722,7 +5898,7 @@ interface CellCut {
  * Shares out the content of a cell that a page break crosses: what fits in `height` goes in
  * `head`, and with `force` at least a line does.
  */
-const cutCell = (cell: LaidCell, height: number, force: boolean, registered: Registered): CellCut => {
+const cutCell = (cell: LaidCell, height: number, force: boolean, setting: Setting): CellCut => {
   const { colSpan, content } = cell
   const own: Partial<TableCell> = cell.raw !== undefined && isTableCell(cell.raw) ? cell.raw : {}
   const available = height - tablePadY * 2
@@ -5735,7 +5911,7 @@ const cutCell = (cell: LaidCell, height: number, force: boolean, registered: Reg
       colSpan
     })
     const width = Math.max(20, cell.width - tablePadX * 2)
-    const result = splitBox(engineOf(registered), content.box, width, undefined, available, force)
+    const result = splitBox(engineOf(setting), content.box, width, undefined, available, force)
     if (result === undefined) return { head: piece([]), tail: piece(content.box.children), whole: false }
     const rest = result.tail === undefined ? [] : (result.tail as Box).children
     return { head: piece((result.head as Box).children), tail: piece(rest), whole: rest.length === 0 }
@@ -5810,15 +5986,15 @@ const withColumns = (piece: Table, widths: ReadonlyArray<number>): Table =>
 const splitTable = (
   block: Table,
   widths: ReadonlyArray<number>,
-  registered: Registered,
+  setting: Setting,
   options: { readonly available: number; readonly page?: number | undefined; readonly force: boolean }
 ): TableSplit | undefined => {
   const headerRows = headerRowCount(block)
   const limit = options.available + 1e-6
-  let laid = layTable(block, widths, registered, limit)
+  let laid = layTable(block, widths, setting, limit)
   if (laid.heights.length <= headerRows && laid.heights.length < block.rows.length) {
     if (!options.force) return undefined
-    laid = layTable(block, widths, registered, limit, headerRows + 1)
+    laid = layTable(block, widths, setting, limit, headerRows + 1)
   }
   const { heights, rows } = laid
   const fitting = heights.length
@@ -5842,13 +6018,13 @@ const splitTable = (
   if (fitting === headerRows + 1 && heightOf(0, fitting) > limit) {
     // Not one row fits on an empty page, so the first is split between its lines
     const cells = rows[headerRows]!
-    const cuts = Arr.map(cells, (cell) => cutCell(cell, limit - heightOf(0, headerRows), true, registered))
+    const cuts = Arr.map(cells, (cell) => cutCell(cell, limit - heightOf(0, headerRows), true, setting))
     if (Arr.some(cells, (cell, i) => cell.rowSpan === 1 && !cuts[i]!.whole)) {
       const head = piece([...header, Arr.map(cuts, (cut) => ({ ...cut.head, rowSpan: 1 }))])
       const rest = Arr.map(cells, (cell, i) => ({ ...cuts[i]!.tail, rowSpan: cell.rowSpan }))
       return {
         head,
-        height: Num.sumAll(layTable(head, widths, registered).heights),
+        height: Num.sumAll(layTable(head, widths, setting).heights),
         tail: piece([...header, rest, ...block.rows.slice(headerRows + 1)])
       }
     }
@@ -5866,7 +6042,7 @@ const splitTable = (
   const joinedFit = () => {
     if (options.page === undefined) return true
     const rest: Table = { ...block, header: headerRows, rows: [...header, ...block.rows.slice(together)] }
-    const laid = layTable(rest, widths, registered, options.page + 1e-6)
+    const laid = layTable(rest, widths, setting, options.page + 1e-6)
     let end = headerRows + 1
     for (let row = headerRows; row < Math.min(end, laid.rows.length); row++) {
       for (const cell of laid.rows[row]!) end = Math.max(end, row + cell.rowSpan)
@@ -5889,7 +6065,7 @@ const splitTable = (
     if (!Arr.some(cells, (cell) => row + cell.rowSpan > fitting)) continue
     headRows[row] = Arr.map(cells, (cell) => {
       if (row + cell.rowSpan <= fitting) return contentOf(cell)
-      const cut = cutCell(cell, heightOf(row, fitting), false, registered)
+      const cut = cutCell(cell, heightOf(row, fitting), false, setting)
       below.push({ column: cell.column, content: { ...cut.tail, rowSpan: row + cell.rowSpan - fitting } })
       return { ...cut.head, rowSpan: fitting - row }
     })
@@ -5906,32 +6082,64 @@ const splitTable = (
 }
 
 /** How the box layout measures and splits the blocks inside boxes, as the page draws them. */
-const makeMeasure = (registered: Registered): BoxMeasure => {
+const makeMeasure = (setting: Setting): BoxMeasure => {
   const heights = new WeakMap<object, Map<number, number>>()
+  const turned = new WeakMap<object, Turned>()
   return {
+    turned: (node) => {
+      const box = node as Box
+      const mode = box.writingMode
+      if (mode === undefined || mode === setting.mode) return undefined
+      const known = turned.get(box)
+      if (known !== undefined) return known
+      const isPlaced = (child: Block): child is Box => child._tag === "Box" && child.position !== undefined
+      const { align, direction, gap, justify, rightToLeft, wrap } = box
+      const inside = Arr.filter(box.children, (child) => !isPlaced(child))
+      const found: Turned = {
+        engine: engineOf(settingFor(setting, mode)),
+        content: {
+          _tag: "Box",
+          children: Arr.map(inside, (child) => turnBlock(child, mode, false)),
+          align,
+          direction,
+          gap,
+          justify,
+          rightToLeft,
+          wrap
+        },
+        absolute: Arr.map(
+          Arr.filter(box.children, isPlaced),
+          (child) => turnBlock({ ...child, writingMode: child.writingMode ?? mode }, setting.mode, false) as Box
+        ),
+        crosses: isVertical(mode) !== isVertical(setting.mode),
+        longest: (isVertical(mode) ? setting.room?.height : setting.room?.width) ?? Number.POSITIVE_INFINITY
+      }
+      turned.set(box, found)
+      return found
+    },
     height: (node, width) => {
       const block = node as Block
       const byWidth = heights.get(block) ?? new Map<number, number>()
       heights.set(block, byWidth)
       const known = byWidth.get(width)
       if (known !== undefined) return known
-      const height = leafHeight(block, width, registered)
+      const height = leafHeight(block, width, setting)
       byWidth.set(width, height)
       return height
     },
-    maxContent: (node) => leafIntrinsic(node as Block, registered, true),
-    minContent: (node) => leafIntrinsic(node as Block, registered, false),
+    maxContent: (node) => leafIntrinsic(node as Block, setting, true),
+    minContent: (node) => leafIntrinsic(node as Block, setting, false),
     spacing: (node) => spacingOf(node as Block),
     split: (node, width, available, force) => {
       const block = node as Block
       switch (block._tag) {
         case "Paragraph":
-          return splitParagraph(block, width, available, force, registered)
+          return splitParagraph(block, width, available, force, setting)
         case "List":
-          return splitList(block, width, available, force, registered)
+          return splitList(block, width, available, force, setting)
         case "Table": {
           const widths = tableWidths(block, width)
-          const result = splitTable(block, widths, registered, { available, force })
+          const result = splitTable(block, widths, setting, { available, force })
           return result === undefined || result.tail === undefined ? result : {
             head: withColumns(result.head, widths),
             tail: withColumns(result.tail, widths)
@@ -5941,7 +6149,7 @@ const makeMeasure = (registered: Registered): BoxMeasure => {
         case "Drawing":
         case "Rule":
         case "Box":
-          return leafHeight(block, width, registered) <= available + 1e-6 || force
+          return leafHeight(block, width, setting) <= available + 1e-6 || force
             ? { head: block, tail: undefined }
             : undefined
       }
@@ -5952,15 +6160,32 @@ const makeMeasure = (registered: Registered): BoxMeasure => {
   }
 }
 
-const engines = new WeakMap<Registered, BoxEngine>()
+const engines = new WeakMap<Setting, BoxEngine>()
 
 /** The box layout for a set of fonts. It remembers what it measured, so nested blocks are measured once. */
-const engineOf = (registered: Registered): BoxEngine => {
-  const existing = engines.get(registered)
+const engineOf = (setting: Setting): BoxEngine => {
+  const existing = engines.get(setting)
   if (existing !== undefined) return existing
-  const engine = makeEngine(makeMeasure(registered))
-  engines.set(registered, engine)
+  const engine = makeEngine(makeMeasure(setting))
+  engines.set(setting, engine)
   return engine
+}
+
+/** A box at the top of a page or column whose heights in percent, of the page's content area, are in points. */
+const withHeights = (engine: BoxEngine, box: Box, height: number): Box => {
+  // On vertical pages these limits are the widths of the box, which may be in percent
+  const { maxHeight, minHeight }: {
+    readonly maxHeight?: Length | undefined
+    readonly minHeight?: Length | undefined
+  } = box
+  return typeof box.height === "string" || typeof minHeight === "string" || typeof maxHeight === "string"
+    ? {
+      ...box,
+      height: resolveLength(engine.measure, box.height, height, "height"),
+      minHeight: resolveLength(engine.measure, minHeight, height, "minHeight"),
+      maxHeight: resolveLength(engine.measure, maxHeight, height, "maxHeight")
+    }
+    : box
 }
 
 /** Where a box at the top of a page or column sits: how far in, how wide, and its set height. */
@@ -6129,20 +6354,53 @@ const renderNewPage = (
   Effect.gen(function*() {
     const ops: Array<string> = []
     const res = makeResources("")
-    const registered = registeredIn(state)
-    const engine = engineOf(registered)
     res.links.push(...(pageSpec.annotations ?? []))
-    const edges = marginEdges(pageSpec.margin)
-    const contentWidth = pageSpec.width - edges.left - edges.right
-    let y = pageSpec.height - edges.top
+    const pageMode = pageSpec.writingMode ?? "horizontal-tb"
+    // Blocks are laid out as if lines ran across the page. The frame leads from there to the page.
+    let setting = settingIn(state, pageMode, roomOf(pageSpec.width, pageSpec.height, pageSpec.margin))
+    let engine = engineOf(setting)
+    let frame = areaMatrix(pageMode, { x: 0, y: 0, width: pageSpec.width, height: pageSpec.height })
+    const size = turnSize(pageSpec, pageMode)
+    const margins = marginEdges(pageSpec.margin)
+    const edges = turnEdges(margins, pageMode)
+    const contentWidth = size.width - edges.left - edges.right
+    let y = size.height - edges.top
+
+    /** Where a rectangle of the frame is on the page. */
+    const areaOf = (x: number, bottom: number, width: number, height: number): Area => {
+      const [x1, y1] = apply(frame, x, bottom)
+      const [x2, y2] = apply(frame, x + width, bottom + height)
+      return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) }
+    }
+
+    /** From the page to the frame, for what is not turned. */
+    const fromPage = (matrix: Matrix): Matrix => multiply(matrix, invert(frame)!)
+
+    /** Paints with lines that run another way, in an area of the page. */
+    const inArea = (mode: WritingMode, area: Area, paint: Effect.Effect<void, OfficeError>) =>
+      Effect.gen(function*() {
+        const outer = { engine, frame, setting }
+        const inner = areaMatrix(mode, area)
+        ops.push(`q ${matrixOps(fromPage(inner))} cm`)
+        frame = inner
+        setting = settingFor(setting, mode)
+        engine = engineOf(setting)
+        yield* paint
+        ;({ engine, frame, setting } = outer)
+        ops.push("Q")
+      })
 
     /** Writes lines downward from `top`, each started where `startOf` says. */
     const drawLines = (lines: ReadonlyArray<Line<FontRef>>, top: number, startOf: (line: Line<FontRef>) => number) => {
       let lineTop = top
-      ops.push(...writeLines(state, res, identity, lines, (line) => {
+      ops.push(...writeLines(state, res, frame, lines, (line) => {
+        const bottom = lineTop - line.height
         const baseline = lineTop - line.baseline
-        lineTop -= line.height
-        return [1, 0, 0, 1, startOf(line), baseline]
+        lineTop = bottom
+        // The right of a line, which letters on their side have above them, is where the next line is
+        return setting.mode === "vertical-lr"
+          ? [1, 0, 0, -1, startOf(line), bottom + line.baseline]
+          : [1, 0, 0, 1, startOf(line), baseline]
       }))
     }
 
@@ -6170,11 +6428,12 @@ const renderNewPage = (
         switch (block._tag) {
           case "Paragraph": {
             const pad = paragraphPadding(block)
-            const { laid } = layoutParagraph(block, width, registered)
+            const { laid } = layoutParagraph(block, width, setting)
             const boxHeight = laid.height + pad.y * 2
             const boxBottom = top - boxHeight
             if (block.link !== undefined) {
-              res.links.push({ rect: [x, boxBottom, x + width, top], url: block.link })
+              const area = areaOf(x, boxBottom, width, boxHeight)
+              res.links.push({ rect: [area.x, area.y, area.x + area.width, area.y + area.height], url: block.link })
             }
             if (block.fill !== undefined) drawRect(x, boxBottom, width, boxHeight, block.fill)
             if (block.leftBorder !== undefined) drawRect(x, boxBottom, 2.5, boxHeight, block.leftBorder)
@@ -6186,15 +6445,18 @@ const renderNewPage = (
             const start = block.start ?? 1
             let itemTop = top
             for (const [index, item] of block.items.entries()) {
-              const laid = layoutListItem(block, item, width, registered)
+              const laid = layoutListItem(block, item, width, setting)
               const first = laid.lines[0]!
               // From right to left the marker is on the right, and the dot after a number on its left
               const isRight = first.rightToLeft
               const number = String(start + index)
               const marker = block.kind === "bullet" ? "•" : isRight ? `.${number}` : `${number}.`
               if (index > 0) itemTop -= 3
-              const markerX = isRight ? x + width - 4 - measureText(marker, "F1", listTextSize) : x + 4
-              drawTextLine(marker, markerX, itemTop - first.baseline, "F1", listTextSize, markerColorOf(block))
+              const style = { size: listTextSize, color: markerColorOf(block) }
+              const text = resolveText(marker, {}, style, setting)
+              const mark = layoutRuns(text.runs, { lineHeight: 1.35, direction: "ltr", empty: text.empty })
+              const markerX = isRight ? x + width - 4 - mark.width : x + 4
+              drawLines(mark.lines, itemTop - first.baseline + mark.lines[0]!.baseline, () => markerX)
               const textX = isRight ? x : x + listIndent
               drawLines(laid.lines, itemTop, (line) => textX + alignOffset(line, width - listIndent, undefined))
               itemTop -= laid.height
@@ -6203,7 +6465,7 @@ const renderNewPage = (
           }
           case "Table": {
             const widths = tableWidths(block, width, state.tablePaddingBudget)
-            const { headerRows, heights, rows } = layTable(block, widths, registered)
+            const { headerRows, heights, rows } = layTable(block, widths, setting)
             const total = Num.sumAll(widths)
             // A table narrower than its place keeps to the side it is read from
             if (block.direction === "rtl") x += width - total
@@ -6261,13 +6523,19 @@ const renderNewPage = (
             return top - tops[rows.length]!
           }
           case "Image": {
-            const size = imageSize(block, width)
+            const size = imageSize(block, width, setting.mode)
             const imgName = yield* imageResource(state, res, block.bytes)
             const left = block.align === "center"
               ? x + (width - size.width) / 2
               : block.align === "right"
               ? x + width - size.width
               : x
+            if (isVertical(setting.mode)) {
+              const area = areaOf(left, top - size.height, size.width, size.height)
+              const placed = fromPage([area.width, 0, 0, area.height, area.x, area.y])
+              ops.push(`q ${matrixOps(placed)} cm /${imgName} Do Q`)
+              return size.height
+            }
             ops.push(
               `q ${num(size.width)} 0 0 ${num(size.height)} ${num(left)} ${num(top - size.height)} cm /${imgName} Do Q`
             )
@@ -6278,14 +6546,20 @@ const renderNewPage = (
             return 0
           }
           case "Drawing": {
+            const size = drawingSize(block, setting.mode)
             const left = block.align === "center"
-              ? x + (width - block.width) / 2
+              ? x + (width - size.width) / 2
               : block.align === "right"
-              ? x + width - block.width
+              ? x + width - size.width
               : x
-            const drawn = yield* drawingOps(state, res, block, left, top - block.height)
+            const bottom = top - size.height
+            const area = areaOf(left, bottom, size.width, size.height)
+            const place: Matrix = isVertical(setting.mode)
+              ? fromPage([1, 0, 0, 1, area.x, area.y])
+              : [1, 0, 0, 1, left, bottom]
+            const drawn = yield* drawingOps(state, res, block, place, frame)
             ops.push(drawn)
-            return block.height
+            return size.height
           }
           case "Box": {
             const laid = layout(engine, block, width, undefined)
@@ -6305,6 +6579,15 @@ const renderNewPage = (
           )
         }
         ops.push(...borderOps(laid, x, bottom))
+        const mode = (laid.node as Box).writingMode
+        if (laid.turned !== undefined && mode !== undefined) {
+          const { borderWidth, padding, turned } = laid
+          const crosses = isVertical(mode) !== isVertical(setting.mode)
+          const [width, height] = crosses ? [turned.height, turned.width] : [turned.width, turned.height]
+          const contentBottom = top - borderWidth.top - padding.top - height
+          const area = areaOf(x + borderWidth.left + padding.left, contentBottom, width, height)
+          yield* inArea(mode, area, paintBox(turned, 0, turned.height))
+        }
         for (const child of laid.flow) {
           if (child._tag === "Box") yield* paintBox(child, x + child.x, top - child.y)
           else yield* paintLeaf(child.node as Block, x + child.x, top - child.y, child.width)
@@ -6312,22 +6595,29 @@ const renderNewPage = (
         for (const child of laid.absolute) yield* paintBox(child, x + child.x, top - child.y)
       })
 
-    for (const block of Arr.map(pageSpec.blocks, (b) => fillFields(b, pageNumber, pageCount))) {
+    if (isVertical(pageMode)) ops.push(`q ${matrixOps(frame)} cm`)
+    const blocks = Arr.map(
+      pageSpec.blocks,
+      (block) => turnBlock(fillFields(block, pageNumber, pageCount), pageMode, false)
+    )
+    for (const block of blocks) {
       if (block._tag === "Box" && block.position !== undefined) {
         const laid = layoutAbsolute(
           engine,
           block,
-          { x: 0, y: 0, width: pageSpec.width, height: pageSpec.height },
+          { x: 0, y: 0, width: size.width, height: size.height },
           { x: edges.left, y: edges.top }
         )
-        yield* paintBox(laid, laid.x, pageSpec.height - laid.y)
+        yield* paintBox(laid, laid.x, size.height - laid.y)
         continue
       }
       const space = spacingOf(block)
       y -= space.before
       if (block._tag === "Box") {
-        const root = rootGeometry(engine, block, contentWidth, pageSpec.height - edges.top - edges.bottom)
-        const laid = layout(engine, block, root.width, root.height)
+        const contentHeight = size.height - edges.top - edges.bottom
+        const box = withHeights(engine, block, contentHeight)
+        const root = rootGeometry(engine, box, contentWidth, contentHeight)
+        const laid = layout(engine, box, root.width, root.height)
         yield* paintBox(laid, edges.left + root.x, y)
         y -= laid.height
       } else {
@@ -6336,11 +6626,13 @@ const renderNewPage = (
       y -= space.after
     }
 
+    if (isVertical(pageMode)) ops.push("Q")
+
     if (pageSpec.footer !== undefined && pageSpec.footer.length > 0) {
       const footerSize = 8.5
       const footerWidth = measureText(pageSpec.footer, "F1", footerSize)
-      const footerX = edges.left + (contentWidth - footerWidth) / 2
-      const footerY = Math.max(18, edges.bottom * 0.45)
+      const footerX = margins.left + (pageSpec.width - margins.left - margins.right - footerWidth) / 2
+      const footerY = Math.max(18, margins.bottom * 0.45)
       drawTextLine(pageSpec.footer, footerX, footerY, "F1", footerSize, "64748B")
     }
 
@@ -6808,6 +7100,7 @@ export const encode: (self: Document) => Effect.Effect<Uint8Array, OfficeError> 
       state.customFonts.set(name, {
         key: `CF${customFontIndex++}`,
         type0Id,
+        verticalId: undefined,
         face
       })
     }

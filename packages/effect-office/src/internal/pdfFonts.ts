@@ -3,14 +3,20 @@
  * font's own encoding) and embedded TrueType/OpenType fonts (glyph ids through Identity-H).
  * Both measure text, kern it, and write it as a `TJ` operation the same way, so what the
  * layout measured is what the page shows.
+ *
+ * Vertical text is measured and shown along its line as well, which runs down the middle of the
+ * letters: x is along the line and y to the right of it, or up as seen by letters on their side.
  */
 import * as Arr from "effect/Array"
+import { pipe } from "effect/Function"
 import * as Num from "effect/Number"
+import * as Option from "effect/Option"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import { mirrored } from "./bidi.ts"
-import { shapeText, type TextRun } from "./fontShape.ts"
+import { middleOf, shapeText, type TextOrientation, type TextRun } from "./fontShape.ts"
 import { type StandardFontData, standardFontData, winAnsiEncoding } from "./pdfFontData.ts"
+import { orientationOf } from "./shaping/orientation.ts"
 import type { ParsedFont } from "./ttf.ts"
 
 /** The PostScript names of the standard 14 fonts. */
@@ -21,12 +27,18 @@ export interface Glyph {
   /** The characters the glyph stands for: several for a ligature. */
   readonly char: string
   readonly id: number
+  /** How far the font says it goes along the line. */
   readonly width: number
   /** How far the next glyph is: the width, and kerning. */
   readonly advance: number
-  /** Where the glyph is drawn from its place on the line, for marks above and below letters. */
+  /**
+   * Where the glyph is drawn from its place on the line, to the right and up as the glyph sees
+   * it, for marks above and below letters.
+   */
   readonly dx: number
   readonly dy: number
+  /** Whether the glyph stands upright in vertical text. */
+  readonly upright: boolean
   /** Whether space between letters goes after the glyph. */
   readonly endsLetter: boolean
 }
@@ -42,8 +54,16 @@ export interface Face {
   readonly lineGap: number
   readonly capHeight: number
   readonly xHeight: number
-  /** The glyphs of a line from left to right, or of the part of one that `run` describes. */
-  readonly glyphs: (text: string, features?: Features, run?: TextRun) => ReadonlyArray<Glyph>
+  /**
+   * The glyphs of a line from left to right, or of the part of one that `run` describes. With
+   * `vertical`, those of a line from the top down.
+   */
+  readonly glyphs: (
+    text: string,
+    features?: Features,
+    run?: TextRun,
+    vertical?: TextOrientation
+  ) => ReadonlyArray<Glyph>
   /** The glyph as a `TJ` string operand: a literal string body or hex digits. */
   readonly encode: (glyph: Glyph) => string
   readonly hex: boolean
@@ -105,20 +125,31 @@ const makeStandardFace = (name: StandardFontName): Face => {
     const id = encodable ? index : fallback
     return { char: encodable ? mapped : chars[fallback]!, id, width: data.widths[id] ?? 0 }
   }
+  const ascent = data.ascender === 0 ? data.bbox[3] : data.ascender
+  const descent = data.descender === 0 ? data.bbox[1] : data.descender
   return {
     unitsPerEm: 1000,
-    ascent: data.ascender === 0 ? data.bbox[3] : data.ascender,
-    descent: data.descender === 0 ? data.bbox[1] : data.descender,
+    ascent,
+    descent,
     lineGap: Math.max(0, data.bbox[3] - data.bbox[1] - (data.ascender - data.descender)),
     capHeight: data.capHeight === 0 ? data.bbox[3] : data.capHeight,
     xHeight: data.xHeight,
-    glyphs: (text, features, run) => {
+    glyphs: (text, features, run, vertical) => {
       const shown = Array.from(visibleText(text))
-      const glyphs = Arr.map(run?.backward === true ? Arr.map(Arr.reverse(shown), mirrored) : shown, glyphOf)
+      const isUpright = (char: string): boolean =>
+        vertical === "upright" ||
+        (vertical === "mixed" && orientationOf(pipe(char, Str.codePointAt(0), Option.getOrThrow)) === "upright")
+      const seen = run?.backward === true && vertical !== "upright"
+        ? Arr.map(Arr.reverse(shown), mirrored)
+        : shown
+      const glyphs = Arr.map(seen, (char) => {
+        const glyph = glyphOf(char)
+        return isUpright(char) ? { ...glyph, width: ascent - descent, upright: true } : { ...glyph, upright: false }
+      })
       const kerned = features?.["kern"] !== false && features?.["kern"] !== 0
       return Arr.map(glyphs, (glyph, i): Glyph => {
-        const next = kerned ? glyphs[i + 1] : undefined
-        const kern = next === undefined ? 0 : pairs.get(glyph.id * chars.length + next.id) ?? 0
+        const next = kerned && !glyph.upright ? glyphs[i + 1] : undefined
+        const kern = next === undefined || next.upright ? 0 : pairs.get(glyph.id * chars.length + next.id) ?? 0
         return { ...glyph, advance: glyph.width + kern, dx: 0, dy: 0, endsLetter: true }
       })
     },
@@ -168,6 +199,8 @@ export interface EmbeddedFace extends Face {
   readonly font: ParsedFont
   /** What was written, by code. A code is the glyph's number, or past the last glyph. */
   readonly used: ReadonlyMap<number, UsedCode>
+  /** The codes among them of glyphs that stand upright in vertical text. */
+  readonly usedUpright: ReadonlySet<number>
 }
 
 const maxKept = 5000
@@ -181,52 +214,78 @@ const maxKept = 5000
 export const embeddedFace = (font: ParsedFont): EmbeddedFace => {
   const kept = new Map<string, ReadonlyArray<Glyph>>()
   const used = new Map<number, UsedCode>()
+  const usedUpright = new Set<number>()
   const others = new Map<string, number>()
+  const { shaping } = font
+  const middle = middleOf(font)
   let next = font.numGlyphs
   return {
     font,
     used,
+    usedUpright,
     unitsPerEm: font.unitsPerEm,
     ascent: font.ascent,
     descent: font.descent,
     lineGap: font.lineGap,
     capHeight: font.capHeight,
     xHeight: font.xHeight,
-    glyphs: (text, features, run) => {
+    glyphs: (text, features, run, vertical) => {
       // Finding where lines break measures the same words over and over
-      const key = features === undefined && run === undefined
+      const key = features === undefined && run === undefined && vertical === undefined
         ? text
         : Arr.join([
           text,
           Arr.join(Arr.map(Record.toEntries(features ?? {}), String), ";"),
+          vertical ?? "",
           ...(run === undefined ? [] : [String(run.backward), run.before, run.after])
         ], "\n")
       const known = kept.get(key)
       if (known !== undefined) return known
-      const glyphs = Arr.map(shapeText(font, text, { features }, run), (glyph): Glyph => ({
-        char: glyph.text,
-        id: glyph.id,
-        width: font.advanceWidths[glyph.id] ?? 0,
-        advance: glyph.xAdvance,
-        dx: glyph.xOffset,
-        dy: glyph.yOffset,
-        endsLetter: glyph.endsLetter
-      }))
+      const options = vertical === undefined
+        ? { features }
+        : { features, writingMode: "vertical-rl" as const, textOrientation: vertical }
+      const glyphs = Arr.map(shapeText(font, text, options, run), (glyph): Glyph => {
+        const { endsLetter, id, sideways, text: char, xAdvance, xOffset, yAdvance, yOffset } = glyph
+        const width = font.advanceWidths[id] ?? 0
+        if (vertical === undefined) {
+          return { char, id, width, advance: xAdvance, dx: xOffset, dy: yOffset, upright: false, endsLetter }
+        }
+        const advance = 0 - yAdvance
+        if (sideways) {
+          return { char, id, width, advance, dx: 0 - yOffset, dy: xOffset + middle, upright: false, endsLetter }
+        }
+        const [x, y] = shaping.vOrigin(id)
+        return {
+          char,
+          id,
+          width: 0 - shaping.vAdvance(id),
+          advance,
+          dx: xOffset + x,
+          dy: yOffset + y,
+          upright: true,
+          endsLetter
+        }
+      })
       if (kept.size >= maxKept) kept.clear()
       kept.set(key, glyphs)
       return glyphs
     },
-    encode: ({ char, id }) => {
-      const own = used.get(id)
-      if (own === undefined) used.set(id, { glyph: id, text: char })
-      if (own === undefined || own.text === char) return hex4(id)
-      const key = `${id} ${char}`
-      const known = others.get(key)
-      if (known !== undefined) return hex4(known)
-      if (next > 0xffff) return hex4(id)
-      const code = next++
-      others.set(key, code)
-      used.set(code, { glyph: id, text: char })
+    encode: ({ char, id, upright }) => {
+      const codeOf = (): number => {
+        const own = used.get(id)
+        if (own === undefined) used.set(id, { glyph: id, text: char })
+        if (own === undefined || own.text === char) return id
+        const key = `${id} ${char}`
+        const known = others.get(key)
+        if (known !== undefined) return known
+        if (next > 0xffff) return id
+        const code = next++
+        others.set(key, code)
+        used.set(code, { glyph: id, text: char })
+        return code
+      }
+      const code = codeOf()
+      if (upright) usedUpright.add(code)
       return hex4(code)
     },
     hex: true
@@ -238,6 +297,8 @@ export interface TextSpacing {
   readonly features?: Features | undefined
   /** The part of a line the text is, when the line has text in both directions. */
   readonly run?: TextRun | undefined
+  /** How letters stand, when the line runs down the page. */
+  readonly vertical?: TextOrientation | undefined
   /** Extra space after each letter, in points. Joined writing gets none, which would tear it apart. */
   readonly characterSpacing?: number | undefined
   /**
@@ -258,24 +319,105 @@ const glyphsOf = (face: Face, text: string, spacing: TextSpacing | undefined): R
       : spacing?.features === undefined
       ? spacedFeatures
       : { ...spacedFeatures, ...spacing.features },
-    spacing?.run
+    spacing?.run,
+    spacing?.vertical
   )
 
 const letters = (glyphs: ReadonlyArray<Glyph>): number => Arr.filter(glyphs, (glyph) => glyph.endsLetter).length
 
 const spaces = (glyphs: ReadonlyArray<Glyph>): number => Arr.filter(glyphs, (glyph) => glyph.char === " ").length
 
-/** The width of one line of text, in points. */
-export const measureLine = (face: Face, text: string, size: number, spacing?: TextSpacing): number => {
-  const glyphs = glyphsOf(face, text, spacing)
+/** The width of one line of text, or the height of a vertical one, in points. */
+export const measureLine = (face: Face, text: string, size: number, spacing?: TextSpacing): number =>
+  measureGlyphs(face, glyphsOf(face, text, spacing), size, spacing)
+
+const measureGlyphs = (
+  face: Face,
+  glyphs: ReadonlyArray<Glyph>,
+  size: number,
+  spacing: TextSpacing | undefined
+): number => {
   const units = Num.sumAll(Arr.map(glyphs, (glyph) => glyph.advance))
   return (units / face.unitsPerEm) * size + letters(glyphs) * (spacing?.characterSpacing ?? 0) +
     (spacing?.wordSpacing === undefined ? 0 : spaces(glyphs) * spacing.wordSpacing * size / 1000)
 }
 
 /** The operations that show a line at a size, kerned and spaced. */
-export const showLine = (face: Face, text: string, size: number, spacing?: TextSpacing): string => {
+export const showLine = (face: Face, text: string, size: number, spacing?: TextSpacing): string =>
+  showGlyphs(face, glyphsOf(face, text, spacing), size, spacing)
+
+/** Part of a vertical line whose glyphs stand the same way. */
+export interface VerticalPart {
+  readonly upright: boolean
+  /** Where the part starts, along the line and to the right of it, in points. */
+  readonly x: number
+  readonly y: number
+  /** Whether the part is written in the font's form for vertical text, which goes down by itself. */
+  readonly goesDown: boolean
+  /** The operations that show it. */
+  readonly shown: string
+}
+
+/** The parts that show a vertical line at a size, kerned and spaced. */
+export const showVertical = (
+  face: Face,
+  text: string,
+  size: number,
+  spacing: TextSpacing
+): ReadonlyArray<VerticalPart> => {
+  const parts: Array<VerticalPart> = []
+  const scale = size / face.unitsPerEm
+  let x = 0
   const glyphs = glyphsOf(face, text, spacing)
+  const isSame = (a: Glyph, b: Glyph): boolean => a.upright === b.upright && (!a.upright || (face.hex && a.dx === b.dx))
+  const groups = Arr.isReadonlyArrayNonEmpty(glyphs) ? Arr.groupWith(glyphs, isSame) : []
+  for (const part of groups) {
+    const first = part[0]
+    if (!first.upright) {
+      const y = 0 - middleOf(face) * scale
+      parts.push({ upright: false, x, y, goesDown: false, shown: showGlyphs(face, part, size, spacing) })
+    } else if (face.hex) {
+      parts.push({ upright: true, x, y: first.dx * scale, goesDown: true, shown: showDown(face, part, size, spacing) })
+    } else {
+      // The standard fonts have no form for vertical text
+      const width = face.glyphs(first.char)[0]?.width ?? 0
+      const shown = `[(${face.encode(first)})] TJ`
+      parts.push({ upright: true, x: x + face.ascent * scale, y: 0 - width * scale / 2, goesDown: false, shown })
+    }
+    x += measureGlyphs(face, part, size, spacing)
+  }
+  return parts
+}
+
+/** Shows upright glyphs in a font whose text goes down. */
+const showDown = (face: Face, glyphs: ReadonlyArray<Glyph>, size: number, spacing: TextSpacing): string => {
+  const units = 1000 / face.unitsPerEm
+  const parts: Array<string> = []
+  let run = ""
+  // TJ moves down by the amount, in thousandths of a text space unit
+  let move = 0
+  for (const glyph of glyphs) {
+    move -= glyph.dy * units
+    const amount = Num.round(move, 3)
+    if (amount !== 0) {
+      if (run.length > 0) parts.push(`<${run}>`)
+      parts.push(String(amount))
+      run = ""
+    }
+    run += face.encode(glyph)
+    move = (glyph.advance - glyph.width + glyph.dy) * units +
+      (glyph.endsLetter ? (spacing.characterSpacing ?? 0) * 1000 / size : 0) +
+      (glyph.char === " " ? spacing.wordSpacing ?? 0 : 0)
+  }
+  return `[${Arr.join(parts, " ")}${parts.length > 0 ? " " : ""}<${run}>] TJ`
+}
+
+const showGlyphs = (
+  face: Face,
+  glyphs: ReadonlyArray<Glyph>,
+  size: number,
+  spacing: TextSpacing | undefined
+): string => {
   const ops: Array<string> = []
   let parts: Array<string> = []
   let run = ""

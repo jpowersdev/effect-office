@@ -151,6 +151,14 @@ describe("PDF text extraction", () => {
       assert.strictEqual(text, "Shown")
     }))
 
+  it.effect("reads a space that only its marked content names", () =>
+    Effect.gen(function*() {
+      const text = yield* pageText(
+        "BT /F1 12 Tf 72 720 Td (two) Tj /Span <</ActualText ( )>> BDC <01> Tj EMC (words) Tj ET"
+      )
+      assert.strictEqual(text, "two words")
+    }))
+
   it.effect("decodes a MacRomanEncoding font", () =>
     Effect.gen(function*() {
       const font = pdfDict([

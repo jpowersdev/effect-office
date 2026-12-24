@@ -10,8 +10,8 @@
  *
  * Text of any script is laid out: the joined letters of Arabic, Hebrew with its points, the
  * scripts of India and Southeast Asia, and lines that mix directions. The glyphs and their places
- * are those that HarfBuzz gives, the library that browsers use. Lines run across the page; text
- * written downward is not laid out.
+ * are those that HarfBuzz gives, the library that browsers use. Lines run across the page, or down
+ * it as in Chinese, Japanese, Korean and Mongolian.
  *
  * @stability experimental
  * @since 0.12.0
@@ -75,14 +75,52 @@ export interface Font {
 }
 
 /**
- * A glyph at its place in a line of text. Lengths are in font units.
+ * How lines of text run, as CSS's `writing-mode` does.
+ *
+ * **Details**
+ *
+ * `"horizontal-tb"`, the default, is for lines across the page, each below the last. In the
+ * others, lines run down the page: from right to left with `"vertical-rl"`, as in Chinese and
+ * Japanese, and from left to right with `"vertical-lr"`, as in Mongolian. The two lay out a
+ * single line the same way.
+ *
+ * @see TextOrientation for how letters stand in vertical lines
+ * @stability experimental
+ * @category models
+ * @since 0.13.0
+ */
+export type WritingMode = "horizontal-tb" | "vertical-rl" | "vertical-lr"
+
+/**
+ * How letters stand in vertical lines, as CSS's `text-orientation` does.
+ *
+ * **Details**
+ *
+ * With `"mixed"`, the default, each character stands as Unicode says it does: Chinese, Japanese
+ * and Korean ones upright, and Latin and most others on their side. `"upright"` stands all of them
+ * upright, on top of each other, for short words and signs. `"sideways"` turns the whole line.
+ * Mongolian and Phags-pa are written downwards to begin with, and look the same in each.
+ *
+ * @see WritingMode for making lines vertical
+ * @stability experimental
+ * @category models
+ * @since 0.13.0
+ */
+export type TextOrientation = "mixed" | "upright" | "sideways"
+
+/**
+ * A glyph at its place in a line of text. Lengths are in font units, to the right and up.
  *
  * **Details**
  *
  * `text` is what the glyph stands for: `"fi"` for a ligature, and nothing for a glyph that goes
  * with one beside it. `xAdvance` is how far the next glyph is, kerning included. Draw the
- * glyph `xOffset` to the right of its place and `yOffset` above the baseline; accents put on a
- * letter have both.
+ * glyph `xOffset` to the right of its place and `yOffset` above it; accents put on a letter have
+ * both.
+ *
+ * In vertical text, places are on a line down the middle of the letters. `yAdvance` is how far up
+ * the next glyph is, so it is below 0, and `xAdvance` is 0. A glyph that is `sideways` is turned a
+ * quarter to the right about the point where it is drawn.
  *
  * @see shape
  * @stability experimental
@@ -93,8 +131,10 @@ export interface Glyph {
   readonly id: number
   readonly text: string
   readonly xAdvance: number
+  readonly yAdvance: number
   readonly xOffset: number
   readonly yOffset: number
+  readonly sideways: boolean
 }
 
 /**
@@ -109,7 +149,8 @@ export interface Glyph {
  * left out. `language` is a tag as in HTML, such as `"tr"` or `"zh-Hant"`, for fonts whose
  * letters differ by language. `direction` says which way the line runs, which decides where words
  * of the other direction and the signs around them go; left out, the first letter of the text
- * decides.
+ * decides. `writingMode` makes the line run down the page, and `textOrientation` says how letters
+ * stand there.
  *
  * @stability experimental
  * @category models
@@ -119,6 +160,8 @@ export interface ShapeOptions {
   readonly features?: Readonly<Record<string, boolean | number>> | undefined
   readonly language?: string | undefined
   readonly direction?: "ltr" | "rtl" | undefined
+  readonly writingMode?: WritingMode | undefined
+  readonly textOrientation?: TextOrientation | undefined
 }
 
 /**
@@ -274,7 +317,7 @@ export const supports: {
 } = dual(2, (self: Font, text: string): boolean => Arr.every(shape(self, text), (glyph) => glyph.id !== 0))
 
 /**
- * Lays out one line of text as the glyphs that show it, from left to right.
+ * Lays out one line of text as the glyphs that show it, from left to right or from the top down.
  *
  * **When to use**
  *
@@ -289,6 +332,8 @@ export const supports: {
  * Glyphs come in the order they are seen. In text from right to left, the first glyph is the last
  * letter.
  *
+ * In vertical text, signs such as brackets and dashes take the forms the font has for it.
+ *
  * @see measure for the width alone
  * @see path for the outlines of a line
  * @stability experimental
@@ -301,13 +346,18 @@ export const shape: {
 } = dual(
   (args) => isFont(args[0]),
   (self: Font, text: string, options?: ShapeOptions): ReadonlyArray<Glyph> =>
-    Arr.map(shapeText(parsedOf(self), text, options), ({ id, text, xAdvance, xOffset, yOffset }) => ({
-      id,
-      text,
-      xAdvance,
-      xOffset,
-      yOffset
-    }))
+    Arr.map(
+      shapeText(parsedOf(self), text, options),
+      ({ id, sideways, text, xAdvance, xOffset, yAdvance, yOffset }) => ({
+        id,
+        text,
+        xAdvance,
+        yAdvance,
+        xOffset,
+        yOffset,
+        sideways
+      })
+    )
 )
 
 const laidOut = (self: Font, text: string, options: TextOptions): ReadonlyArray<ShapedGlyph> =>
@@ -320,7 +370,8 @@ const laidOut = (self: Font, text: string, options: TextOptions): ReadonlyArray<
   )
 
 /**
- * Returns the width of one line of text at a size, kerned.
+ * Returns the length of one line of text at a size, kerned: its width, or its height when it is
+ * vertical.
  *
  * **Example** (Finding the size that fits a width)
  *
@@ -341,7 +392,7 @@ export const measure: {
   (self: Font, text: string, options: TextOptions): number
 } = dual(3, (self: Font, text: string, options: TextOptions): number => {
   const glyphs = laidOut(self, text, options)
-  return Num.sumAll(Arr.map(glyphs, (glyph) => glyph.xAdvance)) * options.size / self.unitsPerEm +
+  return Num.sumAll(Arr.map(glyphs, (glyph) => glyph.xAdvance - glyph.yAdvance)) * options.size / self.unitsPerEm +
     Arr.filter(glyphs, (glyph) => glyph.endsLetter).length * (options.characterSpacing ?? 0)
 })
 
@@ -352,7 +403,8 @@ export const measure: {
  *
  * Lines end at spaces, after hyphens and dashes, at zero-width spaces, between Chinese and
  * Japanese characters, and at newlines. Soft hyphens show as a hyphen where a line ends at one,
- * and `hyphenate` divides words that have none. A word wider than the line is cut.
+ * and `hyphenate` divides words that have none. A word wider than the line is cut. For vertical
+ * text, `width` is how far down the page lines go.
  *
  * @see measure for the width of a line
  * @stability experimental
@@ -406,8 +458,8 @@ const shown = (value: number): string => String(Num.round(value, 3) + 0)
  * **Details**
  *
  * The baseline starts at `x` and `y`, both 0 when left out, and y goes down the page as it does
- * in SVG. A `path` in a PDF drawing takes the result as its `d`. Text without a mark, such as spaces, gives an
- * empty string.
+ * in SVG. Vertical text starts there too, and goes down with its middle on `x`. A `path` in a PDF
+ * drawing takes the result as its `d`. Text without a mark, such as spaces, gives an empty string.
  *
  * **Gotchas**
  *
@@ -450,18 +502,16 @@ export const path: {
   const scale = options.size / self.unitsPerEm
   const out: Array<string> = []
   let x = options.x ?? 0
-  const y = options.y ?? 0
+  let y = options.y ?? 0
+  const isVertical = options.writingMode !== undefined && options.writingMode !== "horizontal-tb"
   for (const glyph of laidOut(self, text, options)) {
     const [a, b, c, d, e, f] = font.matrix
     const { size } = options
-    const place: Matrix = [
-      a * size,
-      -b * size,
-      c * size,
-      -d * size,
-      e * size + x + glyph.xOffset * scale,
-      -f * size + y - glyph.yOffset * scale
-    ]
+    const left = x + glyph.xOffset * scale
+    const top = y - glyph.yOffset * scale
+    const place: Matrix = glyph.sideways
+      ? [b * size, a * size, d * size, c * size, f * size + left, e * size + top]
+      : [a * size, -b * size, c * size, -d * size, e * size + left, -f * size + top]
     const { commands, points } = font.outline(glyph.id)
     let at = 0
     const next = (): string => {
@@ -475,7 +525,9 @@ export const path: {
       else if (command === cubicTo) out.push(`C${next()} ${next()} ${next()}`)
       else out.push("Z")
     }
-    x += glyph.xAdvance * scale + (glyph.endsLetter ? options.characterSpacing ?? 0 : 0)
+    const spacing = glyph.endsLetter ? options.characterSpacing ?? 0 : 0
+    x += glyph.xAdvance * scale + (isVertical ? 0 : spacing)
+    y += (isVertical ? spacing : 0) - glyph.yAdvance * scale
   }
   return Arr.join(out, "")
 })
