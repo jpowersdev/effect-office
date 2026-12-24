@@ -51,7 +51,8 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "rm -rf dist && tsrs -p tsconfig.build.json && babel dist --plugins annotate-pure-calls --out-dir dist --source-maps --quiet",
