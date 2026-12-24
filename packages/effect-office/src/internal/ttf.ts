@@ -1,12 +1,11 @@
 import * as Arr from "effect/Array"
-import * as Effect from "effect/Effect"
 import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
 import { OfficeError, Unsupported } from "../OfficeError.ts"
-import { utf8Encode } from "./text.ts"
-import { type Kerning, readKerning } from "./ttfKerning.ts"
+import { type Layout, readLayout } from "./fontLayout.ts"
+import { bytesToBinaryString, utf16beDecode, utf8Encode } from "./text.ts"
 
 interface TableRecord {
   readonly tag: string
@@ -31,7 +30,13 @@ export interface ParsedFont {
   readonly advanceWidths: ReadonlyArray<number>
   readonly cmap: ReadonlyMap<number, number>
   readonly tables: ReadonlyMap<string, TableRecord>
-  readonly kerning: Kerning
+  readonly layout: Layout
+  /** Where the font starts in a file of several fonts. */
+  readonly directory: number
+  readonly names: FontNames
+  /** From 100 (thin) to 900 (black); 400 is regular. */
+  readonly weight: number
+  readonly italic: boolean
 }
 
 const unsupported = (message: string) => OfficeError.make({ reason: Unsupported.make({ message }) })
@@ -44,40 +49,50 @@ const sanitizePdfName = (raw: string): string => {
   return cleaned.length > 0 ? cleaned : "EmbeddedFont"
 }
 
-const readPostScriptName = (bytes: Uint8Array, table: TableRecord | undefined): string => {
-  if (table === undefined || table.offset + 6 > bytes.length) return "EmbeddedFont"
+export interface FontNames {
+  readonly family: string
+  readonly style: string
+  readonly fullName: string
+  /** The name as the font gives it. */
+  readonly postScriptName: string
+}
+
+/** Reads the names a font goes by: English ones first, else the first there are. */
+const readNames = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMap<number, string> => {
+  const names = new Map<number, string>()
+  if (table === undefined || table.offset + 6 > bytes.length) return names
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const count = view.getUint16(table.offset + 2)
   const stringOffset = table.offset + view.getUint16(table.offset + 4)
-
-  let fallback: string | undefined
+  const ranks = new Map<number, number>()
   for (let i = 0; i < count; i++) {
     const rec = table.offset + 6 + i * 12
     if (rec + 12 > bytes.length) break
     const platformId = view.getUint16(rec)
+    const language = view.getUint16(rec + 4)
     const nameId = view.getUint16(rec + 6)
     const length = view.getUint16(rec + 8)
     const offset = stringOffset + view.getUint16(rec + 10)
-    if (nameId !== 6 && nameId !== 4) continue
-    if (offset + length > bytes.length) continue
-
-    let decoded = ""
-    if (platformId === 3 || platformId === 0) {
-      for (let j = 0; j + 1 < length; j += 2) {
-        decoded += String.fromCharCode(view.getUint16(offset + j))
-      }
-    } else if (platformId === 1) {
-      for (let j = 0; j < length; j++) {
-        decoded += String.fromCharCode(bytes[offset + j]!)
-      }
-    }
-    if (decoded.length === 0) continue
-    if (nameId === 6) return sanitizePdfName(decoded)
-    fallback ??= sanitizePdfName(decoded)
+    if (nameId > 25 || offset + length > bytes.length) continue
+    const data = bytes.subarray(offset, offset + length)
+    // The Macintosh encodings agree on ASCII, which is all that names in them need
+    const decoded = platformId === 1 ? bytesToBinaryString(data) : utf16beDecode(data)
+    const rank = platformId === 3 && language === 0x409
+      ? 4
+      : platformId === 0
+      ? 3
+      : platformId === 1 && language === 0
+      ? 2
+      : 1
+    if (Str.isEmpty(decoded) || rank <= (ranks.get(nameId) ?? 0)) continue
+    ranks.set(nameId, rank)
+    names.set(nameId, decoded)
   }
-  return fallback ?? "EmbeddedFont"
+  return names
 }
 
+// Codes come in order in a font; codes that step back are skipped, so a damaged font cannot
+// make the reader go over them again and again.
 const parseCmapFormat4 = (view: DataView, offset: number): Map<number, number> => {
   const map = new Map<number, number>()
   const segCountX2 = view.getUint16(offset + 6)
@@ -87,6 +102,7 @@ const parseCmapFormat4 = (view: DataView, offset: number): Map<number, number> =
   const idDeltaOff = startCodeOff + segCountX2
   const idRangeOff = idDeltaOff + segCountX2
 
+  let from = 0
   for (let i = 0; i < segCount; i++) {
     const endCode = view.getUint16(endCodeOff + i * 2)
     const startCode = view.getUint16(startCodeOff + i * 2)
@@ -94,7 +110,7 @@ const parseCmapFormat4 = (view: DataView, offset: number): Map<number, number> =
     const idRangeOffset = view.getUint16(idRangeOff + i * 2)
     if (startCode === 0xffff && endCode === 0xffff) break
 
-    for (let cp = startCode; cp <= endCode; cp++) {
+    for (let cp = Math.max(from, startCode); cp <= endCode; cp++) {
       let gid: number
       if (idRangeOffset === 0) {
         gid = (cp + idDelta) & 0xffff
@@ -106,6 +122,7 @@ const parseCmapFormat4 = (view: DataView, offset: number): Map<number, number> =
       }
       if (gid !== 0) map.set(cp, gid)
     }
+    from = Math.max(from, endCode + 1)
   }
   return map
 }
@@ -113,27 +130,49 @@ const parseCmapFormat4 = (view: DataView, offset: number): Map<number, number> =
 const parseCmapFormat12 = (view: DataView, offset: number): Map<number, number> => {
   const map = new Map<number, number>()
   const numGroups = view.getUint32(offset + 12)
+  let from = 0
   for (let i = 0; i < numGroups; i++) {
     const rec = offset + 16 + i * 12
     if (rec + 12 > view.byteLength) break
     const startChar = view.getUint32(rec)
-    const endChar = view.getUint32(rec + 4)
+    const endChar = Math.min(view.getUint32(rec + 4), 0x10ffff)
     const startGlyph = view.getUint32(rec + 8)
-    const count = Math.min(endChar - startChar + 1, 65536)
-    for (let k = 0; k < count; k++) {
-      const gid = startGlyph + k
-      if (gid !== 0) map.set(startChar + k, gid)
+    for (let cp = Math.max(from, startChar); cp <= endChar; cp++) {
+      const gid = startGlyph + cp - startChar
+      if (gid > 0xffff) break
+      if (gid !== 0) map.set(cp, gid)
     }
+    from = Math.max(from, endChar + 1)
   }
   return map
 }
 
-const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): Map<number, number> => {
+const parseCmapFormat0 = (view: DataView, offset: number): Map<number, number> => {
+  const map = new Map<number, number>()
+  for (let code = 0; code < 256 && offset + 6 + code < view.byteLength; code++) {
+    const gid = view.getUint8(offset + 6 + code)
+    if (gid !== 0) map.set(code, gid)
+  }
+  return map
+}
+
+const parseCmapFormat6 = (view: DataView, offset: number): Map<number, number> => {
+  const map = new Map<number, number>()
+  const first = view.getUint16(offset + 6)
+  const count = view.getUint16(offset + 8)
+  for (let i = 0; i < count && offset + 12 + i * 2 <= view.byteLength; i++) {
+    const gid = view.getUint16(offset + 10 + i * 2)
+    if (gid !== 0) map.set(first + i, gid)
+  }
+  return map
+}
+
+const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): ReadonlyMap<number, number> => {
   if (table === undefined || table.offset + 4 > bytes.length) return new Map()
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const numTables = view.getUint16(table.offset + 2)
-  let format12Offset: number | undefined
-  let format4Offset: number | undefined
+  let best = 0
+  let read = (): Map<number, number> => new Map()
 
   for (let i = 0; i < numTables; i++) {
     const rec = table.offset + 4 + i * 8
@@ -143,35 +182,73 @@ const readCmap = (bytes: Uint8Array, table: TableRecord | undefined): Map<number
     const subOffset = table.offset + view.getUint32(rec + 4)
     if (subOffset + 2 > bytes.length) continue
     const fmt = view.getUint16(subOffset)
-    const isUnicode = platformId === 0 || (platformId === 3 && (encodingId === 1 || encodingId === 10))
-    if (!isUnicode) continue
-    if (fmt === 12) format12Offset = subOffset
-    else if (fmt === 4 && format4Offset === undefined) format4Offset = subOffset
+    const symbol = platformId === 3 && encodingId === 0
+    const macintosh = platformId === 1 && encodingId === 0
+    const unicode = platformId === 0 || (platformId === 3 && (encodingId === 1 || encodingId === 10))
+    if (!symbol && !macintosh && !unicode) continue
+    const parse = fmt === 12
+      ? parseCmapFormat12
+      : fmt === 4
+      ? parseCmapFormat4
+      : fmt === 6
+      ? parseCmapFormat6
+      : fmt === 0
+      ? parseCmapFormat0
+      : undefined
+    // The most complete table there is: every character, then the first 65,536 as Windows sees
+    // them, then a symbol font's own codes, then the plain characters of an old Macintosh font
+    const rank = macintosh ? 1 : symbol ? 2 : fmt === 12 ? 6 : platformId === 3 ? 5 : fmt === 4 ? 4 : 3
+    if (parse === undefined || rank <= best) continue
+    best = rank
+    read = () => {
+      const map = parse(view, subOffset)
+      if (symbol) {
+        // Symbol fonts keep their pictures in the private use area, for the codes of plain characters
+        for (let code = 0x20; code <= 0xff; code++) {
+          const gid = map.get(0xf000 + code)
+          if (gid !== undefined && !map.has(code)) map.set(code, gid)
+        }
+      }
+      // Past ASCII the codes are not Unicode
+      if (macintosh) { for (const code of map.keys()) if (code > 0x7e) map.delete(code) }
+      return map
+    }
   }
+  return read()
+}
 
-  if (format12Offset !== undefined) return parseCmapFormat12(view, format12Offset)
-  if (format4Offset !== undefined) return parseCmapFormat4(view, format4Offset)
-  return new Map()
+/** Where each font of a file starts: a collection has several. */
+export const fontDirectories = (bytes: Uint8Array): ReadonlyArray<number> => {
+  if (bytes.length < 16 || readTag(bytes, 0) !== "ttcf") return [0]
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const count = Math.min(view.getUint32(8), 4096, Math.floor((bytes.length - 12) / 4))
+  return count === 0 ? [0] : Arr.makeBy(count, (i) => view.getUint32(12 + i * 4))
 }
 
 /** Reads a TrueType or OpenType font, throwing an `OfficeError` for a file it cannot read. */
-const readFont = (bytes: Uint8Array): ParsedFont => {
-  if (bytes.length < 12) throw unsupported("Font data is too short")
+const readFont = (bytes: Uint8Array, start?: number): ParsedFont => {
+  const directory = start ?? fontDirectories(bytes)[0] ?? 0
+  if (bytes.length < directory + 12) throw unsupported("Font data is too short")
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const sfnt = view.getUint32(0)
+  const sfnt = view.getUint32(directory)
   const isTrueTypeTag = sfnt === 0x00010000 || sfnt === 0x74727565
   const isCffTag = sfnt === 0x4f54544f
   if (!isTrueTypeTag && !isCffTag) {
-    throw unsupported("Unsupported font format: expected TTF or OTF")
+    const tag = readTag(bytes, directory)
+    throw unsupported(
+      tag === "wOFF" || tag === "wOF2"
+        ? "This is a WOFF font, which has to be unpacked first: read it with Font.decode and pass the font"
+        : "Unsupported font format: expected TTF, OTF, TTC, WOFF or WOFF2"
+    )
   }
-  const numTables = view.getUint16(4)
-  if (12 + numTables * 16 > bytes.length) {
+  const numTables = view.getUint16(directory + 4)
+  if (directory + 12 + numTables * 16 > bytes.length) {
     throw unsupported("Truncated SFNT table directory")
   }
 
   const tables = new Map<string, TableRecord>()
   for (let i = 0; i < numTables; i++) {
-    const rec = 12 + i * 16
+    const rec = directory + 12 + i * 16
     const tag = readTag(bytes, rec)
     const offset = view.getUint32(rec + 8)
     const length = view.getUint32(rec + 12)
@@ -228,7 +305,18 @@ const readFont = (bytes: Uint8Array): ParsedFont => {
     ? view.getInt32(post.offset + 4) / 65536
     : 0
 
-  const postScriptName = readPostScriptName(bytes, tables.get("name"))
+  const nameOf = readNames(bytes, tables.get("name"))
+  const family = nameOf.get(16) ?? nameOf.get(1) ?? ""
+  const style = nameOf.get(17) ?? nameOf.get(2) ?? "Regular"
+  const fullName = nameOf.get(4) ?? Str.trim(`${family} ${style}`)
+  const names: FontNames = { family, style, fullName, postScriptName: nameOf.get(6) ?? "" }
+  const postScriptName = sanitizePdfName(nameOf.get(6) ?? fullName)
+  const macStyle = view.getUint16(head.offset + 44)
+  const weightClass = os2 !== undefined && os2.length >= 6 ? view.getUint16(os2.offset + 4) : 0
+  const weight = weightClass > 0 ? weightClass : (macStyle & 1) !== 0 ? 700 : 400
+  const italic = os2 !== undefined && os2.length >= 64
+    ? (view.getUint16(os2.offset + 62) & 0x201) !== 0
+    : (macStyle & 2) !== 0
   const cmap = readCmap(bytes, tables.get("cmap"))
 
   return {
@@ -248,7 +336,11 @@ const readFont = (bytes: Uint8Array): ParsedFont => {
     advanceWidths,
     cmap,
     tables,
-    kerning: readKerning(bytes, tables)
+    layout: readLayout(bytes, tables),
+    directory,
+    names,
+    weight,
+    italic
   }
 }
 
@@ -259,46 +351,23 @@ const noOutlines = (): never => {
 const fontError = (error: unknown): OfficeError =>
   Predicate.isTagged(error, "OfficeError") ? error as OfficeError : unsupported(`Malformed font: ${String(error)}`)
 
-/** Reads a font where an effect cannot be used. A file out of shape throws as unsupported. */
-export const readFontOrThrow = (bytes: Uint8Array): ParsedFont => {
+const parsed = new WeakMap<Uint8Array, Map<number | undefined, ParsedFont>>()
+
+/** Reads a font where an effect cannot be used, once. A file out of shape throws as unsupported. */
+export const readFontOrThrow = (bytes: Uint8Array, directory?: number): ParsedFont => {
+  const known = parsed.get(bytes)?.get(directory)
+  if (known !== undefined) return known
   try {
-    return readFont(bytes)
+    const font = readFont(bytes, directory)
+    const fonts = parsed.get(bytes) ?? new Map<number | undefined, ParsedFont>()
+    parsed.set(bytes, fonts.set(directory, font))
+    return font
   } catch (error) {
     throw fontError(error)
   }
 }
 
-/** Reads a TrueType or OpenType font. A file cut short or out of shape fails as unsupported. */
-export const parseFont = (bytes: Uint8Array): Effect.Effect<ParsedFont, OfficeError> =>
-  Effect.try({ try: () => readFont(bytes), catch: fontError })
-
 const hex4 = (n: number): string => Str.toUpperCase(Str.padStart(4, "0")(n.toString(16)))
-
-export const measureParsedFontText = (font: ParsedFont, text: string, size: number): number => {
-  let total = 0
-  for (const ch of text) {
-    const cp = Option.getOrElse(Str.codePointAt(0)(ch), () => 0x3f)
-    const gid = font.cmap.get(cp) ?? 0
-    const adv = font.advanceWidths[gid] ?? font.advanceWidths[0] ?? Math.round(font.unitsPerEm * 0.5)
-    total += (adv / font.unitsPerEm) * size
-  }
-  return total
-}
-
-export const encodeFontHex = (
-  font: ParsedFont,
-  text: string,
-  usedGlyphs: Map<number, string>
-): string => {
-  let hex = ""
-  for (const ch of text) {
-    const cp = Option.getOrElse(Str.codePointAt(0)(ch), () => 0x3f)
-    const gid = font.cmap.get(cp) ?? 0
-    if (!usedGlyphs.has(gid)) usedGlyphs.set(gid, ch)
-    hex += hex4(gid)
-  }
-  return hex
-}
 
 const readLocaOffsets = (font: ParsedFont): ReadonlyArray<number> => {
   const loca = font.tables.get("loca")!
@@ -358,27 +427,20 @@ const collectCompositeGlyphs = (
   return kept
 }
 
-const tableChecksum = (data: Uint8Array): number => {
-  let sum = 0
-  const len = data.length
-  for (let i = 0; i < len; i += 4) {
-    const b0 = data[i] ?? 0
-    const b1 = data[i + 1] ?? 0
-    const b2 = data[i + 2] ?? 0
-    const b3 = data[i + 3] ?? 0
-    sum = (sum + (((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0)) >>> 0
-  }
-  return sum
+/** The bytes of a table, or `undefined` when the font does not have it. */
+export const tableOf = (font: ParsedFont, tag: string): Uint8Array | undefined => {
+  const rec = font.tables.get(tag)
+  return rec === undefined ? undefined : font.bytes.subarray(rec.offset, rec.offset + rec.length)
 }
 
-const pad4 = (n: number): number => (n + 3) & ~3
-
 /**
- * Subsets a TrueType font by retaining only the glyph outlines referenced by
- * `usedGlyphIds` (plus `.notdef` and recursive composite components) while
- * keeping original glyph IDs intact for `/CIDToGIDMap /Identity`.
+ * The outline tables of a TrueType font with only the glyphs in `usedGlyphIds`, `.notdef`
+ * and the glyphs they are made of. Glyphs keep their numbers.
  */
-export const subsetTrueType = (font: ParsedFont, usedGlyphIds: ReadonlySet<number>): Uint8Array => {
+export const subsetOutlines = (
+  font: ParsedFont,
+  usedGlyphIds: ReadonlySet<number>
+): ReadonlyMap<string, Uint8Array> => {
   const locaOffsets = readLocaOffsets(font)
   const kept = collectCompositeGlyphs(font, locaOffsets, usedGlyphIds)
   const glyfTable = font.tables.get("glyf")!
@@ -396,7 +458,7 @@ export const subsetTrueType = (font: ParsedFont, usedGlyphIds: ReadonlySet<numbe
     const end = locaOffsets[gid + 1]!
     if (end > start) {
       const slice = font.bytes.subarray(glyfTable.offset + start, glyfTable.offset + end)
-      const paddedLen = pad4(slice.length)
+      const paddedLen = (slice.length + 3) & ~3
       const padded = new Uint8Array(paddedLen)
       padded.set(slice)
       glyphSlices.push(padded)
@@ -412,69 +474,9 @@ export const subsetTrueType = (font: ParsedFont, usedGlyphIds: ReadonlySet<numbe
     gOff += s.length
   }
 
-  // Copy head and set indexToLocFormat = 1 (long loca) and clear checkSumAdjustment
-  const headRec = font.tables.get("head")!
-  const newHead = new Uint8Array(font.bytes.subarray(headRec.offset, headRec.offset + headRec.length))
-  const headView = new DataView(newHead.buffer)
-  headView.setUint32(8, 0)
-  headView.setInt16(50, 1)
-
-  const copyTable = (tag: string): Uint8Array | undefined => {
-    const rec = font.tables.get(tag)
-    return rec === undefined ? undefined : font.bytes.subarray(rec.offset, rec.offset + rec.length)
-  }
-
-  const rawTables: Array<readonly [string, Uint8Array]> = [
-    ["head", newHead],
-    ["glyf", newGlyf],
-    ["loca", newLoca]
-  ]
-  for (const tag of ["cmap", "cvt ", "fpgm", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "prep"]) {
-    const data = copyTable(tag)
-    if (data !== undefined) rawTables.push([tag, data])
-  }
-  const outTables = Arr.sortWith(rawTables, ([tag]) => tag, Str.Order)
-
-  const numTables = outTables.length
-  let searchRange = 16
-  let entrySelector = 0
-  while (searchRange * 2 <= numTables * 16) {
-    searchRange *= 2
-    entrySelector++
-  }
-  const rangeShift = numTables * 16 - searchRange
-  const headerSize = 12 + numTables * 16
-
-  let totalSize = headerSize
-  for (const [, data] of outTables) totalSize += pad4(data.length)
-
-  const out = new Uint8Array(totalSize)
-  const outView = new DataView(out.buffer)
-  outView.setUint32(0, 0x00010000)
-  outView.setUint16(4, numTables)
-  outView.setUint16(6, searchRange)
-  outView.setUint16(8, entrySelector)
-  outView.setUint16(10, rangeShift)
-
-  let dataOffset = headerSize
-  let headOffsetInOut = 0
-  for (let i = 0; i < numTables; i++) {
-    const [tag, data] = outTables[i]!
-    const rec = 12 + i * 16
-    for (let c = 0; c < 4; c++) {
-      out[rec + c] = Option.getOrElse(Str.charCodeAt(c)(tag), () => 0x20)
-    }
-    outView.setUint32(rec + 4, tableChecksum(data))
-    outView.setUint32(rec + 8, dataOffset)
-    outView.setUint32(rec + 12, data.length)
-    out.set(data, dataOffset)
-    if (tag === "head") headOffsetInOut = dataOffset
-    dataOffset += pad4(data.length)
-  }
-
-  const wholeChecksum = tableChecksum(out)
-  outView.setUint32(headOffsetInOut + 8, (0xb1b0afba - wholeChecksum) >>> 0)
-  return out
+  const head = new Uint8Array(tableOf(font, "head")!)
+  new DataView(head.buffer).setInt16(50, 1)
+  return new Map([["glyf", newGlyf], ["loca", newLoca], ["head", head]])
 }
 
 const utf16BeHex = (str: string): string => {

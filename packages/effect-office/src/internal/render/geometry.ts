@@ -78,9 +78,9 @@ export const pixelBounds = (m: Matrix, x0: number, y0: number, x1: number, y1: n
   return { x0: Math.floor(box.x0), y0: Math.floor(box.y0), x1: Math.ceil(box.x1), y1: Math.ceil(box.y1) }
 }
 
-const moveTo = 0
-const lineTo = 1
-const cubicTo = 2
+export const moveTo = 0
+export const lineTo = 1
+export const cubicTo = 2
 const close = 3
 
 /** A path of lines and cubic curves, kept in flat lists since a page can have millions of points. */

@@ -21,9 +21,11 @@ import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import type * as ChartModel from "./Chart.ts"
+import type { Font } from "./Font.ts"
 import * as ChartXml from "./internal/chartXml.ts"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
+import { sourceBytes } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
 import { formatNumber } from "./internal/numberFormat.ts"
 import * as Fit from "./internal/pptxFit.ts"
@@ -1481,20 +1483,21 @@ export const slideSize = (presentation: Presentation): { readonly width: number;
 }
 
 /**
- * Registers a TrueType (`.ttf`) or OpenType (`.otf`) font file to measure slide text in
+ * Registers a font to measure slide text in
  * when text is fitted to its box (`autofit`).
  *
  * **Details**
  *
  * `typeface` is the name slides give the font, such as `"Aptos"`, matched without
- * regard to case. A file is one face, so register the bold and italic files too for
+ * regard to case. `font` is a font read with `Font.decode`, or the bytes of a TTF, OTF or
+ * TTC file; read WOFF and WOFF2 files with `Font.decode` first. A font is one face, so register the bold and italic ones too for
  * text in those styles. Arial, Times New Roman, Courier New, Calibri and Cambria need
  * no file. The fonts measure text only and are not written into the presentation, so
  * register them again on a presentation read from a file.
  *
  * **Gotchas**
  *
- * Throws an `OfficeError` when `bytes` is not a font file it can read.
+ * Throws an `OfficeError` when given bytes that are not a font file it can read.
  *
  * @stability experimental
  * @category editing
@@ -1503,13 +1506,13 @@ export const slideSize = (presentation: Presentation): { readonly width: number;
 export const registerFont: {
   (
     typeface: string,
-    bytes: Uint8Array,
+    font: Uint8Array | Font,
     options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
   ): (self: Presentation) => Presentation
   (
     self: Presentation,
     typeface: string,
-    bytes: Uint8Array,
+    font: Uint8Array | Font,
     options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
   ): Presentation
 } = dual(
@@ -1517,14 +1520,18 @@ export const registerFont: {
   (
     self: Presentation,
     typeface: string,
-    bytes: Uint8Array,
+    font: Uint8Array | Font,
     options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
   ): Presentation => {
     if (Str.trim(typeface).length === 0) throw unsupported("A registered font needs the typeface slides name it by")
+    const bytes = sourceBytes(font)
     fontMetricsOf(bytes)
     const face: FontFace = { typeface, bold: options?.bold ?? false, italic: options?.italic ?? false, bytes }
     const key = Fit.faceKey(face.typeface, face.bold, face.italic)
-    const others = Arr.filter(self.fonts ?? [], (font) => Fit.faceKey(font.typeface, font.bold, font.italic) !== key)
+    const others = Arr.filter(
+      self.fonts ?? [],
+      (other) => Fit.faceKey(other.typeface, other.bold, other.italic) !== key
+    )
     return { ...self, fonts: [...others, face] }
   }
 )

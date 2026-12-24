@@ -12,6 +12,7 @@ import * as Convert from "../src/Convert.ts"
 import * as Detect from "../src/Detect.ts"
 import * as Epub from "../src/Epub.ts"
 import { flattenListItems, normalizeInlines, trimInlines } from "../src/internal/document.ts"
+import { loadFont } from "../src/internal/fontSource.ts"
 import { inspectImage } from "../src/internal/images.ts"
 import {
   deflateZlib,
@@ -24,7 +25,6 @@ import {
   type PdfValue,
   writePdf
 } from "../src/internal/pdfObjects.ts"
-import { parseFont } from "../src/internal/ttf.ts"
 import { writeZipFiles } from "../src/internal/zip.ts"
 import * as Markdown from "../src/Markdown.ts"
 import * as Odp from "../src/Odp.ts"
@@ -453,8 +453,8 @@ it.layer(NodeServices.layer)("Format edge cases & spec coverage", (it) => {
       assert.isTrue(Str.includes("AB")(extractedFontText))
       assert.isTrue(Str.includes("BA")(extractedFontText))
 
-      assert.strictEqual((yield* Effect.flip(parseFont(new Uint8Array([1, 2, 3])))).reason._tag, "Unsupported")
-      assert.strictEqual((yield* Effect.flip(parseFont(new Uint8Array(64)))).reason._tag, "Unsupported")
+      assert.strictEqual((yield* Effect.flip(loadFont(new Uint8Array([1, 2, 3])))).reason._tag, "Unsupported")
+      assert.strictEqual((yield* Effect.flip(loadFont(new Uint8Array(64)))).reason._tag, "Unsupported")
 
       // 4. Raw PDF with literal escapes (\b\f\r\t\n, octal, line continuation, nested parens), bfrange array CMap, and multi-stream /Contents
       const cmapBody = [

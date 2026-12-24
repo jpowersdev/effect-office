@@ -9,6 +9,7 @@ import * as Base64 from "effect/encoding/Base64"
 import * as Result from "effect/Result"
 import * as Str from "effect/String"
 import type { OfficeError } from "../../OfficeError.ts"
+import { plainFonts, sourceBytes } from "../fontSource.ts"
 import { macRomanEncoding, standardEncoding, zapfDingbatsNames } from "../pdfFontData.ts"
 import { isArray, isDict, isName, isStream, type PdfDict, type PdfStream, type PdfValue } from "../pdfObjects.ts"
 import { fallbackFont, type Font, glyphNameToText, type Loader, loadFont, type Vertical } from "../pdfText.ts"
@@ -27,7 +28,7 @@ interface MissingFont {
 }
 
 /** Looks for the file of a font. */
-export type FindFont = (font: MissingFont) => Effect.Effect<Uint8Array | undefined, OfficeError>
+export type FindFont = (font: MissingFont) => Effect.Effect<Uint8Array | object | undefined, OfficeError>
 
 export interface ShownGlyph {
   readonly path: Path
@@ -287,7 +288,8 @@ export const loadDrawableFont = (
 
     const missing = describe(font.name, flags, descriptor, loader)
     const own = findFont === undefined ? undefined : yield* findFont(missing)
-    const given = own === undefined ? undefined : readOutlines(own)
+    const [plain] = own === undefined ? [] : yield* Effect.orElseSucceed(plainFonts(sourceBytes(own)), () => [])
+    const given = plain === undefined ? undefined : readOutlines(plain)
     const name = standIn(missing)
     const outlines = given ?? substituteOf(name)
     const standard = given === undefined ? name : undefined

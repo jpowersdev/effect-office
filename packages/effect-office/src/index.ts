@@ -71,6 +71,14 @@ export * as Eml from "./Eml.ts"
 export * as Epub from "./Epub.ts"
 
 /**
+ * Fonts: reading font files, laying out and measuring text, and text as outlines.
+ *
+ * @stability experimental
+ * @since 0.12.0
+ */
+export * as Font from "./Font.ts"
+
+/**
  * Where words divide at the end of a line, for hyphenating PDF text.
  *
  * @stability experimental

@@ -555,7 +555,7 @@ describe("Pptx autofit", () => {
     })
 
     it("rejects a file that is not a font", () => {
-      assert.throws(() => Pptx.registerFont(Pptx.empty, "Test Sans", new Uint8Array(64)), /expected TTF or OTF/)
+      assert.throws(() => Pptx.registerFont(Pptx.empty, "Test Sans", new Uint8Array(64)), /expected TTF, OTF/)
     })
 
     it("leaves a placeholder in a font it cannot measure for PowerPoint to fit", () => {

@@ -1,0 +1,194 @@
+"""Makes the test fonts, and shapes text with them in HarfBuzz to say what is right.
+
+The letters are made-up boxes, so there is nothing to license.
+
+    uv run --with fonttools --with brotli --with uharfbuzz python fonts.py ../produced/fonts
+"""
+import json
+import sys
+
+import uharfbuzz as hb
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.t2CharStringPen import T2CharStringPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib.woff2 import WOFF2FlavorData
+
+out = sys.argv[1]
+
+# name: (characters, width, height)
+glyphs = {
+    ".notdef": ("", 500, 700),
+    "space": (" \u00a0", 250, 0),
+    "A": ("A", 700, 700),
+    "V": ("V", 680, 690),
+    "T": ("T", 610, 680),
+    "a": ("a", 500, 480),
+    "e": ("e", 510, 490),
+    "f": ("f", 300, 720),
+    "i": ("i", 240, 650),
+    "l": ("l", 230, 710),
+    "o": ("o", 520, 485),
+    "c": ("c", 470, 475),
+    "x": ("x", 480, 470),
+    "hyphen": ("-", 330, 260),
+    "one": ("1", 380, 660),
+    "two": ("2", 540, 670),
+    "slash": ("/", 350, 720),
+    "ve": ("\u0432", 495, 465),
+    "acutecomb": ("\u0301", 200, 760),
+    "dotbelowcomb": ("\u0323", 180, 90),
+    "eacute": ("\u00e9", 510, 740),
+    "dotlessi": ("\u0131", 235, 470),
+    "f_f": ("", 580, 725),
+    "f_i": ("", 520, 730),
+    "f_f_i": ("", 800, 735),
+    "a.sc": ("", 560, 500),
+    "one.tnum": ("", 540, 661),
+    "x.alt1": ("", 481, 471),
+    "x.alt2": ("", 482, 472),
+    "e.end": ("", 511, 491),
+    "i.trk": ("", 241, 651),
+    "ve.srb": ("", 496, 466),
+}
+names = list(glyphs)
+cmap = {ord(char): name for name, (chars, _, _) in glyphs.items() for char in chars}
+
+features = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem latn TRK;
+languagesystem cyrl dflt;
+languagesystem cyrl SRB;
+@above = [acutecomb];
+markClass acutecomb <anchor 100 500> @top;
+markClass dotbelowcomb <anchor 90 0> @bottom;
+feature ccmp { sub i' @above by dotlessi; } ccmp;
+feature locl {
+  script latn; language TRK exclude_dflt; sub i by i.trk;
+  script cyrl; language SRB exclude_dflt; sub ve by ve.srb;
+} locl;
+feature liga { sub f f i by f_f_i; sub f f by f_f; sub f i by f_i; } liga;
+feature calt { ignore sub e' [a e o c x]; sub [c o] e' by e.end; } calt;
+feature smcp { sub a by a.sc; } smcp;
+feature tnum { sub one by one.tnum; } tnum;
+feature salt { sub x from [x.alt1 x.alt2]; } salt;
+feature kern { pos A V -80; pos T [a e o] -60; pos [V A] T -35; enum pos f [a o] -12; } kern;
+feature mark {
+  pos base [e x a dotlessi] <anchor 250 520> mark @top <anchor 240 -10> mark @bottom;
+  pos ligature f_i <anchor 150 740> mark @top ligComponent <anchor 400 745> mark @top;
+} mark;
+feature mkmk { pos mark acutecomb <anchor 100 800> mark @top; } mkmk;
+table GDEF {
+  GlyphClassDef [space A V T a e f i l o c x hyphen one two slash ve eacute dotlessi], [f_f f_i f_f_i],
+    [acutecomb dotbelowcomb], ;
+} GDEF;
+"""
+
+
+def draw(pen, name):
+    _, width, height = glyphs[name]
+    if height == 0:
+        return
+    pen.moveTo((40, 0))
+    pen.lineTo((40, height))
+    if name in ("a", "e", "o", "c", "acutecomb"):
+        # A curved top, so that outlines are not all straight
+        curve = pen.qCurveTo if isinstance(pen, TTGlyphPen) else None
+        if curve:
+            curve((width // 2, height + 40), (width - 40, height))
+        else:
+            pen.curveTo((width // 3, height + 30), (width * 2 // 3, height + 30), (width - 40, height))
+    else:
+        pen.lineTo((width - 40, height))
+    pen.lineTo((width - 40, 0))
+    pen.closePath()
+
+
+def build(truetype):
+    builder = FontBuilder(1000, isTTF=truetype)
+    builder.setupGlyphOrder(names)
+    builder.setupCharacterMap(cmap)
+    drawn = {}
+    for name, (_, width, _) in glyphs.items():
+        pen = TTGlyphPen(glyphs) if truetype else T2CharStringPen(width, None)
+        if truetype and name == "eacute":
+            pen.addComponent("e", (1, 0, 0, 1, 0, 0))
+            pen.addComponent("acutecomb", (1, 0, 0, 1, 150, 20))
+        else:
+            draw(pen, name)
+        drawn[name] = pen.glyph() if truetype else pen.getCharString()
+    name = "Boxes" if truetype else "Boxes Cubic"
+    if truetype:
+        builder.setupGlyf(drawn)
+    else:
+        builder.setupCFF("BoxesCubic-Medium", {"FullName": "Boxes Cubic Medium"}, drawn, {})
+    left = {glyph: 40 if height else 0 for glyph, (_, _, height) in glyphs.items()}
+    builder.setupHorizontalMetrics({glyph: (width, left[glyph]) for glyph, (_, width, _) in glyphs.items()})
+    builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=90)
+    builder.setupNameTable(
+        {
+            "familyName": name,
+            "styleName": "Medium",
+            "fullName": f"{name} Medium",
+            "psName": name.replace(" ", "") + "-Medium",
+        }
+    )
+    builder.setupOS2(usWeightClass=500, sCapHeight=700, sxHeight=480, usWinAscent=850, usWinDescent=220)
+    builder.setupPost(italicAngle=0)
+    builder.setupHead(unitsPerEm=1000, created=3786912000, modified=3786912000)
+    builder.font.recalcTimestamp = False
+    addOpenTypeFeaturesFromString(builder.font, features)
+    return builder.font
+
+
+build(True).save(f"{out}/boxes.ttf")
+build(False).save(f"{out}/boxes.otf")
+for source, flavor in (("ttf", "woff"), ("ttf", "woff2"), ("otf", "woff2")):
+    font = TTFont(f"{out}/boxes.{source}", recalcTimestamp=False)
+    font.flavor = flavor
+    if flavor == "woff2" and source == "ttf":
+        font.flavorData = WOFF2FlavorData(transformedTables={"glyf", "loca", "hmtx"})
+    font.save(f"{out}/boxes{'-cubic' if source == 'otf' else ''}.{flavor}")
+collection = TTCollection()
+collection.fonts = [TTFont(f"{out}/boxes.ttf"), TTFont(f"{out}/boxes.otf")]
+collection.save(f"{out}/boxes.ttc")
+
+cases = [
+    ["AVATA", {}, "en"],
+    ["AVA", {"kern": False}, "en"],
+    ["office affa fl", {}, "en"],
+    ["office", {"liga": False}, "en"],
+    ["f\u200cfi", {}, "en"],
+    ["coe coex", {}, "en"],
+    ["a1 a2", {"smcp": True, "tnum": True}, "en"],
+    ["xx", {"salt": 2}, "en"],
+    ["fi", {}, "tr"],
+    ["\u0432", {}, "ru"],
+    ["\u0432", {}, "sr"],
+    ["e\u0301 x\u0301", {}, "en"],
+    ["x\u0301\u0301 x\u0323\u0301", {}, "en"],
+    ["i\u0301", {}, "en"],
+    ["fi\u0301 f\u0301i", {"ccmp": False}, "en"],
+    ["Ta fo", {}, "en"],
+]
+font = hb.Font(hb.Face(hb.Blob.from_file_path(f"{out}/boxes.ttf")))
+expected = []
+for text, wanted, language in cases:
+    buffer = hb.Buffer()
+    buffer.add_str(text)
+    buffer.guess_segment_properties()
+    buffer.language = language
+    hb.shape(font, buffer, wanted)
+    shaped = []
+    x = 0
+    for info, position in zip(buffer.glyph_infos, buffer.glyph_positions):
+        # The joiner in the text leaves an empty glyph, which draws nothing
+        if not (names[info.codepoint] == "space" and position.x_advance == 0):
+            shaped.append([names[info.codepoint], x + position.x_offset, position.y_offset])
+        x += position.x_advance
+    expected.append({"text": text, "features": wanted, "language": language, "glyphs": shaped, "width": x})
+with open(f"{out}/shaped.json", "w") as file:
+    json.dump({"names": names, "cases": expected}, file, indent=1, ensure_ascii=True)
+    file.write("\n")

@@ -1,0 +1,527 @@
+{
+  "names": [
+    ".notdef",
+    "space",
+    "A",
+    "V",
+    "T",
+    "a",
+    "e",
+    "f",
+    "i",
+    "l",
+    "o",
+    "c",
+    "x",
+    "hyphen",
+    "one",
+    "two",
+    "slash",
+    "ve",
+    "acutecomb",
+    "dotbelowcomb",
+    "eacute",
+    "dotlessi",
+    "f_f",
+    "f_i",
+    "f_f_i",
+    "a.sc",
+    "one.tnum",
+    "x.alt1",
+    "x.alt2",
+    "e.end",
+    "i.trk",
+    "ve.srb"
+  ],
+  "cases": [
+    {
+      "text": "AVATA",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "A",
+          0,
+          0
+        ],
+        [
+          "V",
+          620,
+          0
+        ],
+        [
+          "A",
+          1300,
+          0
+        ],
+        [
+          "T",
+          1965,
+          0
+        ],
+        [
+          "A",
+          2575,
+          0
+        ]
+      ],
+      "width": 3275
+    },
+    {
+      "text": "AVA",
+      "features": {
+        "kern": false
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "A",
+          0,
+          0
+        ],
+        [
+          "V",
+          700,
+          0
+        ],
+        [
+          "A",
+          1380,
+          0
+        ]
+      ],
+      "width": 2080
+    },
+    {
+      "text": "office affa fl",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "o",
+          0,
+          0
+        ],
+        [
+          "f_f_i",
+          520,
+          0
+        ],
+        [
+          "c",
+          1320,
+          0
+        ],
+        [
+          "e.end",
+          1790,
+          0
+        ],
+        [
+          "space",
+          2301,
+          0
+        ],
+        [
+          "a",
+          2551,
+          0
+        ],
+        [
+          "f_f",
+          3051,
+          0
+        ],
+        [
+          "a",
+          3631,
+          0
+        ],
+        [
+          "space",
+          4131,
+          0
+        ],
+        [
+          "f",
+          4381,
+          0
+        ],
+        [
+          "l",
+          4681,
+          0
+        ]
+      ],
+      "width": 4911
+    },
+    {
+      "text": "office",
+      "features": {
+        "liga": false
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "o",
+          0,
+          0
+        ],
+        [
+          "f",
+          520,
+          0
+        ],
+        [
+          "f",
+          820,
+          0
+        ],
+        [
+          "i",
+          1120,
+          0
+        ],
+        [
+          "c",
+          1360,
+          0
+        ],
+        [
+          "e.end",
+          1830,
+          0
+        ]
+      ],
+      "width": 2341
+    },
+    {
+      "text": "f\u200cfi",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "f",
+          0,
+          0
+        ],
+        [
+          "f_i",
+          300,
+          0
+        ]
+      ],
+      "width": 820
+    },
+    {
+      "text": "coe coex",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "c",
+          0,
+          0
+        ],
+        [
+          "o",
+          470,
+          0
+        ],
+        [
+          "e.end",
+          990,
+          0
+        ],
+        [
+          "space",
+          1501,
+          0
+        ],
+        [
+          "c",
+          1751,
+          0
+        ],
+        [
+          "o",
+          2221,
+          0
+        ],
+        [
+          "e",
+          2741,
+          0
+        ],
+        [
+          "x",
+          3251,
+          0
+        ]
+      ],
+      "width": 3731
+    },
+    {
+      "text": "a1 a2",
+      "features": {
+        "smcp": true,
+        "tnum": true
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "a.sc",
+          0,
+          0
+        ],
+        [
+          "one.tnum",
+          560,
+          0
+        ],
+        [
+          "space",
+          1100,
+          0
+        ],
+        [
+          "a.sc",
+          1350,
+          0
+        ],
+        [
+          "two",
+          1910,
+          0
+        ]
+      ],
+      "width": 2450
+    },
+    {
+      "text": "xx",
+      "features": {
+        "salt": 2
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "x.alt2",
+          0,
+          0
+        ],
+        [
+          "x.alt2",
+          482,
+          0
+        ]
+      ],
+      "width": 964
+    },
+    {
+      "text": "fi",
+      "features": {},
+      "language": "tr",
+      "glyphs": [
+        [
+          "f",
+          0,
+          0
+        ],
+        [
+          "i.trk",
+          300,
+          0
+        ]
+      ],
+      "width": 541
+    },
+    {
+      "text": "\u0432",
+      "features": {},
+      "language": "ru",
+      "glyphs": [
+        [
+          "ve",
+          0,
+          0
+        ]
+      ],
+      "width": 495
+    },
+    {
+      "text": "\u0432",
+      "features": {},
+      "language": "sr",
+      "glyphs": [
+        [
+          "ve.srb",
+          0,
+          0
+        ]
+      ],
+      "width": 496
+    },
+    {
+      "text": "e\u0301 x\u0301",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "eacute",
+          0,
+          0
+        ],
+        [
+          "space",
+          510,
+          0
+        ],
+        [
+          "x",
+          760,
+          0
+        ],
+        [
+          "acutecomb",
+          910,
+          20
+        ]
+      ],
+      "width": 1240
+    },
+    {
+      "text": "x\u0301\u0301 x\u0323\u0301",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "x",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          150,
+          20
+        ],
+        [
+          "acutecomb",
+          150,
+          320
+        ],
+        [
+          "space",
+          480,
+          0
+        ],
+        [
+          "x",
+          730,
+          0
+        ],
+        [
+          "dotbelowcomb",
+          880,
+          -10
+        ],
+        [
+          "acutecomb",
+          880,
+          20
+        ]
+      ],
+      "width": 1210
+    },
+    {
+      "text": "i\u0301",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "dotlessi",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          150,
+          20
+        ]
+      ],
+      "width": 235
+    },
+    {
+      "text": "fi\u0301 f\u0301i",
+      "features": {
+        "ccmp": false
+      },
+      "language": "en",
+      "glyphs": [
+        [
+          "f_i",
+          0,
+          0
+        ],
+        [
+          "acutecomb",
+          300,
+          245
+        ],
+        [
+          "space",
+          520,
+          0
+        ],
+        [
+          "f",
+          770,
+          0
+        ],
+        [
+          "acutecomb",
+          1070,
+          0
+        ],
+        [
+          "i",
+          1070,
+          0
+        ]
+      ],
+      "width": 1310
+    },
+    {
+      "text": "Ta fo",
+      "features": {},
+      "language": "en",
+      "glyphs": [
+        [
+          "T",
+          0,
+          0
+        ],
+        [
+          "a",
+          550,
+          0
+        ],
+        [
+          "space",
+          1050,
+          0
+        ],
+        [
+          "f",
+          1300,
+          0
+        ],
+        [
+          "o",
+          1588,
+          0
+        ]
+      ],
+      "width": 2108
+    }
+  ]
+}

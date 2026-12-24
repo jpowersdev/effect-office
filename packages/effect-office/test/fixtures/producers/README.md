@@ -25,6 +25,7 @@ Don't add files copied from real documents; recreate their structure here instea
 | pdf    | latex-glyphnames     | pdfTeX without ToUnicode maps: only glyph names identify text |
 | pdf    | ghostscript          | Ghostscript 10.07.1 pdfwrite, re-encoded Helvetica            |
 | pdf    | libreoffice          | LibreOffice 26.2 Writer, from `document.html`                 |
+| fonts  | boxes                | fontTools 4, made-up letters (`fonts.py`)                     |
 | xlsx   | exceljs, sheetjs     | exceljs 4.4.0, SheetJS 0.18.5 (`xlsx.cjs`)                    |
 | xlsx   | openpyxl, xlsxwriter | openpyxl 3.1.5, XlsxWriter 3.3.7 (`xlsx.py`)                  |
 | xlsx   | poi, poi-streaming   | Apache POI 5.4.1 XSSF and SXSSF (`Poi.java`)                  |
@@ -56,6 +57,8 @@ Another reader writes most of the expected output:
 - PPTX and ODP: python-pptx and odfpy, as slide text and notes (`expected_office.py`).
 - ODS: pandas with odfpy (`expected_office.py`). Dates and times are compared by position only,
   because `Ods` returns them as the text the sheet shows.
+- Fonts: HarfBuzz (`fonts.py`), as the glyphs of each text in `shaped.json` with where they are
+  drawn. `test/Font.test.ts` reads these.
 
 The PDF and ODT expected text is checked by hand, and `produce.sh` leaves it alone. It started
 from `pdftotext -raw` (poppler) and the LibreOffice text export, then was corrected where those
@@ -73,7 +76,7 @@ run (timestamps, IDs), the expected output should not.
 `<tools-dir>` holds:
 
 - `node_modules`: `npm i exceljs pptxgenjs pdfkit @react-pdf/renderer react pdf-lib mammoth xlsx docx @expo-google-fonts/noto-sans @expo-google-fonts/noto-sans-jp`
-- `venv`: `python3 -m venv venv && venv/bin/pip install openpyxl python-docx python-pptx reportlab xlsxwriter odfpy pandas`
+- `venv`: `python3 -m venv venv && venv/bin/pip install openpyxl python-docx python-pptx reportlab xlsxwriter odfpy pandas fonttools brotli uharfbuzz`
 - `poi`: the Apache POI 5.4.1 jars (`poi`, `poi-ooxml`, `poi-ooxml-lite`) and their dependencies:
   `xmlbeans`, `commons-codec`, `commons-collections4`, `commons-compress`, `commons-io`,
   `commons-lang3`, `commons-math3`, `log4j-api` and `SparseBitSet`
