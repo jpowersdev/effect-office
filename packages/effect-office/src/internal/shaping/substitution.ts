@@ -7,6 +7,7 @@ import * as Arr from "effect/Array"
 import { category, Digest, glyphBits, maxNesting } from "./buffer.ts"
 import { coveragesAt, readChainedContext, readContext } from "./contextLookups.ts"
 import { isGlyph, type LookupContext, type Subtable, type Values } from "./lookupContext.ts"
+import { rememberValue } from "./memo.ts"
 import { isWithin } from "./numbers.ts"
 import { type Bytes, type Coverage, coverageFrom, fits, i16, u16, u24, u32, uint } from "./tables.ts"
 
@@ -260,11 +261,8 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
   const width = wide ? 3 : 2
   const coverage = coverageOf(bytes, at, wide)
   const lists = glyphLists(bytes, at, wide)
-  const known = new Map<number, LigatureSet>()
   // The list of offsets to the ligatures of a set has the form of a list of glyphs.
-  const setAt = (index: number): LigatureSet => {
-    const own = known.get(index)
-    if (own !== undefined) return own
+  const setAt = rememberValue((index): LigatureSet => {
     const offsets = lists(index)
     const ligatures: Array<Ligature> = []
     const seconds = new Digest()
@@ -283,10 +281,8 @@ const readLigature = (bytes: Bytes, at: number): ReadSubtable | undefined => {
         ligatures.push({ glyph: uint(bytes, from, width), components, second })
       }
     }
-    const set = { ligatures, seconds, hasSingle }
-    known.set(index, set)
-    return set
-  }
+    return { ligatures, seconds, hasSingle }
+  })
   return {
     coverage,
     subtable: {

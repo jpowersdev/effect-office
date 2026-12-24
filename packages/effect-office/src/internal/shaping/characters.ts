@@ -236,13 +236,18 @@ const partsOf = remember((code): Parts | undefined => {
 export const takeApart = (code: number): Parts | undefined => code < 0xc0 ? undefined : partsOf(code)
 
 /** The character that two characters make together. */
-export const putTogether = (first: number, second: number): number | undefined => {
-  if (!isCharacter(first) || !isCharacter(second)) return undefined
+export const putTogether = (first: number, second: number): number | undefined =>
+  isCharacter(first) && isCharacter(second) ? wholeOf(first * pairBase + second) : undefined
+
+const pairBase = 0x110000
+const wholeOf = remember((pair): number | undefined => {
+  const first = Math.floor(pair / pairBase)
+  const second = pair % pairBase
   const whole = codesOf(Str.normalize("NFC")(charOf(first) + charOf(second)))
   if (whole.length !== 1) return undefined
   const parts = takeApart(whole[0]!)
   return parts !== undefined && parts[0] === first && parts[1] === second ? whole[0] : undefined
-}
+})
 
 // Scripts
 

@@ -31,6 +31,23 @@ export const rememberNumber = (find: (key: number) => number): (key: number) => 
   }
 }
 
+/** Remembers what was found for each glyph, or for each place in a table. */
+export const rememberValue = <A extends object>(find: (key: number) => A): (key: number) => A => {
+  const pages: Array<Array<A | undefined> | undefined> = []
+  return (key) => {
+    if (key > maxKey) return find(key)
+    const page = pages[key >>> pageBits]
+    const known = page?.[key & (pageSize - 1)]
+    if (known !== undefined) return known
+    const value = find(key)
+    while (pages.length <= key >>> pageBits) pages.push(undefined)
+    const own = page ?? Array.from({ length: pageSize }, () => undefined)
+    own[key & (pageSize - 1)] = value
+    pages[key >>> pageBits] = own
+    return value
+  }
+}
+
 const maxRemembered = 65536
 
 /** Remembers whether something holds for each glyph, in two bits. */

@@ -6,6 +6,7 @@
  */
 import { Digest } from "./buffer.ts"
 import { type Lookup, lookupFlags, type Start } from "./lookupContext.ts"
+import { rememberValue } from "./memo.ts"
 import { readPositioning } from "./positioning.ts"
 import { readSubstitution, type ReadSubtable } from "./substitution.ts"
 import { type Bytes, fits, tagAt, u16, u24, u32 } from "./tables.ts"
@@ -39,22 +40,18 @@ export const makeLookup = (
 ): Lookup => {
   const digest = new Digest()
   for (const { coverage } of subtables) if (coverage !== undefined) digest.union(coverage.digest)
-  const known = new Map<number, ReadonlyArray<Start>>()
   return {
     props,
     reversed,
     digest,
-    startsAt: (glyph) => {
-      const own = known.get(glyph)
-      if (own !== undefined) return own
+    startsAt: rememberValue((glyph) => {
       const starts: Array<Start> = []
       for (const { coverage, subtable } of subtables) {
         const index = coverage === undefined ? -1 : coverage.get(glyph)
         if (index >= 0) starts.push({ subtable, index })
       }
-      known.set(glyph, starts)
       return starts
-    }
+    })
   }
 }
 
