@@ -21,7 +21,7 @@ import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import * as Str from "effect/String"
 import type * as ChartModel from "./Chart.ts"
-import type { Font } from "./Font.ts"
+import type { Font, MissingFont } from "./Font.ts"
 import * as ChartXml from "./internal/chartXml.ts"
 import { type CoreMetadata, corePropsPath, readCoreMetadata, writeCoreMetadata } from "./internal/coreProps.ts"
 import { makeFile, openFile } from "./internal/file.ts"
@@ -33,7 +33,9 @@ import * as Paragraphs from "./internal/pptxParagraph.ts"
 import { applySample, sampleLevel, samplesOf } from "./internal/pptxSample.ts"
 import * as Sizes from "./internal/pptxSize.ts"
 import * as TextStyles from "./internal/pptxStyle.ts"
+import { drawSlide, type SlideDrawing } from "./internal/pptxSvg.ts"
 import { pruneTiming } from "./internal/pptxTiming.ts"
+import type { FindFont } from "./internal/render/glyphs.ts"
 import * as Replace from "./internal/replace.ts"
 import * as Theme from "./internal/theme.ts"
 import { readFontOrThrow } from "./internal/ttf.ts"
@@ -1483,8 +1485,8 @@ export const slideSize = (presentation: Presentation): { readonly width: number;
 }
 
 /**
- * Registers a font to measure slide text in
- * when text is fitted to its box (`autofit`).
+ * Registers a font for the text of slides: to measure it in when text is fitted to its box
+ * (`autofit`), and to draw it with `svg`.
  *
  * **Details**
  *
@@ -1492,7 +1494,7 @@ export const slideSize = (presentation: Presentation): { readonly width: number;
  * regard to case. `font` is a font read with `Font.decode`, or the bytes of a TTF, OTF or
  * TTC file; read WOFF and WOFF2 files with `Font.decode` first. A font is one face, so register the bold and italic ones too for
  * text in those styles. Arial, Times New Roman, Courier New, Calibri and Cambria need
- * no file. The fonts measure text only and are not written into the presentation, so
+ * no file. The fonts are not written into the presentation, so
  * register them again on a presentation read from a file.
  *
  * **Gotchas**
@@ -1871,6 +1873,128 @@ export const charts: {
     return [{ name, ...box, chart: read }]
   })
 })
+
+/**
+ * How to draw a slide.
+ *
+ * **Details**
+ *
+ * - `findFont` looks for the font file, or the `Font`, of a font that the slide's text is in and that
+ *   is not registered with `registerFont`. When it is left out or finds nothing, a font like
+ *   Helvetica, Times or Courier stands in.
+ * - `fallbackFonts` are tried in order for characters that the text's own font does not have,
+ *   such as Chinese or emoji.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export interface SvgOptions<E = never, R = never> {
+  readonly findFont?: ((font: MissingFont) => Effect.Effect<Uint8Array | Font | undefined, E, R>) | undefined
+  readonly fallbackFonts?: ReadonlyArray<Uint8Array | Font> | undefined
+}
+
+/**
+ * A slide drawn as SVG.
+ *
+ * **Details**
+ *
+ * `svg` is a whole SVG document, `width` and `height` pixels large as browsers count them, 96 to
+ * the inch. `problems` says what could not be drawn as PowerPoint shows it, such as a font there is
+ * no file of. It is empty for a slide that is drawn in full.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export interface SlideSvg {
+  readonly svg: string
+  readonly width: number
+  readonly height: number
+  readonly problems: ReadonlyArray<string>
+}
+
+/**
+ * Draws a slide as an SVG document, for previews, thumbnails and pages that show a deck.
+ *
+ * **When to use**
+ *
+ * Use to show slides without PowerPoint. The SVG needs nothing else: pictures are in it, and text
+ * is drawn as outlines, so it looks the same on every computer.
+ *
+ * **Details**
+ *
+ * Draws the background, what the slide's master and layout put on it, shapes, text, pictures,
+ * tables and SmartArt, with the colors and fonts of the theme. Lines break where PowerPoint breaks
+ * them when the text's fonts are registered with `registerFont`, or found by `findFont`.
+ *
+ * Fails with an `OfficeError` when the slide is not in the presentation, or when a font that is
+ * given cannot be read.
+ *
+ * **Gotchas**
+ *
+ * What cannot be drawn is left out and listed in `problems`: charts, text bent to a shape, 3-D
+ * looks, and pictures in Windows' own formats (EMF and WMF). Animations and transitions do not
+ * show, and hidden slides are drawn like any other.
+ *
+ * **Example** (Drawing every slide)
+ *
+ * ```ts import.meta.vitest
+ * import { Effect } from "effect"
+ * import { Pptx } from "@jpowersdev/effect-office"
+ *
+ * const deck = Pptx.empty.pipe(
+ *   Pptx.append([Pptx.slide("Title Slide", { title: "Unit 4 West", body: ["Staffing for next week"] })])
+ * )
+ * const slides = await Effect.runPromise(
+ *   Effect.forEach(Pptx.nodes(deck), (slide) => Pptx.svg(deck, slide), { concurrency: 1 })
+ * )
+ * slides[0]?.width // => 1280
+ * slides[0]?.problems // => []
+ * ```
+ *
+ * @see registerFont to draw text in its own font
+ * @stability experimental
+ * @category rendering
+ * @since 0.14.0
+ */
+export const svg: {
+  <E = never, R = never>(
+    slide: Node,
+    options?: SvgOptions<E, R>
+  ): (self: Presentation) => Effect.Effect<SlideSvg, OfficeError | E, R>
+  <E = never, R = never>(
+    self: Presentation,
+    slide: Node,
+    options?: SvgOptions<E, R>
+  ): Effect.Effect<SlideSvg, OfficeError | E, R>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "Presentation"),
+  Effect.fnUntraced(function*<E, R>(self: Presentation, slide: Node, options?: SvgOptions<E, R>) {
+    if (Opc.getXml(self.package, slide.path) === undefined) {
+      return yield* OfficeError.make({
+        reason: NotFound.make({ message: `The presentation has no slide ${slide.path}` })
+      })
+    }
+    const context = yield* Effect.context<R>()
+    const look = options?.findFont
+    const drawing: Effect.Effect<SlideDrawing, OfficeError | E> = drawSlide(self.package, self.main, slide.path, {
+      registered: self.fonts ?? [],
+      // The error of a search passes through the drawing, which only knows its own
+      findFont: look === undefined
+        ? undefined
+        : ((font: MissingFont) => Effect.provideContext(look(font), context)) as FindFont,
+      fallbacks: options?.fallbackFonts ?? []
+    })
+    const drawn = yield* drawing
+    return {
+      svg: drawn.svg,
+      width: Math.round(drawn.width * 4 / 3),
+      height: Math.round(drawn.height * 4 / 3),
+      problems: drawn.problems
+    }
+  })
+)
 
 /**
  * Sets or replaces the speaker notes on an existing slide.
@@ -4306,6 +4430,9 @@ const normAutofit = (
       : { lnSpcReduction: String(Math.round(fit.lineSpacingReduction * 100_000)) })
   })
 
+/** What PowerPoint leaves over in a box it sizes to its text, in inches. */
+const resizedRoom = 893 / emuPerInch
+
 /**
  * Fits text to its box as PowerPoint would on its next edit: `shrink` scales the
  * text down, `resize` sets the box to the text's size. Sizes are in inches.
@@ -4324,7 +4451,7 @@ const autofitText = (
   return {
     box: {
       ...box,
-      height: measured.height / 72 + insets.top + insets.bottom,
+      height: measured.height / 72 + insets.top + insets.bottom + resizedRoom,
       width: wrap ? box.width : measured.width / 72 + insets.left + insets.right
     },
     bodyChildren: [el("a:spAutoFit")]

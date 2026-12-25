@@ -34,13 +34,13 @@ import {
   wedgesOf
 } from "./paint.ts"
 
-const shown = (value: number, digits = 2): string => String(Num.round(value, digits) + 0)
+export const shown = (value: number, digits = 2): string => String(Num.round(value, digits) + 0)
 
 /** A matrix as an attribute, or nothing when it changes nothing. */
 const transform = (matrix: Matrix): string =>
   matrix === identity ? "" : ` transform="matrix(${Arr.join(Arr.map(matrix, (value) => shown(value, 7)), " ")})"`
 
-const pathData = ({ commands, points }: Path): string => {
+export const pathData = ({ commands, points }: Path): string => {
   const out: Array<string> = []
   let at = 0
   const next = (count: number): string => {
@@ -64,17 +64,17 @@ const pathData = ({ commands, points }: Path): string => {
 
 const hex = (value: number): string => Str.padStart(2, "0")(Math.round(value).toString(16))
 
-const hexColor = ({ blue, green, red }: Color): string => `#${hex(red)}${hex(green)}${hex(blue)}`
+export const hexColor = ({ blue, green, red }: Color): string => `#${hex(red)}${hex(green)}${hex(blue)}`
 
 /** A color as the hex digits that the library takes. */
 export const hexOf = (color: Color): string =>
   Str.toUpperCase(`${Str.slice(1)(hexColor(color))}${color.alpha < 1 ? hex(color.alpha * 255) : ""}`)
 
-const fillOf = (color: Color): string =>
+export const fillOf = (color: Color): string =>
   `fill="${hexColor(color)}"${color.alpha < 1 ? ` fill-opacity="${shown(color.alpha, 4)}"` : ""}`
 
 /** A name made from what it names, so that equal parts of a page can share it. */
-const nameFor = (content: string): string => {
+export const nameFor = (content: string): string => {
   let a = 0x811c9dc5
   let b = 0x9e3779b9
   for (let i = 0; i < content.length; i++) {

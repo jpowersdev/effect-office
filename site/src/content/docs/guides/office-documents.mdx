@@ -163,4 +163,25 @@ const deck = Arr.reduce(Arr.zip(Pptx.nodes(copies), regions), copies, (deck, [sl
 
 `Pptx.slideNumber()` and `Pptx.date()` can go in any slide text. PowerPoint keeps them up to date; until it opens the file they show the slide's place in the deck and the time the file was written.
 
+### Slides as SVG
+
+`Pptx.svg` draws a slide as an SVG document, for previews, thumbnails, or a page that shows a deck:
+
+```ts
+import { Pptx } from "@jpowersdev/effect-office"
+import { Effect } from "effect"
+
+const draw = (bytes: Uint8Array, aptos: Uint8Array) =>
+  Effect.gen(function*() {
+    const deck = yield* Pptx.decode(bytes).pipe(Effect.map(Pptx.registerFont("Aptos", aptos)))
+    return yield* Effect.forEach(Pptx.nodes(deck), (slide) => Pptx.svg(deck, slide), { concurrency: 1 })
+  })
+```
+
+Each comes with its `width` and `height` in pixels, and `problems`, a list of what could not be drawn as PowerPoint shows it. Text is drawn as outlines and pictures are in the SVG, so it needs no other files.
+
+Register the fonts of the deck with `Pptx.registerFont`, or find them as they come up with the `findFont` option. For other fonts, one like Helvetica, Times or Courier stands in, and lines may break in other places. `fallbackFonts` are for characters that the text's own font does not have, such as Chinese or emoji.
+
+Charts, WordArt that is bent to a shape, 3-D looks, and EMF and WMF pictures are not drawn yet.
+
 [`Odt`](/effect-office/api/odt/) supports headers/footers, links, footnotes, equations, images, nested lists, merged tables, cells with blocks in them, and metadata; [`Odp`](/effect-office/api/odp/) supports positioned text boxes, images, tables, speaker notes, and metadata.

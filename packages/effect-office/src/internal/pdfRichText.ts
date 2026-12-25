@@ -109,6 +109,16 @@ export interface LayoutOptions<F> {
   readonly empty: RunStyle<F>
   /** False when the text carries on elsewhere, so its last line is justified like the others. */
   readonly endsParagraph?: boolean | undefined
+  /** Where tabs lead. Left out, a tab is a character like any other. */
+  readonly tabs?: Tabs | undefined
+}
+
+/** The tab stops of a text. Places are measured from wherever the stops are. */
+export interface Tabs {
+  /** Where the first line starts, or the others. */
+  readonly start: (isFirst: boolean) => number
+  /** The stop after a place, and how the text after the tab stands at it. */
+  readonly next: (x: number) => { readonly at: number; readonly align: "left" | "center" | "right" | "decimal" }
 }
 
 const invisible = new Set(["\u200b", "\u00ad"])
@@ -168,11 +178,12 @@ interface Source<F> {
   readonly styleOf: ReadonlyArray<number>
   /** Which way each character runs, or `undefined` when all of them run from left to right. */
   readonly bidi: Bidi | undefined
+  readonly tabs: Tabs | undefined
 }
 
 const sourceOf = <F>(
   runs: ReadonlyArray<Run<F>>,
-  options: Pick<LayoutOptions<F>, "direction" | "starts">
+  options: Pick<LayoutOptions<F>, "direction" | "starts" | "tabs">
 ): Source<F> => {
   const chars: Array<string> = []
   const styleOf: Array<number> = []
@@ -182,7 +193,13 @@ const sourceOf = <F>(
       styleOf.push(index)
     }
   })
-  return { chars, styles: Arr.map(runs, (run) => run.style), styleOf, bidi: bidiOf(chars, styleOf, runs, options) }
+  return {
+    chars,
+    styles: Arr.map(runs, (run) => run.style),
+    styleOf,
+    bidi: bidiOf(chars, styleOf, runs, options),
+    tabs: options.tabs
+  }
 }
 
 const leftToRight = bidiClassNamed("L")
@@ -249,13 +266,14 @@ const piecesOf = <F>(
   hyphen: boolean,
   suffix?: Suffix<F>
 ): ReadonlyArray<Part<F>> => {
-  const { bidi, chars, styleOf, styles } = source
+  const { bidi, chars, styleOf, styles, tabs } = source
   const levels = bidi === undefined ? undefined : lineLevels(bidi, start, end)
   const pieces: Array<Part<F>> = []
   let from = start
   for (let i = start; i < end; i++) {
     const level = levels?.[i - start] ?? 0
-    if (i + 1 < end && styleOf[i + 1] === styleOf[i] && (levels?.[i + 1 - start] ?? 0) === level) continue
+    const isApart = tabs !== undefined && (chars[i] === "\t" || chars[i + 1] === "\t")
+    if (!isApart && i + 1 < end && styleOf[i + 1] === styleOf[i] && (levels?.[i + 1 - start] ?? 0) === level) continue
     const text = Arr.join(Arr.filter(chars.slice(from, i + 1), (char) => !invisible.has(char)), "")
     if (text.length > 0) {
       const run = bidi === undefined ? undefined : { backward: level % 2 === 1, ...contextOf(chars, from, i + 1) }
@@ -280,8 +298,36 @@ const piecesOf = <F>(
 const baseAt = <F>({ bidi, chars }: Source<F>, index: number): number =>
   bidi === undefined || chars.length === 0 ? 0 : bidi.bases[Math.min(index, chars.length - 1)]!
 
+const isTab = <F>(part: Part<F>): boolean => part.text === "\t"
+
+/** The width of each part of a line that starts at a character, tabs reaching to their stops. */
+const widthsOf = <F>({ tabs }: Source<F>, start: number, parts: ReadonlyArray<Part<F>>): ReadonlyArray<number> => {
+  const measure = ({ run, style, text }: Part<F>): number => measureRun(style, text, run)
+  if (tabs === undefined || !Arr.some(parts, isTab)) return Arr.map(parts, measure)
+  let x = tabs.start(start === 0)
+  return Arr.map(parts, (part, i) => {
+    let width = measure(part)
+    if (isTab(part)) {
+      const { align, at } = tabs.next(x)
+      const rest = Arr.drop(parts, i + 1)
+      const after = align === "left" ? [] : Arr.takeWhile(rest, (other) => !isTab(other))
+      width = at - x
+      if (align === "decimal") {
+        for (const other of after) {
+          const [whole] = Str.split(".")(other.text)
+          width -= measure({ ...other, text: whole })
+          if (whole !== other.text) break
+        }
+      } else width -= Num.sumAll(Arr.map(after, measure)) * (align === "center" ? 0.5 : 1)
+      width = Math.max(0, width)
+    }
+    x += width
+    return width
+  })
+}
+
 const measureRange = <F>(source: Source<F>, start: number, end: number, hyphen: boolean): number =>
-  Num.sumAll(Arr.map(piecesOf(source, start, end, hyphen), (piece) => measureRun(piece.style, piece.text, piece.run)))
+  Num.sumAll(widthsOf(source, start, piecesOf(source, start, end, hyphen)))
 
 /** The spaces word spacing stretches: the glyphs the face shows as a space, as measuring and showing count them. */
 const spacesIn = <F>({ run, style, text }: Part<F>): number =>
@@ -298,18 +344,22 @@ const lineOf = <F>(
   suffix?: Suffix<F>
 ): Line<F> => {
   const raw = piecesOf(source, range.start, range.end, range.hyphen, suffix)
-  const natural = Num.sumAll(Arr.map(raw, (piece) => measureRun(piece.style, piece.text, piece.run)))
+  const widths = widthsOf(source, range.start, raw)
+  const natural = Num.sumAll(widths)
   const spaceCount = Num.sumAll(Arr.map(raw, spacesIn))
-  const wordSpacing = options.align === "justify" && !range.last && suffix === undefined && spaceCount > 0 &&
+  const hasTabs = source.tabs !== undefined && Arr.some(raw, isTab)
+  const wordSpacing =
+    options.align === "justify" && !hasTabs && !range.last && suffix === undefined && spaceCount > 0 &&
       Number.isFinite(available) && available > natural
-    ? (available - natural) / spaceCount
-    : 0
+      ? (available - natural) / spaceCount
+      : 0
   let x = 0
   const seen = source.bidi === undefined
-    ? raw
-    : Arr.map(visualOrder(Arr.map(raw, (piece) => piece.level)), (i) => raw[i]!)
-  const pieces = Arr.map(seen, ({ run, style, text }) => {
-    const width = measureRun(style, text, run, wordSpacing)
+    ? Arr.map(raw, (_, i) => i)
+    : visualOrder(Arr.map(raw, (piece) => piece.level))
+  const pieces = Arr.map(seen, (i) => {
+    const { run, style, text } = raw[i]!
+    const width = wordSpacing === 0 ? widths[i]! : measureRun(style, text, run, wordSpacing)
     const placed: Piece<F> = { text, style, run, x, width }
     x += width
     return placed

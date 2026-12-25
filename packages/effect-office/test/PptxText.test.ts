@@ -373,7 +373,6 @@ describe("Pptx text measure", () => {
   const paragraph = (text: string, options: Partial<Fit.FitParagraph> = {}): Fit.FitParagraph => ({
     runs: [{ text, size: 18, metrics: calibri, characterSpacing: 0 }],
     endSize: 18,
-    endMetrics: calibri,
     marginLeft: 0,
     indent: 0,
     bulletWidth: 0,
@@ -383,11 +382,11 @@ describe("Pptx text measure", () => {
     ...options
   })
   const wide = { width: 1000, height: 1000, wrap: true }
-  // Calibri's line is 1.2207 em, and "aaaa" is 4 x 0.479 em
-  const line = 18 * 1.2207
+  // "aaaa" is 4 x 0.479 em wide in Calibri
+  const line = 18 * Fit.lineHeight
   const word = 4 * 0.479 * 18
 
-  it("gives a line the height of its font's line", () => {
+  it("measures a line of text", () => {
     assert.deepStrictEqual(Fit.measure([paragraph("aaaa")], wide), { height: line, width: word })
   })
 
@@ -408,9 +407,9 @@ describe("Pptx text measure", () => {
     assert.deepStrictEqual(Arr.map(["\u0100", "\u0141", "\u0159"], arial.width), [0.667, 0.556, 0.333])
   })
 
-  it("measures shrunk text at the next whole point", () => {
-    // 90% of 18 pt is 16.2 pt, which can show as 17
-    assert.strictEqual(Fit.measure([paragraph("a")], wide, 0.9).height, 17 * 1.2207)
+  it("measures shrunk text at the nearest whole point", () => {
+    // 90% of 18 pt is 16.2 pt
+    assert.strictEqual(Fit.measure([paragraph("a")], wide, 0.9).height, 16 * Fit.lineHeight)
   })
 
   it("starts a new line at a line break", () => {
@@ -422,12 +421,12 @@ describe("Pptx text measure", () => {
     assert.strictEqual(Fit.measure([hung], wide).width, 18 + word)
   })
 
-  it("adds space between paragraphs but not after the last", () => {
+  it("adds space between paragraphs but not before the first or after the last", () => {
     const spaced = paragraph("a", {
       spaceBefore: { _tag: "Points", value: 6 },
       spaceAfter: { _tag: "Points", value: 4 }
     })
-    assert.strictEqual(Fit.measure([spaced, spaced], wide).height, 6 + line + 4 + 6 + line)
+    assert.strictEqual(Fit.measure([spaced, spaced], wide).height, line + 4 + 6 + line)
   })
 
   it("leaves text that fits as it is", () => {
@@ -435,7 +434,7 @@ describe("Pptx text measure", () => {
   })
 
   it("tightens line spacing before it shrinks text", () => {
-    // Two lines need 43.95 pt, and 90% spacing brings them to 39.55
+    // Two lines need 43.6 pt, and 90% spacing brings them to 39.3
     assert.deepStrictEqual(Fit.shrinkToFit([paragraph("aaaa aaaa")], { width: 50, height: 40, wrap: true }), {
       fontScale: 1,
       lineSpacingReduction: 0.1
@@ -462,7 +461,8 @@ describe("Pptx text measure", () => {
 describe("Pptx autofit", () => {
   const bodyPr = (shape: Xml.Element) => descend(shape, "p:txBody", "a:bodyPr")!
   const extent = (shape: Xml.Element) => descendants(shape, "a:ext")[0]!.attributes
-  // The empty deck's theme font is Arial: 18 pt text takes 1.2 x 18 = 21.6 pt a line
+  // What PowerPoint makes a box of one, two and three lines of 18 pt text
+  const heights: [string, string, string] = ["369332", "646331", "923330"]
   const inches = (points: number) => String(Math.round((points / 72) * 914_400))
 
   it("writes the scale that fits text in its box", () => {
@@ -481,12 +481,20 @@ describe("Pptx autofit", () => {
   it("sizes a box's height to its text and padding", () => {
     const shape = textBoxShape(["a"], { autofit: "resize", padding: { top: 0.2, bottom: 0.3 } })
     assert.deepStrictEqual(elementsOf(bodyPr(shape)), [{ name: "a:spAutoFit", attributes: {}, children: [] }])
-    assert.deepStrictEqual(extent(shape), { cx: "3657600", cy: inches(21.6 + 36) })
+    assert.deepStrictEqual(extent(shape), { cx: "3657600", cy: String(369_332 - 91_440 + 36 * 12_700) })
+  })
+
+  it("sizes a box as PowerPoint does", () => {
+    const text = ["a", "b", "c"]
+    assert.deepStrictEqual(
+      Arr.map(heights, (_, i) => extent(textBoxShape(Arr.take(text, i + 1), { autofit: "resize" })).cy),
+      [...heights]
+    )
   })
 
   it("sizes an empty box to the empty line it holds", () => {
     const shape = textBoxShape([], { autofit: "resize" })
-    assert.deepStrictEqual(extent(shape), { cx: "3657600", cy: inches(21.6 + 7.2) })
+    assert.deepStrictEqual(extent(shape), { cx: "3657600", cy: heights[0] })
   })
 
   it("rejects an autofit it does not know", () => {
@@ -496,7 +504,7 @@ describe("Pptx autofit", () => {
   it("sizes a box's width too when its text does not wrap", () => {
     // "a long line" is 4.558 em wide in Helvetica's metrics
     const shape = textBoxShape(["a long line"], { autofit: "resize", wrap: false })
-    assert.deepStrictEqual(extent(shape), { cx: inches(4.558 * 18 + 14.4), cy: inches(21.6 + 7.2) })
+    assert.deepStrictEqual(extent(shape), { cx: inches(4.558 * 18 + 14.4), cy: heights[0] })
   })
 
   describe("fonts", () => {
@@ -520,7 +528,7 @@ describe("Pptx autofit", () => {
       const deck = Pptx.registerFont(Pptx.empty, "Test Sans", testFont)
       assert.deepStrictEqual(extent(box(deck, { font: "test sans", size: 18 })), {
         cx: inches(4 * 0.6 * 18 + 14.4),
-        cy: inches(1.2 * 18 + 7.2)
+        cy: heights[0]
       })
     })
 
@@ -587,7 +595,6 @@ describe("Pptx autofit", () => {
     }
     const slide = lastSlide(deck.pipe(Pptx.append([Pptx.slide("Title and Content", { body: ["a"] })])))
     const body = descendants(slide, "p:sp")[0]!
-    // 10 pt before the paragraph, a 22 pt line, and the default insets
-    assert.deepStrictEqual(extent(body), { cx: "10817352", cy: inches(10 + 22 * 1.2 + 7.2) })
+    assert.deepStrictEqual(extent(body), { cx: "10817352", cy: "430887" })
   })
 })
