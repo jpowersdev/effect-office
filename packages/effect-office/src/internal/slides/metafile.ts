@@ -2313,6 +2313,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     }
                   }
                   const handledRestKeys = new Set<string>()
+                  const handledSubsets: Array<
+                    ReadonlyArray<
+                      { readonly key: string; readonly abs: bigint; readonly minS: bigint; readonly maxS: bigint }
+                    >
+                  > = []
                   const shiftByAbs = new Map<bigint, bigint>()
                   const distributeShift = (
                     subset: ReadonlyArray<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
@@ -2460,6 +2465,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       if (!shiftByAbs.has(b.abs)) shiftByAbs.set(b.abs, chosen)
                       handledRestKeys.add(b.key)
                     }
+                    if (fixedShift === 0n && rBounds.length >= 2) handledSubsets.push(rBounds)
                     return true
                   }
                   const nonArcCount = pureArcs ? 0n : BigInt(Math.max(0, pathParts.length - pathArcPartsCount))
@@ -2550,7 +2556,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
                   // Verify no subset of manyList (including pairShift-shifted + handled + unhandled)
-                  // falsely sums to pairTarget ± maxCancelDiff; bump an unhandled restMany member to break collisions.
+                  // falsely sums to pairTarget ± maxCancelDiff; break collisions by bumping an unhandled
+                  // restMany member or transferring shift within a disjoint handled cancelling subset.
                   const restManyKeys = new Set(Arr.map(restMany, (it) => it.key))
                   if (Num.between(manyList.length, { minimum: 2, maximum: 12 })) {
                     const bumpStep = ((maxCancelDiff + 3n) / 2n) * 2n
@@ -2560,15 +2567,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       for (let mask = 1; mask < subsetCount; mask++) {
                         let rSum = 0n
                         let origSum = 0n
-                        let hasUnhandled = false
                         for (let i = 0; i < manyList.length; i++) {
                           if ((mask & (1 << i)) === 0) continue
                           const it = manyList[i]!
                           origSum += it.abs
                           rSum += it.abs - (shiftByKey.get(it.key) ?? 0n)
-                          if (restManyKeys.has(it.key) && !handledRestKeys.has(it.key)) hasUnhandled = true
                         }
-                        if (!hasUnhandled) continue
                         const origDist = origSum > singleAbs ? origSum - singleAbs : singleAbs - origSum
                         if (origDist <= maxCancelDiff) continue
                         const rDist = rSum > pairTarget ? rSum - pairTarget : pairTarget - rSum
@@ -2589,6 +2593,42 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           shiftByKey.set(it.key, curS + step)
                           bumped = true
                           break
+                        }
+                      }
+                      if (!bumped) {
+                        const collidedKeys = new Set<string>()
+                        for (let i = 0; i < manyList.length; i++) {
+                          if ((collidedMask & (1 << i)) !== 0) collidedKeys.add(manyList[i]!.key)
+                        }
+                        for (const hs of handledSubsets) {
+                          let inItem: { readonly key: string; readonly minS: bigint; readonly maxS: bigint } | undefined
+                          let outItem:
+                            | { readonly key: string; readonly minS: bigint; readonly maxS: bigint }
+                            | undefined
+                          for (const b of hs) {
+                            if (collidedKeys.has(b.key)) {
+                              if (inItem === undefined) inItem = b
+                            } else if (outItem === undefined) {
+                              outItem = b
+                            }
+                          }
+                          if (inItem === undefined || outItem === undefined) continue
+                          const inS = shiftByKey.get(inItem.key) ?? 0n
+                          const outS = shiftByKey.get(outItem.key) ?? 0n
+                          for (const delta of [bumpStep, -bumpStep, 2n, -2n]) {
+                            const nextIn = inS - delta
+                            const nextOut = outS + delta
+                            if (
+                              nextIn >= inItem.minS && nextIn <= inItem.maxS &&
+                              nextOut >= outItem.minS && nextOut <= outItem.maxS
+                            ) {
+                              shiftByKey.set(inItem.key, nextIn)
+                              shiftByKey.set(outItem.key, nextOut)
+                              bumped = true
+                              break
+                            }
+                          }
+                          if (bumped) break
                         }
                       }
                       if (!bumped) break
