@@ -314,10 +314,12 @@ const curvePath = (pts: ReadonlyArray<readonly [number, number]>, smooth: boolea
 const mergeDataLabel = (
   plot: DataLabelSpec | undefined,
   series: DataLabelSpec | undefined,
-  point: DataLabelSpec | undefined
+  point: DataLabelSpec | undefined,
+  plotPoint?: DataLabelSpec
 ): DataLabelSpec | undefined => {
-  if (plot === undefined && series === undefined && point === undefined) return undefined
-  const pick = <K extends keyof DataLabelSpec>(key: K): DataLabelSpec[K] => point?.[key] ?? series?.[key] ?? plot?.[key]
+  if (plot === undefined && series === undefined && point === undefined && plotPoint === undefined) return undefined
+  const pick = <K extends keyof DataLabelSpec>(key: K): DataLabelSpec[K] =>
+    point?.[key] ?? series?.[key] ?? plotPoint?.[key] ?? plot?.[key]
   return {
     deleted: pick("deleted"),
     showVal: pick("showVal"),
@@ -332,7 +334,7 @@ const mergeDataLabel = (
     numFmt: pick("numFmt"),
     spPr: pick("spPr"),
     txPr: pick("txPr"),
-    rich: point?.rich ?? series?.rich ?? plot?.rich
+    rich: point?.rich ?? series?.rich ?? plotPoint?.rich ?? plot?.rich
   }
 }
 
@@ -1224,7 +1226,7 @@ const drawPiePlots = Effect.fnUntraced(function*(
       }${sliceLine === undefined ? "" : strokeMarkup(canvas, path, sliceLine, sliceBox, 0)}`
       out.push(withEffects(canvas, shapeMarkup, effects, sliceBox, 0))
 
-      const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+      const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
       if (lblSpec !== undefined && lblSpec.deleted !== true) {
         const labelText = lblSpec.rich !== undefined
           ? undefined
@@ -1945,7 +1947,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const effects = readEffects(child(pt?.spPr ?? s.spPr, "a:effectLst"), drawing)
           plotShapes.push(withEffects(canvas, solidBox(canvas, rect, fill, line), effects, rect, 0))
 
-          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             const pos = lblSpec.position ?? (isStacked ? "ctr" : "outEnd")
             let lx = rect.x + rect.width / 2
@@ -2051,7 +2053,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           upper.push([x, yUpper])
           lower.push([x, yLower])
 
-          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             enqueueLabel(lblSpec, {
               seriesName: s.name,
@@ -2164,7 +2166,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               )
             )
           }
-          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(pt.i))
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(pt.i), plot.pointLabels.get(pt.i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             const pos = lblSpec.position ?? "t"
             const dy = pos === "b" ? 6 : pos === "ctr" ? 0 : -6
@@ -2277,7 +2279,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             }
           }
 
-          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             const pos = lblSpec.position ?? (plot.kind === "bubble" ? "ctr" : "r")
             const dy = pos === "b" ? 6 : pos === "t" ? -6 : 0

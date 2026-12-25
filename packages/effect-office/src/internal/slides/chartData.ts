@@ -358,12 +358,7 @@ const readSeries = (el: Xml.Element, fallbackIdx: number): ChartSeries => {
   }
 
   const dLblsEl = tag(el, "dLbls")
-  const pointLabels = new Map<number, DataLabelSpec>()
-  for (const dLbl of tags(dLblsEl, "dLbl")) {
-    const ptIdx = numVal(tag(dLbl, "idx"))
-    const spec = readDataLabels(dLbl)
-    if (ptIdx !== undefined && spec !== undefined) pointLabels.set(ptIdx, spec)
-  }
+  const pointLabels = readPointLabels(dLblsEl)
 
   const extLst = tag(el, "extLst")
   let cellRangeLabels: ReadonlyArray<string> | undefined
@@ -399,6 +394,16 @@ const readSeries = (el: Xml.Element, fallbackIdx: number): ChartSeries => {
   }
 }
 
+const readPointLabels = (dLblsEl: Xml.Element | undefined): ReadonlyMap<number, DataLabelSpec> => {
+  const pointLabels = new Map<number, DataLabelSpec>()
+  for (const dLbl of tags(dLblsEl, "dLbl")) {
+    const ptIdx = numVal(tag(dLbl, "idx"))
+    const spec = readDataLabels(dLbl)
+    if (ptIdx !== undefined && spec !== undefined) pointLabels.set(ptIdx, spec)
+  }
+  return pointLabels
+}
+
 export type PlotKind =
   | "bar"
   | "line"
@@ -428,6 +433,7 @@ export interface PlotGroup {
   readonly smooth: boolean
   readonly series: ReadonlyArray<ChartSeries>
   readonly dLbls?: DataLabelSpec | undefined
+  readonly pointLabels: ReadonlyMap<number, DataLabelSpec>
   readonly axIds: ReadonlyArray<string>
 }
 
@@ -485,6 +491,7 @@ const readPlotGroup = (el: Xml.Element, kind: PlotKind, is3D: boolean): PlotGrou
     smooth: boolVal(tag(el, "smooth")) ?? false,
     series,
     dLbls: readDataLabels(tag(el, "dLbls")),
+    pointLabels: readPointLabels(tag(el, "dLbls")),
     axIds: Arr.flatMap(tags(el, "axId"), (ax) => {
       const v = valAttr(ax)
       return v === undefined ? [] : [v]

@@ -355,7 +355,7 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
     depth: number,
     emitEnd: boolean
   ) => {
-    if (depth >= 8) {
+    if (depth >= 12) {
       if (emitEnd) out.line(p1x, p1y)
       return
     }
@@ -363,7 +363,8 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
     const [pmx, pmy] = evalPt(tm)
     let flat = Math.hypot(pmx - (p0x + p1x) * 0.5, pmy - (p0y + p1y) * 0.5) <= 0.15
     if (flat && depth < 3) {
-      for (const f of [0.25, 0.75]) {
+      const probes = depth === 0 ? [0.125, 0.25, 0.375, 0.625, 0.75, 0.875] : [0.25, 0.75]
+      for (const f of probes) {
         const [qx, qy] = evalPt(t0 + (t1 - t0) * f)
         if (Math.hypot(qx - (p0x + (p1x - p0x) * f), qy - (p0y + (p1y - p0y) * f)) > 0.15) {
           flat = false
