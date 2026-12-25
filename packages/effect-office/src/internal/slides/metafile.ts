@@ -2559,6 +2559,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   // falsely sums to pairTarget ± maxCancelDiff; break collisions by bumping an unhandled
                   // restMany member or transferring shift within a disjoint handled cancelling subset.
                   const restManyKeys = new Set(Arr.map(restMany, (it) => it.key))
+                  const restAbsCounts = new Map<bigint, number>()
+                  for (const it of restMany) restAbsCounts.set(it.abs, (restAbsCounts.get(it.abs) ?? 0) + 1)
                   if (Num.between(manyList.length, { minimum: 2, maximum: 12 })) {
                     const bumpStep = ((maxCancelDiff + 3n) / 2n) * 2n
                     for (let attempt = 0; attempt < 16; attempt++) {
@@ -2601,18 +2603,31 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           if ((collidedMask & (1 << i)) !== 0) collidedKeys.add(manyList[i]!.key)
                         }
                         for (const hs of handledSubsets) {
-                          let inItem: { readonly key: string; readonly minS: bigint; readonly maxS: bigint } | undefined
+                          let inItem:
+                            | {
+                              readonly key: string
+                              readonly abs: bigint
+                              readonly minS: bigint
+                              readonly maxS: bigint
+                            }
+                            | undefined
                           let outItem:
-                            | { readonly key: string; readonly minS: bigint; readonly maxS: bigint }
+                            | {
+                              readonly key: string
+                              readonly abs: bigint
+                              readonly minS: bigint
+                              readonly maxS: bigint
+                            }
                             | undefined
                           for (const b of hs) {
+                            if ((restAbsCounts.get(b.abs) ?? 0) > 1) continue
                             if (collidedKeys.has(b.key)) {
                               if (inItem === undefined) inItem = b
                             } else if (outItem === undefined) {
                               outItem = b
                             }
                           }
-                          if (inItem === undefined || outItem === undefined) continue
+                          if (inItem === undefined || outItem === undefined || inItem.abs === outItem.abs) continue
                           const inS = shiftByKey.get(inItem.key) ?? 0n
                           const outS = shiftByKey.get(outItem.key) ?? 0n
                           for (const delta of [bumpStep, -bumpStep, 2n, -2n]) {
@@ -2632,8 +2647,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         }
                       }
                       if (!bumped) {
-                        // Try adjusting a pairShift-shifted colliding member that is NOT a 1:1 cancelling
-                        // partner of singleAbs (e.g. [40000,-29082,-39998] where -29082 is at the floor).
+                        // Try adjusting a pairShift-shifted colliding member (and all equal-magnitude peers)
+                        // that is NOT a 1:1 cancelling partner of singleAbs.
                         for (let i = 0; i < manyList.length && !bumped; i++) {
                           if ((collidedMask & (1 << i)) === 0) continue
                           const it = manyList[i]!
@@ -2641,10 +2656,23 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           const singleDist = it.abs > singleAbs ? it.abs - singleAbs : singleAbs - it.abs
                           if (singleDist <= maxCancelDiff) continue
                           const curS = shiftByKey.get(it.key) ?? 0n
+                          const peers = Arr.filter(
+                            manyList,
+                            (m) =>
+                              !restManyKeys.has(m.key) && m.abs === it.abs && (shiftByKey.get(m.key) ?? 0n) === curS
+                          )
                           for (const delta of [-bumpStep, bumpStep, -2n, 2n]) {
                             const nextS = curS + delta
-                            if (nextS >= 0n && it.abs - nextS >= floor && it.needed - nextS <= maxPerEntry) {
-                              shiftByKey.set(it.key, nextS)
+                            if (nextS < 0n) continue
+                            let allOk = true
+                            for (const p of peers) {
+                              if (p.abs - nextS < floor || p.needed - nextS > maxPerEntry) {
+                                allOk = false
+                                break
+                              }
+                            }
+                            if (allOk) {
+                              for (const p of peers) shiftByKey.set(p.key, nextS)
                               bumped = true
                               break
                             }
@@ -2657,8 +2685,6 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         // pairTarget, breaking the collision while preserving every 1:1 difference
                         // and every handled/duplicate-magnitude cancellation.
                         const pairShifted = Arr.filter(manyList, (it) => !restManyKeys.has(it.key))
-                        const restAbsCounts = new Map<bigint, number>()
-                        for (const it of restMany) restAbsCounts.set(it.abs, (restAbsCounts.get(it.abs) ?? 0) + 1)
                         for (const delta of [bumpStep, 2n]) {
                           if (pairTarget - delta < floor) continue
                           let ok = true
