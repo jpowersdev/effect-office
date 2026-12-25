@@ -127,7 +127,7 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
   const decls: Array<string> = []
   let buf: Array<string> = []
   let quote: string | undefined
-  let parenDepth = 0
+  const blocks: Array<string> = []
   let i = 0
   const n = style.length
   while (i < n) {
@@ -153,15 +153,41 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       buf.push(" ")
       if (end < 0) break
       i = end + 2
-    } else if (ch === "(") {
-      parenDepth++
+    } else if (
+      (ch === "u" || ch === "U") &&
+      (i === 0 || !/[a-zA-Z0-9_-]/.test(style[i - 1]!)) &&
+      Str.toLowerCase(Str.slice(i, i + 4)(style)) === "url("
+    ) {
+      buf.push(Str.slice(i, i + 4)(style))
+      i += 4
+      while (i < n && /\s/.test(style[i]!)) {
+        buf.push(style[i]!)
+        i++
+      }
+      if (i < n && style[i] !== "\"" && style[i] !== "'") {
+        while (i < n) {
+          const uc = style[i]!
+          buf.push(uc)
+          if (uc === "\\" && i + 1 < n) {
+            buf.push(style[i + 1]!)
+            i += 2
+            continue
+          }
+          i++
+          if (uc === ")") break
+        }
+      } else {
+        blocks.push(")")
+      }
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      blocks.push(ch === "(" ? ")" : ch === "[" ? "]" : "}")
       buf.push(ch)
       i++
-    } else if (ch === ")") {
-      if (parenDepth > 0) parenDepth--
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (blocks.length > 0 && blocks[blocks.length - 1] === ch) blocks.pop()
       buf.push(ch)
       i++
-    } else if (ch === ";" && parenDepth === 0) {
+    } else if (ch === ";" && blocks.length === 0) {
       decls.push(Arr.join(buf, ""))
       buf = []
       i++

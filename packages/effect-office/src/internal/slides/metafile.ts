@@ -182,7 +182,7 @@ const penDash = (style: number, w: number): string => {
 
 const strokeAttrs = (s: DcState, minWidth: number): string => {
   if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return ` stroke="none"`
-  const w = Math.max(minWidth, scaleLen(s, s.pen.width || 1))
+  const w = s.pen.width === 0 ? Math.max(minWidth, 1) : Math.max(minWidth, scaleLen(s, s.pen.width))
   return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="round" stroke-linejoin="round"${
     penDash(s.pen.style, w)
   }`
@@ -803,6 +803,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.m22 = c * m12 + d * m22
             state.dx = e * m11 + f * m21 + dx
             state.dy = e * m12 + f * m22 + dy
+          } else if (mode === 4) {
+            state.m11 = m11
+            state.m12 = m12
+            state.m21 = m21
+            state.m22 = m22
+            state.dx = dx
+            state.dy = dy
           }
         }
         break
