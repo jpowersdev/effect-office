@@ -1860,6 +1860,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
           const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
           const plotted = isStacked ? (stackAcc[i] = stackAcc[i]! + v) : v
+          if (valScale.logBase !== undefined && plotted <= 0) {
+            if (parsed.dispBlanksAs !== "span" && current.length > 0) {
+              segments.push(current)
+              current = []
+            }
+            continue
+          }
           const x = catPos(i, count, hAxis, false)
           const y = mapValY(plotted, valScale)
           current.push([x, y])

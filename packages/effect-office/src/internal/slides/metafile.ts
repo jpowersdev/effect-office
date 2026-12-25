@@ -1178,8 +1178,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const hSrc = Math.abs(cySrc)
                   const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
                   const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
-                  const tx = cxSrc > 0 ? -xSrc / wSrc : 1 + xSrc / wSrc
-                  const ty = cySrc > 0 ? -ySrc / hSrc : 1 + ySrc / hSrc
+                  const tx = cxSrc > 0 ? -xSrc / wSrc : (xSrc > 0 ? xSrc : wSrc) / wSrc
+                  const ty = cySrc > 0 ? -ySrc / hSrc : (ySrc > 0 ? ySrc : hSrc) / hSrc
                   emit(
                     `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
                       shown(sx, 6)
@@ -1262,8 +1262,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const hSrc = Math.abs(cySrc)
                   const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
                   const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
-                  const tx = cxSrc > 0 ? -xSrc / wSrc : 1 + xSrc / wSrc
-                  const ty = cySrc > 0 ? -ySrc / hSrc : 1 + ySrc / hSrc
+                  const tx = cxSrc > 0 ? -xSrc / wSrc : (xSrc > 0 ? xSrc : wSrc) / wSrc
+                  const ty = cySrc > 0 ? -ySrc / hSrc : (ySrc > 0 ? ySrc : hSrc) / hSrc
                   emit(
                     `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
                       shown(sx, 6)
@@ -1374,7 +1374,12 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const minStroke = Math.max(initW, initH) / 1000
 
   const emit = (el: string) => {
-    if (el !== "") body.push(wrapClip(el, state.clipId))
+    if (el !== "") {
+      if (hasWindowExt && state.wex !== 0 && state.wey !== 0) {
+        lastWin = { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
+      }
+      body.push(wrapClip(el, state.clipId))
+    }
   }
 
   let safety = 0
@@ -1419,9 +1424,6 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 10) {
           state.wy = view.getInt16(p, true)
           state.wx = view.getInt16(p + 2, true)
-          if (hasWindowExt && state.wex !== 0 && state.wey !== 0) {
-            lastWin = { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
-          }
         }
         break
       case 0x020c: // META_SETWINDOWEXT
@@ -1431,9 +1433,6 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.vey = state.wey
           state.vex = state.wex
           hasWindowExt = true
-          if (state.wex !== 0 && state.wey !== 0) {
-            lastWin = { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
-          }
         }
         break
       case 0x012d: // META_SELECTOBJECT
@@ -1726,8 +1725,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const hSrc = Math.abs(cySrc)
                   const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
                   const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
-                  const tx = cxSrc > 0 ? -xSrc / wSrc : 1 + xSrc / wSrc
-                  const ty = cySrc > 0 ? -ySrc / hSrc : 1 + ySrc / hSrc
+                  const tx = cxSrc > 0 ? -xSrc / wSrc : (xSrc > 0 ? xSrc : wSrc) / wSrc
+                  const ty = cySrc > 0 ? -ySrc / hSrc : (ySrc > 0 ? ySrc : hSrc) / hSrc
                   emit(
                     `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
                       shown(sx, 6)

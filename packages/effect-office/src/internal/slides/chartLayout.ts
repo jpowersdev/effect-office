@@ -76,7 +76,7 @@ export const computeScale = (options: {
     let lo = Math.min(minExp, maxExp)
     const hi = axis?.max !== undefined && axis.max > 0 ? maxExp : Math.max(lo + 1, maxExp)
     if (axis?.max !== undefined && axis.max > 0 && axis?.min === undefined && lo >= hi - 1e-9) {
-      lo = Math.floor(hi - 1e-9) - 1
+      lo = Math.ceil(hi - 1e-9) - 1
     }
     const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
     const max = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
@@ -136,7 +136,7 @@ export const computeScale = (options: {
   const ulp = Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 4
   const countEps = Num.clamp(ulp / step, { minimum: 1e-6, maximum: 0.25 })
   const count = Math.min(50, Math.floor((max - min) / step + countEps) + 1)
-  const maxTol = Num.clamp(ulp, { minimum: step * 1e-4, maximum: step * 0.25 })
+  const maxTol = step * 1e-4
   for (let i = 0; i < count; i++) {
     const t = cleanTick(min + i * step, step)
     if (t <= max + maxTol && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
