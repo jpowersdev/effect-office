@@ -365,7 +365,9 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (right === undefined) return undefined
       if (op === "*") {
         if (left.isLength && right.isLength) return undefined
-        if (left.isRelative || right.isRelative) {
+        if ((!left.isRelative && left.num === 0n) || (!right.isRelative && right.num === 0n)) {
+          left = { num: 0n, den: 1n, isLength: left.isLength || right.isLength, isRelative: false }
+        } else if (left.isRelative || right.isRelative) {
           left = { num: 1n, den: 1n, isLength: left.isLength || right.isLength, isRelative: true }
         } else {
           left = makeRat(left.num * right.num, left.den * right.den, left.isLength || right.isLength, false)
@@ -411,7 +413,9 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (rat === undefined) return undefined
     if (pos < n && expr[pos] === "%") {
       pos++
-      return { num: rat[0], den: rat[1], isLength: true, isRelative: true }
+      return rat[0] === 0n
+        ? { num: 0n, den: 1n, isLength: true, isRelative: false }
+        : { num: rat[0], den: rat[1], isLength: true, isRelative: true }
     }
     let rawUnit: string | undefined
     if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
@@ -426,7 +430,9 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
       unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
     ) {
-      return { num: rat[0], den: rat[1], isLength: true, isRelative: true }
+      return rat[0] === 0n
+        ? { num: 0n, den: 1n, isLength: true, isRelative: false }
+        : { num: rat[0], den: rat[1], isLength: true, isRelative: true }
     }
     const uRat = cssUnitToPtRat(unit)
     if (uRat === undefined) return undefined

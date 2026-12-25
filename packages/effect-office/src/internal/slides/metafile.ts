@@ -1968,7 +1968,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const pairTarget = singleAbs - pairShift
                   shiftByKey.set(singleKey, pairShift)
                   for (const item of manyList) {
-                    if (item.abs === singleAbs) {
+                    if (item.abs === singleAbs || item.abs - pairShift >= floor) {
                       shiftByKey.set(item.key, pairShift)
                       continue
                     }
