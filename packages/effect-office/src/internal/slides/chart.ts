@@ -394,6 +394,14 @@ const formatDataLabelText = (
   return Arr.join(parts, spec.separator ?? ", ")
 }
 
+const formatSeriesCategory = (s: ChartSeries, idx: number, date1904: boolean): string => {
+  const numVal = s.categoryNumeric?.[idx]
+  if (numVal !== undefined && numVal !== null && Number.isFinite(numVal)) {
+    return formatNumber(numVal, s.categoryFormatCode ?? "General", date1904)
+  }
+  return s.categories[idx] ?? String(idx + 1)
+}
+
 const chartLabelContext = (
   textCtx: TextContext,
   spec: DataLabelSpec,
@@ -927,7 +935,7 @@ export const drawChart = (
         for (let i = 0; i < count; i++) {
           if (parsed.legend.hiddenEntries.has(i)) continue
           legendEntries.push({
-            label: s.categories[i] || String(i + 1),
+            label: formatSeriesCategory(s, i, parsed.date1904) || String(i + 1),
             kind: "box",
             fill: resolveSeriesFill(s, i, i, drawing),
             line: resolveSeriesLine(s, i, i, drawing, undefined)
@@ -1282,11 +1290,12 @@ const drawPiePlots = Effect.fnUntraced(function*(
 
       const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
       if (lblSpec !== undefined && lblSpec.deleted !== true) {
+        const catText = formatSeriesCategory(s, i, parsed.date1904)
         const labelText = lblSpec.rich !== undefined
           ? undefined
           : formatDataLabelText(lblSpec, {
             seriesName: s.name,
-            category: s.categories[i] ?? String(i + 1),
+            category: catText,
             value: v,
             percent: share,
             valueFormatCode: s.valueFormatCode,
@@ -1310,7 +1319,7 @@ const drawPiePlots = Effect.fnUntraced(function*(
             lblSpec,
             {
               seriesName: s.name,
-              category: s.categories[i] ?? String(i + 1),
+              category: catText,
               value: v,
               percent: share,
               cellRange: s.cellRangeLabels?.[i],

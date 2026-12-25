@@ -83,7 +83,7 @@ interface DcState {
   maskMaxY: number
 }
 
-const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000" }
+const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000", cosmetic: true }
 const nullPen: Pen = { _tag: "Pen", style: 5, width: 0, color: "none" }
 const defaultBrush: Brush = { _tag: "Brush", style: 0, color: "#ffffff" }
 const nullBrush: Brush = { _tag: "Brush", style: 1, color: "none" }
@@ -103,7 +103,7 @@ const stockObjects: Readonly<Record<number, GdiObject>> = {
   3: { _tag: "Brush", style: 0, color: "#404040" }, // DKGRAY_BRUSH
   4: { _tag: "Brush", style: 0, color: "#000000" }, // BLACK_BRUSH
   5: nullBrush, // NULL_BRUSH
-  6: { _tag: "Pen", style: 0, width: 1, color: "#ffffff" }, // WHITE_PEN
+  6: { _tag: "Pen", style: 0, width: 1, color: "#ffffff", cosmetic: true }, // WHITE_PEN
   7: defaultPen, // BLACK_PEN
   8: nullPen // NULL_PEN
 }
@@ -128,7 +128,7 @@ const makeState = (): DcState => ({
   vey: 1,
   hasWindowExt: false,
   hasViewportExt: false,
-  mapMode: 8,
+  mapMode: 1,
   m11: 1,
   m12: 0,
   m21: 0,
@@ -419,6 +419,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const vbY = bT
   const vbW = Math.max(1, bR - bL)
   const vbH = Math.max(1, bB - bT)
+  const rawDevX = view.getInt32(72, true)
+  const rawDevY = view.getInt32(76, true)
+  const rawMmX = view.getInt32(80, true)
+  const rawMmY = view.getInt32(84, true)
+  const devX = rawDevX > 0 && rawMmX > 0 ? rawDevX : 96
+  const devY = rawDevY > 0 && rawMmY > 0 ? rawDevY : 96
+  const mmX = rawDevX > 0 && rawMmX > 0 ? rawMmX : 25.4
+  const mmY = rawDevY > 0 && rawMmY > 0 ? rawMmY : 25.4
   const widthPt = fR > fL ? (fR - fL) * 72 / 2540 : vbW * 0.75
   const heightPt = fB > fT ? (fB - fT) * 72 / 2540 : vbH * 0.75
   const minStroke = Math.max(vbW, vbH) / 1000
@@ -432,6 +440,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   state.maskMinY = vbY
   state.maskMaxX = vbX + vbW
   state.maskMaxY = vbY + vbH
+
+  const adjustIsotropic = () => {
+    if (state.mapMode !== 7 || state.wex === 0 || state.wey === 0) return
+    const sx = Math.abs(state.vex / state.wex)
+    const sy = Math.abs(state.vey / state.wey)
+    if (sx > sy) {
+      state.vex = Math.sign(state.vex || 1) * sy * Math.abs(state.wex)
+    } else if (sy > sx) {
+      state.vey = Math.sign(state.vey || 1) * sx * Math.abs(state.wey)
+    }
+  }
   const stack: Array<DcState> = []
   const objects = new Map<number, GdiObject>()
   const defs: Array<string> = []
@@ -706,6 +725,31 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.wey = 1
             state.vex = 1
             state.vey = 1
+          } else if (state.mapMode === 2) {
+            state.wex = mmX * 10
+            state.wey = mmY * 10
+            state.vex = devX
+            state.vey = -devY
+          } else if (state.mapMode === 3) {
+            state.wex = mmX * 100
+            state.wey = mmY * 100
+            state.vex = devX
+            state.vey = -devY
+          } else if (state.mapMode === 4) {
+            state.wex = mmX * 100 / 25.4
+            state.wey = mmY * 100 / 25.4
+            state.vex = devX
+            state.vey = -devY
+          } else if (state.mapMode === 5) {
+            state.wex = mmX * 1000 / 25.4
+            state.wey = mmY * 1000 / 25.4
+            state.vex = devX
+            state.vey = -devY
+          } else if (state.mapMode === 6) {
+            state.wex = mmX * 1440 / 25.4
+            state.wey = mmY * 1440 / 25.4
+            state.vex = devX
+            state.vey = -devY
           }
         }
         break
@@ -716,6 +760,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           if (!state.hasViewportExt) {
             state.vex = state.wex
             state.vey = state.wey
+          } else {
+            adjustIsotropic()
           }
         }
         break
@@ -730,19 +776,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.vex = view.getInt32(off + 8, true)
           state.vey = view.getInt32(off + 12, true)
           state.hasViewportExt = true
+          adjustIsotropic()
         }
         break
-      case 31: // EMR_SCALEWINDOWEXTEX
-        if (rsize >= 24 && (state.mapMode === 7 || state.mapMode === 8)) {
-          const xNum = view.getInt32(off + 8, true)
-          const xDen = view.getInt32(off + 12, true)
-          const yNum = view.getInt32(off + 16, true)
-          const yDen = view.getInt32(off + 20, true)
-          if (xNum !== 0 && xDen !== 0) state.wex = (state.wex * xNum) / xDen
-          if (yNum !== 0 && yDen !== 0) state.wey = (state.wey * yNum) / yDen
-        }
-        break
-      case 32: // EMR_SCALEVIEWPORTEXTEX
+      case 31: // EMR_SCALEVIEWPORTEXTEX
         if (rsize >= 24 && (state.mapMode === 7 || state.mapMode === 8)) {
           const xNum = view.getInt32(off + 8, true)
           const xDen = view.getInt32(off + 12, true)
@@ -751,6 +788,18 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           if (xNum !== 0 && xDen !== 0) state.vex = (state.vex * xNum) / xDen
           if (yNum !== 0 && yDen !== 0) state.vey = (state.vey * yNum) / yDen
           state.hasViewportExt = true
+          adjustIsotropic()
+        }
+        break
+      case 32: // EMR_SCALEWINDOWEXTEX
+        if (rsize >= 24 && (state.mapMode === 7 || state.mapMode === 8)) {
+          const xNum = view.getInt32(off + 8, true)
+          const xDen = view.getInt32(off + 12, true)
+          const yNum = view.getInt32(off + 16, true)
+          const yDen = view.getInt32(off + 20, true)
+          if (xNum !== 0 && xDen !== 0) state.wex = (state.wex * xNum) / xDen
+          if (yNum !== 0 && yDen !== 0) state.wey = (state.wey * yNum) / yDen
+          adjustIsotropic()
         }
         break
       case 12: // EMR_SETVIEWPORTORGEX
