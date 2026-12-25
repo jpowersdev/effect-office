@@ -558,7 +558,25 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const ly = Math.min(y1, y2)
           const lw = Math.abs(x2 - x1)
           const lh = Math.abs(y2 - y1)
-          if (rtype === 42) {
+          if (inPath) {
+            if (rtype === 42) {
+              const cx = lx + lw / 2
+              const cy = ly + lh / 2
+              const rx = lw / 2
+              const ry = lh / 2
+              pathParts.push(
+                `M${shown(cx + rx)} ${shown(cy)}A${shown(rx)} ${shown(ry)} 0 1 0 ${shown(cx - rx)} ${shown(cy)}A${
+                  shown(rx)
+                } ${shown(ry)} 0 1 0 ${shown(cx + rx)} ${shown(cy)}Z`
+              )
+            } else {
+              pathParts.push(
+                `M${shown(lx)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly + lh)}L${
+                  shown(lx)
+                } ${shown(ly + lh)}Z`
+              )
+            }
+          } else if (rtype === 42) {
             emit(
               `<ellipse cx="${shown(lx + lw / 2)}" cy="${shown(ly + lh / 2)}" rx="${shown(lw / 2)}" ry="${
                 shown(lh / 2)
@@ -696,8 +714,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       case 67: // EMR_SELECTCLIPPATH
         if (pathParts.length > 0) {
           const id = `c${clipCount++}`
-          defs.push(`<clipPath id="${id}"><path d="${Arr.join(pathParts, "")}"/></clipPath>`)
+          const prevAttr = state.clipId === undefined ? "" : ` clip-path="url(#${state.clipId})"`
+          defs.push(`<clipPath id="${id}"${prevAttr}><path d="${Arr.join(pathParts, "")}"/></clipPath>`)
           state.clipId = id
+          state.clipRect = undefined
           pathParts = []
         }
         break
@@ -709,19 +729,27 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           let t = Math.min(y1, y2)
           let r = Math.max(x1, x2)
           let b = Math.max(y1, y2)
+          const id = `c${clipCount++}`
           if (state.clipRect !== undefined) {
             l = Math.max(l, state.clipRect[0])
             t = Math.max(t, state.clipRect[1])
             r = Math.min(r, state.clipRect[2])
             b = Math.min(b, state.clipRect[3])
+            state.clipRect = [l, t, r, b]
+            defs.push(
+              `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${
+                shown(Math.max(0, r - l))
+              }" height="${shown(Math.max(0, b - t))}"/></clipPath>`
+            )
+          } else {
+            const prevAttr = state.clipId === undefined ? "" : ` clip-path="url(#${state.clipId})"`
+            if (state.clipId === undefined) state.clipRect = [l, t, r, b]
+            defs.push(
+              `<clipPath id="${id}"${prevAttr}><rect x="${shown(l)}" y="${shown(t)}" width="${
+                shown(Math.max(0, r - l))
+              }" height="${shown(Math.max(0, b - t))}"/></clipPath>`
+            )
           }
-          state.clipRect = [l, t, r, b]
-          const id = `c${clipCount++}`
-          defs.push(
-            `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${shown(Math.max(0, r - l))}" height="${
-              shown(Math.max(0, b - t))
-            }"/></clipPath>`
-          )
           state.clipId = id
         }
         break
@@ -1124,15 +1152,26 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x0416: // META_INTERSECTCLIPRECT
         if (rsize >= 14) {
-          const b = view.getInt16(p, true)
-          const r = view.getInt16(p + 2, true)
-          const t = view.getInt16(p + 4, true)
-          const l = view.getInt16(p + 6, true)
+          const b0 = view.getInt16(p, true)
+          const r0 = view.getInt16(p + 2, true)
+          const t0 = view.getInt16(p + 4, true)
+          const l0 = view.getInt16(p + 6, true)
+          let l = Math.min(l0, r0)
+          let t = Math.min(t0, b0)
+          let r = Math.max(l0, r0)
+          let b = Math.max(t0, b0)
+          if (state.clipRect !== undefined) {
+            l = Math.max(l, state.clipRect[0])
+            t = Math.max(t, state.clipRect[1])
+            r = Math.min(r, state.clipRect[2])
+            b = Math.min(b, state.clipRect[3])
+          }
+          state.clipRect = [l, t, r, b]
           const id = `c${clipCount++}`
           defs.push(
-            `<clipPath id="${id}"><rect x="${shown(Math.min(l, r))}" y="${shown(Math.min(t, b))}" width="${
-              shown(Math.abs(r - l))
-            }" height="${shown(Math.abs(b - t))}"/></clipPath>`
+            `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${shown(Math.max(0, r - l))}" height="${
+              shown(Math.max(0, b - t))
+            }"/></clipPath>`
           )
           state.clipId = id
         }

@@ -33,7 +33,9 @@ export interface OdpSlideDrawing {
 /** Converts an ODF length (`2.5cm`, `10pt`, `1in`, `12mm`, `96px`) to points. */
 const toPt = (value: string | undefined): number | undefined => {
   if (value === undefined) return undefined
-  const match = /^\s*(-?[\d.]+)\s*(cm|mm|in|pt|pc|px)?\s*$/i.exec(value)
+  const trimmed = Str.trim(value)
+  if (trimmed === "" || trimmed.length > 64) return undefined
+  const match = /^(-?(?:\d+\.?\d*|\.\d+))\s*(cm|mm|in|pt|pc|px)?$/i.exec(trimmed)
   if (match === null) return undefined
   const n = Number(match[1])
   if (!Number.isFinite(n)) return undefined
@@ -291,8 +293,15 @@ const parseDrawTransform = (raw: string | undefined): string => {
         ops.push(`${fn === "skewx" ? "skewX" : "skewY"}(${shown(rad * 180 / Math.PI)})`)
       }
     } else if (fn === "matrix" && parts.length >= 6) {
-      const nums = Arr.map(parts.slice(0, 6), (p) => Number(p) || 0)
-      ops.push(`matrix(${Arr.join(Arr.map(nums, (n) => shown(n)), " ")})`)
+      const nums = [
+        Number(parts[0]) || 0,
+        Number(parts[1]) || 0,
+        Number(parts[2]) || 0,
+        Number(parts[3]) || 0,
+        toPt(parts[4]) ?? 0,
+        toPt(parts[5]) ?? 0
+      ]
+      ops.push(`matrix(${Arr.join(Arr.map(nums, (n) => shown(n, 6)), " ")})`)
     }
     match = re.exec(raw)
   }
@@ -401,6 +410,7 @@ const fontForText = Effect.fnUntraced(function*(
 interface SlideBudget {
   cells: number
   spaces: number
+  chars: number
 }
 
 const buildOdfTextBody = Effect.fnUntraced(function*(
@@ -418,16 +428,19 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
 
   const collectParagraphs = (
     el: Xml.Element,
-    listLevel: number
-  ): ReadonlyArray<{ readonly p: Xml.Element; readonly level: number }> => {
-    const out: Array<{ readonly p: Xml.Element; readonly level: number }> = []
+    listLevel: number,
+    bulleted: boolean
+  ): ReadonlyArray<{ readonly p: Xml.Element; readonly level: number; readonly bulleted: boolean }> => {
+    const out: Array<{ readonly p: Xml.Element; readonly level: number; readonly bulleted: boolean }> = []
     for (const ch of elements(el)) {
       if (ch.name === "text:p" || ch.name === "text:h") {
-        out.push({ p: ch, level: listLevel })
+        out.push({ p: ch, level: listLevel, bulleted })
       } else if (ch.name === "text:list") {
         for (const item of elements(ch)) {
-          if (item.name === "text:list-item" || item.name === "text:list-header") {
-            for (const sub of collectParagraphs(item, listLevel + 1)) out.push(sub)
+          if (item.name === "text:list-item") {
+            for (const sub of collectParagraphs(item, listLevel + 1, true)) out.push(sub)
+          } else if (item.name === "text:list-header") {
+            for (const sub of collectParagraphs(item, listLevel + 1, false)) out.push(sub)
           }
         }
       }
@@ -435,8 +448,8 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
     return out
   }
 
-  const items = collectParagraphs(container, 0)
-  for (const { level, p } of items) {
+  const items = collectParagraphs(container, 0, false)
+  for (const { bulleted, level, p } of items) {
     const pStyle = styles.resolve(p.attributes["text:style-name"], "paragraph", scope)
     const paraProps = { ...baseParaProps, ...pStyle.paragraph }
     const pTextProps = { ...baseTextProps, ...pStyle.text }
@@ -452,8 +465,15 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
         for (const ch of node.children) {
           if (typeof ch === "string") {
             const collapsed = Str.replace(/[\t\r\n ]+/g, " ")(ch)
-            const text = atStart ? Str.trimStart(collapsed) : collapsed
-            if (text === "") continue
+            const rawText = atStart ? Str.trimStart(collapsed) : collapsed
+            if (rawText === "") continue
+            if (budget.chars <= 0) {
+              canvas.problem("a slide with too much text")
+              return
+            }
+            const text = rawText.length > budget.chars ? Str.slice(0, budget.chars)(rawText) : rawText
+            budget.chars -= text.length
+            if (text.length < rawText.length) canvas.problem("a slide with too much text")
             atStart = false
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
@@ -542,7 +562,7 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
     const marginLeft = (toPt(paraProps["fo:margin-left"]) ?? 0) + (level > 0 ? level * 14 : 0)
     const marginRight = toPt(paraProps["fo:margin-right"]) ?? 0
     const indent = toPt(paraProps["fo:text-indent"]) ?? (level > 0 ? -10 : 0)
-    const bullet = level > 0
+    const bullet = level > 0 && bulleted
       ? {
         _tag: "Text" as const,
         piece: {
@@ -629,7 +649,7 @@ export const drawOdpSlide = (
     const width = rawW !== undefined && rawW > 0 ? rawW : (28 * 72 / 2.54)
     const height = rawH !== undefined && rawH > 0 ? rawH : (21 * 72 / 2.54)
     const pageRect: Rect = { x: 0, y: 0, width, height }
-    const budget: SlideBudget = { cells: 10_000, spaces: 50_000 }
+    const budget: SlideBudget = { cells: 10_000, spaces: 50_000, chars: 100_000 }
 
     // Background from slide drawing-page style or master page style
     const slideStyle = styles.resolve(page.attributes["draw:style-name"], "drawing-page", "content")
@@ -731,7 +751,7 @@ export const drawOdpSlide = (
           }
           const table = child(el, "table:table")
           if (table !== undefined) {
-            const drawnTable = yield* drawOdpTable(table, box, textProps, styles, fonts, scope, budget, canvas)
+            const drawnTable = yield* drawOdpTable(pkg, table, box, textProps, styles, fonts, scope, budget, canvas)
             out.push(drawnTable)
           }
           if (hasObject && !drewReplacement) {
@@ -752,7 +772,7 @@ export const drawOdpSlide = (
             geomType !== undefined &&
             geomType !== "rectangle" &&
             geomType !== "round-rectangle" &&
-            geomType !== "non-primitive"
+            geomType !== "ooxml-rect"
           ) {
             canvas.problem("a custom shape drawn as a rectangle")
           }
@@ -783,6 +803,10 @@ export const drawOdpSlide = (
         }
 
         if (el.name === "draw:ellipse" || el.name === "draw:circle") {
+          const kind = el.attributes["draw:kind"]
+          if (kind !== undefined && kind !== "full") {
+            canvas.problem("a circle arc drawn as a full ellipse")
+          }
           const cx = box.x + box.width / 2
           const cy = box.y + box.height / 2
           const out = [
@@ -808,7 +832,7 @@ export const drawOdpSlide = (
           return wrapTf(Arr.join(out, ""))
         }
 
-        if (el.name === "draw:line" || el.name === "draw:connector") {
+        if (el.name === "draw:line" || (el.name === "draw:connector" && el.attributes["svg:d"] === undefined)) {
           const x1 = toPt(el.attributes["svg:x1"]) ?? x
           const y1 = toPt(el.attributes["svg:y1"]) ?? y
           const x2 = toPt(el.attributes["svg:x2"]) ?? (x + w)
@@ -817,7 +841,12 @@ export const drawOdpSlide = (
           return wrapTf(`<line x1="${shown(x1)}" y1="${shown(y1)}" x2="${shown(x2)}" y2="${shown(y2)}"${lnStroke}/>`)
         }
 
-        if (el.name === "draw:polyline" || el.name === "draw:polygon" || el.name === "draw:path") {
+        if (
+          el.name === "draw:polyline" ||
+          el.name === "draw:polygon" ||
+          el.name === "draw:path" ||
+          el.name === "draw:connector"
+        ) {
           const vb = el.attributes["svg:viewBox"]
           const rawVb = vb === undefined ? undefined : Arr.map(Str.split(/[\s,]+/)(Str.trim(vb)), Number)
           const vbParts = rawVb !== undefined && rawVb.length === 4 && Arr.every(rawVb, Number.isFinite)
@@ -831,19 +860,35 @@ export const drawOdpSlide = (
             : 1
           const vx = vbParts?.[0] ?? 0
           const vy = vbParts?.[1] ?? 0
-          const scaleTf = `translate(${shown(box.x)} ${shown(box.y)}) scale(${shown(sx)} ${shown(sy)}) translate(${
-            shown(-vx)
-          } ${shown(-vy)})`
-          if (el.name === "draw:path" && el.attributes["svg:d"] !== undefined) {
+          const fillBox: Rect = vbParts !== undefined
+            ? { x: vx, y: vy, width: Math.max(1, vbParts[2]!), height: Math.max(1, vbParts[3]!) }
+            : box
+          const scaledFillAttr = fill !== undefined && fill._tag !== "None"
+            ? paintWith(canvas, "fill", fill, fillBox)
+            : ` fill="none"`
+          const scaledStroke = stroke === undefined
+            ? (el.name === "draw:connector"
+              ? ` stroke="#000000" stroke-width="0.75" vector-effect="non-scaling-stroke"`
+              : "")
+            : `${paintWith(canvas, "stroke", solid(stroke.color), fillBox)} stroke-width="${
+              shown(stroke.width)
+            }" vector-effect="non-scaling-stroke"${
+              stroke.dash ? ` stroke-dasharray="${shown(stroke.width * 4)} ${shown(stroke.width * 2)}"` : ""
+            }`
+          const scaleTf = `translate(${shown(box.x)} ${shown(box.y)}) scale(${shown(sx, 6)} ${
+            shown(sy, 6)
+          }) translate(${shown(-vx)} ${shown(-vy)})`
+          if ((el.name === "draw:path" || el.name === "draw:connector") && el.attributes["svg:d"] !== undefined) {
+            const f = el.name === "draw:connector" ? ` fill="none"` : scaledFillAttr
             return wrapTf(
-              `<g transform="${scaleTf}"><path${fillAttr}${strokeAttr} d="${escaped(el.attributes["svg:d"])}"/></g>`
+              `<g transform="${scaleTf}"><path${f}${scaledStroke} d="${escaped(el.attributes["svg:d"])}"/></g>`
             )
           }
           const pts = el.attributes["draw:points"]
           if (pts !== undefined) {
             const tag = el.name === "draw:polygon" ? "polygon" : "polyline"
-            const f = el.name === "draw:polyline" ? ` fill="none"` : fillAttr
-            return wrapTf(`<g transform="${scaleTf}"><${tag}${f}${strokeAttr} points="${escaped(pts)}"/></g>`)
+            const f = el.name === "draw:polyline" ? ` fill="none"` : scaledFillAttr
+            return wrapTf(`<g transform="${scaleTf}"><${tag}${f}${scaledStroke} points="${escaped(pts)}"/></g>`)
           }
         }
 
@@ -880,6 +925,7 @@ export const drawOdpSlide = (
   })
 
 const drawOdpTable = Effect.fnUntraced(function*(
+  pkg: OdfPackage,
   table: Xml.Element,
   box: Rect,
   baseTextProps: Readonly<Record<string, string>>,
@@ -938,7 +984,10 @@ const drawOdpTable = Effect.fnUntraced(function*(
       const colSpan = Math.max(1, Number(cell.attributes["table:number-columns-spanned"] ?? "1") || 1)
       const rowSpan = Math.max(1, Number(cell.attributes["table:number-rows-spanned"] ?? "1") || 1)
       const cellStyle = styles.resolve(cell.attributes["table:style-name"], "table-cell", scope)
-      const cellFill = parseColor(cellStyle.tableCell["fo:background-color"])
+      const cellBgColor = parseColor(cellStyle.tableCell["fo:background-color"])
+      const cellFill = cellBgColor !== undefined
+        ? solid(cellBgColor)
+        : fillFromGraphic(cellStyle.graphic, styles, pkg, canvas)
       for (let k = 0; k < rep && cIdx < finalCols.length; k++) {
         if (budget.cells <= 0) {
           hitLimit = true
@@ -951,7 +1000,9 @@ const drawOdpTable = Effect.fnUntraced(function*(
         let ch = 0
         for (let s = 0; s < rowSpan && r + s < finalRows.length; s++) ch += finalRows[r + s]!
         const cellRect: Rect = { x: cx, y: cy, width: cw, height: ch }
-        const fillAttr = cellFill === undefined ? ` fill="none"` : paintWith(canvas, "fill", solid(cellFill), cellRect)
+        const fillAttr = cellFill === undefined || cellFill._tag === "None"
+          ? ` fill="none"`
+          : paintWith(canvas, "fill", cellFill, cellRect)
         out.push(`<rect${fillAttr} stroke="#cccccc" stroke-width="0.5"${rectAttributes(cellRect)}/>`)
         const body = yield* buildOdfTextBody(
           cell,

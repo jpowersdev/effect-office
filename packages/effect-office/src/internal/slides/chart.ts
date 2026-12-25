@@ -1379,14 +1379,26 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       }
     } else {
       const count = categories.length
-      for (let i = 0; i <= count; i++) {
-        const frac = i / Math.max(1, count)
-        if (isVert) {
-          const y = plotRect.y + frac * plotRect.height
-          out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, glLine))
-        } else {
-          const x = plotRect.x + frac * plotRect.width
-          out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, glLine))
+      const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+      if (crossBetween === "midCat") {
+        for (let i = 0; i < count; i++) {
+          const pos = catPos(i, count, axis, isVert)
+          if (isVert) {
+            out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
+          } else {
+            out.push(lineSegment(canvas, pos, plotRect.y, pos, plotRect.y + plotRect.height, glLine))
+          }
+        }
+      } else {
+        for (let i = 0; i <= count; i++) {
+          const frac = i / Math.max(1, count)
+          if (isVert) {
+            const y = plotRect.y + frac * plotRect.height
+            out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, glLine))
+          } else {
+            const x = plotRect.x + frac * plotRect.width
+            out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, glLine))
+          }
         }
       }
     }
@@ -1667,9 +1679,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
           const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            const formattedCat = (hAxis === undefined ? undefined : axisTickLabels.get(hAxis.id)?.[i]?.label) ??
+              categories[i] ?? String(i + 1)
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: categories[i] ?? String(i + 1),
+              category: formattedCat,
               value: isPercent ? v : raw,
               cellRange: s.cellRangeLabels?.[i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
@@ -1864,7 +1878,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: String(xVal),
+              category: formatAxisNumber(xVal, hAxis, s.xFormatCode, parsed.date1904),
               value: yVal,
               bubbleSize: bVal,
               cellRange: s.cellRangeLabels?.[i],
@@ -1907,18 +1921,22 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     // Where the axis line itself sits (e.g. at zero when crossing a value axis with negative values)
     let lineCoord: number
     if (isVert) {
-      if (crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0) {
-        lineCoord = mapValX(0, crossScale)
-      } else if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
+      if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
         lineCoord = mapValX(crossAxis.crossesAt, crossScale)
+      } else if (
+        crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
+      ) {
+        lineCoord = mapValX(0, crossScale)
       } else {
         lineCoord = axis.pos === "r" ? plotRect.x + plotRect.width : plotRect.x
       }
     } else {
-      if (crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0) {
-        lineCoord = mapValY(0, crossScale)
-      } else if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
+      if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
         lineCoord = mapValY(crossAxis.crossesAt, crossScale)
+      } else if (
+        crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
+      ) {
+        lineCoord = mapValY(0, crossScale)
       } else {
         lineCoord = axis.pos === "t" ? plotRect.y : plotRect.y + plotRect.height
       }
