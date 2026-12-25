@@ -1341,6 +1341,55 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           if (Number.isFinite(ml) && ml >= 1) state.miterLimit = ml
         }
         break
+      case 41: // EMR_ANGLEARC
+        if (rsize >= 28) {
+          const acx = view.getInt32(off + 8, true)
+          const acy = view.getInt32(off + 12, true)
+          const radius = view.getUint32(off + 16, true)
+          const startDeg = view.getFloat32(off + 20, true)
+          const sweepDeg = view.getFloat32(off + 24, true)
+          if (Number.isFinite(startDeg) && Number.isFinite(sweepDeg)) {
+            const clampedSweep = Num.clamp(sweepDeg, { minimum: -360, maximum: 360 })
+            const a1 = -startDeg * Math.PI / 180
+            const delta = -clampedSweep * Math.PI / 180
+            const startLogX = acx + radius * Math.cos(a1)
+            const startLogY = acy + radius * Math.sin(a1)
+            const endLogX = acx + radius * Math.cos(a1 + delta)
+            const endLogY = acy + radius * Math.sin(a1 + delta)
+            const [cpx, cpy] = mapPt(state, state.cx, state.cy)
+            const [spx, spy] = mapPt(state, startLogX, startLogY)
+            const parts: Array<string> = [
+              inPath && pathAtCp
+                ? `L${shown(spx)} ${shown(spy)}`
+                : `M${shown(cpx)} ${shown(cpy)}L${shown(spx)} ${shown(spy)}`
+            ]
+            const segs = Math.max(1, Math.ceil(Math.abs(delta) / (Math.PI / 2)))
+            const step = delta / segs
+            const k = (4 / 3) * Math.tan(step / 4)
+            for (let i = 0; i < segs; i++) {
+              const t0 = a1 + i * step
+              const t1 = t0 + step
+              const cos0 = Math.cos(t0)
+              const sin0 = Math.sin(t0)
+              const cos1 = Math.cos(t1)
+              const sin1 = Math.sin(t1)
+              const [c1x, c1y] = mapPt(state, acx + radius * (cos0 - k * sin0), acy + radius * (sin0 + k * cos0))
+              const [c2x, c2y] = mapPt(state, acx + radius * (cos1 + k * sin1), acy + radius * (sin1 - k * cos1))
+              const [ex, ey] = mapPt(state, acx + radius * cos1, acy + radius * sin1)
+              parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
+            }
+            const d = Arr.join(parts, "")
+            state.cx = endLogX
+            state.cy = endLogY
+            if (inPath) {
+              pathParts.push(d)
+              pathAtCp = true
+            } else {
+              emit(`<path fill="none"${strokeAttrs(state, minStroke)} d="${d}"/>`)
+            }
+          }
+        }
+        break
       case 45: // EMR_ARC
       case 46: // EMR_CHORD
       case 47: // EMR_PIE

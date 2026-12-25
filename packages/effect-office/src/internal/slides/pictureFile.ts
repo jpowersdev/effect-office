@@ -26,7 +26,7 @@ const files = new WeakMap<Uint8Array, PictureFile>()
 
 const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
   const trimmed = Str.trim(raw)
-  if (!/^calc\s*\(/i.test(trimmed) || !Str.endsWith(")")(trimmed)) return undefined
+  if (!/^calc\(/i.test(trimmed) || !Str.endsWith(")")(trimmed)) return undefined
   const open = Str.indexOf("(")(trimmed)
   if (Option.isNone(open)) return undefined
   const expr = Str.trim(Str.slice(open.value + 1, -1)(trimmed))
@@ -99,7 +99,7 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
     skipWs()
     if (pos >= n) return undefined
     const rest = Str.slice(pos)(expr)
-    const nestedCalc = /^calc\s*\(/i.exec(rest)
+    const nestedCalc = /^calc\(/i.exec(rest)
     if (nestedCalc !== null) {
       pos += nestedCalc[0].length
       const inner = parseExpr(depth + 1)
