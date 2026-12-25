@@ -634,12 +634,18 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       readonly centerKey: string
       readonly rx: number
       readonly ry: number
+      readonly orient: bigint
       turns: bigint
     }
   >()
   const pathDirectTurns = new Map<string, bigint>()
   let pathDirectLoopCount = 0
   let pathArcPartsCount = 0
+  let pathConnX0: number | undefined
+  let pathConnY0: number | undefined
+  let pathConnDx = 0
+  let pathConnDy = 0
+  let pathConnCollinear = true
 
   const emit = (el: string) => {
     if (el === "") return
@@ -1013,6 +1019,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             pathParts.push(`M${shown(px)} ${shown(py)}`)
             pathArcPartsCount++
             pathAtCp = true
+            pathConnX0 = px
+            pathConnY0 = py
+            pathConnDx = 0
+            pathConnDy = 0
           }
         }
         break
@@ -1429,12 +1439,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const cwParts: Array<string> = [`M${shown(srx)} ${shown(sry)}`]
                 buildArcSegs(0, 2 * Math.PI, cwParts)
                 cwParts.push("Z")
+                const det = (srx - scx) * (suy - scy) - (sry - scy) * (sux - scx)
                 pathArcTurns.set(key, {
                   ccwLoop: Arr.join(ccwParts, ""),
                   cwLoop: Arr.join(cwParts, ""),
                   centerKey: `${shown(scx)},${shown(scy)}`,
                   rx: Math.hypot(srx - scx, sry - scy),
                   ry: Math.hypot(sux - scx, suy - scy),
+                  orient: det < 0 ? -1n : 1n,
                   turns: signedTurns
                 })
               }
@@ -1450,7 +1462,21 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.cy = endLogY
             if (inPath) {
               pathParts.push(d)
-              if (remDelta === 0 && prevCx === startLogX && prevCy === startLogY) pathArcPartsCount++
+              if (prevCx !== startLogX || prevCy !== startLogY) {
+                if (pathConnX0 === undefined) {
+                  pathConnX0 = cpx
+                  pathConnY0 = cpy
+                }
+                const vx = spx - pathConnX0
+                const vy = spy - pathConnY0!
+                if (pathConnDx === 0 && pathConnDy === 0) {
+                  pathConnDx = vx
+                  pathConnDy = vy
+                } else if (Math.abs(vx * pathConnDy - vy * pathConnDx) > 1e-3) {
+                  pathConnCollinear = false
+                }
+              }
+              if (remDelta === 0 && pathConnCollinear) pathArcPartsCount++
               pathAtCp = true
             } else {
               emit(`<path fill="none"${strokeAttrs(state, minStroke)} d="${d}"/>`)
@@ -1656,6 +1682,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
         pathArcPartsCount = 0
+        pathConnX0 = undefined
+        pathConnY0 = undefined
+        pathConnDx = 0
+        pathConnDy = 0
+        pathConnCollinear = true
         break
       case 60: // EMR_ENDPATH
         if (inPath && pathArcTurns.size > 0) {
@@ -1702,7 +1733,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 let cumS = 0n
                 let prevT = 0n
                 for (const [key, entry] of entries) {
-                  cumS += totals.get(key)!
+                  cumS += totals.get(key)! * entry.orient
                   const nextT = cumS === 0n ? 0n : cumS % 2n !== 0n ? 1n : 2n
                   const delta = nextT - prevT
                   prevT = nextT
@@ -1710,7 +1741,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     pathParts.push(entry.ccwLoop, entry.cwLoop)
                   } else {
                     const count = delta < 0n ? Number(-delta) : Number(delta)
-                    const loop = delta > 0n ? entry.ccwLoop : entry.cwLoop
+                    const loop = delta * entry.orient > 0n ? entry.ccwLoop : entry.cwLoop
                     for (let t = 0; t < count; t++) pathParts.push(loop)
                   }
                 }
@@ -1733,7 +1764,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const entryCount = BigInt(Math.max(1, pathArcTurns.size))
             const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
             let totalAbsSum = 0n
-            let maxAbs = 0n
+            let maxNeededAbs = 0n
             let minAbs = -1n
             let posCount = 0
             let negCount = 0
@@ -1744,7 +1775,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
               const a = st < 0n ? -st : st
               totalAbsSum += neededAbs === 0n && direct === 0n ? 2n : neededAbs
-              if (a > maxAbs) maxAbs = a
+              if (neededAbs > maxNeededAbs) maxNeededAbs = neededAbs
               if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
               if (st > 0n) posCount++
               else if (st < 0n) negCount++
@@ -1752,9 +1783,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
             const hasOverflow = totalAbsSum > maxTotalLoops
             // Shifting by a single even constant preserves all subset winding sums ONLY for a single opposite-sign pair.
-            const evenShift = hasOverflow ? ((maxAbs - maxPerEntry + 1n) / 2n) * 2n : 0n
-            const canUniformShift = hasOverflow && posCount === 1 && negCount === 1 && minAbs >= 0n &&
-              minAbs - evenShift >= 2n
+            const evenShift = hasOverflow && maxNeededAbs > maxPerEntry
+              ? ((maxNeededAbs - maxPerEntry + 1n) / 2n) * 2n
+              : 0n
+            const canUniformShift = hasOverflow && evenShift > 0n && posCount === 1 && negCount === 1 &&
+              minAbs >= 0n && minAbs - evenShift >= 2n
             const bigMags: Array<bigint> = []
             const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
             const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry

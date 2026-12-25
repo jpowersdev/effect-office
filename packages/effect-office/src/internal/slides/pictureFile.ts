@@ -136,7 +136,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     const g = gcdBig(nVal, dVal)
     nVal /= g
     dVal /= g
-    if ((nVal < 0n ? -nVal : nVal).toString(2).length > 4096 || dVal.toString(2).length > 4096) return undefined
+    if ((nVal < 0n ? -nVal : nVal).toString(2).length > 65536 || dVal.toString(2).length > 65536) return undefined
     return { num: nVal, den: dVal, isLength, isRelative }
   }
   const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined => {
@@ -164,15 +164,31 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   }
   const ratToNumber = (r: CalcVal): number => {
     if (r.num <= 0n) return 0
-    const nb = r.num.toString(2).length
-    const db = r.den.toString(2).length
-    const shift = nb - db - 54
-    const scaled = shift >= 0
-      ? Number(r.num / (r.den << BigInt(shift)))
-      : Number((r.num << BigInt(-shift)) / r.den)
-    if (shift > 1000) return (scaled * 2 ** (shift - 512)) * 2 ** 512
-    if (shift < -1000) return (scaled * 2 ** (shift + 512)) * 2 ** -512
-    return scaled * 2 ** shift
+    let exp = r.num.toString(2).length - r.den.toString(2).length
+    if (exp >= 0) {
+      if (r.num < (r.den << BigInt(exp))) exp--
+      else if (r.num >= (r.den << BigInt(exp + 1))) exp++
+    } else {
+      if ((r.num << BigInt(-exp)) < r.den) exp--
+      else if ((r.num << BigInt(-exp - 1)) >= r.den) exp++
+    }
+    if (exp > 1023) return Infinity
+    if (exp < -1075) return 0
+    const prec = exp >= -1022 ? 53 : Math.max(0, exp + 1075)
+    const k = prec - 1 - exp
+    const scaledNum = k >= 0 ? r.num << BigInt(k) : r.num
+    const scaledDen = k >= 0 ? r.den : r.den << BigInt(-k)
+    let q = scaledNum / scaledDen
+    const rem = scaledNum % scaledDen
+    const twiceRem = rem << 1n
+    if (twiceRem > scaledDen || (twiceRem === scaledDen && (q & 1n) === 1n)) q += 1n
+    const scalePow = -k
+    if (scalePow > 1000) return (Number(q) * 2 ** (scalePow - 512)) * 2 ** 512
+    if (scalePow < -1000) {
+      const half = Math.trunc(scalePow / 2)
+      return (Number(q) * 2 ** half) * 2 ** (scalePow - half)
+    }
+    return Number(q) * 2 ** scalePow
   }
   let pos = 0
   const n = expr.length
