@@ -73,6 +73,8 @@ interface DcState {
   clipId: string | undefined
   maskId: string | undefined
   clipRect: readonly [number, number, number, number] | undefined
+  clipOffX: number
+  clipOffY: number
 }
 
 const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000" }
@@ -139,7 +141,9 @@ const makeState = (): DcState => ({
   textAlign: 0,
   clipId: undefined,
   maskId: undefined,
-  clipRect: undefined
+  clipRect: undefined,
+  clipOffX: 0,
+  clipOffY: 0
 })
 
 const mapPt = (s: DcState, x: number, y: number): readonly [number, number] => {
@@ -421,7 +425,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let pathParts: Array<string> = []
 
   const emit = (el: string) => {
-    if (el !== "") body.push(wrapClip(el, state.clipId, state.maskId))
+    if (el === "") return
+    if ((state.clipOffX !== 0 || state.clipOffY !== 0) && (state.clipId !== undefined || state.maskId !== undefined)) {
+      const dx = state.clipOffX
+      const dy = state.clipOffY
+      const inner = `<g transform="translate(${shown(-dx)} ${shown(-dy)})">${el}</g>`
+      body.push(
+        `<g transform="translate(${shown(dx)} ${shown(dy)})">${wrapClip(inner, state.clipId, state.maskId)}</g>`
+      )
+    } else {
+      body.push(wrapClip(el, state.clipId, state.maskId))
+    }
   }
 
   const maskOpen = (id: string): string =>
@@ -441,6 +455,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipId = id
       state.maskId = undefined
       state.clipRect = undefined
+      state.clipOffX = 0
+      state.clipOffY = 0
       return
     }
     if (state.maskId === undefined && state.clipId === undefined) {
@@ -454,15 +470,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         state.maskId = id
         state.clipId = undefined
         state.clipRect = undefined
+        state.clipOffX = 0
+        state.clipOffY = 0
         return
       }
       const id = `c${clipCount++}`
       defs.push(`<clipPath id="${id}"><path clip-rule="${rule}" d="${d}"/></clipPath>`)
       state.clipId = id
       state.clipRect = undefined
+      state.clipOffX = 0
+      state.clipOffY = 0
       return
     }
-    if (iMode === 1 && state.maskId === undefined && state.clipId !== undefined) {
+    if (
+      iMode === 1 && state.maskId === undefined && state.clipId !== undefined &&
+      state.clipOffX === 0 && state.clipOffY === 0
+    ) {
       const id = `c${clipCount++}`
       defs.push(
         `<clipPath id="${id}" clip-path="url(#${state.clipId})"><path clip-rule="${rule}" d="${d}"/></clipPath>`
@@ -471,9 +494,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipRect = undefined
       return
     }
-    // Lift any existing <clipPath> into a <mask> so AND/OR/XOR/DIFF compose with 100% accuracy
+    // Lift any existing <clipPath> (or pending offset) into a <mask> so AND/OR/XOR/DIFF compose with 100% accuracy
     let prevMask = state.maskId
-    if (prevMask === undefined && state.clipId !== undefined) {
+    if (state.clipOffX !== 0 || state.clipOffY !== 0) {
+      const shiftedId = `m${clipCount++}`
+      const attr = prevMask !== undefined ? ` mask="url(#${prevMask})"` : ` clip-path="url(#${state.clipId})"`
+      defs.push(
+        `${maskOpen(shiftedId)}<g transform="translate(${shown(state.clipOffX)} ${shown(state.clipOffY)})">${
+          fullMaskRect("#ffffff", attr)
+        }</g></mask>`
+      )
+      prevMask = shiftedId
+      state.clipOffX = 0
+      state.clipOffY = 0
+    } else if (prevMask === undefined && state.clipId !== undefined) {
       const liftId = `m${clipCount++}`
       defs.push(`${maskOpen(liftId)}${fullMaskRect("#ffffff", ` clip-path="url(#${state.clipId})"`)}</mask>`)
       prevMask = liftId
@@ -1158,7 +1192,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const dx = ox1 - ox0
           const dy = oy1 - oy0
           if (dx !== 0 || dy !== 0) {
-            if (state.clipRect !== undefined && state.maskId === undefined) {
+            if (
+              state.clipRect !== undefined && state.maskId === undefined && state.clipOffX === 0 && state.clipOffY === 0
+            ) {
               const l = state.clipRect[0] + dx
               const t = state.clipRect[1] + dy
               const r = state.clipRect[2] + dx
@@ -1172,18 +1208,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               )
               state.clipId = id
             } else {
-              const id = `m${clipCount++}`
-              const attr = state.maskId !== undefined
-                ? ` mask="url(#${state.maskId})"`
-                : ` clip-path="url(#${state.clipId})"`
-              defs.push(
-                `${maskOpen(id)}<g transform="translate(${shown(dx)} ${shown(dy)})">${
-                  fullMaskRect("#ffffff", attr)
-                }</g></mask>`
-              )
-              state.maskId = id
-              state.clipId = undefined
-              state.clipRect = undefined
+              state.clipOffX += dx
+              state.clipOffY += dy
             }
           }
         }
@@ -1227,7 +1253,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           let t = Math.min(y1, y2)
           let r = Math.max(x1, x2)
           let b = Math.max(y1, y2)
-          if (state.maskId !== undefined) {
+          if (state.maskId !== undefined || state.clipOffX !== 0 || state.clipOffY !== 0) {
             const d = `M${shown(l)} ${shown(t)}L${shown(r)} ${shown(t)}L${shown(r)} ${shown(b)}L${shown(l)} ${
               shown(b)
             }Z`
@@ -1270,6 +1296,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.clipId = undefined
             state.maskId = undefined
             state.clipRect = undefined
+            state.clipOffX = 0
+            state.clipOffY = 0
           } else if (cbRgnData >= 32 && off + 16 + 32 <= end) {
             const nCount = view.getUint32(off + 24, true)
             const rgnEnd = Math.min(end, off + 16 + cbRgnData)

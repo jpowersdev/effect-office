@@ -1655,14 +1655,17 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const axisDiv = stackScaleByAxis.get(axis.id) ?? 1
     const mStep = axis.minorUnit !== undefined && axis.minorUnit > 0 ? axis.minorUnit / axisDiv : scale.step / 5
     if (!(mStep > 0) || !Number.isFinite(mStep)) return out
-    const rawCount = (scale.max - scale.min) / mStep
+    const rawCount = Number.isFinite(scale.max - scale.min)
+      ? (scale.max - scale.min) / mStep
+      : scale.max / mStep - scale.min / mStep
     if (!Number.isFinite(rawCount) || rawCount <= 0) return out
     const total = Math.floor(rawCount + 1e-6)
     const stride = total > 500 ? Math.ceil(total / 500) : 1
     const majorSet = scale.ticks
     for (let i = 1; i <= total && out.length < 500; i += stride) {
-      const v = scale.min + i * mStep
-      if (v <= scale.min || v >= scale.max) continue
+      const direct = scale.min + i * mStep
+      const v = Number.isFinite(direct) ? direct : (scale.min * 0.5 + i * (mStep * 0.5)) * 2
+      if (!Number.isFinite(v) || v <= scale.min || v >= scale.max) continue
       const isMajor = Arr.some(majorSet, (mt) => Math.abs(mt - v) < mStep * 1e-3)
       if (!isMajor) out.push(v)
     }

@@ -40,8 +40,8 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
 }
 
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
-  const head = Str.replace(/<!--[\s\S]*?-->/g, "")(
-    new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096))
+  const head = Str.replace(/<!--[\s\S]*?(?:-->|$)/g, "")(
+    new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 262144))
   )
   const tag = /<svg\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(head)?.[1]
   if (tag === undefined) return [96, 96]
@@ -73,6 +73,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   return [w ?? 96, h ?? 96]
 }
 
+const inspectWebpSize = (bytes: Uint8Array, view: DataView): readonly [number, number] => {
+  if (bytes.length < 20) return [96, 96]
+  const chunk = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!)
+  if (chunk === "VP8 " && bytes.length >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+    const w = view.getUint16(26, true) & 0x3fff
+    const h = view.getUint16(28, true) & 0x3fff
+    if (w > 0 && h > 0) return [w, h]
+  } else if (chunk === "VP8L" && bytes.length >= 25 && bytes[20] === 0x2f) {
+    const bits = view.getUint32(21, true)
+    const w = (bits & 0x3fff) + 1
+    const h = ((bits >>> 14) & 0x3fff) + 1
+    return [w, h]
+  } else if (chunk === "VP8X" && bytes.length >= 30) {
+    const w = (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)) + 1
+    const h = (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)) + 1
+    return [w, h]
+  }
+  return [96, 96]
+}
+
 /** The kind of a picture, and its size in pixels. */
 const inspect = (
   bytes: Uint8Array,
@@ -87,7 +107,10 @@ const inspect = (
   if (startsWith(bytes, "BM") && bytes.length > 26) {
     return ["image/bmp", Math.abs(view.getInt32(18, true)), Math.abs(view.getInt32(22, true))]
   }
-  if (startsWith(bytes, "RIFF")) return ["image/webp", 96, 96]
+  if (startsWith(bytes, "RIFF") && bytes.length >= 12 && startsWith(bytes.subarray(8), "WEBP")) {
+    const [w, h] = inspectWebpSize(bytes, view)
+    return ["image/webp", w, h]
+  }
   if (/\.svg$/i.test(path)) {
     const [w, h] = inspectSvgSize(bytes)
     return ["image/svg+xml", w, h]
