@@ -145,21 +145,31 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let styleHImp = false
   const styleDecoded = decodeXmlChars(styleAttr)
   if (styleDecoded !== undefined) {
-    for (const decl of Str.split(";")(styleDecoded)) {
-      const sm = /^\s*(width|height)\s*:\s*([^!]+?)\s*(!\s*important)?\s*$/i.exec(decl)
-      if (sm !== null) {
-        const px = svgLengthPx(sm[2])
-        if (px === undefined) continue
-        const imp = sm[3] !== undefined
-        if (Str.toLowerCase(sm[1]!) === "width") {
-          if (imp || !styleWImp) {
-            styleW = px
-            if (imp) styleWImp = true
-          }
-        } else if (imp || !styleHImp) {
-          styleH = px
-          if (imp) styleHImp = true
+    const cleaned = Str.replace(/\/\*[\s\S]*?\*\//g, "")(styleDecoded)
+    for (const decl of Str.split(";")(cleaned)) {
+      const colon = Str.indexOf(":")(decl)
+      if (Option.isNone(colon)) continue
+      const prop = Str.toLowerCase(Str.trim(Str.slice(0, colon.value)(decl)))
+      if (prop !== "width" && prop !== "height") continue
+      const rawVal = Str.trim(Str.slice(colon.value + 1)(decl))
+      const bang = Str.indexOf("!")(rawVal)
+      let imp = false
+      let valStr = rawVal
+      if (Option.isSome(bang)) {
+        if (Str.toLowerCase(Str.trim(Str.slice(bang.value + 1)(rawVal))) !== "important") continue
+        imp = true
+        valStr = Str.trim(Str.slice(0, bang.value)(rawVal))
+      }
+      const px = svgLengthPx(valStr)
+      if (px === undefined) continue
+      if (prop === "width") {
+        if (imp || !styleWImp) {
+          styleW = px
+          if (imp) styleWImp = true
         }
+      } else if (imp || !styleHImp) {
+        styleH = px
+        if (imp) styleHImp = true
       }
     }
   }

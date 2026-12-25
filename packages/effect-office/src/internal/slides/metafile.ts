@@ -629,10 +629,16 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     state.clipRect = undefined
   }
 
-  const readPts = (off: number, count: number, is16: boolean): ReadonlyArray<readonly [number, number]> => {
+  const readPts = (
+    off: number,
+    count: number,
+    is16: boolean,
+    limit: number
+  ): ReadonlyArray<readonly [number, number]> => {
     const pts: Array<readonly [number, number]> = []
     const step = is16 ? 4 : 8
-    for (let i = 0; i < count && off + (i + 1) * step <= bytes.length; i++) {
+    const maxEnd = Math.min(bytes.length, limit)
+    for (let i = 0; i < count && off + (i + 1) * step <= maxEnd; i++) {
       const x = is16 ? view.getInt16(off + i * 4, true) : view.getInt32(off + i * 8, true)
       const y = is16 ? view.getInt16(off + i * 4 + 2, true) : view.getInt32(off + i * 8 + 4, true)
       pts.push(mapPt(state, x, y))
@@ -1162,7 +1168,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 28) {
           const is16 = rtype >= 85
           const count = view.getUint32(off + 24, true)
-          const pts = readPts(off + 28, count, is16)
+          const pts = readPts(off + 28, count, is16, end)
           const isBez = rtype === 2 || rtype === 5 || rtype === 85 || rtype === 88
           const isTo = rtype === 5 || rtype === 6 || rtype === 88 || rtype === 89
           const isPoly = rtype === 3 || rtype === 86
@@ -1212,7 +1218,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             let cursor = ptsOff
             for (let p = 0; p < numPolys; p++) {
               const cnt = view.getUint32(countsOff + p * 4, true)
-              const pts = readPts(cursor, cnt, is16)
+              const pts = readPts(cursor, cnt, is16, end)
               cursor += cnt * (is16 ? 4 : 8)
               if (pts.length > 0) segs.push(polyD(pts, isPoly))
             }

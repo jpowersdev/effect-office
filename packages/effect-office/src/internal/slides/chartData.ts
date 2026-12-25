@@ -250,6 +250,7 @@ export interface DataLabelSpec {
   readonly spPr?: Xml.Element | undefined
   readonly txPr?: Xml.Element | undefined
   readonly rich?: Xml.Element | undefined
+  readonly text?: string | undefined
 }
 
 const readNumFmt = (
@@ -269,6 +270,18 @@ const readDataLabels = (el: Xml.Element | undefined): DataLabelSpec | undefined 
   if (el === undefined) return undefined
   const sepEl = tag(el, "separator")
   const tx = tag(el, "tx")
+  const rich = tag(tx, "rich")
+  let text: string | undefined
+  if (rich === undefined && tx !== undefined) {
+    const strCache = walk(tx, "strRef", "strCache")
+    if (strCache !== undefined) {
+      const vals = readStringCache(strCache)
+      if (vals.length > 0) text = Arr.join(vals, " ")
+    } else {
+      const vEl = tag(tx, "v")
+      if (vEl !== undefined) text = ownText(vEl)
+    }
+  }
   return {
     deleted: boolVal(tag(el, "delete")),
     showVal: boolVal(tag(el, "showVal")),
@@ -283,7 +296,8 @@ const readDataLabels = (el: Xml.Element | undefined): DataLabelSpec | undefined 
     numFmt: readNumFmt(tag(el, "numFmt")),
     spPr: tag(el, "spPr"),
     txPr: tag(el, "txPr"),
-    rich: tag(tx, "rich")
+    rich,
+    text
   }
 }
 

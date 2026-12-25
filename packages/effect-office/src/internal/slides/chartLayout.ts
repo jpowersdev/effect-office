@@ -484,8 +484,12 @@ export const manualBox = (
   fallback: Rect
 ): Rect => {
   if (layout === undefined) return fallback
-  const x = layout.x !== undefined ? layout.x * chartWidth : fallback.x
-  const y = layout.y !== undefined ? layout.y * chartHeight : fallback.y
+  const x = layout.x !== undefined
+    ? (layout.xMode === "factor" ? fallback.x + layout.x * chartWidth : layout.x * chartWidth)
+    : fallback.x
+  const y = layout.y !== undefined
+    ? (layout.yMode === "factor" ? fallback.y + layout.y * chartHeight : layout.y * chartHeight)
+    : fallback.y
   const width = layout.w !== undefined ? Math.max(1, layout.w * chartWidth) : fallback.width
   const height = layout.h !== undefined ? Math.max(1, layout.h * chartHeight) : fallback.height
   return { x, y, width, height }

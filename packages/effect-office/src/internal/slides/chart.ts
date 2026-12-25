@@ -334,7 +334,8 @@ const mergeDataLabel = (
     numFmt: pick("numFmt"),
     spPr: pick("spPr"),
     txPr: pick("txPr"),
-    rich: point?.rich ?? series?.rich ?? plotPoint?.rich ?? plot?.rich
+    rich: point?.rich ?? series?.rich ?? plotPoint?.rich ?? plot?.rich,
+    text: point?.text ?? series?.text ?? plotPoint?.text ?? plot?.text
   }
 }
 
@@ -363,6 +364,7 @@ const formatDataLabelText = (
   }
 ): string | undefined => {
   if (spec.deleted === true) return undefined
+  if (spec.text !== undefined) return spec.text
   const parts: Array<string> = []
   if (spec.showSerName === true && info.seriesName !== "") parts.push(info.seriesName)
   if (spec.showCatName === true && info.category !== "") parts.push(info.category)
@@ -2169,7 +2171,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(pt.i), plot.pointLabels.get(pt.i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             const pos = lblSpec.position ?? "t"
-            const dy = pos === "b" ? 6 : pos === "ctr" ? 0 : -6
+            const dy = pos === "b" ? 6 : pos === "t" ? -6 : 0
             const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
             enqueueLabel(lblSpec, {
               seriesName: s.name,
@@ -2180,7 +2182,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               x: pt.x + dx,
               y: pt.y + dy,
               anchorX: pos === "l" ? "right" : pos === "r" ? "left" : "center",
-              anchorY: pos === "b" ? "top" : pos === "ctr" ? "middle" : "bottom"
+              anchorY: pos === "b" ? "top" : pos === "t" ? "bottom" : "middle"
             })
           }
         }
