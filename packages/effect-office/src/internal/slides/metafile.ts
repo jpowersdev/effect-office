@@ -2632,10 +2632,33 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         }
                       }
                       if (!bumped) {
+                        // Try adjusting a pairShift-shifted colliding member that is NOT a 1:1 cancelling
+                        // partner of singleAbs (e.g. [40000,-29082,-39998] where -29082 is at the floor).
+                        for (let i = 0; i < manyList.length && !bumped; i++) {
+                          if ((collidedMask & (1 << i)) === 0) continue
+                          const it = manyList[i]!
+                          if (restManyKeys.has(it.key)) continue
+                          const singleDist = it.abs > singleAbs ? it.abs - singleAbs : singleAbs - it.abs
+                          if (singleDist <= maxCancelDiff) continue
+                          const curS = shiftByKey.get(it.key) ?? 0n
+                          for (const delta of [-bumpStep, bumpStep, -2n, 2n]) {
+                            const nextS = curS + delta
+                            if (nextS >= 0n && it.abs - nextS >= floor && it.needed - nextS <= maxPerEntry) {
+                              shiftByKey.set(it.key, nextS)
+                              bumped = true
+                              break
+                            }
+                          }
+                        }
+                      }
+                      if (!bumped) {
                         // All colliding members are pairShift-shifted (e.g. [40000,-34540,-34540]):
                         // increasing pairShift by delta shifts a k>=2 subset by -k*delta vs -delta on
-                        // pairTarget, breaking the collision while preserving every 1:1 difference.
+                        // pairTarget, breaking the collision while preserving every 1:1 difference
+                        // and every handled/duplicate-magnitude cancellation.
                         const pairShifted = Arr.filter(manyList, (it) => !restManyKeys.has(it.key))
+                        const restAbsCounts = new Map<bigint, number>()
+                        for (const it of restMany) restAbsCounts.set(it.abs, (restAbsCounts.get(it.abs) ?? 0) + 1)
                         for (const delta of [bumpStep, 2n]) {
                           if (pairTarget - delta < floor) continue
                           let ok = true
@@ -2648,19 +2671,40 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           }
                           const hsTargets: Array<string> = []
                           for (const hs of handledSubsets) {
+                            // Prefer bumping a member whose magnitude is unique in restMany so duplicate
+                            // magnitudes stay synchronized across overlapping cancellations.
                             let foundKey: string | undefined
-                            for (const b of hs) {
-                              const curS = shiftByKey.get(b.key) ?? 0n
-                              if (curS + delta <= b.maxS) {
-                                foundKey = b.key
-                                break
+                            let foundAbs: bigint | undefined
+                            for (const pass of [0, 1]) {
+                              for (const b of hs) {
+                                if (pass === 0 && (restAbsCounts.get(b.abs) ?? 0) > 1) continue
+                                const curS = shiftByKey.get(b.key) ?? 0n
+                                if (curS + delta <= b.maxS) {
+                                  foundKey = b.key
+                                  foundAbs = b.abs
+                                  break
+                                }
                               }
+                              if (foundKey !== undefined) break
                             }
-                            if (foundKey === undefined) {
+                            if (foundKey === undefined || foundAbs === undefined) {
                               ok = false
                               break
                             }
+                            const baseS = shiftByKey.get(foundKey) ?? 0n
                             hsTargets.push(foundKey)
+                            for (const it of restMany) {
+                              if (
+                                it.key !== foundKey && it.abs === foundAbs && (shiftByKey.get(it.key) ?? 0n) === baseS
+                              ) {
+                                if (it.abs - (baseS + delta) < floor) {
+                                  ok = false
+                                  break
+                                }
+                                hsTargets.push(it.key)
+                              }
+                            }
+                            if (!ok) break
                           }
                           if (!ok) continue
                           pairShift += delta
