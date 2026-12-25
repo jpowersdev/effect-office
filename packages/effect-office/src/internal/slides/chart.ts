@@ -1786,6 +1786,112 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     return hasScopedPlot ? String(i + 1) : (categories[i] ?? String(i + 1))
   }
 
+  const dateRangeByAxis = new Map<string, { readonly min: number; readonly max: number }>()
+  for (const axis of axesList) {
+    if (axis.kind !== "date") continue
+    let dataMin = Infinity
+    let dataMax = -Infinity
+    const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axis.id))
+    const srcPlots = scopedPlots.length > 0 ? scopedPlots : plots
+    for (const p of srcPlots) {
+      for (const s of p.series) {
+        if (s.categoryNumeric === undefined) continue
+        for (const v of s.categoryNumeric) {
+          if (v !== null && Number.isFinite(v)) {
+            if (v < dataMin) dataMin = v
+            if (v > dataMax) dataMax = v
+          }
+        }
+      }
+    }
+    const dMin = axis.min !== undefined && Number.isFinite(axis.min) ? axis.min : dataMin
+    const dMax = axis.max !== undefined && Number.isFinite(axis.max) ? axis.max : dataMax
+    if (Number.isFinite(dMin) && Number.isFinite(dMax) && dMax > dMin) {
+      dateRangeByAxis.set(axis.id, { min: dMin, max: dMax })
+    }
+  }
+
+  const dateAxisTicks = (
+    axis: ChartAxis,
+    dateRange: { readonly min: number; readonly max: number },
+    crossBetween: "between" | "midCat"
+  ): ReadonlyArray<{ readonly frac: number; readonly serial: number }> => {
+    const outTicks: Array<{ readonly frac: number; readonly serial: number }> = []
+    const span = dateRange.max - dateRange.min
+    const halfSpan = dateRange.max * 0.5 - dateRange.min * 0.5
+    const slots = crossBetween === "midCat" ? span : span + 1
+    if (
+      (axis.majorTimeUnit === "months" || axis.majorTimeUnit === "years") &&
+      Number.isFinite(slots) && slots > 0 &&
+      Math.abs(dateRange.min) < 1e7 && Math.abs(dateRange.max) < 1e7
+    ) {
+      const epochMs = parsed.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
+      const serialToYmd = (serial: number): readonly [number, number, number] => {
+        const s = Math.round(serial)
+        if (!parsed.date1904 && s === 60) return [1900, 1, 29]
+        const adj = !parsed.date1904 && s < 60 ? s + 1 : s
+        const p = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + adj * 86_400_000))
+        return [p.year, p.month - 1, p.day]
+      }
+      const ymdToSerial = (y: number, m: number, d: number): number => {
+        if (!parsed.date1904 && y === 1900 && m === 1 && d === 29) return 60
+        const raw = (Date.UTC(y, m, d) - epochMs) / 86_400_000
+        return !parsed.date1904 && raw <= 60 ? raw - 1 : raw
+      }
+      const dayFloor = Math.floor(dateRange.min)
+      const fracDay = dateRange.min - dayFloor
+      const [startY, startM, startD] = serialToYmd(dayFloor)
+      const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
+      const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
+      const [endY, endM] = serialToYmd(Math.ceil(limit))
+      const totalMonthsSpan = (endY - startY) * 12 + (endM - startM)
+      const totalUnits = axis.majorTimeUnit === "years"
+        ? Math.max(0, Math.ceil((endY - startY + 1) / step))
+        : Math.max(0, Math.ceil((totalMonthsSpan + 1) / step))
+      const stride = totalUnits > 500 ? Math.ceil(totalUnits / 500) : 1
+      const daysInMonth = (y: number, m: number): number =>
+        m === 1
+          ? ((!parsed.date1904 && y === 1900) || (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
+          : m === 3 || m === 5 || m === 8 || m === 10
+          ? 30
+          : 31
+      for (let iter = 0, k = 0; iter <= 500; iter++, k += stride) {
+        const totalM = axis.majorTimeUnit === "years"
+          ? (startY + k * step) * 12 + startM
+          : startY * 12 + startM + k * step
+        const ty = Math.floor(totalM / 12)
+        const tm = totalM - ty * 12
+        const td = Math.min(startD, daysInMonth(ty, tm))
+        const serial = ymdToSerial(ty, tm, td) + fracDay
+        if (serial > limit) break
+        const rawFrac = (serial - dateRange.min) / slots
+        if (Number.isFinite(rawFrac) && rawFrac >= -1e-6 && rawFrac <= 1 + 1e-6) {
+          outTicks.push({ frac: axis.reversed ? 1 - rawFrac : rawFrac, serial })
+        }
+      }
+      return outTicks
+    }
+    const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
+      ? axis.majorUnit
+      : Number.isFinite(span)
+      ? Math.max(1, Math.ceil(span / 10))
+      : Math.max(1, halfSpan / 5)
+    const totalRaw = Number.isFinite(slots)
+      ? slots / rawStep
+      : (dateRange.max / rawStep - dateRange.min / rawStep)
+    const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw + 1e-6) : 0
+    const stride = total > 500 ? Math.ceil(total / 500) : 1
+    for (let iter = 0, k = 0; iter <= 500 && k <= total; iter++, k += stride) {
+      const rawFrac = Number.isFinite(slots) && slots > 0
+        ? (k * rawStep) / slots
+        : (k * (rawStep * 0.5)) / halfSpan
+      if (!Number.isFinite(rawFrac) || rawFrac > 1 + 1e-6) break
+      const serial = dateRange.min + k * rawStep
+      outTicks.push({ frac: axis.reversed ? 1 - rawFrac : rawFrac, serial })
+    }
+    return outTicks
+  }
+
   for (const axis of axesList) {
     if (axis.deleted) continue
     if (axis.title !== undefined) {
@@ -1839,6 +1945,16 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           return Arr.map(ticks, (t) => String(t))
         }
         return formatted
+      })()
+      : axis.kind === "date" && dateRangeByAxis.has(axis.id)
+      ? (() => {
+        const dr = dateRangeByAxis.get(axis.id)!
+        const cb = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+        const dTicks = dateAxisTicks(axis, dr, cb)
+        return Arr.map(
+          cb === "midCat" ? dTicks : Arr.filter(dTicks, (t) => t.serial <= dr.max + 1e-6),
+          (t) => formatAxisNumber(t.serial, axis, axisCatSource?.categoryFormatCode, parsed.date1904)
+        )
       })()
       : axisCatSource !== undefined && axisCatSource.categoryNumeric !== undefined &&
           (axis.kind === "date" || axis.numFmt !== undefined || axisCatSource.categoryFormatCode !== undefined)
@@ -1910,111 +2026,6 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     plotRect.x + Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 }) * plotRect.width
   const mapValY = (v: number, scale: AxisScale): number =>
     plotRect.y + (1 - Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 })) * plotRect.height
-
-  const dateRangeByAxis = new Map<string, { readonly min: number; readonly max: number }>()
-  for (const axis of axesList) {
-    if (axis.kind !== "date") continue
-    let dataMin = Infinity
-    let dataMax = -Infinity
-    const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axis.id))
-    const srcPlots = scopedPlots.length > 0 ? scopedPlots : plots
-    for (const p of srcPlots) {
-      for (const s of p.series) {
-        if (s.categoryNumeric === undefined) continue
-        for (const v of s.categoryNumeric) {
-          if (v !== null && Number.isFinite(v)) {
-            if (v < dataMin) dataMin = v
-            if (v > dataMax) dataMax = v
-          }
-        }
-      }
-    }
-    const dMin = axis.min !== undefined && Number.isFinite(axis.min) ? axis.min : dataMin
-    const dMax = axis.max !== undefined && Number.isFinite(axis.max) ? axis.max : dataMax
-    if (Number.isFinite(dMin) && Number.isFinite(dMax) && dMax > dMin) {
-      dateRangeByAxis.set(axis.id, { min: dMin, max: dMax })
-    }
-  }
-
-  const dateAxisTickFracs = (
-    axis: ChartAxis,
-    dateRange: { readonly min: number; readonly max: number },
-    crossBetween: "between" | "midCat"
-  ): ReadonlyArray<number> => {
-    const outFracs: Array<number> = []
-    const span = dateRange.max - dateRange.min
-    const halfSpan = dateRange.max * 0.5 - dateRange.min * 0.5
-    const slots = crossBetween === "midCat" ? span : span + 1
-    if (
-      (axis.majorTimeUnit === "months" || axis.majorTimeUnit === "years") &&
-      Number.isFinite(slots) && slots > 0 &&
-      Math.abs(dateRange.min) < 1e7 && Math.abs(dateRange.max) < 1e7
-    ) {
-      const epochMs = parsed.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
-      const serialToYmd = (serial: number): readonly [number, number, number] => {
-        const s = Math.round(serial)
-        if (!parsed.date1904 && s === 60) return [1900, 1, 29]
-        const adj = !parsed.date1904 && s < 60 ? s + 1 : s
-        const p = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + adj * 86_400_000))
-        return [p.year, p.month - 1, p.day]
-      }
-      const ymdToSerial = (y: number, m: number, d: number): number => {
-        if (!parsed.date1904 && y === 1900 && m === 1 && d === 29) return 60
-        const raw = (Date.UTC(y, m, d) - epochMs) / 86_400_000
-        return !parsed.date1904 && raw <= 60 ? raw - 1 : raw
-      }
-      const dayFloor = Math.floor(dateRange.min)
-      const fracDay = dateRange.min - dayFloor
-      const [startY, startM, startD] = serialToYmd(dayFloor)
-      const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
-      const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
-      const [endY, endM] = serialToYmd(Math.ceil(limit))
-      const totalMonthsSpan = (endY - startY) * 12 + (endM - startM)
-      const totalUnits = axis.majorTimeUnit === "years"
-        ? Math.max(0, Math.ceil((endY - startY + 1) / step))
-        : Math.max(0, Math.ceil((totalMonthsSpan + 1) / step))
-      const stride = totalUnits > 500 ? Math.ceil(totalUnits / 500) : 1
-      const daysInMonth = (y: number, m: number): number =>
-        m === 1
-          ? ((!parsed.date1904 && y === 1900) || (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
-          : m === 3 || m === 5 || m === 8 || m === 10
-          ? 30
-          : 31
-      for (let iter = 0, k = 0; iter <= 500; iter++, k += stride) {
-        const totalM = axis.majorTimeUnit === "years"
-          ? (startY + k * step) * 12 + startM
-          : startY * 12 + startM + k * step
-        const ty = Math.floor(totalM / 12)
-        const tm = totalM - ty * 12
-        const td = Math.min(startD, daysInMonth(ty, tm))
-        const serial = ymdToSerial(ty, tm, td) + fracDay
-        if (serial > limit) break
-        const rawFrac = (serial - dateRange.min) / slots
-        if (Number.isFinite(rawFrac) && rawFrac >= -1e-6 && rawFrac <= 1 + 1e-6) {
-          outFracs.push(axis.reversed ? 1 - rawFrac : rawFrac)
-        }
-      }
-      return outFracs
-    }
-    const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
-      ? axis.majorUnit
-      : Number.isFinite(span)
-      ? Math.max(1, Math.ceil(span / 10))
-      : Math.max(1, halfSpan / 5)
-    const totalRaw = Number.isFinite(slots)
-      ? slots / rawStep
-      : (dateRange.max / rawStep - dateRange.min / rawStep)
-    const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw + 1e-6) : 0
-    const stride = total > 500 ? Math.ceil(total / 500) : 1
-    for (let iter = 0, k = 0; iter <= 500 && k <= total; iter++, k += stride) {
-      const rawFrac = Number.isFinite(slots) && slots > 0
-        ? (k * rawStep) / slots
-        : (k * (rawStep * 0.5)) / halfSpan
-      if (!Number.isFinite(rawFrac) || rawFrac > 1 + 1e-6) break
-      outFracs.push(axis.reversed ? 1 - rawFrac : rawFrac)
-    }
-    return outFracs
-  }
 
   // Helper: map category index to pixel coordinate along an axis
   const catPos = (
@@ -2136,8 +2147,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
       const dateRange = axis.kind === "date" ? dateRangeByAxis.get(axis.id) : undefined
       if (dateRange !== undefined) {
-        for (const frac of dateAxisTickFracs(axis, dateRange, crossBetween)) {
-          const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
+        for (const tick of dateAxisTicks(axis, dateRange, crossBetween)) {
+          const pos = isVert ? plotRect.y + (1 - tick.frac) * plotRect.height : plotRect.x + tick.frac * plotRect.width
           if (isVert) {
             out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
           } else {
@@ -2923,9 +2934,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       if (tickRange !== undefined && axLine !== undefined && count > 0) {
         const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
         if (dateRange !== undefined) {
-          const fracs = dateAxisTickFracs(axis, dateRange, crossBetween)
-          for (let idx = 0; idx < fracs.length; idx += markSkip) {
-            const frac = fracs[idx]!
+          const dTicks = dateAxisTicks(axis, dateRange, crossBetween)
+          for (let idx = 0; idx < dTicks.length; idx += markSkip) {
+            const frac = dTicks[idx]!.frac
             const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
             if (isVert) {
               out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
@@ -2956,43 +2967,82 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
         }
       }
-      const dateCats = dateRange !== undefined ? catSourceForAxis(axis.id)?.categoryNumeric : undefined
-      for (let i = 0; i < count; i += skip) {
-        const lbl = tickLabels[i]
-        if (lbl === undefined || axis.tickLblPos === "none") continue
-        if (dateRange !== undefined && dateCats !== undefined) {
-          const d = dateCats[i]
-          if (
-            d !== null && d !== undefined &&
-            !Num.between(d, { minimum: dateRange.min - 1e-6, maximum: dateRange.max + 1e-6 })
-          ) continue
+      if (dateRange !== undefined) {
+        const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+        const allTicks = dateAxisTicks(axis, dateRange, crossBetween)
+        const labelTicks = crossBetween === "midCat"
+          ? allTicks
+          : Arr.filter(allTicks, (t) => t.serial <= dateRange.max + 1e-6)
+        const span = dateRange.max - dateRange.min
+        for (let i = 0; i < labelTicks.length; i += skip) {
+          const lbl = tickLabels[i]
+          if (lbl === undefined || axis.tickLblPos === "none") continue
+          const tick = labelTicks[i]!
+          const rawFrac = crossBetween === "midCat"
+            ? (axis.reversed ? 1 - tick.frac : tick.frac)
+            : Number.isFinite(span)
+            ? (tick.serial - dateRange.min + 0.5) / (span + 1)
+            : (axis.reversed ? 1 - tick.frac : tick.frac)
+          const frac = axis.reversed ? 1 - rawFrac : rawFrac
+          if (isVert) {
+            const y = plotRect.y + (1 - frac) * plotRect.height
+            const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x: lx,
+              y,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: labelSide === "r" ? "left" : "right",
+              anchorY: "middle",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          } else {
+            const x = plotRect.x + frac * plotRect.width
+            const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x,
+              y: ly,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
+              anchorY: labelSide === "t" ? "bottom" : "top",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          }
         }
-        if (isVert) {
-          const y = catPos(i, count, axis, true)
-          const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
-          const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
-            x: lx,
-            y,
-            width: lbl.w + 4,
-            height: lbl.h + 2,
-            anchorX: labelSide === "r" ? "left" : "right",
-            anchorY: "middle",
-            angle: rot
-          })
-          out.push(drawnLbl)
-        } else {
-          const x = catPos(i, count, axis, false)
-          const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
-          const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
-            x,
-            y: ly,
-            width: lbl.w + 4,
-            height: lbl.h + 2,
-            anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
-            anchorY: labelSide === "t" ? "bottom" : "top",
-            angle: rot
-          })
-          out.push(drawnLbl)
+      } else {
+        for (let i = 0; i < count; i += skip) {
+          const lbl = tickLabels[i]
+          if (lbl === undefined || axis.tickLblPos === "none") continue
+          if (isVert) {
+            const y = catPos(i, count, axis, true)
+            const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x: lx,
+              y,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: labelSide === "r" ? "left" : "right",
+              anchorY: "middle",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          } else {
+            const x = catPos(i, count, axis, false)
+            const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x,
+              y: ly,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
+              anchorY: labelSide === "t" ? "bottom" : "top",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          }
         }
       }
     }

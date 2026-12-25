@@ -108,7 +108,13 @@ const readCssIdent = (src: string, start: number): { readonly ident: string; rea
 const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
-  type CalcVal = { readonly value: number; readonly isLength: boolean; readonly isRelative: boolean }
+  type CalcVal = {
+    readonly value: number
+    readonly scale: number
+    readonly isLength: boolean
+    readonly isRelative: boolean
+  }
+  const toPt = (c: CalcVal): number => c.value * c.scale
   let pos = 0
   const n = expr.length
   const skipSep = (): boolean => {
@@ -171,12 +177,12 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (minArg !== undefined && minArg.isLength !== valArg.isLength) return undefined
       if (maxArg !== undefined && maxArg.isLength !== valArg.isLength) return undefined
       if (valArg.isRelative || minArg?.isRelative === true || maxArg?.isRelative === true) {
-        return { value: valArg.value, isLength: valArg.isLength, isRelative: true }
+        return { value: valArg.value, scale: valArg.scale, isLength: valArg.isLength, isRelative: true }
       }
-      let clamped = valArg.value
-      if (maxArg !== undefined && maxArg.value < clamped) clamped = maxArg.value
-      if (minArg !== undefined && minArg.value > clamped) clamped = minArg.value
-      return { value: clamped, isLength: valArg.isLength, isRelative: false }
+      let clamped = valArg
+      if (maxArg !== undefined && toPt(maxArg) < toPt(clamped)) clamped = maxArg
+      if (minArg !== undefined && toPt(minArg) > toPt(clamped)) clamped = minArg
+      return clamped
     }
     const first = args[0]
     if (first === undefined) return undefined
@@ -186,19 +192,19 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (a === undefined || a.isLength !== first.isLength) return undefined
       if (a.isRelative) isRelative = true
     }
-    if (isRelative) return { value: first.value, isLength: first.isLength, isRelative: true }
+    if (isRelative) return { value: first.value, scale: first.scale, isLength: first.isLength, isRelative: true }
     if (fnName === "min") {
-      let best = first.value
+      let best = first
       for (let i = 1; i < args.length; i++) {
-        if (args[i]!.value < best) best = args[i]!.value
+        if (toPt(args[i]!) < toPt(best)) best = args[i]!
       }
-      return { value: best, isLength: first.isLength, isRelative: false }
+      return best
     }
-    let best = first.value
+    let best = first
     for (let i = 1; i < args.length; i++) {
-      if (args[i]!.value > best) best = args[i]!.value
+      if (toPt(args[i]!) > toPt(best)) best = args[i]!
     }
-    return { value: best, isLength: first.isLength, isRelative: false }
+    return best
   }
   const parseExpr = (depth: number): CalcVal | undefined => {
     if (depth > 64) return undefined
@@ -219,8 +225,11 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (!sawWsAfter) return undefined
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
+      const lv = toPt(left)
+      const rv = toPt(right)
       left = {
-        value: op === "+" ? left.value + right.value : left.value - right.value,
+        value: op === "+" ? lv + rv : lv - rv,
+        scale: 1,
         isLength: left.isLength,
         isRelative: left.isRelative || right.isRelative
       }
@@ -245,6 +254,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         if (left.isLength && right.isLength) return undefined
         left = {
           value: left.value * right.value,
+          scale: left.scale * right.scale,
           isLength: left.isLength || right.isLength,
           isRelative: left.isRelative || right.isRelative
         }
@@ -252,6 +262,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         if (right.isLength || right.value === 0) return undefined
         left = {
           value: left.value / right.value,
+          scale: left.scale / right.scale,
           isLength: left.isLength,
           isRelative: left.isRelative || right.isRelative
         }
@@ -287,7 +298,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (!Number.isFinite(v)) return undefined
     if (pos < n && expr[pos] === "%") {
       pos++
-      return { value: v, isLength: true, isRelative: true }
+      return { value: v, scale: 1, isLength: true, isRelative: true }
     }
     let rawUnit: string | undefined
     if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
@@ -296,13 +307,13 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       rawUnit = unitId.ident
       pos = unitId.end
     }
-    if (rawUnit === undefined) return { value: v, isLength: false, isRelative: false }
+    if (rawUnit === undefined) return { value: v, scale: 1, isLength: false, isRelative: false }
     const unit = Str.toLowerCase(rawUnit)
     if (
       unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
       unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
     ) {
-      return { value: v, isLength: true, isRelative: true }
+      return { value: v, scale: 1, isLength: true, isRelative: true }
     }
     if (
       unit !== "px" && unit !== "pt" && unit !== "pc" && unit !== "in" &&
@@ -310,27 +321,28 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     ) {
       return undefined
     }
-    const pt = unit === "pt"
-      ? v
+    const scale = unit === "pt"
+      ? 1
       : unit === "pc"
-      ? v * 12
+      ? 12
       : unit === "in"
-      ? v * 72
+      ? 72
       : unit === "cm"
-      ? v * (72 / 2.54)
+      ? 72 / 2.54
       : unit === "mm"
-      ? v * (72 / 25.4)
+      ? 72 / 25.4
       : unit === "q"
-      ? v * (72 / 101.6)
-      : v * 0.75
-    return { value: pt, isLength: true, isRelative: false }
+      ? 72 / 101.6
+      : 0.75
+    return { value: v, scale, isLength: true, isRelative: false }
   }
   const result = parseMathFn(0)
   skipSep()
   if (result === undefined || !result.isLength || pos !== n) return undefined
   if (result.isRelative) return "auto"
-  if (!Number.isFinite(result.value) || result.value <= 0) return undefined
-  return result.value
+  const finalPt = toPt(result)
+  if (!Number.isFinite(finalPt) || finalPt <= 0) return undefined
+  return finalPt
 }
 
 const svgLengthPx = (raw: string | undefined): number | undefined => {

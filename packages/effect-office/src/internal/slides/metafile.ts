@@ -1673,18 +1673,26 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const maxTotalLoops = 16384n
           const entryCount = BigInt(Math.max(1, pathArcTurns.size))
           const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
+          let totalAbsSum = 0n
           let maxAbs = 0n
           let minAbs = -1n
+          let posCount = 0
+          let negCount = 0
           for (const t of totals.values()) {
-            const a = (t < 0n ? -t : t) / gcdDiv
+            const st = t / gcdDiv
+            const a = st < 0n ? -st : st
+            totalAbsSum += a
             if (a > maxAbs) maxAbs = a
             if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
+            if (st > 0n) posCount++
+            else if (st < 0n) negCount++
           }
-          const hasOverflow = maxAbs > maxPerEntry
-          // If all overflowing entries can be shifted down by a single even constant while staying >= 2,
-          // shifting preserves exact pairwise differences AND exact even-odd parity (e.g. +8196, -8192, -2).
+          // Only clamp/shift when the SUM of all entries actually exceeds maxTotalLoops.
+          const hasOverflow = totalAbsSum > maxTotalLoops
+          // Shifting by a single even constant preserves linear combinations ONLY when posCount === negCount.
           const evenShift = hasOverflow ? ((maxAbs - maxPerEntry + 1n) / 2n) * 2n : 0n
-          const canUniformShift = hasOverflow && minAbs >= 0n && minAbs - evenShift >= 2n
+          const canUniformShift = hasOverflow && posCount === negCount && posCount > 0 && minAbs >= 0n &&
+            minAbs - evenShift >= 2n
           const bigMags: Array<bigint> = []
           const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
           const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
@@ -1730,7 +1738,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             } else {
               const absN = needed < 0n ? -needed : needed
-              let cappedBig = absN <= maxPerEntry ? absN : maxPerEntry
+              let cappedBig = !hasOverflow ? absN : absN <= maxPerEntry ? absN : maxPerEntry
               if ((cappedBig % 2n) !== (absN % 2n)) cappedBig = cappedBig > 1n ? cappedBig - 1n : 1n
               const remaining = maxTotalLoops - totalEmitted
               if (cappedBig > remaining) {
