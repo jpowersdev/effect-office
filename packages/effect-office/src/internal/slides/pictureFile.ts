@@ -8,6 +8,7 @@ import * as Base64 from "effect/encoding/Base64"
 import * as Str from "effect/String"
 import type { Color } from "../colorGlyphs/paint.ts"
 import { tryInspectImage } from "../images.ts"
+import { decodeMetafile } from "./metafile.ts"
 import { type Canvas, shown } from "./svgCanvas.ts"
 
 export interface PictureFile {
@@ -46,11 +47,23 @@ export const pictureFile = (bytes: Uint8Array, path: string): PictureFile | unde
   const known = files.get(bytes)
   if (known !== undefined) return known
   const found = inspect(bytes, path)
-  if (found === undefined) return undefined
-  const [type, width, height] = found
-  const file = { href: `data:${type};base64,${Base64.encode(bytes)}`, width: width * 0.75, height: height * 0.75 }
-  files.set(bytes, file)
-  return file
+  if (found !== undefined) {
+    const [type, width, height] = found
+    const file = { href: `data:${type};base64,${Base64.encode(bytes)}`, width: width * 0.75, height: height * 0.75 }
+    files.set(bytes, file)
+    return file
+  }
+  const metafile = decodeMetafile(bytes, path)
+  if (metafile !== undefined) {
+    const file = {
+      href: `data:image/svg+xml;base64,${Base64.encode(new TextEncoder().encode(metafile.svg))}`,
+      width: metafile.width,
+      height: metafile.height
+    }
+    files.set(bytes, file)
+    return file
+  }
+  return undefined
 }
 
 /** The kind of a picture that cannot be drawn, for messages. */

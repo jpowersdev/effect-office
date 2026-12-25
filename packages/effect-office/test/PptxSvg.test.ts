@@ -577,4 +577,128 @@ describe("Pptx.svg", () => {
         assert.include((yield* Pptx.svg(bar3d, Pptx.nodes(bar3d)[0]!)).problems, "the 3-D look of a chart")
       }))
   })
+
+  describe("WordArt and metafiles", () => {
+    it.effect("warps glyph outlines for preset WordArt shapes without reporting a problem", () =>
+      Effect.gen(function*() {
+        const plain = yield* draw(
+          shape(`${place(10, 10, 120, 40)}${rect}`, textBody(`<a:p>${run("abc")}</a:p>`, `>`))
+        )
+        const arched = yield* draw(
+          shape(
+            `${place(10, 10, 120, 40)}${rect}`,
+            `<p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp></a:bodyPr><a:lstStyle/><a:p>${
+              run("abc")
+            }</a:p></p:txBody>`
+          )
+        )
+        assert.deepStrictEqual(arched.problems, [])
+        assert.notStrictEqual(content(arched), content(plain))
+
+        const unknown = yield* draw(
+          shape(
+            `${place(10, 10, 120, 40)}${rect}`,
+            `<p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:prstTxWarp prst="textFutureWarp"/></a:bodyPr><a:lstStyle/><a:p>${
+              run("abc")
+            }</a:p></p:txBody>`
+          )
+        )
+        assert.include(unknown.problems, "text that is bent to a shape")
+      }))
+
+    it.effect("decodes EMF and WMF vector pictures into embedded SVG", () =>
+      Effect.gen(function*() {
+        // Minimal valid EMF: EMR_HEADER (88) + EMR_CREATEBRUSHINDIRECT (24) + EMR_SELECTOBJECT (12) + EMR_RECTANGLE (24) + EMR_EOF (20)
+        const emf = new Uint8Array(88 + 24 + 12 + 24 + 20)
+        const ev = new DataView(emf.buffer)
+        ev.setUint32(0, 1, true) // EMR_HEADER
+        ev.setUint32(4, 88, true)
+        ev.setInt32(16, 100, true) // bounds right
+        ev.setInt32(20, 50, true) // bounds bottom
+        ev.setInt32(32, 3528, true) // frame right (0.01mm = 100pt)
+        ev.setInt32(36, 1764, true) // frame bottom (50pt)
+        ev.setUint32(40, 0x464d4520, true) // " EMF"
+        ev.setUint32(48, emf.length, true)
+        ev.setUint32(52, 5, true)
+        ev.setUint32(88, 39, true) // EMR_CREATEBRUSHINDIRECT
+        ev.setUint32(92, 24, true)
+        ev.setUint32(96, 1, true) // ihBrush = 1
+        ev.setUint32(100, 0, true) // BS_SOLID
+        ev.setUint32(104, 0x00cc4411, true) // RGB(0x11, 0x44, 0xcc)
+        ev.setUint32(112, 37, true) // EMR_SELECTOBJECT
+        ev.setUint32(116, 12, true)
+        ev.setUint32(120, 1, true)
+        ev.setUint32(124, 43, true) // EMR_RECTANGLE
+        ev.setUint32(128, 24, true)
+        ev.setInt32(132, 10, true)
+        ev.setInt32(136, 10, true)
+        ev.setInt32(140, 90, true)
+        ev.setInt32(144, 40, true)
+        ev.setUint32(148, 14, true) // EMR_EOF
+        ev.setUint32(152, 20, true)
+
+        // Minimal valid Placeable WMF: 22-byte Aldus header + 18-byte WMF header + CREATEBRUSHINDIRECT (14) + SELECTOBJECT (8) + ELLIPSE (14) + EOF (6)
+        const wmf = new Uint8Array(22 + 18 + 14 + 8 + 14 + 6)
+        const wv = new DataView(wmf.buffer)
+        wv.setUint32(0, 0x9ac6cdd7, true)
+        wv.setInt16(10, 100, true) // right
+        wv.setInt16(12, 50, true) // bottom
+        wv.setUint16(14, 72, true) // inch
+        wv.setUint16(22, 1, true) // memory metafile
+        wv.setUint16(24, 9, true) // headerSize in words
+        wv.setUint16(26, 0x0300, true)
+        wv.setUint32(40, 7, true) // CREATEBRUSHINDIRECT (14 bytes = 7 words)
+        wv.setUint16(44, 0x02fc, true)
+        wv.setUint16(46, 0, true) // BS_SOLID
+        wv.setUint32(48, 0x0022aa33, true) // RGB(0x33, 0xaa, 0x22)
+        wv.setUint32(54, 4, true) // SELECTOBJECT (8 bytes = 4 words)
+        wv.setUint16(58, 0x012d, true)
+        wv.setUint16(60, 0, true)
+        wv.setUint32(62, 7, true) // ELLIPSE (14 bytes = 7 words)
+        wv.setUint16(66, 0x0418, true)
+        wv.setInt16(68, 45, true) // bottom
+        wv.setInt16(70, 95, true) // right
+        wv.setInt16(72, 5, true) // top
+        wv.setInt16(74, 5, true) // left
+        wv.setUint32(76, 3, true) // EOF
+        wv.setUint16(80, 0, true)
+
+        const embedMetafile = Effect.fnUntraced(function*(ext: "emf" | "wmf", bytes: Uint8Array) {
+          const png = Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+            "base64"
+          )
+          const base = Pptx.empty.pipe(Pptx.append([Pptx.slide("Blank", {
+            shapes: [Pptx.image(png, { x: 1, y: 1, width: 2, height: 1 })]
+          })]))
+          const written = yield* base.pipe(Pptx.encode, Effect.flatMap(Opc.decode))
+          const parts = new Map(Arr.map([...written.parts], ([name, part]) => {
+            if (name === "ppt/media/image1.png") {
+              return [`ppt/media/image1.${ext}`, { ...part, path: `ppt/media/image1.${ext}`, bytes }] as const
+            }
+            if (name.endsWith(".rels")) {
+              const xml = new TextDecoder().decode(part.bytes).replace("image1.png", `image1.${ext}`)
+              return [name, { ...part, bytes: new TextEncoder().encode(xml) }] as const
+            }
+            return [name, part] as const
+          }))
+          const deck = yield* Opc.encode({ ...written, parts }).pipe(Effect.flatMap(Pptx.decode))
+          return yield* Pptx.svg(deck, Pptx.nodes(deck)[0]!)
+        })
+
+        const drawnEmf = yield* embedMetafile("emf", emf)
+        assert.deepStrictEqual(drawnEmf.problems, [])
+        const emfMatch = /href="data:image\/svg\+xml;base64,([^"]+)"/.exec(drawnEmf.svg)
+        assert.isNotNull(emfMatch)
+        const emfSvg = Buffer.from(emfMatch![1]!, "base64").toString("utf8")
+        assert.include(emfSvg, `fill="#1144cc"`)
+
+        const drawnWmf = yield* embedMetafile("wmf", wmf)
+        assert.deepStrictEqual(drawnWmf.problems, [])
+        const wmfMatch = /href="data:image\/svg\+xml;base64,([^"]+)"/.exec(drawnWmf.svg)
+        assert.isNotNull(wmfMatch)
+        const wmfSvg = Buffer.from(wmfMatch![1]!, "base64").toString("utf8")
+        assert.include(wmfSvg, `fill="#33aa22"`)
+      }))
+  })
 })

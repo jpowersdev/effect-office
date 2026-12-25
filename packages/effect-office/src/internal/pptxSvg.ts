@@ -45,6 +45,7 @@ import {
 import { escaped, makeCanvas, rectAttributes, shown } from "./slides/svgCanvas.ts"
 import { drawTable } from "./slides/table.ts"
 import { makeTextFonts, type RegisteredFace } from "./slides/textFont.ts"
+import { isKnownWarp } from "./slides/textWarp.ts"
 import { child, childrenNamed, descend, descendants, elements, ownText } from "./xml.ts"
 
 export interface SlideDrawing {
@@ -383,7 +384,7 @@ export const drawSlide = (
           const found = child(one, "a:prstTxWarp")
           return found === undefined ? [] : [found.attributes.prst ?? "textNoShape"]
         })[0]
-        if (warp !== undefined && warp !== "textNoShape") canvas.problem("text that is bent to a shape")
+        if (warp !== undefined && !isKnownWarp(warp)) canvas.problem("text that is bent to a shape")
         const own = placementOf(textPlace)
         // It is as the text ends up, once the shape is turned and then the text within it
         const room = own === undefined ? undefined : { ...outward({ ...own, turned: 0 }), turned: at.turned }
