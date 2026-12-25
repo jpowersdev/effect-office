@@ -1666,6 +1666,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const direct = scale.min + i * mStep
       const v = Number.isFinite(direct) ? direct : (scale.min * 0.5 + i * (mStep * 0.5)) * 2
       if (!Number.isFinite(v) || v <= scale.min || v >= scale.max) continue
+      if (out.length > 0 && v <= out[out.length - 1]!) continue
       const isMajor = Arr.some(majorSet, (mt) => Math.abs(mt - v) < mStep * 1e-3)
       if (!isMajor) out.push(v)
     }

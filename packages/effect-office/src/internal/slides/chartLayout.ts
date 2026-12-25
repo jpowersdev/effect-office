@@ -236,10 +236,14 @@ export const computeScale = (options: {
 export const normalizeValue = (value: number, scale: AxisScale): number => {
   let t: number
   if (scale.logBase !== undefined) {
-    if (value <= 0) t = 0
+    if (value <= 0 || scale.min <= 0 || scale.max <= 0) t = 0
     else {
-      const denom = Math.log(scale.max) - Math.log(scale.min)
-      t = Option.getOrElse(Num.divide(Math.log(value) - Math.log(scale.min), denom), () => 0)
+      const logDiff = (a: number, b: number): number => {
+        const rel = (a - b) / b
+        return Number.isFinite(rel) && Math.abs(rel) < 0.5 ? Math.log1p(rel) : Math.log(a) - Math.log(b)
+      }
+      const denom = logDiff(scale.max, scale.min)
+      t = Option.getOrElse(Num.divide(logDiff(value, scale.min), denom), () => 0)
     }
   } else {
     const denom = scale.max - scale.min

@@ -482,39 +482,29 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipOffY = 0
       return
     }
-    if (
-      iMode === 1 && state.maskId === undefined && state.clipId !== undefined &&
-      state.clipOffX === 0 && state.clipOffY === 0
-    ) {
+    const tx = state.clipOffX !== 0 || state.clipOffY !== 0
+      ? ` transform="translate(${shown(-state.clipOffX)} ${shown(-state.clipOffY)})"`
+      : ""
+    if (iMode === 1 && state.maskId === undefined && state.clipId !== undefined) {
       const id = `c${clipCount++}`
       defs.push(
-        `<clipPath id="${id}" clip-path="url(#${state.clipId})"><path clip-rule="${rule}" d="${d}"/></clipPath>`
+        `<clipPath id="${id}" clip-path="url(#${state.clipId})"><path clip-rule="${rule}"${tx} d="${d}"/></clipPath>`
       )
       state.clipId = id
       state.clipRect = undefined
       return
     }
-    // Lift any existing <clipPath> (or pending offset) into a <mask> so AND/OR/XOR/DIFF compose with 100% accuracy
+    // Lift any existing <clipPath> into a <mask> so AND/OR/XOR/DIFF compose with 100% accuracy.
+    // Pending clip offsets distribute over boolean ops: T(dx,dy)(M) op P = T(dx,dy)(M op T(-dx,-dy)(P)).
     let prevMask = state.maskId
-    if (state.clipOffX !== 0 || state.clipOffY !== 0) {
-      const shiftedId = `m${clipCount++}`
-      const attr = prevMask !== undefined ? ` mask="url(#${prevMask})"` : ` clip-path="url(#${state.clipId})"`
-      defs.push(
-        `${maskOpen(shiftedId)}<g transform="translate(${shown(state.clipOffX)} ${shown(state.clipOffY)})">${
-          fullMaskRect("#ffffff", attr)
-        }</g></mask>`
-      )
-      prevMask = shiftedId
-      state.clipOffX = 0
-      state.clipOffY = 0
-    } else if (prevMask === undefined && state.clipId !== undefined) {
+    if (prevMask === undefined && state.clipId !== undefined) {
       const liftId = `m${clipCount++}`
       defs.push(`${maskOpen(liftId)}${fullMaskRect("#ffffff", ` clip-path="url(#${state.clipId})"`)}</mask>`)
       prevMask = liftId
     }
     if (prevMask === undefined) return
-    const white = `<path fill="#ffffff" fill-rule="${rule}" d="${d}"/>`
-    const black = `<path fill="#000000" fill-rule="${rule}" d="${d}"/>`
+    const white = `<path fill="#ffffff" fill-rule="${rule}"${tx} d="${d}"/>`
+    const black = `<path fill="#000000" fill-rule="${rule}"${tx} d="${d}"/>`
     const id = `m${clipCount++}`
     if (iMode === 1) {
       // RGN_AND: prev ∩ P

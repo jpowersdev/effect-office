@@ -40,10 +40,15 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
 }
 
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
+  const encoding = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe
+    ? "utf-16le"
+    : bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff
+    ? "utf-16be"
+    : "utf-8"
   const head = Str.replace(/<!--[\s\S]*?(?:-->|$)/g, "")(
-    new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 262144))
+    new TextDecoder(encoding, { fatal: false }).decode(bytes.subarray(0, 262144))
   )
-  const tag = /<svg\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(head)?.[1]
+  const tag = /<(?:[a-zA-Z_][\w.-]*:)?svg\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(head)?.[1]
   if (tag === undefined) return [96, 96]
   let wAttr: string | undefined
   let hAttr: string | undefined
