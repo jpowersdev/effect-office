@@ -439,20 +439,43 @@ const textElement = (
   const deco = decoParts.length > 0 ? ` text-decoration="${Arr.join(decoParts, " ")}"` : ""
   let bgRect = ""
   if (s.bkMode === 2) {
-    let totalAdv = 0
-    if (dxValues !== undefined && dxValues.length > 0) {
-      for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
-    } else {
-      totalAdv = trimmed.length * size * 0.6
-    }
-    const bgW = Math.max(0, totalAdv)
-    const bgX = hAlign === 0x06 ? px - bgW / 2 : hAlign === 0x02 ? px - bgW : px
-    const bgY = py + dy - size * 0.85
     const bgH = size * 1.15
-    if (bgW > 0 && bgH > 0) {
-      bgRect = `<rect x="${shown(bgX)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
-        shown(bgH)
-      }" fill="${s.bkColor}" stroke="none"${rot}/>`
+    if (glyphPositions !== undefined && glyphPositions.length >= trimmed.length && trimmed.length >= 1) {
+      const invRad = -totalDeg * Math.PI / 180
+      const cos = Math.cos(invRad)
+      const sin = Math.sin(invRad)
+      const bgRects: Array<string> = []
+      for (let i = 0; i < trimmed.length; i++) {
+        const [gx, gy] = glyphPositions[i]!
+        const rx = gx - px
+        const ry = gy - py
+        const bx = px + rx * cos - ry * sin
+        const by = py + dy + rx * sin + ry * cos - size * 0.85
+        const bw = Math.max(size * 0.6, Math.abs(dxValues?.[i] ?? size * 0.6))
+        if (bw > 0 && bgH > 0) {
+          bgRects.push(
+            `<rect x="${shown(bx)}" y="${shown(by)}" width="${shown(bw)}" height="${
+              shown(bgH)
+            }" fill="${s.bkColor}" stroke="none"${rot}/>`
+          )
+        }
+      }
+      bgRect = Arr.join(bgRects, "")
+    } else {
+      let totalAdv = 0
+      if (dxValues !== undefined && dxValues.length > 0) {
+        for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
+      } else {
+        totalAdv = trimmed.length * size * 0.6
+      }
+      const bgW = Math.max(0, totalAdv)
+      const bgX = hAlign === 0x06 ? px - bgW / 2 : hAlign === 0x02 ? px - bgW : px
+      const bgY = py + dy - size * 0.85
+      if (bgW > 0 && bgH > 0) {
+        bgRect = `<rect x="${shown(bgX)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
+          shown(bgH)
+        }" fill="${s.bkColor}" stroke="none"${rot}/>`
+      }
     }
   }
   return `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${

@@ -846,6 +846,24 @@ const slicePath = (
   return p
 }
 
+const resolveMarkerStyle = (
+  seriesMarker: ChartSeries["marker"],
+  ptMarker: ChartSeries["marker"],
+  seriesFill: Fill,
+  seriesLine: Line | undefined,
+  cIdx: number,
+  drawing: DrawingContext
+): readonly [Fill, Line | undefined] => {
+  const fallbackLine = seriesLine ?? defaultLine(mainColor(seriesFill) ?? seriesColor(cIdx, drawing.scheme), 1.5)
+  const mFill = seriesMarker?.spPr !== undefined ? readSpFill(seriesMarker.spPr, drawing, seriesFill) : seriesFill
+  const mLine = seriesMarker?.spPr !== undefined ? readSpLine(seriesMarker.spPr, drawing, fallbackLine) : seriesLine
+  if (ptMarker?.spPr === undefined) return [mFill, mLine]
+  return [
+    readSpFill(ptMarker.spPr, drawing, mFill),
+    readSpLine(ptMarker.spPr, drawing, mLine ?? fallbackLine)
+  ]
+}
+
 const resolveSeriesMarkerSymbol = (plot: PlotGroup, s: ChartSeries, cIdx: number): string | undefined => {
   if (plot.kind === "radar" && plot.radarStyle !== "marker") return undefined
   if (s.marker?.symbol === "none") return undefined
@@ -979,9 +997,7 @@ export const drawChart = (
             const showLine = plot.kind === "scatter" ? scatterShowsLine : !hasNoFillLine
             const sFill = resolveSeriesFill(s, undefined, cIdx, drawing)
             const sLine = resolveSeriesLine(s, undefined, cIdx, drawing, isLine && showLine ? 2 : undefined)
-            const defaultMLine = sLine ?? defaultLine(mainColor(sFill) ?? seriesColor(cIdx, drawing.scheme), 1.5)
-            const mFill = s.marker?.spPr !== undefined ? readSpFill(s.marker.spPr, drawing, sFill) : sFill
-            const mLine = s.marker?.spPr !== undefined ? readSpLine(s.marker.spPr, drawing, defaultMLine) : sLine
+            const [mFill, mLine] = resolveMarkerStyle(s.marker, undefined, sFill, sLine, cIdx, drawing)
             const mSize = s.marker?.size !== undefined ? Math.min(8, s.marker.size) : 5
             legendEntries.push({
               label: s.name || `Series ${idx + 1}`,
@@ -1589,8 +1605,6 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           ? autoSymbols[cIdx % autoSymbols.length]!
           : s.marker.symbol
         const mSize = s.marker?.size ?? 5
-        const mFill = s.marker?.spPr !== undefined ? readSpFill(s.marker.spPr, drawing, fill) : fill
-        const mLine = s.marker?.spPr !== undefined ? readSpLine(s.marker.spPr, drawing, line) : line
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i]
           if (pt === undefined) continue
@@ -1599,8 +1613,7 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           const ptSym = dPt?.marker?.symbol ?? sym
           if (ptSym === "none") continue
           const resolvedSym = ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym
-          const pFill = dPt?.marker?.spPr !== undefined ? readSpFill(dPt.marker.spPr, drawing, mFill) : mFill
-          const pLine = dPt?.marker?.spPr !== undefined ? readSpLine(dPt.marker.spPr, drawing, mLine) : mLine
+          const [pFill, pLine] = resolveMarkerStyle(s.marker, dPt?.marker, fill, line, cIdx, drawing)
           out.push(markerMarkup(canvas, px, py, resolvedSym, dPt?.marker?.size ?? mSize, pFill, pLine))
         }
       }
@@ -2370,15 +2383,12 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         // Markers
         const sym = resolveSeriesMarkerSymbol(plot, s, cIdx) ?? "none"
         const mSize = s.marker?.size ?? 5
-        const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-        const mLine = s.marker?.spPr === undefined ? line : readSpLine(s.marker.spPr, drawing, line)
 
         for (const pt of allPoints) {
           const dPt = s.points.get(pt.i)
           const ptSym = dPt?.marker?.symbol ?? sym
           if (ptSym !== "none") {
-            const pFill = dPt?.marker?.spPr === undefined ? mFill : readSpFill(dPt.marker.spPr, drawing, mFill)
-            const pLine = dPt?.marker?.spPr === undefined ? mLine : readSpLine(dPt.marker.spPr, drawing, mLine)
+            const [pFill, pLine] = resolveMarkerStyle(s.marker, dPt?.marker, fill, line, cIdx, drawing)
             plotShapes.push(
               markerMarkup(
                 canvas,
@@ -2573,15 +2583,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             ? s.marker.symbol
             : autoSymbols[cIdx % autoSymbols.length]!
           const mSize = s.marker?.size ?? 5
-          const defaultMLine = line ?? defaultLine(mainColor(fill) ?? seriesColor(cIdx, drawing.scheme), 1.5)
-          const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-          const mLine = s.marker?.spPr === undefined ? line : readSpLine(s.marker.spPr, drawing, defaultMLine)
           for (const pt of pts) {
             const dPt = s.points.get(pt.i)
             const ptSym = dPt?.marker?.symbol ?? sym
             if (ptSym === "none") continue
-            const pFill = dPt?.marker?.spPr === undefined ? mFill : readSpFill(dPt.marker.spPr, drawing, mFill)
-            const pLine = dPt?.marker?.spPr === undefined ? mLine : readSpLine(dPt.marker.spPr, drawing, mLine)
+            const [pFill, pLine] = resolveMarkerStyle(s.marker, dPt?.marker, fill, line, cIdx, drawing)
             plotShapes.push(
               markerMarkup(
                 canvas,
