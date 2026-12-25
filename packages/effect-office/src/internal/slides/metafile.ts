@@ -2360,8 +2360,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         const c = BigInt(idxs.length)
                         gCount = gCount === 0n ? c : gcdBig(gCount, c)
                       }
-                      const needMod = 2n * gCount
-                      if (gCount > 1n && pairShift % needMod !== 0n) {
+                      const rawNeed = 2n * gCount
+                      const needMod = (shiftMod / gcdBig(shiftMod, rawNeed)) * rawNeed
+                      if (gCount > 1n && needMod <= 1024n && pairShift % needMod !== 0n) {
                         const delta = needMod - (pairShift % needMod)
                         const nextPS = pairShift + delta
                         let canBump = singleAbs - nextPS >= floor && nextPS <= rMaxSum
@@ -2806,7 +2807,23 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         // pairTarget, breaking the collision while preserving every 1:1 difference
                         // and every handled/duplicate-magnitude cancellation.
                         const pairShifted = Arr.filter(manyList, (it) => !restManyKeys.has(it.key))
-                        for (const delta of [bumpStep, 2n]) {
+                        // Compute LCM of 2*minGroupCount across handledSubsets so delta splits evenly
+                        // across every handledSubset's chosen magnitude group without breaking its sum.
+                        let hsMod = 2n
+                        for (const hs of handledSubsets) {
+                          const hsCounts = new Map<bigint, bigint>()
+                          for (const b of hs) hsCounts.set(b.abs, (hsCounts.get(b.abs) ?? 0n) + 1n)
+                          let minC = 0n
+                          for (const c of hsCounts.values()) {
+                            if (minC === 0n || c < minC) minC = c
+                          }
+                          if (minC > 1n) {
+                            const need = 2n * minC
+                            hsMod = (hsMod / gcdBig(hsMod, need)) * need
+                          }
+                        }
+                        const deltaCand1 = ((bumpStep + hsMod - 1n) / hsMod) * hsMod
+                        for (const delta of deltaCand1 === hsMod ? [hsMod] : [deltaCand1, hsMod]) {
                           if (pairTarget - delta < floor) continue
                           let ok = true
                           for (const it of pairShifted) {
@@ -2816,39 +2833,54 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                               break
                             }
                           }
-                          const hsTargets: Array<string> = []
+                          const hsUpdates = new Map<string, bigint>()
                           for (const hs of handledSubsets) {
-                            // Prefer bumping a member whose magnitude is unique in restMany so duplicate
-                            // magnitudes stay synchronized across overlapping cancellations.
-                            let foundKey: string | undefined
-                            let foundAbs: bigint | undefined
+                            const hsCounts = new Map<bigint, bigint>()
+                            for (const b of hs) hsCounts.set(b.abs, (hsCounts.get(b.abs) ?? 0n) + 1n)
+                            let chosenAbs: bigint | undefined
+                            let chosenStep = 0n
                             for (const pass of [0, 1]) {
-                              for (const b of hs) {
-                                if (pass === 0 && (restAbsCounts.get(b.abs) ?? 0) > 1) continue
-                                const curS = shiftByKey.get(b.key) ?? 0n
-                                if (curS + delta <= b.maxS) {
-                                  foundKey = b.key
-                                  foundAbs = b.abs
+                              for (const [mAbs, mCnt] of hsCounts.entries()) {
+                                if (pass === 0 && (restAbsCounts.get(mAbs) ?? 0) > Number(mCnt)) continue
+                                if (delta % (2n * mCnt) !== 0n) continue
+                                const step = delta / mCnt
+                                let groupOk = true
+                                for (const b of hs) {
+                                  if (b.abs !== mAbs) continue
+                                  const curS = shiftByKey.get(b.key) ?? 0n
+                                  if (curS + step > b.maxS || hsUpdates.has(b.key)) {
+                                    groupOk = false
+                                    break
+                                  }
+                                }
+                                if (groupOk) {
+                                  chosenAbs = mAbs
+                                  chosenStep = step
                                   break
                                 }
                               }
-                              if (foundKey !== undefined) break
+                              if (chosenAbs !== undefined) break
                             }
-                            if (foundKey === undefined || foundAbs === undefined) {
+                            if (chosenAbs === undefined) {
                               ok = false
                               break
                             }
-                            const baseS = shiftByKey.get(foundKey) ?? 0n
-                            hsTargets.push(foundKey)
+                            let baseS: bigint | undefined
+                            for (const b of hs) {
+                              if (b.abs !== chosenAbs) continue
+                              baseS = shiftByKey.get(b.key) ?? 0n
+                              hsUpdates.set(b.key, chosenStep)
+                            }
                             for (const it of restMany) {
                               if (
-                                it.key !== foundKey && it.abs === foundAbs && (shiftByKey.get(it.key) ?? 0n) === baseS
+                                it.abs === chosenAbs && !hsUpdates.has(it.key) &&
+                                (shiftByKey.get(it.key) ?? 0n) === baseS
                               ) {
-                                if (it.abs - (baseS + delta) < floor) {
+                                if (it.abs - ((baseS ?? 0n) + chosenStep) < floor) {
                                   ok = false
                                   break
                                 }
-                                hsTargets.push(it.key)
+                                hsUpdates.set(it.key, chosenStep)
                               }
                             }
                             if (!ok) break
@@ -2858,7 +2890,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           pairTarget -= delta
                           shiftByKey.set(singleKey, pairShift)
                           for (const it of pairShifted) shiftByKey.set(it.key, (shiftByKey.get(it.key) ?? 0n) + delta)
-                          for (const hk of hsTargets) shiftByKey.set(hk, (shiftByKey.get(hk) ?? 0n) + delta)
+                          for (const [hk, step] of hsUpdates.entries()) {
+                            shiftByKey.set(hk, (shiftByKey.get(hk) ?? 0n) + step)
+                          }
                           bumped = true
                           break
                         }
