@@ -2226,18 +2226,44 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             } else if (hasOverflow && overPosCount >= 2 && overPosCount === overNegCount) {
               // Balanced k:k overflowing opposite-sign group: subtracting the same even shift S
               // from every overflowing entry preserves ALL balanced subset sums (every 1:1, 2:2, ..., k:k
-              // linear combination) and all parities exactly.
+              // linear combination) and all parities exactly. Avoid any shift S that would cause an
+              // unbalanced non-zero subset (p != q) to falsely cancel to 0.
               const floor = nonOverSum + 2n
-              const shift = maxOverNeeded > maxPerEntry ? ((maxOverNeeded - maxPerEntry + 1n) / 2n) * 2n : 0n
-              if (shift > 0n && minOverAbs - shift >= floor) {
+              const minShift = maxOverNeeded > maxPerEntry ? ((maxOverNeeded - maxPerEntry + 1n) / 2n) * 2n : 0n
+              const maxShift = minOverAbs >= floor ? ((minOverAbs - floor) / 2n) * 2n : -1n
+              if (minShift > 0n && minShift <= maxShift) {
+                const overEntries: Array<{ readonly key: string; readonly st: bigint }> = []
                 for (const [key, t] of totals.entries()) {
                   const direct = pathDirectTurns.get(key)?.turns ?? 0n
                   const st = t / gcdDiv
                   const neededRaw = st - direct
                   const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
-                  if (neededAbs > maxPerEntry) shiftByKey.set(key, shift)
+                  if (neededAbs > maxPerEntry) overEntries.push({ key, st })
                 }
-                canUniformShift = true
+                const forbidden = new Set<bigint>()
+                if (overEntries.length <= 12) {
+                  const subsetCount = 1 << overEntries.length
+                  for (let mask = 1; mask < subsetCount; mask++) {
+                    let sum = 0n
+                    let signBal = 0n
+                    for (let i = 0; i < overEntries.length; i++) {
+                      if ((mask & (1 << i)) === 0) continue
+                      const st = overEntries[i]!.st
+                      sum += st
+                      signBal += st > 0n ? 1n : -1n
+                    }
+                    if (signBal !== 0n && sum !== 0n && sum % signBal === 0n) {
+                      const bad = sum / signBal
+                      if (bad >= minShift && bad <= maxShift && bad % 2n === 0n) forbidden.add(bad)
+                    }
+                  }
+                }
+                let shift = minShift
+                while (shift <= maxShift && forbidden.has(shift)) shift += 2n
+                if (shift <= maxShift) {
+                  for (const item of overEntries) shiftByKey.set(item.key, shift)
+                  canUniformShift = true
+                }
               }
             }
             const bigMags: Array<bigint> = []

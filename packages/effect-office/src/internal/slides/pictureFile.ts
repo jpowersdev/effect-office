@@ -627,12 +627,82 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (pwl === "auto") return "auto"
     if (pwl.length !== 1 || pwl[0]!.slope[0] !== 0n || cmpRat(pwl[0]!.intercept, baseVal) !== 0) return "auto"
   } else if (relUnits.size > 1) {
-    // Multi-variable exact linear-form decision tree: only accepts constant if every reachable
-    // sign-assignment branch simplifies to the exact same constant (zero false positives).
+    // Multi-variable exact linear-form decision tree with Fourier-Motzkin feasibility pruning:
+    // only accepts constant if no feasible point in R^k_{>=0} can make the expression != baseVal.
     type LinForm = { readonly c: Rat; readonly coeffs: ReadonlyMap<string, Rat> }
-    type Branch = { readonly form: LinForm; readonly constraints: ReadonlyArray<string> }
+    type Ineq = { readonly c: Rat; readonly coeffs: ReadonlyArray<Rat>; readonly strict: boolean }
+    type Branch = { readonly form: LinForm; readonly constraints: ReadonlyArray<Ineq> }
     type MultiRes = ReadonlyArray<Branch> | "auto" | undefined
     const zeroRat: Rat = [0n, 1n]
+    const unitList = Array.from(relUnits).sort()
+    const unitIndex = new Map<string, number>()
+    for (let i = 0; i < unitList.length; i++) unitIndex.set(unitList[i]!, i)
+    const formToIneq = (f: LinForm, strict: boolean): Ineq => {
+      const coeffs: Array<Rat> = []
+      for (let i = 0; i < unitList.length; i++) {
+        coeffs.push(f.coeffs.get(unitList[i]!) ?? zeroRat)
+      }
+      return { c: f.c, coeffs, strict }
+    }
+    const negIneq = (iq: Ineq, strict: boolean): Ineq => ({
+      c: [-iq.c[0], iq.c[1]],
+      coeffs: Arr.map(iq.coeffs, (r) => [-r[0], r[1]] as const),
+      strict
+    })
+    const isFeasible = (ineqs: ReadonlyArray<Ineq>): boolean => {
+      // Exact rational Fourier-Motzkin elimination over u_0, ..., u_{k-1} >= 0.
+      // Returns false only when provably infeasible; conservatively returns true if row cap hit.
+      const k = unitList.length
+      let rows: Array<Ineq> = [...ineqs]
+      for (let j = 0; j < k; j++) {
+        const coeffs: Array<Rat> = []
+        for (let i = 0; i < k; i++) coeffs.push(i === j ? [-1n, 1n] : zeroRat)
+        rows.push({ c: zeroRat, coeffs, strict: false })
+      }
+      for (let v = k - 1; v >= 0; v--) {
+        const pos: Array<Ineq> = []
+        const neg: Array<Ineq> = []
+        const next: Array<Ineq> = []
+        for (const r of rows) {
+          const a = r.coeffs[v]!
+          if (a[0] > 0n) pos.push(r)
+          else if (a[0] < 0n) neg.push(r)
+          else next.push(r)
+        }
+        for (const p of pos) {
+          const ap = p.coeffs[v]!
+          for (const q of neg) {
+            const aq: Rat = [-q.coeffs[v]![0], q.coeffs[v]![1]]
+            const c1 = divRat(p.c, ap)
+            const c2 = divRat(q.c, aq)
+            const nc = c1 !== undefined && c2 !== undefined ? addRat(c1, c2) : undefined
+            if (nc === undefined) return true
+            const nCoeffs: Array<Rat> = []
+            let allZero = true
+            for (let i = 0; i < v; i++) {
+              const t1 = divRat(p.coeffs[i]!, ap)
+              const t2 = divRat(q.coeffs[i]!, aq)
+              const s = t1 !== undefined && t2 !== undefined ? addRat(t1, t2) : undefined
+              if (s === undefined) return true
+              if (s[0] !== 0n) allZero = false
+              nCoeffs.push(s)
+            }
+            const strict = p.strict || q.strict
+            if (allZero) {
+              if (strict ? nc[0] >= 0n : nc[0] > 0n) return false
+            } else {
+              next.push({ c: nc, coeffs: nCoeffs, strict })
+              if (next.length > 128) return true
+            }
+          }
+        }
+        rows = next
+      }
+      for (const r of rows) {
+        if (r.strict ? r.c[0] >= 0n : r.c[0] > 0n) return false
+      }
+      return true
+    }
     const combineLin = (a: LinForm, b: LinForm, sign: 1 | -1): LinForm | undefined => {
       const c = sign === 1 ? addRat(a.c, b.c) : subRat(a.c, b.c)
       if (c === undefined) return undefined
@@ -662,23 +732,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       }
       return { c, coeffs }
     }
-    const constraintKeys = (diff: LinForm): readonly [string, string] | undefined => {
-      const keys = Array.from(diff.coeffs.keys()).sort()
-      const lead = diff.coeffs.get(keys[0]!)!
-      const absLead: Rat = [lead[0] < 0n ? -lead[0] : lead[0], lead[1]]
-      const nc = divRat(diff.c, absLead)
-      if (nc === undefined) return undefined
-      const leParts: Array<string> = [`${nc[0]}/${nc[1]}`]
-      const geParts: Array<string> = [`${-nc[0]}/${nc[1]}`]
-      for (const k of keys) {
-        const nv = divRat(diff.coeffs.get(k)!, absLead)
-        if (nv === undefined) return undefined
-        leParts.push(`${k}:${nv[0]}/${nv[1]}`)
-        geParts.push(`${k}:${-nv[0]}/${nv[1]}`)
-      }
-      return [Arr.join(leParts, ","), Arr.join(geParts, ",")]
-    }
-    const evalMulti = (node: MathAst, constraints: ReadonlyArray<string>): MultiRes => {
+    const evalMulti = (node: MathAst, constraints: ReadonlyArray<Ineq>): MultiRes => {
       if (node._tag === "num") return [{ form: { c: node.rat, coeffs: new Map() }, constraints }]
       if (node._tag === "len") {
         if (node.unit === undefined) return [{ form: { c: node.rat, coeffs: new Map() }, constraints }]
@@ -752,8 +806,6 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
               const win = (op === "min" ? diff.c[0] <= 0n : diff.c[0] >= 0n) ? lb.form : rb.form
               out.push({ form: win, constraints: rb.constraints })
             } else {
-              // All relative CSS units are non-negative (u_i >= 0), so a form whose constant and
-              // every unit coefficient share a sign has a statically known sign everywhere.
               let allNonPos = diff.c[0] <= 0n
               let allNonNeg = diff.c[0] >= 0n
               for (const v of diff.coeffs.values()) {
@@ -765,16 +817,19 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
               } else if (allNonNeg) {
                 out.push({ form: op === "min" ? rb.form : lb.form, constraints: rb.constraints })
               } else {
-                const keys = constraintKeys(diff)
-                if (keys === undefined) return "auto"
-                const [leKey, geKey] = keys
-                if (rb.constraints.includes(leKey)) {
+                const leIneq = formToIneq(diff, false)
+                const geIneq = negIneq(leIneq, false)
+                const leCons = [...rb.constraints, leIneq]
+                const geCons = [...rb.constraints, geIneq]
+                const leOk = isFeasible(leCons)
+                const geOk = isFeasible(geCons)
+                if (leOk && !geOk) {
                   out.push({ form: op === "min" ? lb.form : rb.form, constraints: rb.constraints })
-                } else if (rb.constraints.includes(geKey)) {
+                } else if (geOk && !leOk) {
                   out.push({ form: op === "min" ? rb.form : lb.form, constraints: rb.constraints })
-                } else {
-                  out.push({ form: op === "min" ? lb.form : rb.form, constraints: [...rb.constraints, leKey] })
-                  out.push({ form: op === "min" ? rb.form : lb.form, constraints: [...rb.constraints, geKey] })
+                } else if (leOk && geOk) {
+                  out.push({ form: op === "min" ? lb.form : rb.form, constraints: leCons })
+                  out.push({ form: op === "min" ? rb.form : lb.form, constraints: geCons })
                 }
               }
             }
@@ -808,7 +863,13 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (branches === undefined) return undefined
     if (branches === "auto") return "auto"
     for (const b of branches) {
-      if (b.form.coeffs.size > 0 || cmpRat(b.form.c, baseVal) !== 0) return "auto"
+      if (b.form.coeffs.size === 0 && cmpRat(b.form.c, baseVal) === 0) continue
+      const deltaC = subRat(b.form.c, baseVal)
+      if (deltaC === undefined) return "auto"
+      const deltaForm: LinForm = { c: deltaC, coeffs: b.form.coeffs }
+      const ltIneq = formToIneq(deltaForm, true)
+      const gtIneq = negIneq(ltIneq, true)
+      if (isFeasible([...b.constraints, ltIneq]) || isFeasible([...b.constraints, gtIneq])) return "auto"
     }
   }
   if (baseVal[0] <= 0n) return undefined
