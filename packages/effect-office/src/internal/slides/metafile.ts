@@ -226,11 +226,13 @@ const fillAttrs = (s: DcState): string => {
 }
 
 /** Wraps a raw Windows DIB (`BITMAPINFOHEADER` + palette + bits) in a 14-byte BMP file header. */
-const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number): string | undefined => {
+const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number, invert?: boolean): string | undefined => {
   if (dib.length < 40) return undefined
   const view = new DataView(dib.buffer, dib.byteOffset, dib.byteLength)
   const headerSize = view.getUint32(0, true)
   if (!Num.between(headerSize, { minimum: 40, maximum: dib.length })) return undefined
+  const width = Math.abs(view.getInt32(4, true))
+  const height = Math.abs(view.getInt32(8, true))
   const bitCount = view.getUint16(14, true)
   const compression = view.getUint32(16, true)
   const clrUsed = view.getUint32(32, true)
@@ -238,7 +240,8 @@ const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number): string | undefin
   if (clrUsed > 0) paletteBytes = clrUsed * 4
   else if (bitCount <= 8) paletteBytes = (1 << bitCount) * 4
   else if (compression === 3 && headerSize === 40) paletteBytes = 12
-  const pixelOffset = 14 + (bitsOffset !== undefined ? bitsOffset : headerSize + paletteBytes)
+  const relPixelOff = bitsOffset !== undefined ? bitsOffset : headerSize + paletteBytes
+  const pixelOffset = 14 + relPixelOff
   const out = new Uint8Array(14 + dib.length)
   const outView = new DataView(out.buffer)
   out[0] = 0x42 // 'B'
@@ -246,6 +249,47 @@ const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number): string | undefin
   outView.setUint32(2, out.length, true)
   outView.setUint32(10, pixelOffset, true)
   out.set(dib, 14)
+  if (invert === true) {
+    if (bitCount <= 8) {
+      const palStart = 14 + headerSize
+      const palEnd = Math.min(out.length, palStart + paletteBytes)
+      for (let i = palStart; i + 2 < palEnd; i += 4) {
+        out[i] = out[i]! ^ 0xff
+        out[i + 1] = out[i + 1]! ^ 0xff
+        out[i + 2] = out[i + 2]! ^ 0xff
+      }
+    } else if (compression === 0 && width > 0 && height > 0) {
+      if (bitCount === 24) {
+        const stride = (width * 3 + 3) & ~3
+        for (let y = 0; y < height; y++) {
+          const rowStart = pixelOffset + y * stride
+          const rowEnd = Math.min(out.length, rowStart + width * 3)
+          for (let i = rowStart; i < rowEnd; i++) out[i] = out[i]! ^ 0xff
+        }
+      } else if (bitCount === 32) {
+        const rowBytes = width * 4
+        for (let y = 0; y < height; y++) {
+          const rowStart = pixelOffset + y * rowBytes
+          const rowEnd = Math.min(out.length, rowStart + rowBytes)
+          for (let i = rowStart; i + 2 < rowEnd; i += 4) {
+            out[i] = out[i]! ^ 0xff
+            out[i + 1] = out[i + 1]! ^ 0xff
+            out[i + 2] = out[i + 2]! ^ 0xff
+          }
+        }
+      } else if (bitCount === 16) {
+        const stride = (width * 2 + 3) & ~3
+        for (let y = 0; y < height; y++) {
+          const rowStart = pixelOffset + y * stride
+          const rowEnd = Math.min(out.length, rowStart + width * 2)
+          for (let i = rowStart; i + 1 < rowEnd; i += 2) {
+            out[i] = out[i]! ^ 0xff
+            out[i + 1] = out[i + 1]! ^ 0x7f
+          }
+        }
+      }
+    }
+  }
   return `data:image/bmp;base64,${Base64.encode(out)}`
 }
 
@@ -3689,7 +3733,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const dib = new Uint8Array(cbBmi + cbBits)
             dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
-            const href = dibToBmpDataUrl(dib, cbBmi)
+            const href = dibToBmpDataUrl(dib, cbBmi, dwRop === 0x00330008)
             if (href !== undefined) {
               const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
               const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
@@ -3731,7 +3775,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         }
         break
       case 76: // EMR_BITBLT
-        if (rsize >= 100) {
+      case 77: // EMR_STRETCHBLT
+        if (rsize >= (rtype === 77 ? 108 : 100)) {
           const dx = view.getInt32(off + 24, true)
           const dy = view.getInt32(off + 28, true)
           const cxDest = view.getInt32(off + 32, true)
@@ -3780,13 +3825,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const dib = new Uint8Array(cbBmi + cbBits)
             dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
-            const href = dibToBmpDataUrl(dib, cbBmi)
+            const href = dibToBmpDataUrl(dib, cbBmi, dwRop === 0x00330008)
             if (href !== undefined) {
               const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
               const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
-              const cxSrc = Math.abs(cxDest)
-              const cySrc = Math.abs(cyDest)
-              const cropped = biW > 0 && biH > 0 && cxSrc > 0 && cySrc > 0 &&
+              const cxSrc = rtype === 77 ? view.getInt32(off + 100, true) : Math.abs(cxDest)
+              const cySrc = rtype === 77 ? view.getInt32(off + 104, true) : Math.abs(cyDest)
+              const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
                 (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
               const needsImgMatrix = cropped || rotated || ux - ox < 0 || vy - oy < 0
               if (needsImgMatrix) {
