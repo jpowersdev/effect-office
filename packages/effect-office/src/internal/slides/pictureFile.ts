@@ -23,6 +23,41 @@ const startsWith = (bytes: Uint8Array, text: string): boolean =>
 
 const files = new WeakMap<Uint8Array, PictureFile>()
 
+const svgLengthPx = (raw: string | undefined): number | undefined => {
+  if (raw === undefined) return undefined
+  const m = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(px|pt|in|cm|mm)?\s*$/i.exec(raw)
+  if (m === null) return undefined
+  const v = Number(m[1])
+  if (!Number.isFinite(v) || v <= 0) return undefined
+  const unit = m[2] === undefined ? "px" : Str.toLowerCase(m[2])
+  if (unit === "pt") return v * 96 / 72
+  if (unit === "in") return v * 96
+  if (unit === "cm") return v * 96 / 2.54
+  if (unit === "mm") return v * 96 / 25.4
+  return v
+}
+
+const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
+  const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096))
+  const tag = /<svg\b([^>]*)>/i.exec(head)?.[1]
+  if (tag === undefined) return [96, 96]
+  const wAttr = /\bwidth\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  const hAttr = /\bheight\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  const w = svgLengthPx(wAttr)
+  const h = svgLengthPx(hAttr)
+  if (w !== undefined && h !== undefined) return [w, h]
+  const vb = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  if (vb !== undefined) {
+    const parts = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(vb)), Str.isNonEmpty), Number)
+    if (
+      parts.length === 4 && parts[2]! > 0 && parts[3]! > 0 && Number.isFinite(parts[2]) && Number.isFinite(parts[3])
+    ) {
+      return [w ?? parts[2]!, h ?? parts[3]!]
+    }
+  }
+  return [w ?? 96, h ?? 96]
+}
+
 /** The kind of a picture, and its size in pixels. */
 const inspect = (
   bytes: Uint8Array,
@@ -38,7 +73,10 @@ const inspect = (
     return ["image/bmp", Math.abs(view.getInt32(18, true)), Math.abs(view.getInt32(22, true))]
   }
   if (startsWith(bytes, "RIFF")) return ["image/webp", 96, 96]
-  if (/\.svg$/i.test(path)) return ["image/svg+xml", 96, 96]
+  if (/\.svg$/i.test(path)) {
+    const [w, h] = inspectSvgSize(bytes)
+    return ["image/svg+xml", w, h]
+  }
   return undefined
 }
 

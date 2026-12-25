@@ -465,16 +465,16 @@ const clipUnitSegment = (
     let ny: number
     if ((out & 8) !== 0) {
       ny = 1
-      nx = dy === 0 ? rx : dx === 0 ? rx : rx + (1 - ry) * (dx / dy)
+      nx = dy === 0 || dx === 0 ? rx : (rx - ry * (dx / dy)) + (dx / dy)
     } else if ((out & 4) !== 0) {
       ny = 0
-      nx = dy === 0 ? rx : dx === 0 ? rx : rx + (0 - ry) * (dx / dy)
+      nx = dy === 0 || dx === 0 ? rx : rx - ry * (dx / dy)
     } else if ((out & 2) !== 0) {
       nx = 1
-      ny = dx === 0 ? ry : dy === 0 ? ry : ry + (1 - rx) * (dy / dx)
+      ny = dx === 0 || dy === 0 ? ry : (ry - rx * (dy / dx)) + (dy / dx)
     } else {
       nx = 0
-      ny = dx === 0 ? ry : dy === 0 ? ry : ry + (0 - rx) * (dy / dx)
+      ny = dx === 0 || dy === 0 ? ry : ry - rx * (dy / dx)
     }
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) return undefined
     if (out === c0) {
@@ -1612,12 +1612,21 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   const minorTicksOf = (scale: AxisScale, axis: ChartAxis): ReadonlyArray<number> => {
     const out: Array<number> = []
     if (scale.logBase !== undefined && scale.logBase > 1) {
+      if (scale.min <= 0 || scale.max <= scale.min) return out
       const subMax = Math.min(10, Math.floor(scale.logBase))
-      for (let i = 0; i < scale.ticks.length - 1 && out.length < 500; i++) {
-        const base = scale.ticks[i]!
+      const eStart = Math.floor(Math.log(scale.min) / Math.log(scale.logBase) + 1e-9)
+      const eEnd = Math.floor(Math.log(scale.max) / Math.log(scale.logBase) + 1e-9)
+      if (!Number.isFinite(eStart) || !Number.isFinite(eEnd) || eEnd < eStart) return out
+      const eCount = eEnd - eStart + 1
+      const eStride = Math.max(1, eCount > 50 ? Math.ceil(eCount / 50) : 1)
+      for (let i = 0; i < 60 && out.length < 500; i++) {
+        const e = eStart + i * eStride
+        if (e > eEnd) break
+        const base = scale.logBase ** e
+        if (!Number.isFinite(base) || base <= 0) continue
         for (let k = 2; k < subMax; k++) {
           const v = base * k
-          if (v > scale.min && v < scale.max) out.push(v)
+          if (Number.isFinite(v) && v > scale.min && v < scale.max) out.push(v)
         }
       }
       return out
@@ -1630,7 +1639,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const total = Math.floor(rawCount + 1e-6)
     const stride = total > 500 ? Math.ceil(total / 500) : 1
     const majorSet = scale.ticks
-    for (let i = 1; i < total && out.length < 500; i += stride) {
+    for (let i = 1; i <= total && out.length < 500; i += stride) {
       const v = scale.min + i * mStep
       if (v <= scale.min || v >= scale.max) continue
       const isMajor = Arr.some(majorSet, (mt) => Math.abs(mt - v) < mStep * 1e-3)
