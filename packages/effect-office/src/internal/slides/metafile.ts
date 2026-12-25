@@ -660,6 +660,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   >()
   let pathDirectLoopCount = 0
   let pathArcPartsCount = 0
+  const pathArcPartIndices = new Set<number>()
   let pathConnX0: number | undefined
   let pathConnY0: number | undefined
   let pathConnDx = 0
@@ -1037,6 +1038,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const [px, py] = mapPt(state, state.cx, state.cy)
             pathParts.push(`M${shown(px)} ${shown(py)}`)
             pathArcPartsCount++
+            pathArcPartIndices.add(pathParts.length - 1)
             pathAtCp = true
             pathConnX0 = px
             pathConnY0 = py
@@ -1528,7 +1530,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   pathConnCollinear = false
                 }
               }
-              if (remDelta === 0 && pathConnCollinear) pathArcPartsCount++
+              if (remDelta === 0 && pathConnCollinear) {
+                pathArcPartsCount++
+                pathArcPartIndices.add(pathParts.length - 1)
+              }
               pathAtCp = true
             } else {
               emit(`<path fill="none"${strokeAttrs(state, minStroke)} d="${d}"/>`)
@@ -1734,6 +1739,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
         pathArcPartsCount = 0
+        pathArcPartIndices.clear()
         pathConnX0 = undefined
         pathConnY0 = undefined
         pathConnDx = 0
@@ -1898,8 +1904,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               compArc: typeof pathArcTurns,
               compDirect: typeof pathDirectTurns,
               maxTotalLoops: bigint,
-              pureArcs: boolean
+              compNonArcCount: bigint
             ): void => {
+              const pureArcs = compNonArcCount === 0n
               const compTotals = new Map<string, bigint>()
               for (const [key, entry] of compArc.entries()) {
                 compTotals.set(key, entry.turns + (compDirect.get(key)?.turns ?? 0n))
@@ -1966,11 +1973,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const hasOverflow = totalAbsSum > maxTotalLoops
               const exactTargets = new Map<string, bigint>()
               let exactSolved = false
-              if (hasOverflow && pureArcs && compArc.size <= 14) {
+              if (hasOverflow && compArc.size <= 14 && compNonArcCount <= 64n) {
                 // Exact rational RREF solver over pairwise-overlapping cliques in device-space winding
                 // (turns * orient): finds a scaled integer vector x_i (same signs & parities,
-                // sum |x_i - direct_i| <= maxTotalLoops) that preserves EVERY zero-sum clique (A x = b)
-                // and EVERY non-zero clique (sum != 0).
+                // sum |x_i - direct_i| <= maxTotalLoops) that preserves EVERY clique with
+                // |tSum| <= compNonArcCount exactly (A x = b) and keeps every other clique strictly
+                // outside [-compNonArcCount, +compNonArcCount].
                 const varKeys: Array<string> = []
                 const varTotals: Array<bigint> = []
                 const varDirects: Array<bigint> = []
@@ -2019,7 +2027,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       }
                     }
                   }
-                  const zeroRows: Array<{ readonly varMask: number; readonly fixedSum: bigint }> = []
+                  const zeroRows: Array<{ readonly varMask: number; readonly rhs: bigint }> = []
                   const nonZeroChecks: Array<{ readonly varMask: number; readonly fixedSum: bigint }> = []
                   let cliqueVisits = 0
                   const enumCliques = (
@@ -2031,8 +2039,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   ): void => {
                     if (++cliqueVisits > 40000) return
                     if (vMask !== 0) {
-                      if (tSum === 0n) zeroRows.push({ varMask: vMask, fixedSum: fSum })
-                      else nonZeroChecks.push({ varMask: vMask, fixedSum: fSum })
+                      const absSumT = tSum < 0n ? -tSum : tSum
+                      if (absSumT <= compNonArcCount) {
+                        zeroRows.push({ varMask: vMask, rhs: tSum - fSum })
+                      } else {
+                        nonZeroChecks.push({ varMask: vMask, fixedSum: fSum })
+                      }
                     }
                     for (let i = start; i < nAll; i++) {
                       if ((candMask & (1 << i)) === 0) continue
@@ -2063,7 +2075,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     for (const zr of zeroRows) {
                       const row: Array<Q> = []
                       for (let c = 0; c < nVars; c++) row.push((zr.varMask & (1 << c)) !== 0 ? [1n, 1n] : [0n, 1n])
-                      row.push([-zr.fixedSum, 1n])
+                      row.push([zr.rhs, 1n])
                       mat.push(row)
                     }
                     const pivotCols: Array<number> = []
@@ -2146,7 +2158,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           for (let i = 0; i < nVars; i++) {
                             if ((chk.varMask & (1 << i)) !== 0) s += x[i]!
                           }
-                          if (s === 0n) cnt++
+                          const absS = s < 0n ? -s : s
+                          if (absS <= compNonArcCount) cnt++
                         }
                         return cnt
                       }
@@ -2590,7 +2603,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     if (fixedShift === 0n && rBounds.length >= 2) handledSubsets.push(rBounds)
                     return true
                   }
-                  const nonArcCount = pureArcs ? 0n : BigInt(Math.max(0, pathParts.length - pathArcPartsCount))
+                  const nonArcCount = compNonArcCount
                   const maxCancelDiff = nonOverSum + nonArcCount
                   if (restMany.length >= 2) {
                     let restAbsSum = 0n
@@ -3174,10 +3187,36 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
               }
             }
-            const pureArcs = pathParts.length === pathArcPartsCount
-            if (pureArcs && pathArcTurns.size > 1) {
+            // Compute bounding boxes of any non-arc figures in pathParts so disjoint shapes
+            // (e.g. a rectangle outside the circles) never disable per-component RREF/GCD/isolation.
+            type NonArcBox = {
+              readonly minX: number
+              readonly minY: number
+              readonly maxX: number
+              readonly maxY: number
+              readonly weight: bigint
+            }
+            const nonArcBoxes: Array<NonArcBox> = []
+            let unknownNonArcWeight = 0n
+            for (let idx = 0; idx < pathParts.length; idx++) {
+              if (pathArcPartIndices.has(idx)) continue
+              const d = pathParts[idx]!
+              let mCount = 0
+              for (let ci = 0; ci < d.length; ci++) {
+                const ch = d[ci]
+                if (ch === "M" || ch === "m") mCount++
+              }
+              const weight = BigInt(Math.max(1, mCount))
+              const pb = pathBounds(d)
+              if (pb === undefined) {
+                unknownNonArcWeight += weight
+              } else {
+                nonArcBoxes.push({ minX: pb[0], minY: pb[1], maxX: pb[2], maxY: pb[3], weight })
+              }
+            }
+            if (unknownNonArcWeight === 0n && pathArcTurns.size >= 1) {
               // Partition ellipses into geometrically overlapping connected components by exact
-              // device-space AABB so disjoint components never interfere with each other's windings.
+              // device-space AABB so disjoint components (and disjoint non-arc shapes) never interfere.
               type BoxNode = {
                 readonly key: string
                 readonly minX: number
@@ -3210,6 +3249,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               type ArcComp = {
                 readonly compArc: typeof pathArcTurns
                 readonly compDirect: typeof pathDirectTurns
+                readonly compNonArcCount: bigint
                 readonly minLoops: bigint
               }
               const comps: Array<ArcComp> = []
@@ -3219,12 +3259,25 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 visited[i] = 1
                 const compArc: typeof pathArcTurns = new Map()
                 const compDirect: typeof pathDirectTurns = new Map()
+                const usedNonArc = new Set<number>()
+                let compNonArcCount = 0n
                 for (let qIdx = 0; qIdx < queue.length; qIdx++) {
                   const cur = nodes[queue[qIdx]!]!
                   const ae = pathArcTurns.get(cur.key)
                   if (ae !== undefined) compArc.set(cur.key, ae)
                   const de = pathDirectTurns.get(cur.key)
                   if (de !== undefined) compDirect.set(cur.key, de)
+                  for (let ni = 0; ni < nonArcBoxes.length; ni++) {
+                    if (usedNonArc.has(ni)) continue
+                    const nb = nonArcBoxes[ni]!
+                    if (
+                      cur.maxX >= nb.minX - 1e-6 && nb.maxX >= cur.minX - 1e-6 &&
+                      cur.maxY >= nb.minY - 1e-6 && nb.maxY >= cur.minY - 1e-6
+                    ) {
+                      usedNonArc.add(ni)
+                      compNonArcCount += nb.weight
+                    }
+                  }
                   for (let j = 0; j < nodes.length; j++) {
                     if (visited[j] === 1) continue
                     const oth = nodes[j]!
@@ -3239,11 +3292,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
                 if (compArc.size > 0) {
                   let minLoops = 0n
-                  if (compArc.size === 1 && compDirect.size === 0) {
+                  if (compNonArcCount === 0n && compArc.size === 1 && compDirect.size === 0) {
                     for (const e of compArc.values()) minLoops = e.turns === 0n ? 2n : e.turns % 2n === 0n ? 2n : 1n
                   } else {
                     let g = 0n
-                    if (compDirect.size === 0) {
+                    if (compNonArcCount === 0n && compDirect.size === 0) {
                       for (const e of compArc.values()) {
                         if (e.turns !== 0n) g = g === 0n ? (e.turns < 0n ? -e.turns : e.turns) : gcdBig(g, e.turns)
                       }
@@ -3257,7 +3310,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       minLoops += absN === 0n && d === 0n ? 2n : absN
                     }
                   }
-                  comps.push({ compArc, compDirect, minLoops })
+                  comps.push({ compArc, compDirect, compNonArcCount, minLoops })
                 }
               }
               // Allocate global 32768-loop budget so non-overflowing components keep their exact
@@ -3272,12 +3325,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const cArc = BigInt(c.compArc.size)
                 const fairShare = remArcCount > 0n ? (remBudget * cArc) / remArcCount : remBudget
                 const budget = c.minLoops <= fairShare ? c.minLoops : fairShare > 4n * cArc ? fairShare : 4n * cArc
-                emitArcComponent(c.compArc, c.compDirect, budget, true)
+                emitArcComponent(c.compArc, c.compDirect, budget, c.compNonArcCount)
                 remBudget = remBudget > budget ? remBudget - budget : 0n
                 remArcCount -= cArc
               }
             } else {
-              emitArcComponent(pathArcTurns, pathDirectTurns, 32768n, pureArcs)
+              let totalNonArc = unknownNonArcWeight
+              for (const nb of nonArcBoxes) totalNonArc += nb.weight
+              emitArcComponent(pathArcTurns, pathDirectTurns, 32768n, totalNonArc)
             }
           }
           pathArcTurns.clear()
@@ -3285,6 +3340,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
         pathArcPartsCount = 0
+        pathArcPartIndices.clear()
         inPath = false
         pathAtCp = false
         break
@@ -3296,11 +3352,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
         pathArcPartsCount = 0
+        pathArcPartIndices.clear()
         break
       case 61: // EMR_CLOSEFIGURE
         if (inPath) {
           pathParts.push("Z")
-          if (pathConnCollinear) pathArcPartsCount++
+          if (pathConnCollinear) {
+            pathArcPartsCount++
+            pathArcPartIndices.add(pathParts.length - 1)
+          }
           pathAtCp = false
         }
         break
