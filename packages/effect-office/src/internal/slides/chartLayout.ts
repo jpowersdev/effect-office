@@ -187,9 +187,17 @@ export const computeScale = (options: {
   const ticks: Array<number> = []
   const ulp = Math.max(Math.abs(outMin), Math.abs(outMax)) * Number.EPSILON * 4
   const countEps = Num.clamp(ulp / step, { minimum: 1e-6, maximum: 0.25 })
-  const rawSteps = (outMax - outMin) / step + countEps
+  const rawSteps = Number.isFinite(outMax - outMin)
+    ? (outMax - outMin) / step + countEps
+    : (outMax / step - outMin / step) + countEps
   const maxTicks = 500
-  const spanTol = Math.max(ulp, Math.abs(outMax - outMin) * 1e-4)
+  const spanAbs = Number.isFinite(outMax - outMin)
+    ? Math.abs(outMax - outMin)
+    : Math.abs(outMax * 0.5 - outMin * 0.5) * 2
+  const spanTol = Math.max(
+    ulp,
+    Number.isFinite(spanAbs) ? spanAbs * 1e-4 : Math.abs(outMax * 0.5 - outMin * 0.5) * 2e-4
+  )
   const maxTol = Math.min(step * 1e-4, spanTol)
   if (!Number.isFinite(rawSteps)) {
     const fallbackCount = 6
@@ -208,8 +216,11 @@ export const computeScale = (options: {
     const totalSteps = Math.max(0, Math.floor(rawSteps))
     const stride = totalSteps + 1 > maxTicks ? Math.ceil((totalSteps + 1) / maxTicks) : 1
     for (let i = 0; i <= totalSteps && ticks.length < maxTicks; i += stride) {
-      const raw = i === 0 ? outMin : cleanTick(outMin + i * step, step)
+      const direct = outMin + i * step
+      const rawVal = Number.isFinite(direct) ? direct : (outMin * 0.5 + i * (step * 0.5)) * 2
+      const raw = i === 0 ? outMin : cleanTick(rawVal, step)
       if (
+        Number.isFinite(raw) &&
         Num.between(raw, { minimum: outMin - maxTol, maximum: outMax + maxTol }) &&
         (ticks.length === 0 || raw > ticks[ticks.length - 1]!)
       ) {

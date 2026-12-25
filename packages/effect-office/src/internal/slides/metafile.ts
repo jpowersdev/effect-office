@@ -424,6 +424,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     if (el !== "") body.push(wrapClip(el, state.clipId, state.maskId))
   }
 
+  const maskOpen = (id: string): string =>
+    `<mask id="${id}" maskUnits="userSpaceOnUse" x="${shown(vbX)}" y="${shown(vbY)}" width="${shown(vbW)}" height="${
+      shown(vbH)
+    }">`
+
   const fullMaskRect = (fill: string, extra = ""): string =>
     `<rect x="${shown(vbX)}" y="${shown(vbY)}" width="${shown(vbW)}" height="${shown(vbH)}" fill="${fill}"${extra}/>`
 
@@ -444,7 +449,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         // RGN_XOR or RGN_DIFF against unrestricted canvas = Canvas \ P
         const id = `m${clipCount++}`
         defs.push(
-          `<mask id="${id}">${fullMaskRect("#ffffff")}<path fill="#000000" fill-rule="${rule}" d="${d}"/></mask>`
+          `${maskOpen(id)}${fullMaskRect("#ffffff")}<path fill="#000000" fill-rule="${rule}" d="${d}"/></mask>`
         )
         state.maskId = id
         state.clipId = undefined
@@ -470,7 +475,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     let prevMask = state.maskId
     if (prevMask === undefined && state.clipId !== undefined) {
       const liftId = `m${clipCount++}`
-      defs.push(`<mask id="${liftId}">${fullMaskRect("#ffffff", ` clip-path="url(#${state.clipId})"`)}</mask>`)
+      defs.push(`${maskOpen(liftId)}${fullMaskRect("#ffffff", ` clip-path="url(#${state.clipId})"`)}</mask>`)
       prevMask = liftId
     }
     if (prevMask === undefined) return
@@ -479,21 +484,21 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     const id = `m${clipCount++}`
     if (iMode === 1) {
       // RGN_AND: prev ∩ P
-      defs.push(`<mask id="${id}"><g mask="url(#${prevMask})">${white}</g></mask>`)
+      defs.push(`${maskOpen(id)}<g mask="url(#${prevMask})">${white}</g></mask>`)
     } else if (iMode === 2) {
       // RGN_OR: prev ∪ P
-      defs.push(`<mask id="${id}">${fullMaskRect("#ffffff", ` mask="url(#${prevMask})"`)}${white}</mask>`)
+      defs.push(`${maskOpen(id)}${fullMaskRect("#ffffff", ` mask="url(#${prevMask})"`)}${white}</mask>`)
     } else if (iMode === 4) {
       // RGN_DIFF: prev \ P
-      defs.push(`<mask id="${id}">${fullMaskRect("#ffffff", ` mask="url(#${prevMask})"`)}${black}</mask>`)
+      defs.push(`${maskOpen(id)}${fullMaskRect("#ffffff", ` mask="url(#${prevMask})"`)}${black}</mask>`)
     } else if (iMode === 3) {
       // RGN_XOR: (prev \ P) ∪ (P \ prev)
       const invId = `m${clipCount++}`
       defs.push(
-        `<mask id="${invId}">${fullMaskRect("#ffffff")}${fullMaskRect("#000000", ` mask="url(#${prevMask})"`)}</mask>`
+        `${maskOpen(invId)}${fullMaskRect("#ffffff")}${fullMaskRect("#000000", ` mask="url(#${prevMask})"`)}</mask>`
       )
       defs.push(
-        `<mask id="${id}"><g mask="url(#${prevMask})">${
+        `${maskOpen(id)}<g mask="url(#${prevMask})">${
           fullMaskRect("#ffffff")
         }${black}</g><g mask="url(#${invId})">${white}</g></mask>`
       )
@@ -1142,6 +1147,45 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const rule = state.polyFillMode === 2 ? "nonzero" : "evenodd"
           applyEmfClip(d, rule, iMode)
           pathParts = []
+        }
+        break
+      case 26: // EMR_OFFSETCLIPRGN
+        if (rsize >= 16 && (state.clipId !== undefined || state.maskId !== undefined)) {
+          const dxLog = view.getInt32(off + 8, true)
+          const dyLog = view.getInt32(off + 12, true)
+          const [ox0, oy0] = mapPt(state, 0, 0)
+          const [ox1, oy1] = mapPt(state, dxLog, dyLog)
+          const dx = ox1 - ox0
+          const dy = oy1 - oy0
+          if (dx !== 0 || dy !== 0) {
+            if (state.clipRect !== undefined && state.maskId === undefined) {
+              const l = state.clipRect[0] + dx
+              const t = state.clipRect[1] + dy
+              const r = state.clipRect[2] + dx
+              const b = state.clipRect[3] + dy
+              state.clipRect = [l, t, r, b]
+              const id = `c${clipCount++}`
+              defs.push(
+                `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${
+                  shown(Math.max(0, r - l))
+                }" height="${shown(Math.max(0, b - t))}"/></clipPath>`
+              )
+              state.clipId = id
+            } else {
+              const id = `m${clipCount++}`
+              const attr = state.maskId !== undefined
+                ? ` mask="url(#${state.maskId})"`
+                : ` clip-path="url(#${state.clipId})"`
+              defs.push(
+                `${maskOpen(id)}<g transform="translate(${shown(dx)} ${shown(dy)})">${
+                  fullMaskRect("#ffffff", attr)
+                }</g></mask>`
+              )
+              state.maskId = id
+              state.clipId = undefined
+              state.clipRect = undefined
+            }
+          }
         }
         break
       case 29: // EMR_EXCLUDECLIPRECT

@@ -25,7 +25,7 @@ const files = new WeakMap<Uint8Array, PictureFile>()
 
 const svgLengthPx = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined
-  const m = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(px|pt|pc|in|cm|mm|q)?\s*$/i.exec(raw)
+  const m = /^\s*\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|pc|in|cm|mm|q)?\s*$/i.exec(raw)
   if (m === null) return undefined
   const v = Number(m[1])
   if (!Number.isFinite(v) || v <= 0) return undefined
@@ -40,7 +40,9 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
 }
 
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
-  const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096))
+  const head = Str.replace(/<!--[\s\S]*?-->/g, "")(
+    new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096))
+  )
   const tag = /<svg\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(head)?.[1]
   if (tag === undefined) return [96, 96]
   let wAttr: string | undefined
