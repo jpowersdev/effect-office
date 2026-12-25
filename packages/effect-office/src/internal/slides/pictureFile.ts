@@ -775,9 +775,17 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (r2 > 0 && Number.isFinite(r2)) return r2
         return p / c
       }
-      if (w !== undefined) return [w, mulDiv(w, parts[3]!, parts[2]!)]
-      if (h !== undefined) return [mulDiv(h, parts[2]!, parts[3]!), h]
-      return [parts[2]! * 0.75, parts[3]! * 0.75]
+      if (w !== undefined) {
+        const dh = mulDiv(w, parts[3]!, parts[2]!)
+        return [w, Number.isFinite(dh) && dh > 0 ? dh : 72]
+      }
+      if (h !== undefined) {
+        const dw = mulDiv(h, parts[2]!, parts[3]!)
+        return [Number.isFinite(dw) && dw > 0 ? dw : 72, h]
+      }
+      const vw = parts[2]! * 0.75
+      const vh = parts[3]! * 0.75
+      return [Number.isFinite(vw) && vw > 0 ? vw : 72, Number.isFinite(vh) && vh > 0 ? vh : 72]
     }
   }
   return [w ?? 72, h ?? 72]

@@ -1423,7 +1423,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             }
             const fullTurnsNum = Math.trunc(absSweep / 360)
-            if (absSweep <= 360 * 64 && (!inPath || fullTurnsNum <= 4 || pathDirectLoopCount + fullTurnsNum <= 16384)) {
+            const directTurnCap = state.pen.style !== 0 ? 512 : 64
+            if (
+              absSweep <= 360 * directTurnCap &&
+              (!inPath || fullTurnsNum <= 4 || pathDirectLoopCount + fullTurnsNum <= 16384)
+            ) {
               for (let t = 0; t < fullTurnsNum; t++) {
                 buildArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI, parts)
               }
@@ -1920,13 +1924,46 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
             const hasOverflow = totalAbsSum > maxTotalLoops
-            // Shifting a single overflowing opposite-sign pair by an even constant preserves ALL subset
-            // winding sums and parities (e.g. +40071, -40000, -71 -> +10921, -10850, -71).
-            const evenShift = hasOverflow && maxOverNeeded > maxPerEntry
-              ? ((maxOverNeeded - maxPerEntry + 1n) / 2n) * 2n
-              : 0n
-            const canUniformShift = hasOverflow && evenShift > 0n && overPosCount === 1 && overNegCount === 1 &&
-              minOverAbs >= 0n && minOverAbs - evenShift > nonOverSum + 1n
+            // Shifting a 1:k overflowing opposite-sign group (1 entry on one side shifted by k*s,
+            // k entries on the opposite side each shifted by s, with even s) preserves the exact
+            // full-intersection winding sum AND all parities (e.g. +40001, -20000, -20001 -> +10921, -5460, -5461).
+            const isOneToMany = (overPosCount === 1 && overNegCount >= 1) || (overNegCount === 1 && overPosCount >= 1)
+            const singleIsPos = overPosCount === 1 && overNegCount >= 1
+            const kMany = BigInt(singleIsPos ? overNegCount : overPosCount)
+            let singleOverNeeded = 0n
+            let manyOverNeeded = 0n
+            let singleOverAbs = 0n
+            let minManyOverAbs = -1n
+            if (hasOverflow && isOneToMany) {
+              for (const [key, t] of totals.entries()) {
+                const direct = pathDirectTurns.get(key)?.turns ?? 0n
+                const st = t / gcdDiv
+                const neededRaw = st - direct
+                const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
+                if (neededAbs <= maxPerEntry) continue
+                const a = st < 0n ? -st : st
+                const isSingle = singleIsPos ? st > 0n : st < 0n
+                if (isSingle) {
+                  singleOverNeeded = neededAbs
+                  singleOverAbs = a
+                } else {
+                  if (neededAbs > manyOverNeeded) manyOverNeeded = neededAbs
+                  if (minManyOverAbs < 0n || a < minManyOverAbs) minManyOverAbs = a
+                }
+              }
+            }
+            let unitShift = 0n
+            if (hasOverflow && isOneToMany) {
+              const sFromSingle = singleOverNeeded > maxPerEntry
+                ? (singleOverNeeded - maxPerEntry + kMany - 1n) / kMany
+                : 0n
+              const sFromMany = manyOverNeeded > maxPerEntry ? manyOverNeeded - maxPerEntry : 0n
+              const rawS = sFromSingle > sFromMany ? sFromSingle : sFromMany
+              unitShift = ((rawS + 1n) / 2n) * 2n
+            }
+            const canUniformShift = hasOverflow && isOneToMany && unitShift > 0n &&
+              singleOverAbs - kMany * unitShift > nonOverSum + 1n &&
+              minManyOverAbs >= 0n && minManyOverAbs - unitShift > nonOverSum + 1n
             const bigMags: Array<bigint> = []
             const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
             const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
@@ -1947,7 +1984,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               if (!hasOverflow) {
                 target = total
               } else if (canUniformShift && rawNeededAbs > maxPerEntry) {
-                const shifted = absT - evenShift
+                const isSingle = singleIsPos ? total > 0n : total < 0n
+                const deltaShift = isSingle ? kMany * unitShift : unitShift
+                const shifted = absT - deltaShift
                 target = total < 0n ? -shifted : shifted
               } else if (canUniformShift) {
                 target = total
