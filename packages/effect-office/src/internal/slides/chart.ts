@@ -1951,21 +1951,30 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       Math.abs(dateRange.min) < 1e7 && Math.abs(dateRange.max) < 1e7
     ) {
       const epochMs = parsed.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
-      const startParts = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + Math.round(dateRange.min) * 86_400_000))
-      const startY = startParts.year
-      const startM = startParts.month - 1
-      const startD = startParts.day
+      const serialToYmd = (serial: number): readonly [number, number, number] => {
+        const s = Math.round(serial)
+        if (!parsed.date1904 && s === 60) return [1900, 1, 29]
+        const adj = !parsed.date1904 && s < 60 ? s + 1 : s
+        const p = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + adj * 86_400_000))
+        return [p.year, p.month - 1, p.day]
+      }
+      const ymdToSerial = (y: number, m: number, d: number): number => {
+        if (!parsed.date1904 && y === 1900 && m === 1 && d === 29) return 60
+        const raw = (Date.UTC(y, m, d) - epochMs) / 86_400_000
+        return !parsed.date1904 && raw <= 60 ? raw - 1 : raw
+      }
+      const [startY, startM, startD] = serialToYmd(dateRange.min)
       const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
       const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
-      const endParts = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + Math.ceil(limit) * 86_400_000))
-      const totalMonthsSpan = (endParts.year - startY) * 12 + (endParts.month - 1 - startM)
+      const [endY, endM] = serialToYmd(Math.ceil(limit))
+      const totalMonthsSpan = (endY - startY) * 12 + (endM - startM)
       const totalUnits = axis.majorTimeUnit === "years"
-        ? Math.max(0, Math.ceil((endParts.year - startY + 1) / step))
+        ? Math.max(0, Math.ceil((endY - startY + 1) / step))
         : Math.max(0, Math.ceil((totalMonthsSpan + 1) / step))
       const stride = totalUnits > 500 ? Math.ceil(totalUnits / 500) : 1
       const daysInMonth = (y: number, m: number): number =>
         m === 1
-          ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
+          ? ((!parsed.date1904 && y === 1900) || (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
           : m === 3 || m === 5 || m === 8 || m === 10
           ? 30
           : 31
@@ -1976,8 +1985,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const ty = Math.floor(totalM / 12)
         const tm = totalM - ty * 12
         const td = Math.min(startD, daysInMonth(ty, tm))
-        const ms = Date.UTC(ty, tm, td)
-        const serial = (ms - epochMs) / 86_400_000
+        const serial = ymdToSerial(ty, tm, td)
         if (serial > limit) break
         const rawFrac = (serial - dateRange.min) / slots
         if (Number.isFinite(rawFrac) && rawFrac >= -1e-6 && rawFrac <= 1 + 1e-6) {

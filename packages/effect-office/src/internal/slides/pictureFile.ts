@@ -311,17 +311,17 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       return undefined
     }
     const px = unit === "pt"
-      ? v * 96 / 72
+      ? v * (96 / 72)
       : unit === "pc"
       ? v * 16
       : unit === "in"
       ? v * 96
       : unit === "cm"
-      ? v * 96 / 2.54
+      ? v * (96 / 2.54)
       : unit === "mm"
-      ? v * 96 / 25.4
+      ? v * (96 / 25.4)
       : unit === "q"
-      ? v * 96 / 101.6
+      ? v * (96 / 101.6)
       : v
     return { value: px, isLength: true, isRelative: false }
   }
@@ -346,12 +346,12 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   if (unitId === undefined || unitId.end !== rest.length) return undefined
   const unit = Str.toLowerCase(unitId.ident)
   if (unit === "px") return v
-  if (unit === "pt") return v * 96 / 72
+  if (unit === "pt") return v * (96 / 72)
   if (unit === "pc") return v * 16
   if (unit === "in") return v * 96
-  if (unit === "cm") return v * 96 / 2.54
-  if (unit === "mm") return v * 96 / 25.4
-  if (unit === "q") return v * 96 / 101.6
+  if (unit === "cm") return v * (96 / 2.54)
+  if (unit === "mm") return v * (96 / 25.4)
+  if (unit === "q") return v * (96 / 101.6)
   return undefined
 }
 

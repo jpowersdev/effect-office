@@ -1673,14 +1673,42 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const maxTotalLoops = 16384n
           const entryCount = BigInt(Math.max(1, pathArcTurns.size))
           const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
+          // If any scaled entry exceeds maxPerEntry, preserve distinct magnitude ordering in the
+          // top band of maxPerEntry so concentric arcs like (+8194, -8192) don't collapse to 0.
+          let hasOverflow = false
+          for (const t of totals.values()) {
+            if (((t < 0n ? -t : t) / gcdDiv) > maxPerEntry) {
+              hasOverflow = true
+              break
+            }
+          }
+          const bigMags: Array<bigint> = []
+          const rankReserve = hasOverflow ? entryCount * 2n + 2n : 0n
+          const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
+          if (hasOverflow && rankThreshold < maxPerEntry) {
+            for (const t of totals.values()) {
+              const a = (t < 0n ? -t : t) / gcdDiv
+              if (a > rankThreshold && !bigMags.includes(a)) bigMags.push(a)
+            }
+            bigMags.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+          }
           let totalEmitted = 0n
           for (const [key, entry] of pathArcTurns.entries()) {
             const direct = pathDirectTurns.get(key) ?? 0n
             const total = totals.get(key)! / gcdDiv
             const absT = total < 0n ? -total : total
             let target: bigint
-            if (absT <= maxPerEntry) {
+            if (absT <= rankThreshold) {
               target = total
+            } else if (bigMags.length > 0) {
+              const rank = BigInt(bigMags.indexOf(absT))
+              let cap = rankThreshold + 2n + rank * 2n
+              if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
+              if (cap > maxPerEntry) {
+                cap = maxPerEntry
+                if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
+              }
+              target = total < 0n ? -cap : cap
             } else {
               let cap = maxPerEntry
               if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
