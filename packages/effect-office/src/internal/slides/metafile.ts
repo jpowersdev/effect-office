@@ -343,7 +343,18 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       return
     }
     if (state.maskId === undefined && state.clipId === undefined) {
-      if (iMode === 4) return // RGN_DIFF with no prior clip: nothing to subtract from
+      if (iMode === 2) return // RGN_OR with unrestricted canvas stays unrestricted
+      if (iMode === 3 || iMode === 4) {
+        // RGN_XOR or RGN_DIFF against unrestricted canvas = Canvas \ P
+        const id = `m${clipCount++}`
+        defs.push(
+          `<mask id="${id}">${fullMaskRect("#ffffff")}<path fill="#000000" fill-rule="${rule}" d="${d}"/></mask>`
+        )
+        state.maskId = id
+        state.clipId = undefined
+        state.clipRect = undefined
+        return
+      }
       const id = `c${clipCount++}`
       defs.push(`<clipPath id="${id}"><path clip-rule="${rule}" d="${d}"/></clipPath>`)
       state.clipId = id
@@ -680,6 +691,46 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               } ${shown(c6x)} ${shown(c6y)} ${shown(e0)} ${shown(e1)}C${shown(c7x)} ${shown(c7y)} ${shown(c8x)} ${
                 shown(c8y)
               } ${shown(a0)} ${shown(a1)}Z`
+            } else if (rtype === 44 && rsize >= 32) {
+              const l = Math.min(rawL, rawR)
+              const r = Math.max(rawL, rawR)
+              const t = Math.min(rawT, rawB)
+              const b = Math.max(rawT, rawB)
+              const rx = Math.min((r - l) / 2, Math.abs(view.getInt32(off + 24, true)) / 2)
+              const ry = Math.min((b - t) / 2, Math.abs(view.getInt32(off + 28, true)) / 2)
+              if (rx > 0 || ry > 0) {
+                const k = 0.5522847498
+                const m = (x: number, y: number) => mapPt(state, x, y)
+                const [s0, s1] = m(l + rx, t)
+                const [e0, e1] = m(r - rx, t)
+                const [c1x, c1y] = m(r - rx + rx * k, t)
+                const [c2x, c2y] = m(r, t + ry - ry * k)
+                const [f0, f1] = m(r, t + ry)
+                const [g0, g1] = m(r, b - ry)
+                const [c3x, c3y] = m(r, b - ry + ry * k)
+                const [c4x, c4y] = m(r - rx + rx * k, b)
+                const [h0, h1] = m(r - rx, b)
+                const [j0, j1] = m(l + rx, b)
+                const [c5x, c5y] = m(l + rx - rx * k, b)
+                const [c6x, c6y] = m(l, b - ry + ry * k)
+                const [n0, n1] = m(l, b - ry)
+                const [q0, q1] = m(l, t + ry)
+                const [c7x, c7y] = m(l, t + ry - ry * k)
+                const [c8x, c8y] = m(l + rx - rx * k, t)
+                d = `M${shown(s0)} ${shown(s1)}L${shown(e0)} ${shown(e1)}C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${
+                  shown(c2y)
+                } ${shown(f0)} ${shown(f1)}L${shown(g0)} ${shown(g1)}C${shown(c3x)} ${shown(c3y)} ${shown(c4x)} ${
+                  shown(c4y)
+                } ${shown(h0)} ${shown(h1)}L${shown(j0)} ${shown(j1)}C${shown(c5x)} ${shown(c5y)} ${shown(c6x)} ${
+                  shown(c6y)
+                } ${shown(n0)} ${shown(n1)}L${shown(q0)} ${shown(q1)}C${shown(c7x)} ${shown(c7y)} ${shown(c8x)} ${
+                  shown(c8y)
+                } ${shown(s0)} ${shown(s1)}Z`
+              } else {
+                d = `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+                  shown(p3[0])
+                } ${shown(p3[1])}Z`
+              }
             } else {
               d = `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
                 shown(p3[0])
@@ -902,8 +953,23 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 30: // EMR_INTERSECTCLIPRECT
         if (rsize >= 24) {
-          const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
-          const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
+          const rawL = view.getInt32(off + 8, true)
+          const rawT = view.getInt32(off + 12, true)
+          const rawR = view.getInt32(off + 16, true)
+          const rawB = view.getInt32(off + 20, true)
+          if (state.m12 !== 0 || state.m21 !== 0) {
+            const p0 = mapPt(state, rawL, rawT)
+            const p1 = mapPt(state, rawR, rawT)
+            const p2 = mapPt(state, rawR, rawB)
+            const p3 = mapPt(state, rawL, rawB)
+            const d = `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${
+              shown(p2[1])
+            }L${shown(p3[0])} ${shown(p3[1])}Z`
+            applyEmfClip(d, "nonzero", 1)
+            break
+          }
+          const [x1, y1] = mapPt(state, rawL, rawT)
+          const [x2, y2] = mapPt(state, rawR, rawB)
           let l = Math.min(x1, x2)
           let t = Math.min(y1, y2)
           let r = Math.max(x1, x2)
@@ -955,9 +1021,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const nCount = view.getUint32(off + 24, true)
             const rgnEnd = Math.min(end, off + 16 + cbRgnData)
             const rectDs: Array<string> = []
-            if (nCount > 0 && off + 48 + Math.min(nCount, 4096) * 16 <= rgnEnd) {
-              const count = Math.min(nCount, 4096)
-              for (let i = 0; i < count; i++) {
+            if (nCount > 0 && off + 48 + nCount * 16 <= rgnEnd) {
+              for (let i = 0; i < nCount; i++) {
                 const ro = off + 48 + i * 16
                 const [rx1, ry1] = mapPt(state, view.getInt32(ro, true), view.getInt32(ro + 4, true))
                 const [rx2, ry2] = mapPt(state, view.getInt32(ro + 8, true), view.getInt32(ro + 12, true))
@@ -1502,11 +1567,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     vbY = Math.min(placeableBox[1], placeableBox[3])
     vbW = Math.max(1, Math.abs(placeableBox[2] - placeableBox[0]))
     vbH = Math.max(1, Math.abs(placeableBox[3] - placeableBox[1]))
-  } else if (Number.isFinite(minX) && Number.isFinite(maxX) && maxX > minX && maxY > minY) {
-    vbX = minX
-    vbY = minY
-    vbW = maxX - minX
-    vbH = maxY - minY
+  } else if (Number.isFinite(minX) && Number.isFinite(maxX) && maxX >= minX && maxY >= minY) {
+    const rawW = maxX - minX
+    const rawH = maxY - minY
+    const pad = Math.max(1, Math.max(rawW, rawH) * 0.05)
+    vbX = rawW > 0 ? minX : minX - pad
+    vbY = rawH > 0 ? minY : minY - pad
+    vbW = rawW > 0 ? rawW : pad * 2
+    vbH = rawH > 0 ? rawH : pad * 2
   }
 
   const widthPt = placeableBox !== undefined

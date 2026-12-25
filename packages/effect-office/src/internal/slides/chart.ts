@@ -1903,11 +1903,19 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const yScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1 })
       const maxBubble = plot.kind === "bubble"
-        ? Arr.reduce(
-          plot.series,
-          0,
-          (m, s) => Arr.reduce(s.bubbleSizes ?? [], m, (sm, b) => (b !== null && b > sm ? b : sm))
-        )
+        ? Arr.reduce(plot.series, 0, (m, s) => {
+          const len = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+          let sm = m
+          for (let i = 0; i < len; i++) {
+            const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
+            const rawY = s.values[i]
+            const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
+            if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) continue
+            const b = s.bubbleSizes?.[i]
+            if (b !== null && b !== undefined && b > sm) sm = b
+          }
+          return sm
+        })
         : 0
       const maxR = Math.min(plotRect.width, plotRect.height) * 0.14 * (plot.bubbleScale / 100)
 
@@ -1924,7 +1932,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const smooth = s.smooth ?? Str.includes("smooth")(plot.scatterStyle)
         const line = wantsLine ? resolveSeriesLine(s, undefined, cIdx, drawing, 1.75) : undefined
 
-        const pts: Array<readonly [number, number]> = []
+        const pts: Array<{ readonly i: number; readonly x: number; readonly y: number }> = []
         const segments: Array<Array<readonly [number, number]>> = []
         let current: Array<readonly [number, number]> = []
         const count = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
@@ -1941,7 +1949,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
           const px = mapValX(xVal, xScale)
           const py = mapValY(yVal, yScale)
-          pts.push([px, py])
+          pts.push({ i, x: px, y: py })
           current.push([px, py])
 
           const bVal = plot.kind === "bubble" ? (s.bubbleSizes?.[i] ?? 1) : undefined
@@ -1988,8 +1996,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             }
           }
         }
-        if (wantsMarker) {
-          const sym = s.marker?.symbol === "none"
+        if (wantsMarker || (plot.kind === "scatter" && s.points.size > 0)) {
+          const sym = !wantsMarker || s.marker?.symbol === "none"
             ? "none"
             : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
             ? s.marker.symbol
@@ -1997,7 +2005,24 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const mSize = s.marker?.size ?? 5
           const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
           const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
-          for (const [px, py] of pts) plotShapes.push(markerMarkup(canvas, px, py, sym, mSize, mFill, mLine))
+          for (const pt of pts) {
+            const dPt = s.points.get(pt.i)
+            const ptSym = dPt?.marker?.symbol ?? sym
+            if (ptSym === "none") continue
+            const pFill = dPt?.marker?.spPr === undefined ? mFill : readSpFill(dPt.marker.spPr, drawing, mFill)
+            const pLine = dPt?.marker?.spPr === undefined ? mLine : readSpLine(dPt.marker.spPr, drawing, mLine)
+            plotShapes.push(
+              markerMarkup(
+                canvas,
+                pt.x,
+                pt.y,
+                ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym,
+                dPt?.marker?.size ?? mSize,
+                pFill,
+                pLine
+              )
+            )
+          }
         }
       }
     }

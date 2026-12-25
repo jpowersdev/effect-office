@@ -68,10 +68,10 @@ export const computeScale = (options: {
     const posMax = dataMax > posMin ? dataMax : posMin * logBase
     const minExp = axis?.min !== undefined && axis.min > 0
       ? Math.log(axis.min) / Math.log(logBase)
-      : Math.floor(Math.log(posMin) / Math.log(logBase))
+      : Math.floor(Math.log(posMin) / Math.log(logBase) + 1e-9)
     const maxExp = axis?.max !== undefined && axis.max > 0
       ? Math.log(axis.max) / Math.log(logBase)
-      : Math.ceil(Math.log(posMax) / Math.log(logBase))
+      : Math.ceil(Math.log(posMax) / Math.log(logBase) - 1e-9)
     const lo = Math.min(minExp, maxExp)
     const hi = axis?.max !== undefined && axis.max > 0 ? Math.max(lo, maxExp) : Math.max(lo + 1, maxExp)
     const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo

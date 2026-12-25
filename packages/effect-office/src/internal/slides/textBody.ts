@@ -540,14 +540,20 @@ export const drawText = (
       : 0
     const fromLeft = direction === "downFromLeft" || direction === "stacked"
     const area = { x: 0, y: 0, width: Math.max(0, room.width), height: Math.max(0, room.height) }
+    const warpMinX = Arr.reduce(laid.lines, Number.POSITIVE_INFINITY, (min, one) => Math.min(min, one.x + along))
+    const warpMaxX = Arr.reduce(
+      laid.lines,
+      Number.NEGATIVE_INFINITY,
+      (max, one) => Math.max(max, one.x + along + one.line.width)
+    )
     const warp = body.warp === undefined
       ? undefined
       : makeWarpMap(
         body.warp,
         {
-          x: Arr.reduce(laid.lines, Number.POSITIVE_INFINITY, (min, one) => Math.min(min, one.x + along)),
+          x: warpMinX,
           y: down,
-          width: Math.max(1, laid.width),
+          width: Math.max(1, warpMaxX - warpMinX),
           height: Math.max(1, laid.height)
         },
         area
