@@ -1577,6 +1577,62 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           out.push(markerMarkup(canvas, px, py, resolvedSym, dPt?.marker?.size ?? mSize, pFill, pLine))
         }
       }
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i]
+        if (pt === undefined) continue
+        const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
+        if (lblSpec === undefined || lblSpec.deleted === true) continue
+        const rawV = s.values[i]
+        const v = (rawV === null || rawV === undefined) ? (parsed.dispBlanksAs === "zero" ? 0 : null) : rawV
+        const numCat = s.categoryNumeric?.[i] ?? catSeries?.categoryNumeric?.[i]
+        const catText = numCat !== undefined && numCat !== null && Number.isFinite(numCat)
+          ? formatAxisNumber(numCat, catAxis, s.categoryFormatCode ?? catSeries?.categoryFormatCode, parsed.date1904)
+          : s.categories[i] ?? categories[i] ?? String(i + 1)
+        const labelText = lblSpec.rich !== undefined
+          ? undefined
+          : formatDataLabelText(lblSpec, {
+            seriesName: s.name,
+            category: catText,
+            value: v,
+            valueFormatCode: s.valueFormatCode,
+            date1904: parsed.date1904
+          })
+        if (labelText === undefined && lblSpec.rich === undefined) continue
+        const labelCtx = chartLabelContext(
+          textCtx,
+          lblSpec,
+          {
+            seriesName: s.name,
+            category: catText,
+            value: v,
+            cellRange: s.cellRangeLabels?.[i],
+            valueFormatCode: s.valueFormatCode
+          },
+          parsed.date1904
+        )
+        const body = lblSpec.rich !== undefined
+          ? yield* buildRichText(
+            { rich: lblSpec.rich, txPr: lblSpec.txPr },
+            { size: 9, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
+            labelCtx
+          )
+          : yield* buildPlainText(
+            labelText!,
+            { size: 9, align: "ctr", wrap: false, txPr: lblSpec.txPr, chartTxPr: parsed.txPr },
+            textCtx
+          )
+        if (body === undefined) continue
+        const m = measureText(body)
+        const drawnLbl = yield* drawAnchoredText(canvas, body, {
+          x: pt[0],
+          y: pt[1] - 6,
+          width: m.width + 4,
+          height: m.height + 2,
+          anchorX: "center",
+          anchorY: "bottom"
+        })
+        out.push(drawnLbl)
+      }
     }
   }
 
@@ -2489,7 +2545,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             : autoSymbols[cIdx % autoSymbols.length]!
           const mSize = s.marker?.size ?? 5
           const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-          const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
+          const mLine = s.marker?.spPr === undefined ? line : readSpLine(s.marker.spPr, drawing, line)
           for (const pt of pts) {
             const dPt = s.points.get(pt.i)
             const ptSym = dPt?.marker?.symbol ?? sym

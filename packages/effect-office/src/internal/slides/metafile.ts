@@ -366,7 +366,7 @@ const textElement = (
   dyValues?: ReadonlyArray<number>,
   glyphPositions?: ReadonlyArray<readonly [number, number]>
 ): string => {
-  if (text === "" || Str.trim(text) === "") return ""
+  if (text === "" || (Str.trim(text) === "" && s.font.underline !== true && s.font.strikeout !== true)) return ""
   const trimmed = text
   const [px, py] = mapPt(s, x, y)
   const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
