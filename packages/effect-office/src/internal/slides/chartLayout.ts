@@ -149,7 +149,9 @@ export const computeScale = (options: {
     const t = cleanTick(min + i * step, step)
     if (t <= max + maxTol && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
   }
-  return { min: cleanTick(min, step), max: cleanTick(max, step), step: cleanTick(step, step), ticks, reversed }
+  const outMin = axis?.min !== undefined ? min : cleanTick(min, step)
+  const outMax = axis?.max !== undefined ? max : cleanTick(max, step)
+  return { min: outMin, max: outMax, step: cleanTick(step, step), ticks, reversed }
 }
 
 /** Maps a data value onto `[0, 1]` along `scale` (`0` = min end, `1` = max end, honoring `reversed`). */

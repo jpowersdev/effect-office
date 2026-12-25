@@ -1775,7 +1775,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const upper: Array<readonly [number, number]> = []
         const lower: Array<readonly [number, number]> = []
         for (let i = 0; i < count; i++) {
-          const raw = s.values[i] ?? 0
+          const rawVal = s.values[i]
+          if ((rawVal === null || rawVal === undefined) && !isStacked && parsed.dispBlanksAs === "span") continue
+          const raw = rawVal ?? 0
           const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
           const y0Val = isStacked ? prevTop[i]! : baseVal
           const y1Val = isStacked ? y0Val + v : v
@@ -2001,18 +2003,20 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           if (plot.kind === "bubble") {
             if (bVal! < 0 && !plot.showNegBubbles) continue
             const mag = Math.abs(bVal!)
-            const ratio = maxBubble > 0 ? mag / maxBubble : 0.5
-            const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
-            const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
-            const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
-            const bBox: Rect = { x: px - r, y: py - r, width: r * 2, height: r * 2 }
-            plotShapes.push(
-              `<circle cx="${shown(px)}" cy="${shown(py)}" r="${shown(r)}"${paintWith(canvas, "fill", ptFill, bBox)}${
-                ptLine === undefined
-                  ? ""
-                  : `${paintWith(canvas, "stroke", ptLine.fill, bBox)} stroke-width="${shown(ptLine.width)}"`
-              }/>`
-            )
+            if (mag > 0) {
+              const ratio = maxBubble > 0 ? mag / maxBubble : 0.5
+              const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
+              const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
+              const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
+              const bBox: Rect = { x: px - r, y: py - r, width: r * 2, height: r * 2 }
+              plotShapes.push(
+                `<circle cx="${shown(px)}" cy="${shown(py)}" r="${shown(r)}"${paintWith(canvas, "fill", ptFill, bBox)}${
+                  ptLine === undefined
+                    ? ""
+                    : `${paintWith(canvas, "stroke", ptLine.fill, bBox)} stroke-width="${shown(ptLine.width)}"`
+                }/>`
+              )
+            }
           }
 
           const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))

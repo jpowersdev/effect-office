@@ -1348,15 +1348,27 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let state = makeState()
   const stack: Array<DcState> = []
   const objects: Array<GdiObject | undefined> = []
+  type WmfWin = { readonly wx: number; readonly wy: number; readonly wex: number; readonly wey: number }
   const defs: Array<string> = []
+  const wmfClips: Array<{
+    readonly id: string
+    readonly prevId: string | undefined
+    readonly l: number
+    readonly t: number
+    readonly r: number
+    readonly b: number
+    readonly win: WmfWin | undefined
+  }> = []
   const body: Array<
     {
       readonly el: string
-      readonly win: { readonly wx: number; readonly wy: number; readonly wex: number; readonly wey: number } | undefined
+      readonly win: WmfWin | undefined
+      readonly clipId: string | undefined
     }
   > = []
   let clipCount = 0
-  let lastWin: { readonly wx: number; readonly wy: number; readonly wex: number; readonly wey: number } | undefined
+  let lastWin: WmfWin | undefined
+  let hasUnwindowedDraw = false
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -1386,7 +1398,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
         : undefined
       if (win !== undefined) lastWin = win
-      body.push({ el: wrapClip(el, state.clipId), win })
+      else hasUnwindowedDraw = true
+      body.push({ el, win, clipId: state.clipId })
     }
   }
 
@@ -1608,23 +1621,15 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const r0 = view.getInt16(p + 2, true)
           const t0 = view.getInt16(p + 4, true)
           const l0 = view.getInt16(p + 6, true)
-          let l = Math.min(l0, r0)
-          let t = Math.min(t0, b0)
-          let r = Math.max(l0, r0)
-          let b = Math.max(t0, b0)
-          if (state.clipRect !== undefined) {
-            l = Math.max(l, state.clipRect[0])
-            t = Math.max(t, state.clipRect[1])
-            r = Math.min(r, state.clipRect[2])
-            b = Math.min(b, state.clipRect[3])
-          }
-          state.clipRect = [l, t, r, b]
+          const l = Math.min(l0, r0)
+          const t = Math.min(t0, b0)
+          const r = Math.max(l0, r0)
+          const b = Math.max(t0, b0)
+          const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
+            ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
+            : undefined
           const id = `c${clipCount++}`
-          defs.push(
-            `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${shown(Math.max(0, r - l))}" height="${
-              shown(Math.max(0, b - t))
-            }"/></clipPath>`
-          )
+          wmfClips.push({ id, prevId: state.clipId, l, t, r, b, win })
           state.clipId = id
         }
         break
@@ -1765,7 +1770,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let vbY = 0
   let vbW = 100
   let vbH = 100
-  const win = lastWin
+  const win = hasUnwindowedDraw ? undefined : lastWin
   if (win !== undefined) {
     vbX = win.wex > 0 ? win.wx : win.wx + win.wex
     vbY = win.wey > 0 ? win.wy : win.wy + win.wey
@@ -1794,18 +1799,48 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     : Math.max(1, vbH * 0.75)
 
   if (body.length === 0) return undefined
+  for (const clip of wmfClips) {
+    let cl = clip.l
+    let ct = clip.t
+    let cr = clip.r
+    let cb = clip.b
+    if (clip.win !== undefined) {
+      const sx = vbW / clip.win.wex
+      const sy = vbH / clip.win.wey
+      const tx = vbX - clip.win.wx * sx
+      const ty = vbY - clip.win.wy * sy
+      const x1 = cl * sx + tx
+      const x2 = cr * sx + tx
+      const y1 = ct * sy + ty
+      const y2 = cb * sy + ty
+      cl = Math.min(x1, x2)
+      cr = Math.max(x1, x2)
+      ct = Math.min(y1, y2)
+      cb = Math.max(y1, y2)
+    }
+    const prevAttr = clip.prevId === undefined ? "" : ` clip-path="url(#${clip.prevId})"`
+    defs.push(
+      `<clipPath id="${clip.id}"${prevAttr}><rect x="${shown(cl)}" y="${shown(ct)}" width="${
+        shown(Math.max(0, cr - cl))
+      }" height="${shown(Math.max(0, cb - ct))}"/></clipPath>`
+    )
+  }
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
   const content = Arr.join(
-    Arr.map(body, ({ el, win: itemWin }) => {
-      if (itemWin === undefined) return el
-      const sx = vbW / itemWin.wex
-      const sy = vbH / itemWin.wey
-      const tx = vbX - itemWin.wx * sx
-      const ty = vbY - itemWin.wy * sy
-      if (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6) {
-        return el
+    Arr.map(body, ({ clipId, el, win: itemWin }) => {
+      let drawn = el
+      if (itemWin !== undefined) {
+        const sx = vbW / itemWin.wex
+        const sy = vbH / itemWin.wey
+        const tx = vbX - itemWin.wx * sx
+        const ty = vbY - itemWin.wy * sy
+        if (!(Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6)) {
+          drawn = `<g transform="translate(${shown(tx)} ${shown(ty)}) scale(${shown(sx, 6)} ${
+            shown(sy, 6)
+          })">${drawn}</g>`
+        }
       }
-      return `<g transform="translate(${shown(tx)} ${shown(ty)}) scale(${shown(sx, 6)} ${shown(sy, 6)})">${el}</g>`
+      return wrapClip(drawn, clipId)
     }),
     ""
   )
