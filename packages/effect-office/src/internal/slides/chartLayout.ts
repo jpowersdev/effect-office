@@ -73,10 +73,18 @@ export const computeScale = (options: {
     const maxExp = axis?.max !== undefined && axis.max > 0
       ? Math.log(axis.max) / Math.log(logBase)
       : Math.ceil(Math.log(posMax) / Math.log(logBase) - 1e-9)
-    let lo = Math.min(minExp, maxExp)
-    const hi = axis?.max !== undefined && axis.max > 0 ? maxExp : Math.max(lo + 1, maxExp)
+    let lo = minExp
+    let hi = maxExp
     if (axis?.max !== undefined && axis.max > 0 && axis?.min === undefined && lo >= hi - 1e-9) {
       lo = Math.ceil(hi - 1e-9) - 1
+    } else if (axis?.min !== undefined && axis.min > 0 && axis?.max === undefined && hi <= lo + 1e-9) {
+      hi = Math.floor(lo + 1e-9) + 1
+    } else if (hi < lo) {
+      const tmp = lo
+      lo = hi
+      hi = tmp
+    } else if (hi <= lo + 1e-9 && axis?.max === undefined) {
+      hi = lo + 1
     }
     const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
     const max = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi

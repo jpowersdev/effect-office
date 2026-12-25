@@ -51,6 +51,8 @@ interface DcState {
   vy: number
   vex: number
   vey: number
+  hasWindowExt: boolean
+  hasViewportExt: boolean
   m11: number
   m12: number
   m21: number
@@ -116,6 +118,8 @@ const makeState = (): DcState => ({
   vy: 0,
   vex: 1,
   vey: 1,
+  hasWindowExt: false,
+  hasViewportExt: false,
   m11: 1,
   m12: 0,
   m21: 0,
@@ -318,7 +322,6 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   state.wey = vbH
   state.vex = vbW
   state.vey = vbH
-  let hasViewportExt = false
   const stack: Array<DcState> = []
   const objects = new Map<number, GdiObject>()
   const defs: Array<string> = []
@@ -475,7 +478,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 16) {
           state.wex = view.getInt32(off + 8, true)
           state.wey = view.getInt32(off + 12, true)
-          if (!hasViewportExt) {
+          if (!state.hasViewportExt) {
             state.vex = state.wex
             state.vey = state.wey
           }
@@ -491,7 +494,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 16) {
           state.vex = view.getInt32(off + 8, true)
           state.vey = view.getInt32(off + 12, true)
-          hasViewportExt = true
+          state.hasViewportExt = true
         }
         break
       case 12: // EMR_SETVIEWPORTORGEX
@@ -1346,10 +1349,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const stack: Array<DcState> = []
   const objects: Array<GdiObject | undefined> = []
   const defs: Array<string> = []
-  const body: Array<string> = []
+  const body: Array<
+    {
+      readonly el: string
+      readonly win: { readonly wx: number; readonly wy: number; readonly wex: number; readonly wey: number } | undefined
+    }
+  > = []
   let clipCount = 0
-  let hasWindowExt = false
-  let lastWin: { wx: number; wy: number; wex: number; wey: number } | undefined
+  let lastWin: { readonly wx: number; readonly wy: number; readonly wex: number; readonly wey: number } | undefined
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -1375,10 +1382,11 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   const emit = (el: string) => {
     if (el !== "") {
-      if (hasWindowExt && state.wex !== 0 && state.wey !== 0) {
-        lastWin = { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
-      }
-      body.push(wrapClip(el, state.clipId))
+      const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
+        ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
+        : undefined
+      if (win !== undefined) lastWin = win
+      body.push({ el: wrapClip(el, state.clipId), win })
     }
   }
 
@@ -1432,7 +1440,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.wex = view.getInt16(p + 2, true)
           state.vey = state.wey
           state.vex = state.wex
-          hasWindowExt = true
+          state.hasWindowExt = true
         }
         break
       case 0x012d: // META_SELECTOBJECT
@@ -1787,14 +1795,20 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   if (body.length === 0) return undefined
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
-  const flipX = win !== undefined && win.wex < 0
-  const flipY = win !== undefined && win.wey < 0
-  const inner = Arr.join(body, "")
-  const content = flipX || flipY
-    ? `<g transform="translate(${shown(flipX ? 2 * vbX + vbW : 0)} ${shown(flipY ? 2 * vbY + vbH : 0)}) scale(${
-      flipX ? -1 : 1
-    } ${flipY ? -1 : 1})">${inner}</g>`
-    : inner
+  const content = Arr.join(
+    Arr.map(body, ({ el, win: itemWin }) => {
+      if (itemWin === undefined) return el
+      const sx = vbW / itemWin.wex
+      const sy = vbH / itemWin.wey
+      const tx = vbX - itemWin.wx * sx
+      const ty = vbY - itemWin.wy * sy
+      if (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6) {
+        return el
+      }
+      return `<g transform="translate(${shown(tx)} ${shown(ty)}) scale(${shown(sx, 6)} ${shown(sy, 6)})">${el}</g>`
+    }),
+    ""
+  )
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
     shown(vbH)
   }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${content}</svg>`

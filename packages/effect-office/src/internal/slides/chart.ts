@@ -1712,27 +1712,28 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             let ly = rect.y + rect.height / 2
             let anchorX: "left" | "center" | "right" = "center"
             let anchorY: "top" | "middle" | "bottom" = "middle"
+            const goesPositive = valScale.reversed ? raw < 0 : raw >= 0
             if (horizontal) {
               if (pos === "outEnd") {
-                lx = raw >= 0 ? rect.x + rect.width + 4 : rect.x - 4
-                anchorX = raw >= 0 ? "left" : "right"
+                lx = goesPositive ? rect.x + rect.width + 4 : rect.x - 4
+                anchorX = goesPositive ? "left" : "right"
               } else if (pos === "inEnd") {
-                lx = raw >= 0 ? rect.x + rect.width - 4 : rect.x + 4
-                anchorX = raw >= 0 ? "right" : "left"
+                lx = goesPositive ? rect.x + rect.width - 4 : rect.x + 4
+                anchorX = goesPositive ? "right" : "left"
               } else if (pos === "inBase") {
-                lx = raw >= 0 ? rect.x + 4 : rect.x + rect.width - 4
-                anchorX = raw >= 0 ? "left" : "right"
+                lx = goesPositive ? rect.x + 4 : rect.x + rect.width - 4
+                anchorX = goesPositive ? "left" : "right"
               }
             } else {
               if (pos === "outEnd") {
-                ly = raw >= 0 ? rect.y - 3 : rect.y + rect.height + 3
-                anchorY = raw >= 0 ? "bottom" : "top"
+                ly = goesPositive ? rect.y - 3 : rect.y + rect.height + 3
+                anchorY = goesPositive ? "bottom" : "top"
               } else if (pos === "inEnd") {
-                ly = raw >= 0 ? rect.y + 3 : rect.y + rect.height - 3
-                anchorY = raw >= 0 ? "top" : "bottom"
+                ly = goesPositive ? rect.y + 3 : rect.y + rect.height - 3
+                anchorY = goesPositive ? "top" : "bottom"
               } else if (pos === "inBase") {
-                ly = raw >= 0 ? rect.y + rect.height - 3 : rect.y + 3
-                anchorY = raw >= 0 ? "bottom" : "top"
+                ly = goesPositive ? rect.y + rect.height - 3 : rect.y + 3
+                anchorY = goesPositive ? "bottom" : "top"
               }
             }
             enqueueLabel(lblSpec, {
