@@ -1,5 +1,50 @@
 # @jpowersdev/effect-office
 
+## 0.13.0
+
+### Minor Changes
+
+- [#57](https://github.com/jpowersdev/effect-office/pull/57) [`ccfd52c`](https://github.com/jpowersdev/effect-office/commit/ccfd52cd5d161501870769cafb79aed97b6fde61) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Variable fonts, at any weight, width or slant they have:
+  
+  - `Font.instance(font, { wght: 650 })` gives a variable font at a place on its axes, as an ordinary font. Outlines, spacing, kerning and features are the ones HarfBuzz gives for that place. The result works everywhere a font does: in PDFs, for fitting text to slides, as SVG paths, and written as a file.
+  - Each `Font.Font` now has `axes`, which say what can be changed and how far, and `instances`, the styles the font has names for.
+  - Variable fonts with outlines of the newer kind (`CFF2`) can be read. Before, they failed.
+
+- [#55](https://github.com/jpowersdev/effect-office/pull/55) [`41bb7ae`](https://github.com/jpowersdev/effect-office/commit/41bb7aeac2d955d6e631ac40e63a2e086b6553b8) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Vertical text, as Chinese, Japanese, Korean and Mongolian are written:
+  
+  - `Pdf.page` and `Pdf.appendFlow` take a `writingMode`: with `"vertical-rl"` lines run down the page from right to left, and with `"vertical-lr"` from left to right. Paragraphs, lists, tables, boxes and columns all follow. A box with a `writingMode` of its own puts vertical text on an ordinary page, or the other way around, and drawn `text` and `textBox` take one too.
+  - The `textOrientation` text style stands letters upright or turns them on their side, and `combineUpright` writes a short number across the line in the space of one letter. Left out, letters stand as Unicode says.
+  - `Font.shape`, `Font.measure`, `Font.breakLines` and `Font.path` take `writingMode` and `textOrientation`, and use the forms and measures a font has for vertical text. Each `Font.Glyph` now has a `yAdvance` and says if it is `sideways`.
+  - `Pdf.extractText`, `Pdf.text` and `Pdf.textContent` read vertical text line by line, also in files made elsewhere. Before, its letters came out one to a line or mixed up. Vertical lines have an `angle` of -90.
+
+- [#59](https://github.com/jpowersdev/effect-office/pull/59) [`ae91c90`](https://github.com/jpowersdev/effect-office/commit/ae91c90c287fdf9088dd759bb1f4a9139d9da0d6) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Color fonts and emoji:
+  
+  - Emoji and other glyphs with colors of their own keep them in PDFs, in page images and as SVG, from every kind of color font: layers and gradients (`COLR`, both versions), pictures (`sbix` and `CBDT`) and SVG drawings. Flags, families, skin tones and other emoji of several characters become one glyph when the font has it. The text can still be searched and copied.
+  - `Font.svg(font, text, { size })` draws a line of text as SVG elements with its colors.
+  - Each `Font.Font` now has `hasColors`, and `palettes`, the sets of colors it comes with. `Font.recolor` gives a font with another of them, or with colors of your own.
+  - Fonts that have only pictures and no outlines can be read. Before, they failed.
+  - `Font.subset` and `Font.instance` keep the colors.
+
+- [#60](https://github.com/jpowersdev/effect-office/pull/60) [`9e7d5c5`](https://github.com/jpowersdev/effect-office/commit/9e7d5c539d9f905cc7a55c63dee83091313fd6dc) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Several fonts for one text:
+  
+  - `font` takes a list in PDFs, such as `font: ["Inter", "Noto Sans JP", "Emoji"]`. Each letter comes from the first font that has it, with its marks, and emoji come from the first that has them in color. Standard fonts can be in the list too. Measuring, line breaking, highlights and ellipses follow the same choice.
+  - `Font.runs(fonts, text)` divides a text among fonts the same way.
+  - The standard fonts no longer show a `?` for the invisible characters that choose between a plain sign and an emoji.
+
+- [#58](https://github.com/jpowersdev/effect-office/pull/58) [`56e1507`](https://github.com/jpowersdev/effect-office/commit/56e15075baf2a58e819bbba5735383bd8faaae26) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Lines break where Unicode's line breaking rules (UAX [#14](https://github.com/jpowersdev/effect-office/issues/14)) say, in PDFs, in `Font.breakLines` and when text is fitted to slides:
+  
+  - Thai, Lao, Khmer and Burmese, which have no spaces between words, break between words. The words come from the `Intl.Segmenter` of the runtime. Before, words were cut wherever the line was full.
+  - Japanese lines no longer start with a small kana, such as the ゃ of きゃ.
+  - Lines can also end after a slash or a question mark inside a word, as in web addresses, and in Tibetan, Balinese, Javanese and other scripts where they do.
+  
+  Existing documents with such text can get other line breaks.
+
+### Patch Changes
+
+- [#59](https://github.com/jpowersdev/effect-office/pull/59) [`ae91c90`](https://github.com/jpowersdev/effect-office/commit/ae91c90c287fdf9088dd759bb1f4a9139d9da0d6) Thanks [@jpowersdev](https://github.com/jpowersdev)! - A PNG image that says it is larger than its data now fails with a typed `OfficeError` in `Pdf`. Before, one with a very large size could end the program with a `RangeError`.
+
+- [#55](https://github.com/jpowersdev/effect-office/pull/55) [`41bb7ae`](https://github.com/jpowersdev/effect-office/commit/41bb7aeac2d955d6e631ac40e63a2e086b6553b8) Thanks [@jpowersdev](https://github.com/jpowersdev)! - `Pdf.extractText`, `Pdf.text` and `Pdf.textContent` keep the spaces of PDFs printed by Chrome with some fonts, which name a space only in the marked content around it. Before, the words ran together.
+
 ## 0.12.0
 
 ### Minor Changes
