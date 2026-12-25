@@ -24,6 +24,79 @@ const startsWith = (bytes: Uint8Array, text: string): boolean =>
 
 const files = new WeakMap<Uint8Array, PictureFile>()
 
+const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
+  const trimmed = Str.trim(raw)
+  if (!/^calc\s*\(/i.test(trimmed) || !Str.endsWith(")")(trimmed)) return undefined
+  const open = Str.indexOf("(")(trimmed)
+  if (Option.isNone(open)) return undefined
+  const expr = Str.trim(Str.slice(open.value + 1, -1)(trimmed))
+  if (expr === "") return undefined
+  // Percentage or font-relative calc() is valid CSS with no fixed px size -> resolves like auto
+  if (/%|\b(?:em|rem|ex|ch|vw|vh|vmin|vmax)\b/i.test(expr)) return "auto"
+  let pos = 0
+  const n = expr.length
+  const skipWs = () => {
+    while (pos < n && /\s/.test(expr[pos]!)) pos++
+  }
+  const parseExpr = (): number | undefined => {
+    let left = parseTerm()
+    if (left === undefined) return undefined
+    while (pos < n) {
+      skipWs()
+      if (pos >= n || (expr[pos] !== "+" && expr[pos] !== "-")) break
+      const op = expr[pos]!
+      pos++
+      const right = parseTerm()
+      if (right === undefined) return undefined
+      left = op === "+" ? left + right : left - right
+    }
+    return left
+  }
+  const parseTerm = (): number | undefined => {
+    let left = parseFactor()
+    if (left === undefined) return undefined
+    while (pos < n) {
+      skipWs()
+      if (pos >= n || (expr[pos] !== "*" && expr[pos] !== "/")) break
+      const op = expr[pos]!
+      pos++
+      const right = parseFactor()
+      if (right === undefined || (op === "/" && right === 0)) return undefined
+      left = op === "*" ? left * right : left / right
+    }
+    return left
+  }
+  const parseFactor = (): number | undefined => {
+    skipWs()
+    if (pos >= n) return undefined
+    if (expr[pos] === "(") {
+      pos++
+      const inner = parseExpr()
+      skipWs()
+      if (inner === undefined || expr[pos] !== ")") return undefined
+      pos++
+      return inner
+    }
+    const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?/i.exec(Str.slice(pos)(expr))
+    if (m === null) return undefined
+    pos += m[0].length
+    const v = Number(m[1])
+    if (!Number.isFinite(v)) return undefined
+    const unit = m[2] === undefined ? "px" : Str.toLowerCase(m[2])
+    if (unit === "pt") return v * 96 / 72
+    if (unit === "pc") return v * 16
+    if (unit === "in") return v * 96
+    if (unit === "cm") return v * 96 / 2.54
+    if (unit === "mm") return v * 96 / 25.4
+    if (unit === "q") return v * 96 / 101.6
+    return v
+  }
+  const result = parseExpr()
+  skipWs()
+  if (result === undefined || pos !== n || !Number.isFinite(result) || result <= 0) return undefined
+  return result
+}
+
 const svgLengthPx = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined
   const m = /^\s*\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?\s*$/i.exec(raw)
@@ -249,7 +322,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         isPercent || lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
           lowerVal === "revert" || lowerVal === "revert-layer"
           ? "auto"
-          : svgLengthPx(valStr)
+          : svgLengthPx(valStr) ?? evalCssCalcPx(valStr)
       if (parsedVal === undefined) continue
       if (prop === "width") {
         if (imp || !styleWImp) {

@@ -491,7 +491,7 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
     0,
     (m, plot) => Arr.reduce(plot.series, m, (sm, s) => Math.max(sm, s.values.length))
   )
-  return Arr.makeBy(maxLen, (i) => String(i + 1))
+  return maxLen <= 0 ? [] : Arr.makeBy(maxLen, (i) => String(i + 1))
 }
 
 const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE)
@@ -585,23 +585,25 @@ const scaledCatTotals = (
   series: ReadonlyArray<ChartSeries>,
   count: number
 ): ReadonlyArray<readonly [number, number]> =>
-  Arr.makeBy(count, (i) => {
-    let maxAbs = 0
-    for (const s of series) {
-      const v = s.values[i]
-      if (v !== null && v !== undefined && Number.isFinite(v)) {
-        const a = Math.abs(v)
-        if (a > maxAbs) maxAbs = a
+  count <= 0
+    ? []
+    : Arr.makeBy(count, (i) => {
+      let maxAbs = 0
+      for (const s of series) {
+        const v = s.values[i]
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          const a = Math.abs(v)
+          if (a > maxAbs) maxAbs = a
+        }
       }
-    }
-    if (maxAbs === 0) return [0, 1] as const
-    let sum = 0
-    for (const s of series) {
-      const v = s.values[i]
-      if (v !== null && v !== undefined && Number.isFinite(v)) sum += Math.abs(v) / maxAbs
-    }
-    return [sum, maxAbs] as const
-  })
+      if (maxAbs === 0) return [0, 1] as const
+      let sum = 0
+      for (const s of series) {
+        const v = s.values[i]
+        if (v !== null && v !== undefined && Number.isFinite(v)) sum += Math.abs(v) / maxAbs
+      }
+      return [sum, maxAbs] as const
+    })
 
 /** Computes `[min, max]` of values for all plots sharing `axisId` on their value axis. */
 const valueBoundsFor = (
@@ -1804,6 +1806,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const axisCatCount = axis.kind === "val" ? 0 : catCountForAxis(axis.id)
     const axisCategories = axisCatSource !== undefined && axisCatSource.categories.length > 0
       ? axisCatSource.categories
+      : axisCatCount <= 0
+      ? []
       : Arr.makeBy(axisCatCount, (i) => String(i + 1))
     const labels: Array<string> = axis.kind === "val"
       ? (() => {

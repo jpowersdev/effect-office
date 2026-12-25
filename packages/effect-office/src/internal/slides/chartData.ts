@@ -125,7 +125,7 @@ const readStringCache = (cache: Xml.Element | undefined): ReadonlyArray<string> 
   const declared = numVal(tag(cache, "ptCount"))
   const rawCount = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
   const count = Math.min(rawCount, maxCachePoints)
-  const out = Arr.makeBy(count, () => "")
+  const out = count <= 0 ? [] : Arr.makeBy(count, () => "")
   for (const [idx, text] of entries) {
     if (idx < count) out[idx] = text
   }
@@ -151,7 +151,7 @@ const readNumCache = (
   const declared = numVal(tag(cache, "ptCount"))
   const rawCount = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
   const count = Math.min(rawCount, maxCachePoints)
-  const values: Array<number | null> = Arr.makeBy(count, () => null)
+  const values: Array<number | null> = count <= 0 ? [] : Arr.makeBy(count, () => null)
   for (const [idx, v] of entries) {
     if (idx < count) values[idx] = v
   }
@@ -173,11 +173,13 @@ const readCategories = (
     const levels = Arr.map(tags(multi, "lvl"), (lvl) => readStringCache(lvl))
     const count = Arr.reduce(levels, 0, (m, l) => Math.max(m, l.length))
     // Combine levels from inner (first) to outer (last) with a space
-    const labels = Arr.makeBy(count, (i) =>
-      Arr.join(
-        Arr.filter(Arr.map(levels, (l) => l[i] ?? ""), (s) => s !== ""),
-        " "
-      ))
+    const labels = count <= 0
+      ? []
+      : Arr.makeBy(count, (i) =>
+        Arr.join(
+          Arr.filter(Arr.map(levels, (l) => l[i] ?? ""), (s) => s !== ""),
+          " "
+        ))
     return { labels }
   }
   const numCache = walk(cat, "numRef", "numCache") ?? tag(cat, "numLit")

@@ -93,8 +93,16 @@ export const computeScale = (options: {
     }
     const rawMin = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
     const rawMax = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
-    const min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : posMin
-    const max = Number.isFinite(rawMax) && rawMax > min ? rawMax : posMax
+    let min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : posMin
+    let max = Number.isFinite(rawMax) && rawMax > min
+      ? rawMax
+      : posMax > min
+      ? posMax
+      : Number.MAX_VALUE
+    if (max <= min) {
+      if (axis?.min === undefined && min / logBase > 0) min = min / logBase
+      else max = Number.MAX_VALUE
+    }
     const tol = Math.min(Math.max(min, max) * 1e-9, Math.max(0, max - min) * 1e-4)
     const cleanLog = (v: number): number => {
       const rounded = Number(v.toPrecision(15))
@@ -150,7 +158,12 @@ export const computeScale = (options: {
 
   const rawMin = axis?.min ??
     (axis?.max !== undefined && lo >= axis.max
-      ? (axis.max > 0 ? 0 : axis.max - Math.max(1, Math.abs(axis.max) * 0.2))
+      ? (axis.max > 0
+        ? 0
+        : (() => {
+          const d = Math.max(1, Math.abs(axis.max) * 0.2)
+          return Number.isFinite(axis.max - d) ? axis.max - d : -Number.MAX_VALUE
+        })())
       : lo)
   const rawMax = axis?.max ?? hi
   const rawDiff = rawMax - rawMin
@@ -188,10 +201,10 @@ export const computeScale = (options: {
   if (percent && axis?.min === undefined && dataMin >= -1e-9) min = 0
   if (max <= min) {
     const fallbackSpan = Math.max(step, Math.abs(max) * 0.2, Math.abs(min) * 0.2, 1)
-    if (axis?.max !== undefined && axis?.min === undefined && Number.isFinite(max - fallbackSpan)) {
-      min = max - fallbackSpan
-    } else if (Number.isFinite(min + fallbackSpan)) {
-      max = min + fallbackSpan
+    if (axis?.max !== undefined && axis?.min === undefined) {
+      min = Number.isFinite(max - fallbackSpan) ? max - fallbackSpan : -Number.MAX_VALUE
+    } else {
+      max = Number.isFinite(min + fallbackSpan) ? min + fallbackSpan : Number.MAX_VALUE
     }
   }
 
