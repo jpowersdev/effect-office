@@ -532,6 +532,7 @@ export interface ChartAxis {
   readonly logBase?: number | undefined
   readonly majorUnit?: number | undefined
   readonly minorUnit?: number | undefined
+  readonly majorTimeUnit?: "days" | "months" | "years" | undefined
   readonly crosses: "autoZero" | "min" | "max"
   readonly crossesAt?: number | undefined
   readonly crossBetween: "between" | "midCat"
@@ -560,6 +561,7 @@ const readAxis = (el: Xml.Element, kind: ChartAxis["kind"]): ChartAxis | undefin
   const minorTickVal = valAttr(tag(el, "minorTickMark"))
   const majorGl = tag(el, "majorGridlines")
   const minorGl = tag(el, "minorGridlines")
+  const majorTimeUnitVal = valAttr(tag(el, "majorTimeUnit"))
   return {
     id,
     kind,
@@ -572,6 +574,9 @@ const readAxis = (el: Xml.Element, kind: ChartAxis["kind"]): ChartAxis | undefin
     logBase: numVal(tag(scaling, "logBase")),
     majorUnit: numVal(tag(el, "majorUnit")),
     minorUnit: numVal(tag(el, "minorUnit")),
+    majorTimeUnit: majorTimeUnitVal === "days" || majorTimeUnitVal === "months" || majorTimeUnitVal === "years"
+      ? majorTimeUnitVal
+      : undefined,
     crosses: crossesVal === "min" || crossesVal === "max" ? crossesVal : "autoZero",
     crossesAt: numVal(tag(el, "crossesAt")),
     crossBetween: valAttr(tag(el, "crossBetween")) === "midCat" ? "midCat" : "between",

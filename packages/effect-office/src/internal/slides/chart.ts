@@ -4,6 +4,7 @@
  * @internal
  */
 import * as Arr from "effect/Array"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Num from "effect/Number"
@@ -1935,6 +1936,60 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     }
   }
 
+  const dateAxisTickFracs = (
+    axis: ChartAxis,
+    dateRange: { readonly min: number; readonly max: number },
+    crossBetween: "between" | "midCat"
+  ): ReadonlyArray<number> => {
+    const outFracs: Array<number> = []
+    const span = dateRange.max - dateRange.min
+    const halfSpan = dateRange.max * 0.5 - dateRange.min * 0.5
+    const slots = crossBetween === "midCat" ? span : span + 1
+    if (
+      (axis.majorTimeUnit === "months" || axis.majorTimeUnit === "years") &&
+      Number.isFinite(slots) && slots > 0 &&
+      Math.abs(dateRange.min) < 1e7 && Math.abs(dateRange.max) < 1e7
+    ) {
+      const epochMs = parsed.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
+      const startParts = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + Math.round(dateRange.min) * 86_400_000))
+      const startY = startParts.year
+      const startM = startParts.month - 1
+      const startD = startParts.day
+      const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
+      const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
+      for (let k = 0; k <= 500; k++) {
+        const ms = axis.majorTimeUnit === "years"
+          ? Date.UTC(startY + k * step, startM, startD)
+          : Date.UTC(startY, startM + k * step, startD)
+        const serial = (ms - epochMs) / 86_400_000
+        if (serial > limit) break
+        const rawFrac = (serial - dateRange.min) / slots
+        if (Number.isFinite(rawFrac) && rawFrac >= -1e-6 && rawFrac <= 1 + 1e-6) {
+          outFracs.push(axis.reversed ? 1 - rawFrac : rawFrac)
+        }
+      }
+      return outFracs
+    }
+    const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
+      ? axis.majorUnit
+      : Number.isFinite(span)
+      ? Math.max(1, Math.ceil(span / 10))
+      : Math.max(1, halfSpan / 5)
+    const totalRaw = Number.isFinite(slots)
+      ? slots / rawStep
+      : (dateRange.max / rawStep - dateRange.min / rawStep)
+    const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw + 1e-6) : 0
+    const stride = total > 500 ? Math.ceil(total / 500) : 1
+    for (let iter = 0, k = 0; iter <= 500 && k <= total; iter++, k += stride) {
+      const rawFrac = Number.isFinite(slots) && slots > 0
+        ? (k * rawStep) / slots
+        : (k * (rawStep * 0.5)) / halfSpan
+      if (!Number.isFinite(rawFrac) || rawFrac > 1 + 1e-6) break
+      outFracs.push(axis.reversed ? 1 - rawFrac : rawFrac)
+    }
+    return outFracs
+  }
+
   // Helper: map category index to pixel coordinate along an axis
   const catPos = (
     i: number,
@@ -2055,25 +2110,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
       const dateRange = axis.kind === "date" ? dateRangeByAxis.get(axis.id) : undefined
       if (dateRange !== undefined) {
-        const span = dateRange.max - dateRange.min
-        const halfSpan = dateRange.max * 0.5 - dateRange.min * 0.5
-        const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
-          ? axis.majorUnit
-          : Number.isFinite(span)
-          ? Math.max(1, Math.ceil(span / 10))
-          : Math.max(1, halfSpan / 5)
-        const slots = crossBetween === "midCat" ? span : span + 1
-        const totalRaw = Number.isFinite(slots)
-          ? slots / rawStep
-          : (dateRange.max / rawStep - dateRange.min / rawStep)
-        const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw + 1e-6) : 0
-        const stride = total > 500 ? Math.ceil(total / 500) : 1
-        for (let iter = 0, k = 0; iter <= 500 && k <= total; iter++, k += stride) {
-          const rawFrac = Number.isFinite(slots) && slots > 0
-            ? (k * rawStep) / slots
-            : (k * (rawStep * 0.5)) / halfSpan
-          if (!Number.isFinite(rawFrac) || rawFrac > 1 + 1e-6) break
-          const frac = axis.reversed ? 1 - rawFrac : rawFrac
+        for (const frac of dateAxisTickFracs(axis, dateRange, crossBetween)) {
           const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
           if (isVert) {
             out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
@@ -2860,25 +2897,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       if (tickRange !== undefined && axLine !== undefined && count > 0) {
         const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
         if (dateRange !== undefined) {
-          const span = dateRange.max - dateRange.min
-          const halfSpan = dateRange.max * 0.5 - dateRange.min * 0.5
-          const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
-            ? axis.majorUnit
-            : Number.isFinite(span)
-            ? Math.max(1, Math.ceil(span / 10))
-            : Math.max(1, halfSpan / 5)
-          const slots = crossBetween === "midCat" ? span : span + 1
-          const totalRaw = Number.isFinite(slots)
-            ? slots / rawStep
-            : (dateRange.max / rawStep - dateRange.min / rawStep)
-          const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw + 1e-6) : 0
-          const stride = Math.max(markSkip, total > 500 ? Math.ceil(total / 500) : 1)
-          for (let iter = 0, k = 0; iter <= 500 && k <= total; iter++, k += stride) {
-            const rawFrac = Number.isFinite(slots) && slots > 0
-              ? (k * rawStep) / slots
-              : (k * (rawStep * 0.5)) / halfSpan
-            if (!Number.isFinite(rawFrac) || rawFrac > 1 + 1e-6) break
-            const frac = axis.reversed ? 1 - rawFrac : rawFrac
+          const fracs = dateAxisTickFracs(axis, dateRange, crossBetween)
+          for (let idx = 0; idx < fracs.length; idx += markSkip) {
+            const frac = fracs[idx]!
             const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
             if (isVert) {
               out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))

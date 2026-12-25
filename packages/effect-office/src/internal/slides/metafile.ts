@@ -1435,7 +1435,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.cy = endLogY
             if (inPath) {
               pathParts.push(d)
-              pathArcPartsCount++
+              if (remDelta === 0) pathArcPartsCount++
               pathAtCp = true
             } else {
               emit(`<path fill="none"${strokeAttrs(state, minStroke)} d="${d}"/>`)
