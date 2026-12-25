@@ -2357,10 +2357,87 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       return evenShift
                     })
                     const rAbsCounts = new Map<bigint, number>()
-                    for (const b of rBounds) rAbsCounts.set(b.abs, (rAbsCounts.get(b.abs) ?? 0) + 1)
+                    const rGroupIndices = new Map<bigint, Array<number>>()
+                    for (let i = 0; i < rBounds.length; i++) {
+                      const a = rBounds[i]!.abs
+                      rAbsCounts.set(a, (rAbsCounts.get(a) ?? 0) + 1)
+                      const list = rGroupIndices.get(a)
+                      if (list !== undefined) list.push(i)
+                      else rGroupIndices.set(a, [i])
+                    }
+                    const rGroups = Array.from(rGroupIndices.entries())
                     let chosenSum = 0n
                     for (const s of chosenShifts) chosenSum += s
                     let diff = remShift - chosenSum
+                    // First try group-preserving adjustments (adjusting all equal-magnitude members
+                    // together, or pairs of groups) so duplicate magnitudes stay strictly synchronized.
+                    for (let gStep = 0; gStep < 16 && diff !== 0n; gStep++) {
+                      let moved = false
+                      const sign: bigint = diff > 0n ? 1n : -1n
+                      const absDiff = diff > 0n ? diff : -diff
+                      // 1. Single group adjustment (e.g. unique group count=1, or count*2 <= absDiff)
+                      let bestG = -1
+                      let bestErr = 0n
+                      for (let gi = 0; gi < rGroups.length; gi++) {
+                        const [, idxs] = rGroups[gi]!
+                        const gDelta = 2n * BigInt(idxs.length)
+                        if (gDelta > absDiff) continue
+                        let ok = true
+                        for (const idx of idxs) {
+                          const ns = chosenShifts[idx]! + sign * 2n
+                          if (ns < rBounds[idx]!.minS || ns > rBounds[idx]!.maxS) {
+                            ok = false
+                            break
+                          }
+                        }
+                        if (!ok) continue
+                        const idx0 = idxs[0]!
+                        const err = (rBounds[idx0]!.abs - chosenShifts[idx0]!) * absSum - remRes * rBounds[idx0]!.abs
+                        if (bestG === -1 || (sign > 0n ? err > bestErr : err < bestErr)) {
+                          bestG = gi
+                          bestErr = err
+                        }
+                      }
+                      if (bestG !== -1) {
+                        const [, idxs] = rGroups[bestG]!
+                        for (const idx of idxs) chosenShifts[idx] = chosenShifts[idx]! + sign * 2n
+                        diff -= sign * 2n * BigInt(idxs.length)
+                        moved = true
+                      } else if (absDiff <= 16n && rGroups.length >= 2) {
+                        // 2. Pairwise group adjustment: k1*2*c1 + k2*2*c2 === diff
+                        for (let g1 = 0; g1 < rGroups.length && !moved; g1++) {
+                          const [, idxs1] = rGroups[g1]!
+                          const c1 = BigInt(idxs1.length)
+                          for (let g2 = g1 + 1; g2 < rGroups.length && !moved; g2++) {
+                            const [, idxs2] = rGroups[g2]!
+                            const c2 = BigInt(idxs2.length)
+                            for (const k1 of [1n, -1n, 2n, -2n, 3n, -3n]) {
+                              const rem = diff - k1 * 2n * c1
+                              if (rem % (2n * c2) !== 0n) continue
+                              const k2 = rem / (2n * c2)
+                              if (k2 < -4n || k2 > 4n) continue
+                              let ok = true
+                              for (const idx of idxs1) {
+                                const ns = chosenShifts[idx]! + k1 * 2n
+                                if (ns < rBounds[idx]!.minS || ns > rBounds[idx]!.maxS) ok = false
+                              }
+                              for (const idx of idxs2) {
+                                const ns = chosenShifts[idx]! + k2 * 2n
+                                if (ns < rBounds[idx]!.minS || ns > rBounds[idx]!.maxS) ok = false
+                              }
+                              if (ok) {
+                                for (const idx of idxs1) chosenShifts[idx] = chosenShifts[idx]! + k1 * 2n
+                                for (const idx of idxs2) chosenShifts[idx] = chosenShifts[idx]! + k2 * 2n
+                                diff = 0n
+                                moved = true
+                                break
+                              }
+                            }
+                          }
+                        }
+                      }
+                      if (!moved) break
+                    }
                     while (diff !== 0n) {
                       if (diff > 0n) {
                         let activeCount = 0n
