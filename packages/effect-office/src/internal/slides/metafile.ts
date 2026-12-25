@@ -1349,13 +1349,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const startDeg = view.getFloat32(off + 20, true)
           const sweepDeg = view.getFloat32(off + 24, true)
           if (Number.isFinite(startDeg) && Number.isFinite(sweepDeg)) {
-            const clampedSweep = Num.clamp(sweepDeg, { minimum: -360, maximum: 360 })
-            const a1 = -startDeg * Math.PI / 180
-            const delta = -clampedSweep * Math.PI / 180
+            const a1 = -(startDeg % 360) * Math.PI / 180
+            const remDeg = Math.abs(sweepDeg) > 360 ? sweepDeg % 360 : sweepDeg
+            const remDelta = -remDeg * Math.PI / 180
             const startLogX = acx + radius * Math.cos(a1)
             const startLogY = acy + radius * Math.sin(a1)
-            const endLogX = acx + radius * Math.cos(a1 + delta)
-            const endLogY = acy + radius * Math.sin(a1 + delta)
+            const endLogX = acx + radius * Math.cos(a1 + remDelta)
+            const endLogY = acy + radius * Math.sin(a1 + remDelta)
             const [cpx, cpy] = mapPt(state, state.cx, state.cy)
             const [spx, spy] = mapPt(state, startLogX, startLogY)
             const parts: Array<string> = [
@@ -1363,21 +1363,28 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 ? `L${shown(spx)} ${shown(spy)}`
                 : `M${shown(cpx)} ${shown(cpy)}L${shown(spx)} ${shown(spy)}`
             ]
-            const segs = Math.max(1, Math.ceil(Math.abs(delta) / (Math.PI / 2)))
-            const step = delta / segs
-            const k = (4 / 3) * Math.tan(step / 4)
-            for (let i = 0; i < segs; i++) {
-              const t0 = a1 + i * step
-              const t1 = t0 + step
-              const cos0 = Math.cos(t0)
-              const sin0 = Math.sin(t0)
-              const cos1 = Math.cos(t1)
-              const sin1 = Math.sin(t1)
-              const [c1x, c1y] = mapPt(state, acx + radius * (cos0 - k * sin0), acy + radius * (sin0 + k * cos0))
-              const [c2x, c2y] = mapPt(state, acx + radius * (cos1 + k * sin1), acy + radius * (sin1 - k * cos1))
-              const [ex, ey] = mapPt(state, acx + radius * cos1, acy + radius * sin1)
-              parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
+            const drawArcSegs = (startRad: number, deltaRad: number) => {
+              if (deltaRad === 0) return
+              const segs = Math.max(1, Math.ceil(Math.abs(deltaRad) / (Math.PI / 2)))
+              const step = deltaRad / segs
+              const k = (4 / 3) * Math.tan(step / 4)
+              for (let i = 0; i < segs; i++) {
+                const t0 = startRad + i * step
+                const t1 = i === segs - 1 ? startRad + deltaRad : t0 + step
+                const cos0 = Math.cos(t0)
+                const sin0 = Math.sin(t0)
+                const cos1 = Math.cos(t1)
+                const sin1 = Math.sin(t1)
+                const [c1x, c1y] = mapPt(state, acx + radius * (cos0 - k * sin0), acy + radius * (sin0 + k * cos0))
+                const [c2x, c2y] = mapPt(state, acx + radius * (cos1 + k * sin1), acy + radius * (sin1 - k * cos1))
+                const [ex, ey] = mapPt(state, acx + radius * cos1, acy + radius * sin1)
+                parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
+              }
             }
+            if (Math.abs(sweepDeg) > 360) {
+              drawArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI)
+            }
+            drawArcSegs(a1, remDelta)
             const d = Arr.join(parts, "")
             state.cx = endLogX
             state.cy = endLogY

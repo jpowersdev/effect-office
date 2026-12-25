@@ -24,34 +24,106 @@ const startsWith = (bytes: Uint8Array, text: string): boolean =>
 
 const files = new WeakMap<Uint8Array, PictureFile>()
 
-const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
-  const trimmed = Str.trim(raw)
-  if (!/^calc\(/i.test(trimmed) || !Str.endsWith(")")(trimmed)) return undefined
-  const open = Str.indexOf("(")(trimmed)
-  if (Option.isNone(open)) return undefined
-  const expr = Str.trim(Str.slice(open.value + 1, -1)(trimmed))
+const trimCssSep = (s: string): string => {
+  let start = 0
+  let end = s.length
+  while (start < end && (s[start] === "\u0000" || /\s/.test(s[start]!))) start++
+  while (end > start && (s[end - 1] === "\u0000" || /\s/.test(s[end - 1]!))) end--
+  return Str.slice(start, end)(s)
+}
+
+const evalCssMathPx = (raw: string): number | "auto" | undefined => {
+  const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type CalcVal = { readonly value: number; readonly isLength: boolean; readonly isRelative: boolean }
   let pos = 0
   const n = expr.length
-  const skipWs = () => {
-    while (pos < n && /\s/.test(expr[pos]!)) pos++
+  const skipSep = (): boolean => {
+    let sawWs = false
+    while (pos < n) {
+      const ch = expr[pos]!
+      if (ch === "\u0000") {
+        pos++
+      } else if (/\s/.test(ch)) {
+        sawWs = true
+        pos++
+      } else {
+        break
+      }
+    }
+    return sawWs
+  }
+  const parseMathFn = (depth: number): CalcVal | undefined => {
+    if (depth > 64) return undefined
+    skipSep()
+    if (pos >= n) return undefined
+    const rest = Str.slice(pos)(expr)
+    const fnMatch = /^(calc|min|max|clamp)\(/i.exec(rest)
+    if (fnMatch === null) return undefined
+    const fnName = Str.toLowerCase(fnMatch[1]!)
+    pos += fnMatch[0].length
+    const args: Array<CalcVal> = []
+    while (true) {
+      const arg = parseExpr(depth + 1)
+      if (arg === undefined) return undefined
+      args.push(arg)
+      skipSep()
+      if (pos >= n) return undefined
+      if (expr[pos] === ")") {
+        pos++
+        break
+      }
+      if (expr[pos] === "," && fnName !== "calc") {
+        pos++
+        continue
+      }
+      return undefined
+    }
+    if (fnName === "calc") return args[0]
+    if (fnName === "clamp" && args.length !== 3) return undefined
+    const first = args[0]!
+    let isRelative = first.isRelative
+    for (let i = 1; i < args.length; i++) {
+      if (args[i]!.isLength !== first.isLength) return undefined
+      if (args[i]!.isRelative) isRelative = true
+    }
+    if (isRelative) return { value: first.value, isLength: first.isLength, isRelative: true }
+    if (fnName === "min") {
+      let best = first.value
+      for (let i = 1; i < args.length; i++) {
+        if (args[i]!.value < best) best = args[i]!.value
+      }
+      return { value: best, isLength: first.isLength, isRelative: false }
+    }
+    if (fnName === "max") {
+      let best = first.value
+      for (let i = 1; i < args.length; i++) {
+        if (args[i]!.value > best) best = args[i]!.value
+      }
+      return { value: best, isLength: first.isLength, isRelative: false }
+    }
+    // clamp(MIN, VAL, MAX) = max(MIN, min(VAL, MAX))
+    const upper = Math.min(args[1]!.value, args[2]!.value)
+    const clamped = Math.max(args[0]!.value, upper)
+    return { value: clamped, isLength: first.isLength, isRelative: false }
   }
   const parseExpr = (depth: number): CalcVal | undefined => {
     if (depth > 64) return undefined
     let left = parseTerm(depth)
     if (left === undefined) return undefined
     while (pos < n) {
-      const wsBefore = pos
-      skipWs()
-      if (pos >= n || (expr[pos] !== "+" && expr[pos] !== "-")) break
-      // CSS calc() requires whitespace on both sides of binary + and -
-      if (pos === wsBefore) return undefined
+      const saved = pos
+      const sawWsBefore = skipSep()
+      if (pos >= n || (expr[pos] !== "+" && expr[pos] !== "-")) {
+        pos = saved
+        break
+      }
+      // CSS math functions require actual whitespace (not just comments) on both sides of binary + and -
+      if (!sawWsBefore) return undefined
       const op = expr[pos]!
       pos++
-      const wsAfter = pos
-      skipWs()
-      if (pos === wsAfter) return undefined
+      const sawWsAfter = skipSep()
+      if (!sawWsAfter) return undefined
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
       left = {
@@ -67,7 +139,7 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
     if (left === undefined) return undefined
     while (pos < n) {
       const saved = pos
-      skipWs()
+      skipSep()
       if (pos >= n || (expr[pos] !== "*" && expr[pos] !== "/")) {
         pos = saved
         break
@@ -96,22 +168,16 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
   }
   const parseFactor = (depth: number): CalcVal | undefined => {
     if (depth > 64) return undefined
-    skipWs()
+    skipSep()
     if (pos >= n) return undefined
     const rest = Str.slice(pos)(expr)
-    const nestedCalc = /^calc\(/i.exec(rest)
-    if (nestedCalc !== null) {
-      pos += nestedCalc[0].length
-      const inner = parseExpr(depth + 1)
-      skipWs()
-      if (inner === undefined || expr[pos] !== ")") return undefined
-      pos++
-      return inner
+    if (/^(?:calc|min|max|clamp)\(/i.test(rest)) {
+      return parseMathFn(depth)
     }
     if (expr[pos] === "(") {
       pos++
       const inner = parseExpr(depth + 1)
-      skipWs()
+      skipSep()
       if (inner === undefined || expr[pos] !== ")") return undefined
       pos++
       return inner
@@ -146,8 +212,8 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
       : v
     return { value: px, isLength: true, isRelative: false }
   }
-  const result = parseExpr(0)
-  skipWs()
+  const result = parseMathFn(0)
+  skipSep()
   if (result === undefined || !result.isLength || pos !== n) return undefined
   if (result.isRelative) return "auto"
   if (!Number.isFinite(result.value) || result.value <= 0) return undefined
@@ -280,7 +346,7 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       i++
     } else if (ch === "/" && i + 1 < n && style[i + 1] === "*") {
       const end = findAfter(style, "*/", i + 2)
-      buf.push(" ")
+      buf.push("\u0000")
       if (end < 0) break
       i = end + 2
     } else if (
@@ -322,7 +388,7 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       buf = []
       i++
     } else {
-      buf.push(ch)
+      buf.push(ch === "\u0000" ? "\ufffd" : ch)
       i++
     }
   }
@@ -362,16 +428,16 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     for (const decl of splitCssDeclarations(styleDecoded)) {
       const colon = Str.indexOf(":")(decl)
       if (Option.isNone(colon)) continue
-      const prop = Str.toLowerCase(Str.trim(Str.slice(0, colon.value)(decl)))
+      const prop = Str.toLowerCase(trimCssSep(Str.slice(0, colon.value)(decl)))
       if (prop !== "width" && prop !== "height") continue
-      const rawVal = Str.trim(Str.slice(colon.value + 1)(decl))
+      const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
       const bang = Str.indexOf("!")(rawVal)
       let imp = false
       let valStr = rawVal
       if (Option.isSome(bang)) {
-        if (Str.toLowerCase(Str.trim(Str.slice(bang.value + 1)(rawVal))) !== "important") continue
+        if (Str.toLowerCase(trimCssSep(Str.slice(bang.value + 1)(rawVal))) !== "important") continue
         imp = true
-        valStr = Str.trim(Str.slice(0, bang.value)(rawVal))
+        valStr = trimCssSep(Str.slice(0, bang.value)(rawVal))
       }
       const lowerVal = Str.toLowerCase(valStr)
       const isRelative = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:%|em|rem|ex|ch|vw|vh|vmin|vmax)$/i.test(lowerVal)
@@ -379,7 +445,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         isRelative || lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
           lowerVal === "revert" || lowerVal === "revert-layer"
           ? "auto"
-          : svgLengthPx(valStr) ?? evalCssCalcPx(valStr)
+          : svgLengthPx(valStr) ?? evalCssMathPx(valStr)
       if (parsedVal === undefined) continue
       if (prop === "width") {
         if (imp || !styleWImp) {
