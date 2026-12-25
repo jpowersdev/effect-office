@@ -370,19 +370,32 @@ const marksOf = (
   x: number,
   baseline: number,
   box: Rect,
-  turned: number
+  turned: number,
+  warp?: WarpMap
 ): string => {
   const { font: { look }, rise, size, vertical } = piece.style
   if (look.underline === undefined && look.strike === undefined) return ""
   const thick = Math.max(0.35, size * 0.05)
   const from = x + piece.x
   const out: Array<string> = []
-  const bar = (y: number, height: number, fill: Fill) =>
+  const bar = (y: number, height: number, fill: Fill) => {
+    if (warp !== undefined) {
+      const p = new Path()
+      const top = y - height / 2
+      p.move(from, top)
+      p.line(from + piece.width, top)
+      p.line(from + piece.width, top + height)
+      p.line(from, top + height)
+      p.close()
+      out.push(`<path${paintWith(canvas, "fill", fill, box, turned)} d="${pathData(warpPath(p, warp))}"/>`)
+      return
+    }
     out.push(
       `<rect${paintWith(canvas, "fill", fill, box, turned)}${
         rectAttributes({ x: from, y: y - height / 2, width: piece.width, height })
       }/>`
     )
+  }
   const under = look.underlineFill ?? look.fill
   // On the left of the letters, when lines run down
   const underAt = vertical === undefined ? baseline - rise + size * 0.13 : baseline - rise + size * 0.58
@@ -450,7 +463,7 @@ const drawLine = Effect.fnUntraced(function*(
   for (const piece of line.pieces) {
     const { effects, link } = piece.style.font.look
     const drawn = yield* drawPiece(canvas, piece, { x, baseline, wordSpacing: line.wordSpacing, box, turned, warp })
-    const marked = `${drawn}${marksOf(canvas, piece, x, baseline, box, turned)}`
+    const marked = `${drawn}${marksOf(canvas, piece, x, baseline, box, turned, warp)}`
     if (marked === "") continue
     const area = { x: x + piece.x, y: top, width: piece.width, height }
     const shownText = hasEffects(effects) ? withEffects(canvas, marked, effects, area, turned) : marked

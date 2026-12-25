@@ -309,16 +309,20 @@ const widthsOf = <F>({ tabs }: Source<F>, start: number, parts: ReadonlyArray<Pa
     let width = measure(part)
     if (isTab(part)) {
       const { align, at } = tabs.next(x)
-      const rest = Arr.drop(parts, i + 1)
-      const after = align === "left" ? [] : Arr.takeWhile(rest, (other) => !isTab(other))
       width = at - x
-      if (align === "decimal") {
-        for (const other of after) {
-          const [whole] = Str.split(".")(other.text)
-          width -= measure({ ...other, text: whole })
-          if (whole !== other.text) break
+      if (align !== "left") {
+        for (let j = i + 1; j < parts.length; j++) {
+          const other = parts[j]!
+          if (isTab(other)) break
+          if (align === "decimal") {
+            const [whole] = Str.split(".")(other.text)
+            width -= measure({ ...other, text: whole })
+            if (whole !== other.text) break
+          } else {
+            width -= measure(other) * (align === "center" ? 0.5 : 1)
+          }
         }
-      } else width -= Num.sumAll(Arr.map(after, measure)) * (align === "center" ? 0.5 : 1)
+      }
       width = Math.max(0, width)
     }
     x += width

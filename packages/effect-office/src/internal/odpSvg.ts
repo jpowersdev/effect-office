@@ -267,12 +267,20 @@ const buildStyleSheet = (pkg: OdfPackage): StyleSheet => {
   }
 }
 
+const finiteNum = (raw: string | undefined, fallback: number): number => {
+  if (raw === undefined) return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : fallback
+}
+
 /** Parses ODF `draw:transform` (applied left-to-right in ODF -> reversed for SVG right-to-left). */
 const parseDrawTransform = (raw: string | undefined): string => {
-  if (raw === undefined || Str.trim(raw) === "") return ""
+  if (raw === undefined) return ""
+  const trimmed = Str.trim(raw)
+  if (trimmed === "" || trimmed.length > 4096) return ""
   const ops: Array<string> = []
-  const re = /(translate|rotate|scale|skewX|skewY|matrix)\s*\(([^)]+)\)/gi
-  let match = re.exec(raw)
+  const re = /(translate|rotate|scale|skewX|skewY|matrix)\s*\(([^()]{1,256})\)/gi
+  let match = re.exec(trimmed)
   while (match !== null) {
     const fn = Str.toLowerCase(match[1]!)
     const parts = Arr.filter(Str.split(/[\s,]+/)(Str.trim(match[2]!)), Str.isNonEmpty)
@@ -284,9 +292,9 @@ const parseDrawTransform = (raw: string | undefined): string => {
       const rad = Number(parts[0])
       if (Number.isFinite(rad)) ops.push(`rotate(${shown(-rad * 180 / Math.PI)})`)
     } else if (fn === "scale" && parts.length >= 1) {
-      const sx = Number(parts[0]) || 1
-      const sy = parts[1] !== undefined ? (Number(parts[1]) || 1) : sx
-      ops.push(`scale(${shown(sx)} ${shown(sy)})`)
+      const sx = finiteNum(parts[0], 1) || 1
+      const sy = parts[1] !== undefined ? (finiteNum(parts[1], 1) || 1) : sx
+      ops.push(`scale(${shown(sx, 6)} ${shown(sy, 6)})`)
     } else if ((fn === "skewx" || fn === "skewy") && parts.length >= 1) {
       const rad = Number(parts[0])
       if (Number.isFinite(rad)) {
@@ -294,16 +302,16 @@ const parseDrawTransform = (raw: string | undefined): string => {
       }
     } else if (fn === "matrix" && parts.length >= 6) {
       const nums = [
-        Number(parts[0]) || 0,
-        Number(parts[1]) || 0,
-        Number(parts[2]) || 0,
-        Number(parts[3]) || 0,
+        finiteNum(parts[0], 0),
+        finiteNum(parts[1], 0),
+        finiteNum(parts[2], 0),
+        finiteNum(parts[3], 0),
         toPt(parts[4]) ?? 0,
         toPt(parts[5]) ?? 0
       ]
       ops.push(`matrix(${Arr.join(Arr.map(nums, (n) => shown(n, 6)), " ")})`)
     }
-    match = re.exec(raw)
+    match = re.exec(trimmed)
   }
   return Arr.join(Arr.reverse(ops), " ")
 }
@@ -450,6 +458,11 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
 
   const items = collectParagraphs(container, 0, false)
   for (const { bulleted, level, p } of items) {
+    if (budget.chars <= 0) {
+      canvas.problem("a slide with too much text")
+      break
+    }
+    budget.chars--
     const pStyle = styles.resolve(p.attributes["text:style-name"], "paragraph", scope)
     const paraProps = { ...baseParaProps, ...pStyle.paragraph }
     const pTextProps = { ...baseTextProps, ...pStyle.text }
@@ -510,6 +523,11 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
               look: resolved.look
             })
           } else if (ch.name === "text:tab") {
+            if (budget.chars <= 0) {
+              canvas.problem("a slide with too much text")
+              return
+            }
+            budget.chars -= 4
             atStart = false
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
@@ -522,6 +540,11 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
               look: resolved.look
             })
           } else if (ch.name === "text:line-break") {
+            if (budget.chars <= 0) {
+              canvas.problem("a slide with too much text")
+              return
+            }
+            budget.chars--
             atStart = true
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
@@ -772,7 +795,8 @@ export const drawOdpSlide = (
             geomType !== undefined &&
             geomType !== "rectangle" &&
             geomType !== "round-rectangle" &&
-            geomType !== "ooxml-rect"
+            geomType !== "ooxml-rect" &&
+            geomType !== "mso-spt202"
           ) {
             canvas.problem("a custom shape drawn as a rectangle")
           }
@@ -832,7 +856,11 @@ export const drawOdpSlide = (
           return wrapTf(Arr.join(out, ""))
         }
 
-        if (el.name === "draw:line" || (el.name === "draw:connector" && el.attributes["svg:d"] === undefined)) {
+        if (
+          el.name === "draw:line" ||
+          (el.name === "draw:connector" &&
+            (el.attributes["svg:d"] === undefined || el.attributes["svg:viewBox"] === undefined))
+        ) {
           const x1 = toPt(el.attributes["svg:x1"]) ?? x
           const y1 = toPt(el.attributes["svg:y1"]) ?? y
           const x2 = toPt(el.attributes["svg:x2"]) ?? (x + w)
@@ -847,22 +875,38 @@ export const drawOdpSlide = (
           el.name === "draw:path" ||
           el.name === "draw:connector"
         ) {
+          const targetBox: Rect = el.name === "draw:connector" && box.width === 0 && box.height === 0
+            ? (() => {
+              const x1 = toPt(el.attributes["svg:x1"]) ?? x
+              const y1 = toPt(el.attributes["svg:y1"]) ?? y
+              const x2 = toPt(el.attributes["svg:x2"]) ?? x1
+              const y2 = toPt(el.attributes["svg:y2"]) ?? y1
+              return {
+                x: Math.min(x1, x2),
+                y: Math.min(y1, y2),
+                width: Math.abs(x2 - x1),
+                height: Math.abs(y2 - y1)
+              }
+            })()
+            : box
           const vb = el.attributes["svg:viewBox"]
           const rawVb = vb === undefined ? undefined : Arr.map(Str.split(/[\s,]+/)(Str.trim(vb)), Number)
           const vbParts = rawVb !== undefined && rawVb.length === 4 && Arr.every(rawVb, Number.isFinite)
             ? rawVb
             : undefined
-          const sx = vbParts !== undefined && vbParts[2]! > 0
-            ? Option.getOrElse(Num.divide(box.width, vbParts[2]!), () => 1)
+          const rawSx = vbParts !== undefined && vbParts[2]! > 0
+            ? Option.getOrElse(Num.divide(targetBox.width, vbParts[2]!), () => 1)
             : 1
-          const sy = vbParts !== undefined && vbParts[3]! > 0
-            ? Option.getOrElse(Num.divide(box.height, vbParts[3]!), () => 1)
+          const rawSy = vbParts !== undefined && vbParts[3]! > 0
+            ? Option.getOrElse(Num.divide(targetBox.height, vbParts[3]!), () => 1)
             : 1
+          const sx = Number.isFinite(rawSx) ? rawSx : 1
+          const sy = Number.isFinite(rawSy) ? rawSy : 1
           const vx = vbParts?.[0] ?? 0
           const vy = vbParts?.[1] ?? 0
           const fillBox: Rect = vbParts !== undefined
             ? { x: vx, y: vy, width: Math.max(1, vbParts[2]!), height: Math.max(1, vbParts[3]!) }
-            : box
+            : targetBox
           const scaledFillAttr = fill !== undefined && fill._tag !== "None"
             ? paintWith(canvas, "fill", fill, fillBox)
             : ` fill="none"`
@@ -875,7 +919,7 @@ export const drawOdpSlide = (
             }" vector-effect="non-scaling-stroke"${
               stroke.dash ? ` stroke-dasharray="${shown(stroke.width * 4)} ${shown(stroke.width * 2)}"` : ""
             }`
-          const scaleTf = `translate(${shown(box.x)} ${shown(box.y)}) scale(${shown(sx, 6)} ${
+          const scaleTf = `translate(${shown(targetBox.x)} ${shown(targetBox.y)}) scale(${shown(sx, 6)} ${
             shown(sy, 6)
           }) translate(${shown(-vx)} ${shown(-vy)})`
           if ((el.name === "draw:path" || el.name === "draw:connector") && el.attributes["svg:d"] !== undefined) {

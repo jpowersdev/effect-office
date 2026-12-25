@@ -570,11 +570,31 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 } ${shown(ry)} 0 1 0 ${shown(cx + rx)} ${shown(cy)}Z`
               )
             } else {
-              pathParts.push(
-                `M${shown(lx)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly + lh)}L${
-                  shown(lx)
-                } ${shown(ly + lh)}Z`
-              )
+              const rx = rtype === 44 && rsize >= 32
+                ? Math.min(lw / 2, scaleLen(state, view.getInt32(off + 24, true) / 2))
+                : 0
+              const ry = rtype === 44 && rsize >= 32
+                ? Math.min(lh / 2, scaleLen(state, view.getInt32(off + 28, true) / 2))
+                : 0
+              if (rx > 0 || ry > 0) {
+                pathParts.push(
+                  `M${shown(lx + rx)} ${shown(ly)}L${shown(lx + lw - rx)} ${shown(ly)}A${shown(rx)} ${
+                    shown(ry)
+                  } 0 0 1 ${shown(lx + lw)} ${shown(ly + ry)}L${shown(lx + lw)} ${shown(ly + lh - ry)}A${shown(rx)} ${
+                    shown(ry)
+                  } 0 0 1 ${shown(lx + lw - rx)} ${shown(ly + lh)}L${shown(lx + rx)} ${shown(ly + lh)}A${shown(rx)} ${
+                    shown(ry)
+                  } 0 0 1 ${shown(lx)} ${shown(ly + lh - ry)}L${shown(lx)} ${shown(ly + ry)}A${shown(rx)} ${
+                    shown(ry)
+                  } 0 0 1 ${shown(lx + rx)} ${shown(ly)}Z`
+                )
+              } else {
+                pathParts.push(
+                  `M${shown(lx)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly + lh)}L${
+                    shown(lx)
+                  } ${shown(ly + lh)}Z`
+                )
+              }
             }
           } else if (rtype === 42) {
             emit(
@@ -614,7 +634,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             ey,
             mode
           )
-          emit(`<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+          if (inPath) {
+            pathParts.push(d)
+          } else {
+            emit(
+              `<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`
+            )
+          }
         }
         break
       case 2: // POLYBEZIER
@@ -713,9 +739,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 67: // EMR_SELECTCLIPPATH
         if (pathParts.length > 0) {
+          const iMode = rsize >= 12 ? view.getUint32(off + 8, true) : 1
           const id = `c${clipCount++}`
-          const prevAttr = state.clipId === undefined ? "" : ` clip-path="url(#${state.clipId})"`
-          defs.push(`<clipPath id="${id}"${prevAttr}><path d="${Arr.join(pathParts, "")}"/></clipPath>`)
+          const prevAttr = iMode === 5 || state.clipId === undefined ? "" : ` clip-path="url(#${state.clipId})"`
+          const rule = state.polyFillMode === 2 ? "nonzero" : "evenodd"
+          defs.push(
+            `<clipPath id="${id}"${prevAttr}><path clip-rule="${rule}" d="${Arr.join(pathParts, "")}"/></clipPath>`
+          )
           state.clipId = id
           state.clipRect = undefined
           pathParts = []

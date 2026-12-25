@@ -1249,6 +1249,24 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   let marginT = 6
   let marginB = 6
 
+  const catSource = Arr.findFirst(
+    Arr.flatMap(plots, (p) => p.series),
+    (s) => s.categories.length > 0 || (s.categoryNumeric !== undefined && s.categoryNumeric.length > 0)
+  )
+  const formatCategory = (i: number, axis: ChartAxis | undefined): string => {
+    if (
+      catSource._tag === "Some" &&
+      catSource.value.categoryNumeric !== undefined &&
+      (axis?.kind === "date" || axis?.numFmt !== undefined || catSource.value.categoryFormatCode !== undefined)
+    ) {
+      const v = catSource.value.categoryNumeric[i]
+      if (v !== null && v !== undefined) {
+        return formatAxisNumber(v, axis, catSource.value.categoryFormatCode, parsed.date1904)
+      }
+    }
+    return categories[i] ?? String(i + 1)
+  }
+
   for (const axis of axesList) {
     if (axis.deleted) continue
     if (axis.title !== undefined) {
@@ -1629,7 +1647,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             }
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: categories[i] ?? String(i + 1),
+              category: formatCategory(i, catAxis),
               value: isPercent ? v : raw,
               cellRange: s.cellRangeLabels?.[i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
@@ -1679,11 +1697,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
           const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
-            const formattedCat = (hAxis === undefined ? undefined : axisTickLabels.get(hAxis.id)?.[i]?.label) ??
-              categories[i] ?? String(i + 1)
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: formattedCat,
+              category: formatCategory(i, hAxis),
               value: isPercent ? v : raw,
               cellRange: s.cellRangeLabels?.[i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
@@ -1806,7 +1822,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: categories[pt.i] ?? String(pt.i + 1),
+              category: formatCategory(pt.i, hAxis),
               value: pt.val,
               cellRange: s.cellRangeLabels?.[pt.i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
