@@ -1391,7 +1391,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               )
             }
           }
-          if (chars > 0 && off + offStr < end) {
+          if (chars > 0 && off + offStr < end && (fOptions & 0x10) === 0) {
             const text = rtype === 84
               ? readUtf16Le(bytes, off + offStr, chars)
               : readNullTerminatedAscii(bytes, off + offStr, chars)

@@ -264,7 +264,7 @@ const evaluateUnit = (warp: TextWarp, u: number, v: number, textRatio: number): 
       const normStart = ((startDeg % 360) + 360) % 360
       // Symmetric around top (270 deg): sweep clockwise from startDeg to (540 - startDeg)
       const endDeg = normStart <= 270 ? 540 - normStart : 540 - normStart + 360
-      const sweep = ((endDeg - normStart) % 360) || 180
+      const sweep = ((endDeg - normStart) % 360) || 360
       const deg = normStart + sweep * u
       const rad = deg * Math.PI / 180
       const thick = preset === "textArchUpPour"

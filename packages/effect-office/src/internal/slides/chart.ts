@@ -487,6 +487,28 @@ const valueBoundsFor = (
     if (v > max) max = v
   }
 
+  // Pre-pass: check if any stacked plot on this axis would overflow Number.MAX_VALUE
+  for (const plot of plots) {
+    if (!plot.axIds.includes(axisId) || plot.grouping !== "stacked") continue
+    const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+    let needsScale = false
+    let maxValAbs = 0
+    for (let i = 0; i < count; i++) {
+      let pos = 0
+      let neg = 0
+      for (const s of plot.series) {
+        const v = s.values[i]
+        if (v === null || v === undefined || !Number.isFinite(v)) continue
+        const a = Math.abs(v)
+        if (a > maxValAbs) maxValAbs = a
+        if (v >= 0) pos += v
+        else neg += v
+      }
+      if (!Number.isFinite(pos) || !Number.isFinite(neg)) needsScale = true
+    }
+    if (needsScale && maxValAbs > stackScale) stackScale = maxValAbs
+  }
+
   for (const plot of plots) {
     if (!plot.axIds.includes(axisId)) continue
     const axis = parsed.axes.get(axisId)
@@ -543,24 +565,6 @@ const valueBoundsFor = (
 
     if (plot.grouping === "stacked") {
       const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
-      // Check if any category sum would overflow IEEE 754 MAX_VALUE; if so, stack in scaled units
-      let needsScale = false
-      let maxValAbs = 0
-      for (let i = 0; i < count; i++) {
-        let pos = 0
-        let neg = 0
-        for (const s of plot.series) {
-          const v = s.values[i]
-          if (v === null || v === undefined || !Number.isFinite(v)) continue
-          const a = Math.abs(v)
-          if (a > maxValAbs) maxValAbs = a
-          if (v >= 0) pos += v
-          else neg += v
-        }
-        if (!Number.isFinite(pos) || !Number.isFinite(neg)) needsScale = true
-      }
-      const div = needsScale && maxValAbs > 0 ? maxValAbs : 1
-      if (div > stackScale) stackScale = div
       for (let i = 0; i < count; i++) {
         let posSum = 0
         let negSum = 0
@@ -568,7 +572,7 @@ const valueBoundsFor = (
           if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
-          const sv = v / div
+          const sv = v / stackScale
           if (v >= 0) {
             posSum = clampFinite(posSum + sv)
             if (isLogAxis) push(posSum)
@@ -603,7 +607,7 @@ const valueBoundsFor = (
         if (plot.kind === "bubble" && !plot.showNegBubbles && (s.bubbleSizes?.[i] ?? 1) < 0) continue
         const v = s.values[i]
         if (v !== null && v !== undefined) {
-          push(v)
+          push(v / stackScale)
         } else if (parsed.dispBlanksAs === "zero") {
           push(0)
         }
@@ -1433,14 +1437,29 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const labels: Array<string> = axis.kind === "val"
       ? (() => {
         const ticks = scales.get(axis.id)?.ticks ?? []
-        const formatted = Arr.map(
-          ticks,
-          (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
-        )
+        const axisScale = stackScaleByAxis.get(axis.id) ?? 1
+        const formatTickVal = (t: number): string => {
+          if (axisScale > 1) {
+            if (t === 0) return "0"
+            const prod = t * axisScale
+            if (Number.isFinite(prod)) return formatAxisNumber(prod, axis, formatByAxis.get(axis.id), parsed.date1904)
+            const exp = Math.floor(Math.log10(axisScale))
+            const mant = t * (axisScale / 10 ** exp)
+            const shift = mant !== 0 ? Math.floor(Math.log10(Math.abs(mant))) : 0
+            const normMant = Number((mant / 10 ** shift).toPrecision(4))
+            const totalExp = exp + shift
+            return `${normMant}E${totalExp >= 0 ? "+" : ""}${totalExp}`
+          }
+          return formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
+        }
+        const formatted = Arr.map(ticks, formatTickVal)
         const fmt = axis.numFmt !== undefined && !axis.numFmt.sourceLinked
           ? axis.numFmt.formatCode
           : formatByAxis.get(axis.id) ?? axis.numFmt?.formatCode ?? "General"
-        if (Str.toLowerCase(fmt) === "general" && ticks.length >= 2 && new Set(formatted).size < new Set(ticks).size) {
+        if (
+          axisScale === 1 && Str.toLowerCase(fmt) === "general" && ticks.length >= 2 &&
+          new Set(formatted).size < new Set(ticks).size
+        ) {
           return Arr.map(ticks, (t) => String(t))
         }
         return formatted
@@ -1512,9 +1531,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
   // Helper: map value on an axis to pixel X or Y inside plotRect (clamped finite so clipped geometry stays valid)
   const mapValX = (v: number, scale: AxisScale): number =>
-    plotRect.x + Num.clamp(normalizeValue(v, scale), { minimum: -10, maximum: 10 }) * plotRect.width
+    plotRect.x + Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 }) * plotRect.width
   const mapValY = (v: number, scale: AxisScale): number =>
-    plotRect.y + (1 - Num.clamp(normalizeValue(v, scale), { minimum: -10, maximum: 10 })) * plotRect.height
+    plotRect.y + (1 - Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 })) * plotRect.height
 
   // Helper: map category index to pixel coordinate along an axis
   const catPos = (i: number, count: number, axis: ChartAxis | undefined, vertical: boolean): number => {
@@ -1831,11 +1850,36 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
         const s = plot.series[sIdx]!
         const cIdx = seriesColorIndex.get(s) ?? sIdx
-        const upper: Array<readonly [number, number]> = []
-        const lower: Array<readonly [number, number]> = []
+        const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
+        const line = resolveSeriesLine(s, undefined, cIdx, drawing, undefined)
+        const emitAreaSeg = (
+          upper: ReadonlyArray<readonly [number, number]>,
+          lower: ReadonlyArray<readonly [number, number]>
+        ) => {
+          if (upper.length < 2) return
+          const p = new Path()
+          p.move(upper[0]![0], upper[0]![1])
+          for (let i = 1; i < upper.length; i++) p.line(upper[i]![0], upper[i]![1])
+          for (let i = lower.length - 1; i >= 0; i--) p.line(lower[i]![0], lower[i]![1])
+          p.close()
+          if (fill._tag !== "None") {
+            plotShapes.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
+          }
+          if (line !== undefined) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
+        }
+        let upper: Array<readonly [number, number]> = []
+        let lower: Array<readonly [number, number]> = []
         for (let i = 0; i < count; i++) {
           const rawVal = s.values[i]
-          if ((rawVal === null || rawVal === undefined) && !isStacked && parsed.dispBlanksAs === "span") continue
+          if (rawVal === null || rawVal === undefined) {
+            if (!isStacked && parsed.dispBlanksAs === "span") continue
+            if (!isStacked && parsed.dispBlanksAs === "gap") {
+              emitAreaSeg(upper, lower)
+              upper = []
+              lower = []
+              continue
+            }
+          }
           const raw = rawVal ?? 0
           const [catTotal, catScale] = catTotals[i]!
           const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / areaDiv
@@ -1863,19 +1907,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             })
           }
         }
-        if (upper.length >= 2) {
-          const p = new Path()
-          p.move(upper[0]![0], upper[0]![1])
-          for (let i = 1; i < upper.length; i++) p.line(upper[i]![0], upper[i]![1])
-          for (let i = lower.length - 1; i >= 0; i--) p.line(lower[i]![0], lower[i]![1])
-          p.close()
-          const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
-          const line = resolveSeriesLine(s, undefined, cIdx, drawing, undefined)
-          if (fill._tag !== "None") {
-            plotShapes.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
-          }
-          if (line !== undefined) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
-        }
+        emitAreaSeg(upper, lower)
       }
     } else if (plot.kind === "line") {
       const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
