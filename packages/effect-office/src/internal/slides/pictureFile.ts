@@ -105,6 +105,72 @@ const readCssIdent = (src: string, start: number): { readonly ident: string; rea
   return { ident: Arr.join(out, ""), end: i }
 }
 
+const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined => {
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(rawNum)
+  if (m === null) return undefined
+  const neg = m[1] === "-"
+  const intPart = m[2] ?? ""
+  const fracPart = m[3] ?? ""
+  const digits = intPart + fracPart
+  if (digits === "") return undefined
+  const exp = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
+  if (!Number.isFinite(exp) || Math.abs(exp) > 400) return undefined
+  const rawInt = BigInt(digits)
+  if (rawInt === 0n) return [0n, 1n]
+  const netExp = exp - fracPart.length
+  if (Math.abs(netExp) > 500) return undefined
+  const signed = neg ? -rawInt : rawInt
+  return netExp >= 0
+    ? [signed * (10n ** BigInt(netExp)), 1n]
+    : [signed, 10n ** BigInt(-netExp)]
+}
+
+const ratToNumber = (num: bigint, den: bigint): number => {
+  if (num <= 0n || den <= 0n) return 0
+  let exp = num.toString(2).length - den.toString(2).length
+  if (exp >= 0) {
+    if (num < (den << BigInt(exp))) exp--
+    else if (num >= (den << BigInt(exp + 1))) exp++
+  } else {
+    if ((num << BigInt(-exp)) < den) exp--
+    else if ((num << BigInt(-exp - 1)) >= den) exp++
+  }
+  if (exp > 1023) return Infinity
+  if (exp < -1075) return 0
+  const prec = exp >= -1022 ? 53 : Math.max(0, exp + 1075)
+  const k = prec - 1 - exp
+  const scaledNum = k >= 0 ? num << BigInt(k) : num
+  const scaledDen = k >= 0 ? den : den << BigInt(-k)
+  let q = scaledNum / scaledDen
+  const rem = scaledNum % scaledDen
+  const twiceRem = rem << 1n
+  if (twiceRem > scaledDen || (twiceRem === scaledDen && (q & 1n) === 1n)) q += 1n
+  const scalePow = -k
+  if (scalePow > 1000) return (Number(q) * 2 ** (scalePow - 512)) * 2 ** 512
+  if (scalePow < -1000) {
+    const half = Math.trunc(scalePow / 2)
+    return (Number(q) * 2 ** half) * 2 ** (scalePow - half)
+  }
+  return Number(q) * 2 ** scalePow
+}
+
+const cssUnitToPtRat = (unit: string): readonly [bigint, bigint] | undefined =>
+  unit === "pt"
+    ? [1n, 1n]
+    : unit === "px"
+    ? [3n, 4n]
+    : unit === "pc"
+    ? [12n, 1n]
+    : unit === "in"
+    ? [72n, 1n]
+    : unit === "cm"
+    ? [3600n, 127n]
+    : unit === "mm"
+    ? [360n, 127n]
+    : unit === "q"
+    ? [90n, 127n]
+    : undefined
+
 const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
@@ -139,56 +205,9 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if ((nVal < 0n ? -nVal : nVal).toString(2).length > 65536 || dVal.toString(2).length > 65536) return undefined
     return { num: nVal, den: dVal, isLength, isRelative }
   }
-  const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined => {
-    const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(rawNum)
-    if (m === null) return undefined
-    const neg = m[1] === "-"
-    const intPart = m[2] ?? ""
-    const fracPart = m[3] ?? ""
-    const digits = intPart + fracPart
-    if (digits === "") return undefined
-    const exp = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
-    if (!Number.isFinite(exp) || Math.abs(exp) > 400) return undefined
-    const rawInt = BigInt(digits)
-    if (rawInt === 0n) return [0n, 1n]
-    const netExp = exp - fracPart.length
-    if (Math.abs(netExp) > 500) return undefined
-    const signed = neg ? -rawInt : rawInt
-    return netExp >= 0
-      ? [signed * (10n ** BigInt(netExp)), 1n]
-      : [signed, 10n ** BigInt(-netExp)]
-  }
   const cmpCalc = (a: CalcVal, b: CalcVal): number => {
     const diff = a.num * b.den - b.num * a.den
     return diff < 0n ? -1 : diff > 0n ? 1 : 0
-  }
-  const ratToNumber = (r: CalcVal): number => {
-    if (r.num <= 0n) return 0
-    let exp = r.num.toString(2).length - r.den.toString(2).length
-    if (exp >= 0) {
-      if (r.num < (r.den << BigInt(exp))) exp--
-      else if (r.num >= (r.den << BigInt(exp + 1))) exp++
-    } else {
-      if ((r.num << BigInt(-exp)) < r.den) exp--
-      else if ((r.num << BigInt(-exp - 1)) >= r.den) exp++
-    }
-    if (exp > 1023) return Infinity
-    if (exp < -1075) return 0
-    const prec = exp >= -1022 ? 53 : Math.max(0, exp + 1075)
-    const k = prec - 1 - exp
-    const scaledNum = k >= 0 ? r.num << BigInt(k) : r.num
-    const scaledDen = k >= 0 ? r.den : r.den << BigInt(-k)
-    let q = scaledNum / scaledDen
-    const rem = scaledNum % scaledDen
-    const twiceRem = rem << 1n
-    if (twiceRem > scaledDen || (twiceRem === scaledDen && (q & 1n) === 1n)) q += 1n
-    const scalePow = -k
-    if (scalePow > 1000) return (Number(q) * 2 ** (scalePow - 512)) * 2 ** 512
-    if (scalePow < -1000) {
-      const half = Math.trunc(scalePow / 2)
-      return (Number(q) * 2 ** half) * 2 ** (scalePow - half)
-    }
-    return Number(q) * 2 ** scalePow
   }
   let pos = 0
   const n = expr.length
@@ -391,33 +410,16 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     ) {
       return { num: rat[0], den: rat[1], isLength: true, isRelative: true }
     }
-    if (
-      unit !== "px" && unit !== "pt" && unit !== "pc" && unit !== "in" &&
-      unit !== "cm" && unit !== "mm" && unit !== "q"
-    ) {
-      return undefined
-    }
-    const [uNum, uDen]: readonly [bigint, bigint] = unit === "pt"
-      ? [1n, 1n]
-      : unit === "pc"
-      ? [12n, 1n]
-      : unit === "in"
-      ? [72n, 1n]
-      : unit === "cm"
-      ? [3600n, 127n]
-      : unit === "mm"
-      ? [360n, 127n]
-      : unit === "q"
-      ? [90n, 127n]
-      : [3n, 4n]
-    return makeRat(rat[0] * uNum, rat[1] * uDen, true, false)
+    const uRat = cssUnitToPtRat(unit)
+    if (uRat === undefined) return undefined
+    return makeRat(rat[0] * uRat[0], rat[1] * uRat[1], true, false)
   }
   const result = parseMathFn(0)
   skipSep()
   if (result === undefined || !result.isLength || pos !== n) return undefined
   if (result.isRelative) return "auto"
   if (result.num <= 0n) return undefined
-  const finalPt = ratToNumber(result)
+  const finalPt = ratToNumber(result.num, result.den)
   if (!Number.isFinite(finalPt) || finalPt <= 0) return undefined
   return finalPt
 }
@@ -427,29 +429,20 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   const trimmed = trimCssSep(raw)
   const numMatch = /^\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(trimmed)
   if (numMatch === null) return undefined
-  const v = Number(numMatch[1])
-  if (!Number.isFinite(v) || v <= 0) return undefined
+  const rat = parseDecimalRat(numMatch[1]!)
+  if (rat === undefined || rat[0] <= 0n) return undefined
   const rest = Str.slice(numMatch[0].length)(trimmed)
-  if (rest === "") return v * 0.75
-  const unitId = readCssIdent(rest, 0)
-  if (unitId === undefined || unitId.end !== rest.length) return undefined
-  const unit = Str.toLowerCase(unitId.ident)
-  const res = unit === "px"
-    ? v * 0.75
-    : unit === "pt"
-    ? v
-    : unit === "pc"
-    ? v * 12
-    : unit === "in"
-    ? v * 72
-    : unit === "cm"
-    ? v * (72 / 2.54)
-    : unit === "mm"
-    ? v * (72 / 25.4)
-    : unit === "q"
-    ? v * (72 / 101.6)
-    : undefined
-  return res !== undefined && Number.isFinite(res) && res > 0 ? res : undefined
+  let uRat: readonly [bigint, bigint] | undefined
+  if (rest === "") {
+    uRat = [3n, 4n]
+  } else {
+    const unitId = readCssIdent(rest, 0)
+    if (unitId === undefined || unitId.end !== rest.length) return undefined
+    uRat = cssUnitToPtRat(Str.toLowerCase(unitId.ident))
+  }
+  if (uRat === undefined) return undefined
+  const res = ratToNumber(rat[0] * uRat[0], rat[1] * uRat[1])
+  return Number.isFinite(res) && res > 0 ? res : undefined
 }
 
 const decodeXmlChars = (s: string | undefined): string | undefined => {
