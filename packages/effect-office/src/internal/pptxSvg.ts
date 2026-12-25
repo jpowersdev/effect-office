@@ -13,6 +13,7 @@ import type { Color } from "./colorGlyphs/paint.ts"
 import { resolveAlternates } from "./docxText.ts"
 import type { FindFont } from "./render/glyphs.ts"
 import { builtInTableStyle } from "./slides/builtInTableStyles.ts"
+import { drawChart } from "./slides/chart.ts"
 import { colorIn, type Scheme } from "./slides/drawingColor.ts"
 import {
   type DrawingContext,
@@ -119,6 +120,7 @@ const readOthers = Effect.fnUntraced(function*(pkg: Opc.Package, main: string, s
   const paths = [
     ...Opc.related(pkg, main, "tableStyles"),
     ...Arr.flatMap(sheets, (sheet) => [
+      ...Opc.related(pkg, sheet, "chart"),
       ...Opc.related(pkg, sheet, "diagramDrawing"),
       ...Opc.related(pkg, sheet, "diagramData"),
       ...Opc.related(pkg, sheet, "diagramColors"),
@@ -455,6 +457,26 @@ export const drawSlide = (
         canvas.problem("a diagram that the file has no drawing of")
         return ""
       }
+      const chartRef = child(data, "c:chart")
+      if (chartRef !== undefined) {
+        const chartPart = sheet.file(linkOf(chartRef, "id") ?? "")
+        const chartXml = chartPart === undefined ? undefined : Opc.getXml(pkg, chartPart.path)
+        if (chartXml !== undefined) {
+          const chartContext: DrawingContext = { ...context, file: fileOf(chartPart!.path) }
+          const drawn = yield* drawChart(
+            chartXml,
+            { x: 0, y: 0, width: at.width, height: at.height },
+            textFor(sheet, chartContext)
+          )
+          return drawn === "" ? "" : placed(drawn, { ...at, turned: 0, flipX: false, flipY: false })
+        }
+        canvas.problem("a chart that the file is missing")
+        return ""
+      }
+      if (child(data, "cx:chart") !== undefined) {
+        canvas.problem("a chart of a kind that cannot be drawn")
+        return ""
+      }
       const embedded = descendants(data, "p:pic")[0]
       if (embedded !== undefined) return yield* drawShape(embedded, sheet, context, outward, undefined)
       const older = olderPicture(descendants(data, "p:oleObj")[0]?.attributes.spid, sheet, context)
@@ -462,9 +484,7 @@ export const drawSlide = (
       if (older !== undefined) {
         return placed(pictureMarkup(canvas, older, { x: 0, y: 0, width: at.width, height: at.height }), at)
       }
-      canvas.problem(
-        child(data, "c:chart") !== undefined ? "a chart" : "something embedded that the file has no picture of"
-      )
+      canvas.problem("something embedded that the file has no picture of")
       return ""
     })
 

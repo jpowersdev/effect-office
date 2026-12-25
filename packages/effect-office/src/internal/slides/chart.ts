@@ -1,0 +1,2004 @@
+/**
+ * Draws a DrawingML chart (`c:chartSpace`) as SVG, reusing the slide style and text engines.
+ *
+ * @internal
+ */
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
+import type * as Xml from "effect/encoding/Xml"
+import * as Num from "effect/Number"
+import * as Str from "effect/String"
+import type { OfficeError } from "../../OfficeError.ts"
+import type { Color } from "../colorGlyphs/paint.ts"
+import { formatNumber } from "../numberFormat.ts"
+import { Path } from "../render/geometry.ts"
+import { child } from "../xml.ts"
+import {
+  type ChartAxis,
+  type ChartSeries,
+  type ChartTitle,
+  type DataLabelSpec,
+  parseChartXml,
+  type ParsedChart,
+  type PlotGroup
+} from "./chartData.ts"
+import {
+  type AxisScale,
+  buildPlainText,
+  buildRichText,
+  chartGridColor,
+  chartScheme,
+  computeScale,
+  explicitFillColor,
+  manualBox,
+  measureText,
+  normalizeValue,
+  seriesColor,
+  txPrRotation
+} from "./chartLayout.ts"
+import { type DrawingContext, fillIn, readEffects, readLine } from "./drawingStyle.ts"
+import type { TextContext } from "./drawingText.ts"
+import { withEffects } from "./effect.ts"
+import { type Fill, mainColor, paintWith, solid } from "./fill.ts"
+import { type Line, strokeMarkup } from "./line.ts"
+import { type Canvas, pathData, type Rect, rectAttributes, shown } from "./svgCanvas.ts"
+import { drawText, type TextBody } from "./textBody.ts"
+
+const defaultLine = (color: Color, width: number): Line => ({
+  fill: solid(color),
+  width,
+  dashes: [],
+  cap: "butt",
+  join: "round",
+  double: false
+})
+
+const solidBox = (
+  canvas: Canvas,
+  rect: Rect,
+  fill: Fill | undefined,
+  line: Line | undefined,
+  rx = 0
+): string => {
+  const parts: Array<string> = []
+  const round = rx > 0 ? ` rx="${shown(rx)}" ry="${shown(rx)}"` : ""
+  if (fill !== undefined && fill._tag !== "None") {
+    parts.push(`<rect${paintWith(canvas, "fill", fill, rect)}${rectAttributes(rect)}${round}/>`)
+  }
+  if (line !== undefined && line.fill._tag !== "None" && line.width > 0) {
+    if (rx > 0) {
+      parts.push(
+        `<rect fill="none"${paintWith(canvas, "stroke", line.fill, rect)} stroke-width="${shown(line.width)}"${
+          rectAttributes(rect)
+        }${round}/>`
+      )
+    } else {
+      const p = new Path()
+      p.move(rect.x, rect.y)
+      p.line(rect.x + rect.width, rect.y)
+      p.line(rect.x + rect.width, rect.y + rect.height)
+      p.line(rect.x, rect.y + rect.height)
+      p.close()
+      parts.push(strokeMarkup(canvas, p, line, rect, 0))
+    }
+  }
+  return Arr.join(parts, "")
+}
+
+const lineSegment = (canvas: Canvas, x1: number, y1: number, x2: number, y2: number, line: Line): string => {
+  const p = new Path()
+  p.move(x1, y1)
+  p.line(x2, y2)
+  const box: Rect = {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.max(1, Math.abs(x2 - x1)),
+    height: Math.max(1, Math.abs(y2 - y1))
+  }
+  return strokeMarkup(canvas, p, line, box, 0)
+}
+
+const readSpFill = (
+  spPr: Xml.Element | undefined,
+  context: DrawingContext,
+  fallback: Fill
+): Fill => {
+  if (spPr === undefined) return fallback
+  const found = fillIn(spPr, context)
+  return found ?? fallback
+}
+
+const readSpLine = (
+  spPr: Xml.Element | undefined,
+  context: DrawingContext,
+  fallback: Line | undefined
+): Line | undefined => {
+  const ln = child(spPr, "a:ln")
+  if (ln === undefined) return fallback
+  if (child(ln, "a:noFill") !== undefined) return undefined
+  return readLine([{ element: ln, context }]) ?? fallback
+}
+
+const resolveSeriesFill = (
+  series: ChartSeries,
+  pointIdx: number | undefined,
+  colorIndex: number,
+  context: DrawingContext
+): Fill => {
+  const dPt = pointIdx === undefined ? undefined : series.points.get(pointIdx)
+  const ptFill = dPt?.spPr === undefined ? undefined : fillIn(dPt.spPr, context)
+  if (ptFill !== undefined) return ptFill
+  const serFill = series.spPr === undefined ? undefined : fillIn(series.spPr, context)
+  if (serFill !== undefined) return serFill
+  return solid(seriesColor(colorIndex, context.scheme))
+}
+
+const resolveSeriesLine = (
+  series: ChartSeries,
+  pointIdx: number | undefined,
+  colorIndex: number,
+  context: DrawingContext,
+  defaultWidth: number | undefined
+): Line | undefined => {
+  const dPt = pointIdx === undefined ? undefined : series.points.get(pointIdx)
+  const ptLn = child(dPt?.spPr, "a:ln")
+  if (ptLn !== undefined) {
+    if (child(ptLn, "a:noFill") !== undefined) return undefined
+    return readLine([{ element: ptLn, context }])
+  }
+  const serLn = child(series.spPr, "a:ln")
+  if (serLn !== undefined) {
+    if (child(serLn, "a:noFill") !== undefined) return undefined
+    const parsed = readLine([{ element: serLn, context }])
+    if (parsed !== undefined) return parsed
+    // A line element with only width/dashes takes the series color
+    const color = explicitFillColor(series.spPr, context.scheme) ?? seriesColor(colorIndex, context.scheme)
+    const fallbackLn: Xml.Element = {
+      name: "a:ln",
+      attributes: {},
+      children: [
+        {
+          name: "a:solidFill",
+          attributes: {},
+          children: [
+            {
+              name: "a:srgbClr",
+              attributes: {
+                val: Arr.join(
+                  Arr.map(
+                    [color.red, color.green, color.blue],
+                    (c) => Str.padStart(2, "0")(Math.round(Num.clamp(c, { minimum: 0, maximum: 255 })).toString(16))
+                  ),
+                  ""
+                )
+              },
+              children: []
+            }
+          ]
+        }
+      ]
+    }
+    return readLine([{ element: serLn, context }, { element: fallbackLn, context }])
+  }
+  if (defaultWidth === undefined) return undefined
+  const color = explicitFillColor(series.spPr, context.scheme) ?? seriesColor(colorIndex, context.scheme)
+  return defaultLine(color, defaultWidth)
+}
+
+/** Auto marker symbols cycled when `marker/symbol` is `auto` or omitted. */
+const autoSymbols: ReadonlyArray<string> = ["circle", "square", "diamond", "triangle", "x", "star", "plus"]
+
+const markerMarkup = (
+  canvas: Canvas,
+  cx: number,
+  cy: number,
+  symbol: string,
+  sizePt: number,
+  fill: Fill,
+  line: Line | undefined
+): string => {
+  if (symbol === "none") return ""
+  const r = Math.max(1.5, sizePt / 2)
+  const box: Rect = { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }
+  const strokeOnly = (p: Path): string => {
+    const stroke = line ?? defaultLine(mainColor(fill) ?? { red: 68, green: 114, blue: 196, alpha: 1 }, 1.5)
+    return strokeMarkup(canvas, p, stroke, box, 0)
+  }
+  const filledPath = (p: Path): string => {
+    const d = pathData(p)
+    const f = fill._tag === "None" ? "" : `<path${paintWith(canvas, "fill", fill, box)} d="${d}"/>`
+    const s = line === undefined ? "" : strokeMarkup(canvas, p, line, box, 0)
+    return `${f}${s}`
+  }
+  switch (symbol) {
+    case "circle":
+    case "dot": {
+      const k = 0.5522847498 * r
+      const p = new Path()
+      p.move(cx + r, cy)
+      p.cubic(cx + r, cy + k, cx + k, cy + r, cx, cy + r)
+      p.cubic(cx - k, cy + r, cx - r, cy + k, cx - r, cy)
+      p.cubic(cx - r, cy - k, cx - k, cy - r, cx, cy - r)
+      p.cubic(cx + k, cy - r, cx + r, cy - k, cx + r, cy)
+      p.close()
+      return filledPath(p)
+    }
+    case "square": {
+      const p = new Path()
+      p.move(cx - r, cy - r)
+      p.line(cx + r, cy - r)
+      p.line(cx + r, cy + r)
+      p.line(cx - r, cy + r)
+      p.close()
+      return filledPath(p)
+    }
+    case "diamond": {
+      const p = new Path()
+      p.move(cx, cy - r)
+      p.line(cx + r, cy)
+      p.line(cx, cy + r)
+      p.line(cx - r, cy)
+      p.close()
+      return filledPath(p)
+    }
+    case "triangle": {
+      const p = new Path()
+      p.move(cx, cy - r)
+      p.line(cx + r, cy + r)
+      p.line(cx - r, cy + r)
+      p.close()
+      return filledPath(p)
+    }
+    case "x": {
+      const p = new Path()
+      p.move(cx - r, cy - r)
+      p.line(cx + r, cy + r)
+      p.move(cx + r, cy - r)
+      p.line(cx - r, cy + r)
+      return strokeOnly(p)
+    }
+    case "plus": {
+      const p = new Path()
+      p.move(cx - r, cy)
+      p.line(cx + r, cy)
+      p.move(cx, cy - r)
+      p.line(cx, cy + r)
+      return strokeOnly(p)
+    }
+    case "star": {
+      const p = new Path()
+      p.move(cx - r, cy - r)
+      p.line(cx + r, cy + r)
+      p.move(cx + r, cy - r)
+      p.line(cx - r, cy + r)
+      p.move(cx, cy - r)
+      p.line(cx, cy + r)
+      return strokeOnly(p)
+    }
+    case "dash": {
+      const p = new Path()
+      p.move(cx - r, cy)
+      p.line(cx + r, cy)
+      return strokeOnly(p)
+    }
+    default:
+      return markerMarkup(canvas, cx, cy, "circle", sizePt, fill, line)
+  }
+}
+
+/** Builds a polyline or smooth Catmull-Rom cubic Bezier path through `pts`. */
+const curvePath = (pts: ReadonlyArray<readonly [number, number]>, smooth: boolean): Path => {
+  const p = new Path()
+  if (pts.length === 0) return p
+  p.move(pts[0]![0], pts[0]![1])
+  if (!smooth || pts.length < 3) {
+    for (let i = 1; i < pts.length; i++) p.line(pts[i]![0], pts[i]![1])
+    return p
+  }
+  const tension = 1 / 6
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)]!
+    const p1 = pts[i]!
+    const p2 = pts[i + 1]!
+    const p3 = pts[Math.min(pts.length - 1, i + 2)]!
+    const cp1x = p1[0] + (p2[0] - p0[0]) * tension
+    const cp1y = p1[1] + (p2[1] - p0[1]) * tension
+    const cp2x = p2[0] - (p3[0] - p1[0]) * tension
+    const cp2y = p2[1] - (p3[1] - p1[1]) * tension
+    p.cubic(cp1x, cp1y, cp2x, cp2y, p2[0], p2[1])
+  }
+  return p
+}
+
+/** Merges chart -> series -> point `DataLabelSpec`. */
+const mergeDataLabel = (
+  plot: DataLabelSpec | undefined,
+  series: DataLabelSpec | undefined,
+  point: DataLabelSpec | undefined
+): DataLabelSpec | undefined => {
+  if (plot === undefined && series === undefined && point === undefined) return undefined
+  const pick = <K extends keyof DataLabelSpec>(key: K): DataLabelSpec[K] => point?.[key] ?? series?.[key] ?? plot?.[key]
+  return {
+    deleted: pick("deleted"),
+    showVal: pick("showVal"),
+    showCatName: pick("showCatName"),
+    showSerName: pick("showSerName"),
+    showPercent: pick("showPercent"),
+    showBubbleSize: pick("showBubbleSize"),
+    showLegendKey: pick("showLegendKey"),
+    showLeaderLines: pick("showLeaderLines"),
+    separator: pick("separator"),
+    position: pick("position"),
+    numFmt: pick("numFmt"),
+    spPr: pick("spPr"),
+    txPr: pick("txPr"),
+    rich: point?.rich ?? series?.rich ?? plot?.rich
+  }
+}
+
+const formatAxisNumber = (
+  value: number,
+  axis: ChartAxis | undefined,
+  fallbackFormat: string | undefined,
+  date1904: boolean
+): string => {
+  const fmt = axis?.numFmt !== undefined && !axis.numFmt.sourceLinked
+    ? axis.numFmt.formatCode
+    : fallbackFormat ?? axis?.numFmt?.formatCode ?? "General"
+  return formatNumber(value, fmt, date1904)
+}
+
+const formatDataLabelText = (
+  spec: DataLabelSpec,
+  info: {
+    readonly seriesName: string
+    readonly category: string
+    readonly value: number | null
+    readonly percent?: number | undefined
+    readonly bubbleSize?: number | null | undefined
+    readonly valueFormatCode?: string | undefined
+    readonly date1904: boolean
+  }
+): string | undefined => {
+  if (spec.deleted === true) return undefined
+  const parts: Array<string> = []
+  if (spec.showSerName === true && info.seriesName !== "") parts.push(info.seriesName)
+  if (spec.showCatName === true && info.category !== "") parts.push(info.category)
+  if (spec.showVal === true && info.value !== null) {
+    const code = spec.numFmt !== undefined && !spec.numFmt.sourceLinked
+      ? spec.numFmt.formatCode
+      : info.valueFormatCode ?? spec.numFmt?.formatCode ?? "General"
+    parts.push(formatNumber(info.value, code, info.date1904))
+  }
+  if (spec.showPercent === true && info.percent !== undefined) {
+    const code = spec.numFmt !== undefined && !spec.numFmt.sourceLinked && Str.includes("%")(spec.numFmt.formatCode)
+      ? spec.numFmt.formatCode
+      : "0%"
+    parts.push(formatNumber(info.percent, code, info.date1904))
+  }
+  if (spec.showBubbleSize === true && info.bubbleSize !== undefined && info.bubbleSize !== null) {
+    parts.push(formatNumber(info.bubbleSize, "General", info.date1904))
+  }
+  if (parts.length === 0) return undefined
+  return Arr.join(parts, spec.separator ?? ", ")
+}
+
+/** Draws a text body centered at `(cx, cy)`, optionally rotated by `angleDeg` degrees. */
+const drawAnchoredText = Effect.fnUntraced(function*(
+  canvas: Canvas,
+  body: TextBody,
+  options: {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly anchorX?: "left" | "center" | "right" | undefined
+    readonly anchorY?: "top" | "middle" | "bottom" | undefined
+    readonly angle?: number | undefined
+  }
+) {
+  const w = Math.max(1, options.width)
+  const h = Math.max(1, options.height)
+  const ax = options.anchorX ?? "center"
+  const ay = options.anchorY ?? "middle"
+  const bx = ax === "left" ? options.x : ax === "right" ? options.x - w : options.x - w / 2
+  const by = ay === "top" ? options.y : ay === "bottom" ? options.y - h : options.y - h / 2
+  const angle = options.angle ?? 0
+  if (Math.abs(angle) < 0.01) {
+    return yield* drawText(canvas, body, { x: bx, y: by, width: w, height: h }, 0)
+  }
+  const drawn = yield* drawText(canvas, body, { x: -w / 2, y: -h / 2, width: w, height: h }, angle)
+  if (drawn === "") return ""
+  const cx = bx + w / 2
+  const cy = by + h / 2
+  return `<g transform="translate(${shown(cx)} ${shown(cy)}) rotate(${shown(angle)})">${drawn}</g>`
+})
+
+/** Collects categories across all series of the given plots. */
+const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<string> => {
+  for (const plot of plots) {
+    for (const s of plot.series) {
+      if (s.categories.length > 0) return s.categories
+    }
+  }
+  const maxLen = Arr.reduce(
+    plots,
+    0,
+    (m, plot) => Arr.reduce(plot.series, m, (sm, s) => Math.max(sm, s.values.length))
+  )
+  return Arr.makeBy(maxLen, (i) => String(i + 1))
+}
+
+/** Computes `[min, max]` of values for all plots sharing `axisId` on their value axis. */
+const valueBoundsFor = (
+  plots: ReadonlyArray<PlotGroup>,
+  axisId: string,
+  parsed: ParsedChart
+): {
+  readonly min: number
+  readonly max: number
+  readonly forceZero: boolean
+  readonly percent: boolean
+  readonly formatCode?: string | undefined
+} => {
+  let min = Number.POSITIVE_INFINITY
+  let max = Number.NEGATIVE_INFINITY
+  let forceZero = false
+  let percent = false
+  let formatCode: string | undefined
+
+  const push = (v: number | null | undefined) => {
+    if (v === null || v === undefined || !Number.isFinite(v)) return
+    if (v < min) min = v
+    if (v > max) max = v
+  }
+
+  for (const plot of plots) {
+    if (!plot.axIds.includes(axisId)) continue
+    const axis = parsed.axes.get(axisId)
+    if (axis === undefined || axis.kind !== "val") continue
+
+    const isHorizontal = axis.pos === "b" || axis.pos === "t"
+    const isScatterX = (plot.kind === "scatter" || plot.kind === "bubble") && isHorizontal
+    if (plot.kind === "bar" || plot.kind === "area") forceZero = true
+
+    if (isScatterX) {
+      for (const s of plot.series) {
+        if (formatCode === undefined && s.xFormatCode !== undefined) formatCode = s.xFormatCode
+        for (const x of s.xValues ?? []) push(x)
+      }
+      continue
+    }
+
+    if (plot.grouping === "percentStacked") {
+      percent = true
+      push(0)
+      push(1)
+      continue
+    }
+
+    if (plot.grouping === "stacked") {
+      const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      for (let i = 0; i < count; i++) {
+        let posSum = 0
+        let negSum = 0
+        for (const s of plot.series) {
+          if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
+          const v = s.values[i]
+          if (v === null || v === undefined || !Number.isFinite(v)) continue
+          if (v >= 0) posSum += v
+          else negSum += v
+        }
+        push(posSum)
+        push(negSum)
+      }
+      continue
+    }
+
+    for (const s of plot.series) {
+      if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
+      for (const v of s.values) push(v)
+    }
+  }
+
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return { min: 0, max: 1, forceZero: true, percent, formatCode }
+  }
+  return { min, max, forceZero, percent, formatCode }
+}
+
+/** Polar slice SVG path (pie wedge or doughnut ring sector). */
+const slicePath = (
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  startDeg: number,
+  sweepDeg: number
+): Path => {
+  const p = new Path()
+  const rad = (deg: number) => (deg - 90) * Math.PI / 180
+  const pt = (r: number, deg: number): readonly [number, number] => [
+    cx + r * Math.cos(rad(deg)),
+    cy + r * Math.sin(rad(deg))
+  ]
+  const arc = (r: number, fromDeg: number, deltaDeg: number, moveFirst: boolean) => {
+    const steps = Math.max(1, Math.ceil(Math.abs(deltaDeg) / 45))
+    const step = deltaDeg / steps
+    for (let i = 0; i < steps; i++) {
+      const a0 = rad(fromDeg + i * step)
+      const a1 = rad(fromDeg + (i + 1) * step)
+      const alpha = (4 / 3) * Math.tan((a1 - a0) / 4)
+      const x0 = cx + r * Math.cos(a0)
+      const y0 = cy + r * Math.sin(a0)
+      const x1 = cx + r * Math.cos(a1)
+      const y1 = cy + r * Math.sin(a1)
+      if (moveFirst && i === 0) p.move(x0, y0)
+      p.cubic(
+        x0 - alpha * r * Math.sin(a0),
+        y0 + alpha * r * Math.cos(a0),
+        x1 + alpha * r * Math.sin(a1),
+        y1 - alpha * r * Math.cos(a1),
+        x1,
+        y1
+      )
+    }
+  }
+
+  if (sweepDeg >= 359.999) {
+    arc(outerR, startDeg, 360, true)
+    p.close()
+    if (innerR > 0.1) {
+      arc(innerR, startDeg + 360, -360, true)
+      p.close()
+    }
+    return p
+  }
+
+  if (innerR <= 0.1) {
+    p.move(cx, cy)
+    p.line(...pt(outerR, startDeg))
+    arc(outerR, startDeg, sweepDeg, false)
+    p.close()
+  } else {
+    arc(outerR, startDeg, sweepDeg, true)
+    p.line(...pt(innerR, startDeg + sweepDeg))
+    arc(innerR, startDeg + sweepDeg, -sweepDeg, false)
+    p.close()
+  }
+  return p
+}
+
+interface LegendEntry {
+  readonly label: string
+  readonly kind: "box" | "line"
+  readonly fill: Fill
+  readonly line: Line | undefined
+  readonly markerSymbol?: string | undefined
+}
+
+export const drawChart = (
+  chartXml: Xml.Element,
+  box: Rect,
+  textContext: TextContext
+): Effect.Effect<string, OfficeError> =>
+  Effect.gen(function*() {
+    const { canvas } = textContext.drawing
+    const parsed = parseChartXml(chartXml)
+    if (parsed === undefined || (parsed.plots.length === 0 && parsed.unsupportedPlots.length > 0)) {
+      canvas.problem("a chart of a kind that cannot be drawn")
+      return ""
+    }
+    if (parsed.unsupportedPlots.length > 0) {
+      canvas.problem("part of a chart that cannot be drawn")
+    }
+    if (Arr.some(parsed.plots, (plot) => plot.is3D)) {
+      canvas.problem("the 3-D look of a chart")
+    }
+    if (parsed.plots.length === 0) return ""
+
+    const scheme = chartScheme(parsed.clrMapOvr, textContext.drawing.scheme)
+    const drawing: DrawingContext = { ...textContext.drawing, scheme }
+    const textCtx: TextContext = { ...textContext, drawing }
+    const width = Math.max(1, box.width)
+    const height = Math.max(1, box.height)
+    const chartRect: Rect = { x: 0, y: 0, width, height }
+    const gridColor = chartGridColor(scheme)
+
+    const out: Array<string> = []
+
+    // 1. Chart area background & border
+    const chartFill = parsed.spPr === undefined ? undefined : fillIn(parsed.spPr, drawing)
+    const chartLine = parsed.spPr === undefined
+      ? undefined
+      : readSpLine(parsed.spPr, drawing, undefined)
+    out.push(solidBox(canvas, chartRect, chartFill, chartLine, parsed.roundedCorners ? 6 : 0))
+
+    // Assign global series color index across all plots
+    const seriesColorIndex = new Map<ChartSeries, number>()
+    let nextSeriesIdx = 0
+    for (const plot of parsed.plots) {
+      for (const s of plot.series) seriesColorIndex.set(s, nextSeriesIdx++)
+    }
+
+    // 2. Resolve chart title (explicit or auto-title for single series)
+    const allSeries = Arr.flatMap(parsed.plots, (p) => p.series)
+    const autoTitleText = !parsed.autoTitleDeleted && allSeries.length === 1 && allSeries[0]!.name !== ""
+      ? allSeries[0]!.name
+      : undefined
+    const effectiveTitle: ChartTitle | undefined = parsed.title !== undefined
+      ? parsed.title.rich !== undefined || (parsed.title.text !== undefined && parsed.title.text !== "")
+        ? parsed.title
+        : autoTitleText !== undefined
+        ? { ...parsed.title, text: autoTitleText }
+        : undefined
+      : autoTitleText !== undefined
+      ? { text: autoTitleText, overlay: false }
+      : undefined
+
+    const titleBody = effectiveTitle === undefined
+      ? undefined
+      : yield* buildRichText(
+        effectiveTitle,
+        { size: 14, bold: false, align: "ctr", wrap: true, chartTxPr: parsed.txPr },
+        textCtx
+      )
+    const titleMeasured = titleBody === undefined ? undefined : measureText(titleBody, Math.max(20, width - 24))
+
+    // 3. Build legend entries
+    const legendEntries: Array<LegendEntry> = []
+    if (parsed.legend !== undefined) {
+      const onlyPie = parsed.plots.length === 1 &&
+        (parsed.plots[0]!.kind === "pie" || parsed.plots[0]!.kind === "doughnut") &&
+        parsed.plots[0]!.varyColors &&
+        parsed.plots[0]!.series.length > 0
+      if (onlyPie) {
+        const s = parsed.plots[0]!.series[0]!
+        const count = Math.max(s.categories.length, s.values.length)
+        for (let i = 0; i < count; i++) {
+          if (parsed.legend.hiddenEntries.has(i)) continue
+          legendEntries.push({
+            label: s.categories[i] || String(i + 1),
+            kind: "box",
+            fill: resolveSeriesFill(s, i, i, drawing),
+            line: resolveSeriesLine(s, i, i, drawing, undefined)
+          })
+        }
+      } else {
+        let entryIdx = 0
+        for (const plot of parsed.plots) {
+          for (const s of plot.series) {
+            const idx = entryIdx++
+            if (parsed.legend.hiddenEntries.has(idx)) continue
+            const cIdx = seriesColorIndex.get(s) ?? idx
+            const isLine = plot.kind === "line" || plot.kind === "scatter" ||
+              (plot.kind === "radar" && plot.radarStyle !== "filled")
+            const markerSym = isLine
+              ? s.marker?.symbol === "none"
+                ? undefined
+                : s.marker?.symbol === "auto" || s.marker?.symbol === undefined
+                ? (plot.kind === "scatter" || plot.showMarkers ? autoSymbols[cIdx % autoSymbols.length] : undefined)
+                : s.marker.symbol
+              : undefined
+            legendEntries.push({
+              label: s.name || `Series ${idx + 1}`,
+              kind: isLine ? "line" : "box",
+              fill: resolveSeriesFill(s, undefined, cIdx, drawing),
+              line: resolveSeriesLine(s, undefined, cIdx, drawing, isLine ? 2 : undefined),
+              markerSymbol: markerSym
+            })
+          }
+        }
+      }
+    }
+
+    const legendMeasured: Array<
+      { readonly entry: LegendEntry; readonly body: TextBody; readonly w: number; readonly h: number }
+    > = []
+    for (const entry of legendEntries) {
+      const body = yield* buildPlainText(
+        entry.label,
+        { size: 9, align: "l", wrap: false, txPr: parsed.legend?.txPr, chartTxPr: parsed.txPr },
+        textCtx
+      )
+      const m = measureText(body, Math.max(20, width * 0.4))
+      legendMeasured.push({ entry, body, w: m.width, h: m.height })
+    }
+
+    // 4. Compute available interior rect after title and legend
+    const pad = Math.min(12, Math.min(width, height) * 0.04)
+    let availLeft = pad
+    let availRight = width - pad
+    let availTop = pad
+    let availBottom = height - pad
+
+    let titleBox: Rect | undefined
+    if (effectiveTitle !== undefined && titleMeasured !== undefined) {
+      const tw = Num.clamp(titleMeasured.width + 8, { minimum: 20, maximum: Math.max(20, width - pad * 2) })
+      const th = Math.max(12, titleMeasured.height + 4)
+      const autoTitleBox: Rect = { x: (width - tw) / 2, y: pad, width: tw, height: th }
+      titleBox = manualBox(effectiveTitle.layout, width, height, autoTitleBox)
+      if (!effectiveTitle.overlay && effectiveTitle.layout === undefined) {
+        availTop = titleBox.y + titleBox.height + 6
+      }
+    }
+
+    const swatchW = 10
+    const swatchGap = 4
+    const itemGapX = 12
+    const itemGapY = 4
+    let legendBox: Rect | undefined
+    let legendRows: Array<Array<(typeof legendMeasured)[number]>> = []
+
+    if (parsed.legend !== undefined && legendMeasured.length > 0) {
+      const pos = parsed.legend.pos
+      const horizontal = pos === "b" || pos === "t"
+      if (horizontal) {
+        const maxRowW = Math.max(40, width - pad * 2)
+        let row: Array<(typeof legendMeasured)[number]> = []
+        let rowW = 0
+        for (const item of legendMeasured) {
+          const itemW = swatchW + swatchGap + item.w
+          if (row.length > 0 && rowW + itemGapX + itemW > maxRowW) {
+            legendRows.push(row)
+            row = [item]
+            rowW = itemW
+          } else {
+            row.push(item)
+            rowW += (row.length > 1 ? itemGapX : 0) + itemW
+          }
+        }
+        if (row.length > 0) legendRows.push(row)
+        const totalH = Arr.reduce(
+          legendRows,
+          0,
+          (sum, r, i) => sum + Arr.reduce(r, 10, (mh, it) => Math.max(mh, it.h)) + (i > 0 ? itemGapY : 0)
+        )
+        const maxActualW = Arr.reduce(
+          legendRows,
+          0,
+          (mw, r) =>
+            Math.max(
+              mw,
+              Arr.reduce(r, 0, (s, it, i) => s + (i > 0 ? itemGapX : 0) + swatchW + swatchGap + it.w)
+            )
+        )
+        const lw = Math.min(maxRowW, maxActualW + 8)
+        const lh = totalH + 6
+        const autoBox: Rect = pos === "t"
+          ? { x: (width - lw) / 2, y: availTop, width: lw, height: lh }
+          : { x: (width - lw) / 2, y: availBottom - lh, width: lw, height: lh }
+        legendBox = manualBox(parsed.legend.layout, width, height, autoBox)
+        if (!parsed.legend.overlay && parsed.legend.layout === undefined) {
+          if (pos === "t") availTop = legendBox.y + legendBox.height + 6
+          else availBottom = legendBox.y - 6
+        }
+      } else {
+        legendRows = Arr.map(legendMeasured, (item) => [item])
+        const lw = Math.min(
+          width * 0.35,
+          Arr.reduce(legendMeasured, 20, (mw, it) => Math.max(mw, swatchW + swatchGap + it.w)) + 10
+        )
+        const lh = Arr.reduce(legendMeasured, 0, (s, it, i) => s + it.h + (i > 0 ? itemGapY : 0)) + 8
+        const autoBox: Rect = pos === "l"
+          ? { x: availLeft, y: availTop + Math.max(0, (availBottom - availTop - lh) / 2), width: lw, height: lh }
+          : pos === "tr"
+          ? { x: availRight - lw, y: availTop, width: lw, height: lh }
+          : { x: availRight - lw, y: availTop + Math.max(0, (availBottom - availTop - lh) / 2), width: lw, height: lh }
+        legendBox = manualBox(parsed.legend.layout, width, height, autoBox)
+        if (!parsed.legend.overlay && parsed.legend.layout === undefined) {
+          if (pos === "l") availLeft = legendBox.x + legendBox.width + 6
+          else availRight = legendBox.x - 6
+        }
+      }
+    }
+
+    // 5. Partition plots into polar (pie/doughnut/radar) vs cartesian
+    const isPieOnly = Arr.every(parsed.plots, (p) => p.kind === "pie" || p.kind === "doughnut")
+    const isRadarOnly = Arr.every(parsed.plots, (p) => p.kind === "radar")
+
+    if (isPieOnly) {
+      const plotRect = manualBox(parsed.plotLayout, width, height, {
+        x: availLeft,
+        y: availTop,
+        width: Math.max(10, availRight - availLeft),
+        height: Math.max(10, availBottom - availTop)
+      })
+      out.push(
+        solidBox(
+          canvas,
+          plotRect,
+          parsed.plotSpPr === undefined ? undefined : fillIn(parsed.plotSpPr, drawing),
+          readSpLine(parsed.plotSpPr, drawing, undefined)
+        )
+      )
+      const pieMarkup = yield* drawPiePlots(parsed, parsed.plots, plotRect, drawing, textCtx)
+      out.push(pieMarkup)
+    } else if (isRadarOnly) {
+      const plotRect = manualBox(parsed.plotLayout, width, height, {
+        x: availLeft,
+        y: availTop,
+        width: Math.max(10, availRight - availLeft),
+        height: Math.max(10, availBottom - availTop)
+      })
+      out.push(
+        solidBox(
+          canvas,
+          plotRect,
+          parsed.plotSpPr === undefined ? undefined : fillIn(parsed.plotSpPr, drawing),
+          readSpLine(parsed.plotSpPr, drawing, undefined)
+        )
+      )
+      const radarMarkup = yield* drawRadarPlots(parsed, parsed.plots, plotRect, seriesColorIndex, drawing, textCtx)
+      out.push(radarMarkup)
+    } else {
+      // Cartesian charts (bar, column, line, area, scatter, bubble, and combos)
+      const cartesianMarkup = yield* drawCartesianPlots(
+        parsed,
+        {
+          x: availLeft,
+          y: availTop,
+          width: Math.max(20, availRight - availLeft),
+          height: Math.max(20, availBottom - availTop)
+        },
+        chartRect,
+        seriesColorIndex,
+        gridColor,
+        drawing,
+        textCtx
+      )
+      out.push(cartesianMarkup)
+    }
+
+    // 6. Draw chart title (on top if overlay)
+    if (effectiveTitle !== undefined && titleBody !== undefined && titleBox !== undefined) {
+      out.push(
+        solidBox(
+          canvas,
+          titleBox,
+          effectiveTitle.spPr === undefined ? undefined : fillIn(effectiveTitle.spPr, drawing),
+          readSpLine(effectiveTitle.spPr, drawing, undefined)
+        )
+      )
+      const drawnTitle = yield* drawText(canvas, titleBody, titleBox, 0)
+      out.push(drawnTitle)
+    }
+
+    // 7. Draw legend
+    if (parsed.legend !== undefined && legendBox !== undefined && legendRows.length > 0) {
+      out.push(
+        solidBox(
+          canvas,
+          legendBox,
+          parsed.legend.spPr === undefined ? undefined : fillIn(parsed.legend.spPr, drawing),
+          readSpLine(parsed.legend.spPr, drawing, undefined)
+        )
+      )
+      const horizontal = parsed.legend.pos === "b" || parsed.legend.pos === "t"
+      let cy = legendBox.y + 3
+      for (const row of legendRows) {
+        const rowH = Arr.reduce(row, 10, (mh, it) => Math.max(mh, it.h))
+        const rowW = Arr.reduce(row, 0, (s, it, i) => s + (i > 0 ? itemGapX : 0) + swatchW + swatchGap + it.w)
+        let cx = horizontal ? legendBox.x + Math.max(4, (legendBox.width - rowW) / 2) : legendBox.x + 5
+        for (const item of row) {
+          const midY = cy + rowH / 2
+          if (item.entry.kind === "line") {
+            const ln = item.entry.line ?? defaultLine(mainColor(item.entry.fill) ?? seriesColor(0, scheme), 1.75)
+            out.push(lineSegment(canvas, cx, midY, cx + swatchW, midY, ln))
+            if (item.entry.markerSymbol !== undefined) {
+              out.push(
+                markerMarkup(
+                  canvas,
+                  cx + swatchW / 2,
+                  midY,
+                  item.entry.markerSymbol,
+                  5,
+                  item.entry.fill,
+                  item.entry.line
+                )
+              )
+            }
+          } else {
+            const sw = 7
+            const swatchRect: Rect = { x: cx + (swatchW - sw) / 2, y: midY - sw / 2, width: sw, height: sw }
+            out.push(solidBox(canvas, swatchRect, item.entry.fill, item.entry.line))
+          }
+          const textBox: Rect = {
+            x: cx + swatchW + swatchGap,
+            y: cy,
+            width: Num.clamp(item.w + 4, {
+              minimum: 4,
+              maximum: Math.max(4, legendBox.x + legendBox.width - (cx + swatchW + swatchGap))
+            }),
+            height: rowH
+          }
+          const drawnEntry = yield* drawText(canvas, item.body, textBox, 0)
+          out.push(drawnEntry)
+          cx += swatchW + swatchGap + item.w + itemGapX
+        }
+        cy += rowH + itemGapY
+      }
+    }
+
+    return Arr.join(out, "")
+  })
+
+/** Renders pie and doughnut charts. */
+const drawPiePlots = Effect.fnUntraced(function*(
+  parsed: ParsedChart,
+  plots: ReadonlyArray<PlotGroup>,
+  plotRect: Rect,
+  drawing: DrawingContext,
+  textCtx: TextContext
+) {
+  const { canvas } = drawing
+  const out: Array<string> = []
+  const plot = plots[0]
+  if (plot === undefined || plot.series.length === 0) return ""
+
+  // Check if any data labels are outside so we leave margin
+  const hasOutside = Arr.some(plot.series, (s) => {
+    const merged = mergeDataLabel(plot.dLbls, s.dLbls, undefined)
+    if (merged === undefined || merged.deleted === true) return false
+    const any = merged.showVal || merged.showCatName || merged.showSerName || merged.showPercent
+    return any === true &&
+      (merged.position === "outEnd" || merged.position === "bestFit" || merged.position === undefined)
+  })
+  const maxExplosion = Arr.reduce(plot.series, 0, (m, s) => {
+    let e = Math.max(m, s.explosion ?? 0)
+    for (const pt of s.points.values()) e = Math.max(e, pt.explosion ?? 0)
+    return e
+  })
+  const explodeFrac = Math.min(0.35, maxExplosion / 100)
+  const margin = (hasOutside ? 22 : 6) + Math.min(plotRect.width, plotRect.height) * explodeFrac * 0.25
+  const cx = plotRect.x + plotRect.width / 2
+  const cy = plotRect.y + plotRect.height / 2
+  const outerR = Math.max(8, Math.min(plotRect.width, plotRect.height) / 2 - margin)
+  const holeFrac = plot.kind === "doughnut" ? Num.clamp(plot.holeSize, { minimum: 10, maximum: 90 }) / 100 : 0
+  const ringCount = plot.kind === "doughnut" ? Math.max(1, plot.series.length) : 1
+  const ringThickness = (outerR * (1 - holeFrac)) / ringCount
+
+  const labelDraws: Array<() => Effect.Effect<string, OfficeError>> = []
+
+  for (let sIdx = 0; sIdx < (plot.kind === "doughnut" ? plot.series.length : 1); sIdx++) {
+    const s = plot.series[sIdx]!
+    const innerR = outerR * holeFrac + sIdx * ringThickness
+    const ringOuterR = innerR + ringThickness
+    const total = Arr.reduce(s.values, 0, (sum, v) => sum + (v !== null && v > 0 ? v : 0))
+    if (total <= 0) continue
+
+    let angle = plot.firstSliceAng
+    const bgBorder = defaultLine(drawing.scheme("bg1") ?? { red: 255, green: 255, blue: 255, alpha: 1 }, 1)
+
+    for (let i = 0; i < s.values.length; i++) {
+      const v = s.values[i]
+      if (v === null || v === undefined || v <= 0) continue
+      const share = v / total
+      const sweep = share * 360
+      const midDeg = angle + sweep / 2
+      const midRad = (midDeg - 90) * Math.PI / 180
+      const pt = s.points.get(i)
+      const exp = (pt?.explosion ?? s.explosion ?? 0) / 100 * outerR * 0.3
+      const sx = cx + Math.cos(midRad) * exp
+      const sy = cy + Math.sin(midRad) * exp
+
+      const fill = resolveSeriesFill(s, i, plot.varyColors ? i : sIdx, drawing)
+      const explicitLine = resolveSeriesLine(s, i, plot.varyColors ? i : sIdx, drawing, undefined)
+      const sliceLine = explicitLine ?? (s.values.length > 1 ? bgBorder : undefined)
+      const path = slicePath(sx, sy, ringOuterR, innerR, angle, sweep)
+      const d = pathData(path)
+      const sliceBox: Rect = { x: sx - ringOuterR, y: sy - ringOuterR, width: ringOuterR * 2, height: ringOuterR * 2 }
+      const effects = readEffects(child(pt?.spPr ?? s.spPr, "a:effectLst"), drawing)
+      const shapeMarkup = `${
+        fill._tag === "None" ? "" : `<path${paintWith(canvas, "fill", fill, sliceBox)} d="${d}"/>`
+      }${sliceLine === undefined ? "" : strokeMarkup(canvas, path, sliceLine, sliceBox, 0)}`
+      out.push(withEffects(canvas, shapeMarkup, effects, sliceBox, 0))
+
+      const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+      if (lblSpec !== undefined && lblSpec.deleted !== true) {
+        const labelText = lblSpec.rich !== undefined
+          ? undefined
+          : formatDataLabelText(lblSpec, {
+            seriesName: s.name,
+            category: s.categories[i] ?? String(i + 1),
+            value: v,
+            percent: share,
+            valueFormatCode: s.valueFormatCode,
+            date1904: parsed.date1904
+          })
+        if (labelText !== undefined || lblSpec.rich !== undefined) {
+          const pos = lblSpec.position ?? "bestFit"
+          const isOutside = pos === "outEnd" || (pos === "bestFit" && sweep < 25)
+          const labelR = pos === "ctr"
+            ? (innerR + ringOuterR) * 0.5
+            : isOutside
+            ? ringOuterR + 12
+            : innerR + (ringOuterR - innerR) * 0.65
+          const lx = sx + Math.cos(midRad) * labelR
+          const ly = sy + Math.sin(midRad) * labelR
+          const anchorX = isOutside
+            ? Math.cos(midRad) > 0.25 ? "left" : Math.cos(midRad) < -0.25 ? "right" : "center"
+            : "center"
+          labelDraws.push(() =>
+            Effect.gen(function*() {
+              const body = lblSpec.rich !== undefined
+                ? yield* buildRichText(
+                  { rich: lblSpec.rich, txPr: lblSpec.txPr },
+                  { size: 9, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
+                  textCtx
+                )
+                : yield* buildPlainText(
+                  labelText!,
+                  { size: 9, align: "ctr", wrap: false, txPr: lblSpec.txPr, chartTxPr: parsed.txPr },
+                  textCtx
+                )
+              if (body === undefined) return ""
+              const m = measureText(body)
+              const leader = isOutside && lblSpec.showLeaderLines !== false
+                ? lineSegment(
+                  canvas,
+                  sx + Math.cos(midRad) * ringOuterR,
+                  sy + Math.sin(midRad) * ringOuterR,
+                  sx + Math.cos(midRad) * (ringOuterR + 9),
+                  sy + Math.sin(midRad) * (ringOuterR + 9),
+                  defaultLine(chartGridColor(drawing.scheme), 0.75)
+                )
+                : ""
+              const drawn = yield* drawAnchoredText(canvas, body, {
+                x: lx,
+                y: ly,
+                width: m.width + 4,
+                height: m.height + 2,
+                anchorX,
+                anchorY: "middle"
+              })
+              return `${leader}${drawn}`
+            })
+          )
+        }
+      }
+
+      angle += sweep
+    }
+  }
+
+  for (const drawLbl of labelDraws) {
+    const drawnLbl = yield* drawLbl()
+    out.push(drawnLbl)
+  }
+  return Arr.join(out, "")
+})
+
+/** Renders radar charts (`standard`, `marker`, `filled`). */
+const drawRadarPlots = Effect.fnUntraced(function*(
+  parsed: ParsedChart,
+  plots: ReadonlyArray<PlotGroup>,
+  plotRect: Rect,
+  seriesColorIndex: ReadonlyMap<ChartSeries, number>,
+  drawing: DrawingContext,
+  textCtx: TextContext
+) {
+  const { canvas } = drawing
+  const out: Array<string> = []
+  const categories = collectCategories(plots)
+  const n = categories.length
+  if (n < 3) return ""
+
+  const valAxis = Arr.findFirst([...parsed.axes.values()], (a) => a.kind === "val").pipe((o) =>
+    o._tag === "Some" ? o.value : undefined
+  )
+  const bounds = valAxis !== undefined
+    ? valueBoundsFor(plots, valAxis.id, parsed)
+    : { min: 0, max: 1, forceZero: true, percent: false, formatCode: undefined }
+  const scale = computeScale({
+    dataMin: bounds.min,
+    dataMax: bounds.max,
+    axis: valAxis,
+    forceZero: true
+  })
+
+  const labelPad = 24
+  const cx = plotRect.x + plotRect.width / 2
+  const cy = plotRect.y + plotRect.height / 2
+  const radius = Math.max(12, Math.min(plotRect.width, plotRect.height) / 2 - labelPad)
+  const angleOf = (i: number) => (i / n) * Math.PI * 2 - Math.PI / 2
+  const gridLine = defaultLine(chartGridColor(drawing.scheme), 0.75)
+
+  // Web gridlines
+  for (const tick of scale.ticks) {
+    const r = normalizeValue(tick, scale) * radius
+    if (r <= 0.5) continue
+    const p = new Path()
+    for (let i = 0; i < n; i++) {
+      const a = angleOf(i)
+      const px = cx + Math.cos(a) * r
+      const py = cy + Math.sin(a) * r
+      if (i === 0) p.move(px, py)
+      else p.line(px, py)
+    }
+    p.close()
+    out.push(strokeMarkup(canvas, p, gridLine, plotRect, 0))
+  }
+
+  // Spokes + category labels
+  for (let i = 0; i < n; i++) {
+    const a = angleOf(i)
+    out.push(lineSegment(canvas, cx, cy, cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, gridLine))
+    const cat = categories[i] ?? ""
+    if (cat !== "") {
+      const body = yield* buildPlainText(cat, { size: 9, align: "ctr", chartTxPr: parsed.txPr }, textCtx)
+      const m = measureText(body)
+      const lx = cx + Math.cos(a) * (radius + 10)
+      const ly = cy + Math.sin(a) * (radius + 10)
+      const anchorX = Math.cos(a) > 0.25 ? "left" : Math.cos(a) < -0.25 ? "right" : "center"
+      const drawnCat = yield* drawAnchoredText(canvas, body, {
+        x: lx,
+        y: ly,
+        width: m.width + 4,
+        height: m.height + 2,
+        anchorX
+      })
+      out.push(drawnCat)
+    }
+  }
+
+  // Series polygons
+  for (const plot of plots) {
+    for (const s of plot.series) {
+      const cIdx = seriesColorIndex.get(s) ?? 0
+      const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
+      const line = resolveSeriesLine(s, undefined, cIdx, drawing, plot.radarStyle === "filled" ? undefined : 2)
+      const p = new Path()
+      const pts: Array<readonly [number, number]> = []
+      for (let i = 0; i < n; i++) {
+        const v = s.values[i] ?? 0
+        const r = Num.clamp(normalizeValue(v, scale), { minimum: 0, maximum: 1 }) * radius
+        const a = angleOf(i)
+        const px = cx + Math.cos(a) * r
+        const py = cy + Math.sin(a) * r
+        pts.push([px, py])
+        if (i === 0) p.move(px, py)
+        else p.line(px, py)
+      }
+      p.close()
+      if (plot.radarStyle === "filled" && fill._tag !== "None") {
+        out.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
+      }
+      if (line !== undefined) out.push(strokeMarkup(canvas, p, line, plotRect, 0))
+      if (plot.radarStyle === "marker") {
+        const sym = s.marker?.symbol === "none"
+          ? "none"
+          : s.marker?.symbol === "auto" || s.marker?.symbol === undefined
+          ? autoSymbols[cIdx % autoSymbols.length]!
+          : s.marker.symbol
+        const mSize = s.marker?.size ?? 5
+        for (const [px, py] of pts) out.push(markerMarkup(canvas, px, py, sym, mSize, fill, line))
+      }
+    }
+  }
+
+  return Arr.join(out, "")
+})
+
+/** Renders cartesian charts (bar, column, line, area, scatter, bubble, and combos). */
+const drawCartesianPlots = Effect.fnUntraced(function*(
+  parsed: ParsedChart,
+  avail: Rect,
+  chartRect: Rect,
+  seriesColorIndex: ReadonlyMap<ChartSeries, number>,
+  gridColor: Color,
+  drawing: DrawingContext,
+  textCtx: TextContext
+) {
+  const { canvas } = drawing
+  const out: Array<string> = []
+  const plots = parsed.plots
+  const categories = collectCategories(plots)
+
+  // Compute numeric scales for all value axes
+  const scales = new Map<string, AxisScale>()
+  const formatByAxis = new Map<string, string | undefined>()
+  for (const [id, axis] of parsed.axes) {
+    if (axis.kind !== "val") continue
+    const bounds = valueBoundsFor(plots, id, parsed)
+    scales.set(
+      id,
+      computeScale({
+        dataMin: bounds.min,
+        dataMax: bounds.max,
+        axis,
+        forceZero: bounds.forceZero,
+        percent: bounds.percent
+      })
+    )
+    formatByAxis.set(id, bounds.percent ? "0%" : bounds.formatCode)
+  }
+
+  // Classify axes by side (l, r, b, t) and measure their labels + titles for plot area margins
+  const axesList = [...parsed.axes.values()]
+  const axisTitleBodies = new Map<string, { readonly body: TextBody; readonly w: number; readonly h: number }>()
+  const axisTickLabels = new Map<
+    string,
+    ReadonlyArray<{ readonly label: string; readonly body: TextBody; readonly w: number; readonly h: number }>
+  >()
+
+  let marginL = 6
+  let marginR = 6
+  let marginT = 6
+  let marginB = 6
+
+  for (const axis of axesList) {
+    if (axis.deleted) continue
+    if (axis.title !== undefined) {
+      const tb = yield* buildRichText(
+        axis.title,
+        { size: 10, bold: false, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
+        textCtx
+      )
+      if (tb !== undefined) {
+        const m = measureText(tb)
+        axisTitleBodies.set(axis.id, { body: tb, w: m.width, h: m.height })
+      }
+    }
+
+    if (axis.tickLblPos === "none") continue
+    const rot = txPrRotation(axis.txPr)
+    const rad = Math.abs(rot) * Math.PI / 180
+    const labels: Array<string> = axis.kind === "val"
+      ? Arr.map(
+        scales.get(axis.id)?.ticks ?? [],
+        (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
+      )
+      : [...categories]
+
+    const measured: Array<{ readonly label: string; readonly body: TextBody; readonly w: number; readonly h: number }> =
+      []
+    let maxW = 0
+    let maxH = 0
+    for (const label of labels) {
+      const body = yield* buildPlainText(
+        label,
+        { size: 9, align: "ctr", wrap: false, txPr: axis.txPr, chartTxPr: parsed.txPr },
+        textCtx
+      )
+      const m = measureText(body, 200)
+      const rotW = m.width * Math.cos(rad) + m.height * Math.sin(rad)
+      const rotH = m.width * Math.sin(rad) + m.height * Math.cos(rad)
+      if (rotW > maxW) maxW = rotW
+      if (rotH > maxH) maxH = rotH
+      measured.push({ label, body, w: m.width, h: m.height })
+    }
+    axisTickLabels.set(axis.id, measured)
+
+    const titleInfo = axisTitleBodies.get(axis.id)
+    const titlePad = titleInfo !== undefined ? titleInfo.h + 8 : 0
+    const tickPad = 6
+    if (axis.pos === "l") {
+      marginL = Math.max(marginL, Math.min(avail.width * 0.35, maxW + tickPad) + titlePad)
+    } else if (axis.pos === "r") {
+      marginR = Math.max(marginR, Math.min(avail.width * 0.35, maxW + tickPad) + titlePad)
+    } else if (axis.pos === "b") {
+      marginB = Math.max(marginB, Math.min(avail.height * 0.35, maxH + tickPad) + titlePad)
+    } else if (axis.pos === "t") {
+      marginT = Math.max(marginT, Math.min(avail.height * 0.35, maxH + tickPad) + titlePad)
+    }
+  }
+
+  const autoPlotRect: Rect = {
+    x: avail.x + marginL,
+    y: avail.y + marginT,
+    width: Math.max(16, avail.width - marginL - marginR),
+    height: Math.max(16, avail.height - marginT - marginB)
+  }
+  const plotRect = manualBox(parsed.plotLayout, chartRect.width, chartRect.height, autoPlotRect)
+
+  // Plot area background & border
+  out.push(
+    solidBox(
+      canvas,
+      plotRect,
+      parsed.plotSpPr === undefined ? undefined : fillIn(parsed.plotSpPr, drawing),
+      readSpLine(parsed.plotSpPr, drawing, undefined)
+    )
+  )
+
+  const defaultGrid = defaultLine(gridColor, 0.75)
+  const defaultAxisLine = defaultLine(gridColor, 0.75)
+
+  // Helper: map value on an axis to pixel X or Y inside plotRect
+  const mapValX = (v: number, scale: AxisScale): number => plotRect.x + normalizeValue(v, scale) * plotRect.width
+  const mapValY = (v: number, scale: AxisScale): number => plotRect.y + (1 - normalizeValue(v, scale)) * plotRect.height
+
+  // Helper: map category index to pixel coordinate along an axis
+  const catPos = (i: number, count: number, axis: ChartAxis | undefined, vertical: boolean): number => {
+    const rev = axis?.reversed ?? false
+    const idx = rev ? count - 1 - i : i
+    const frac = axis?.crossBetween === "midCat" && count > 1
+      ? idx / (count - 1)
+      : (idx + 0.5) / Math.max(1, count)
+    return vertical
+      ? plotRect.y + (1 - frac) * plotRect.height
+      : plotRect.x + frac * plotRect.width
+  }
+
+  // Draw major gridlines first (behind data)
+  for (const axis of axesList) {
+    if (axis.majorGridlines === undefined) continue
+    const glLine = readSpLine(axis.majorGridlines.spPr, drawing, defaultGrid)
+    if (glLine === undefined) continue
+    const isVert = axis.pos === "l" || axis.pos === "r"
+    if (axis.kind === "val") {
+      const scale = scales.get(axis.id)
+      if (scale === undefined) continue
+      for (const tick of scale.ticks) {
+        if (isVert) {
+          const y = mapValY(tick, scale)
+          out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, glLine))
+        } else {
+          const x = mapValX(tick, scale)
+          out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, glLine))
+        }
+      }
+    } else {
+      const count = categories.length
+      for (let i = 0; i <= count; i++) {
+        const frac = i / Math.max(1, count)
+        if (isVert) {
+          const y = plotRect.y + frac * plotRect.height
+          out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, glLine))
+        } else {
+          const x = plotRect.x + frac * plotRect.width
+          out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, glLine))
+        }
+      }
+    }
+  }
+
+  // Draw each plot group (clipped to plotRect for clean edges, data labels outside clip)
+  const plotClipId = canvas.define(
+    "clipPath",
+    "",
+    `<rect${
+      rectAttributes({ x: plotRect.x - 1, y: plotRect.y - 1, width: plotRect.width + 2, height: plotRect.height + 2 })
+    }/>`
+  )
+  const plotShapes: Array<string> = []
+  const dataLabelDraws: Array<() => Effect.Effect<string, OfficeError>> = []
+
+  const enqueueLabel = (
+    spec: DataLabelSpec | undefined,
+    info: {
+      readonly seriesName: string
+      readonly category: string
+      readonly value: number | null
+      readonly percent?: number | undefined
+      readonly bubbleSize?: number | null | undefined
+      readonly cellRange?: string | undefined
+      readonly valueFormatCode?: string | undefined
+      readonly x: number
+      readonly y: number
+      readonly anchorX?: "left" | "center" | "right" | undefined
+      readonly anchorY?: "top" | "middle" | "bottom" | undefined
+    }
+  ) => {
+    if (spec === undefined || spec.deleted === true) return
+    const text = spec.rich !== undefined
+      ? undefined
+      : formatDataLabelText(spec, { ...info, date1904: parsed.date1904 })
+    if (text === undefined && spec.rich === undefined) return
+    dataLabelDraws.push(() =>
+      Effect.gen(function*() {
+        const valCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked
+          ? spec.numFmt.formatCode
+          : info.valueFormatCode ?? spec.numFmt?.formatCode ?? "General"
+        const labelCtx: TextContext = {
+          ...textCtx,
+          field: (type) => {
+            switch (type) {
+              case "VALUE":
+                return info.value === null ? "" : formatNumber(info.value, valCode, parsed.date1904)
+              case "CATEGORYNAME":
+                return info.category
+              case "SERIESNAME":
+                return info.seriesName
+              case "PERCENTAGE":
+                return info.percent === undefined ? "" : formatNumber(info.percent, "0%", parsed.date1904)
+              case "BUBBLESIZE":
+                return info.bubbleSize === undefined || info.bubbleSize === null
+                  ? ""
+                  : formatNumber(info.bubbleSize, "General", parsed.date1904)
+              case "CELLRANGE":
+                return info.cellRange ?? ""
+              default:
+                return textCtx.field(type)
+            }
+          }
+        }
+        const body = spec.rich !== undefined
+          ? yield* buildRichText(
+            { rich: spec.rich, txPr: spec.txPr },
+            { size: 9, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
+            labelCtx
+          )
+          : yield* buildPlainText(
+            text!,
+            { size: 9, align: "ctr", wrap: false, txPr: spec.txPr, chartTxPr: parsed.txPr },
+            labelCtx
+          )
+        if (body === undefined) return ""
+        const m = measureText(body)
+        return yield* drawAnchoredText(canvas, body, {
+          x: info.x,
+          y: info.y,
+          width: m.width + 4,
+          height: m.height + 2,
+          anchorX: info.anchorX ?? "center",
+          anchorY: info.anchorY ?? "middle"
+        })
+      })
+    )
+  }
+
+  for (const plot of plots) {
+    const plotAxes = Arr.flatMap(plot.axIds, (id) => {
+      const a = parsed.axes.get(id)
+      return a === undefined ? [] : [a]
+    })
+    const hAxis = Arr.findFirst(plotAxes, (a) => a.pos === "b" || a.pos === "t").pipe((o) =>
+      o._tag === "Some" ? o.value : plotAxes[0]
+    )
+    const vAxis = Arr.findFirst(plotAxes, (a) => a.pos === "l" || a.pos === "r").pipe((o) =>
+      o._tag === "Some" ? o.value : plotAxes[1]
+    )
+
+    if (plot.kind === "bar") {
+      const horizontal = plot.barDir === "bar"
+      const catAxis = horizontal ? vAxis : hAxis
+      const valAxis = horizontal ? hAxis : vAxis
+      const valScale = (valAxis === undefined ? undefined : scales.get(valAxis.id)) ??
+        computeScale({ dataMin: 0, dataMax: 1, forceZero: true })
+      const count = Math.max(
+        categories.length,
+        Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      )
+      if (count === 0) continue
+
+      const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
+      const isPercent = plot.grouping === "percentStacked"
+      const bandSize = (horizontal ? plotRect.height : plotRect.width) / count
+      const sCount = Math.max(1, plot.series.length)
+      const gapFrac = Math.max(0, plot.gapWidth) / 100
+      const overlapFrac = isStacked ? 1 : Num.clamp(plot.overlap, { minimum: -100, maximum: 100 }) / 100
+      const barWidth = isStacked
+        ? bandSize / (1 + gapFrac)
+        : bandSize / Math.max(0.5, sCount - overlapFrac * (sCount - 1) + gapFrac)
+      const clusterSpan = isStacked ? barWidth : barWidth * (sCount - overlapFrac * (sCount - 1))
+      const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
+
+      // Totals for percentStacked
+      const catTotals = Arr.makeBy(count, (i) =>
+        Arr.reduce(plot.series, 0, (sum, s) => {
+          const v = s.values[i]
+          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
+        }))
+      const posStack = Arr.makeBy(count, () => 0)
+      const negStack = Arr.makeBy(count, () => 0)
+
+      for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
+        const s = plot.series[sIdx]!
+        const cIdx = seriesColorIndex.get(s) ?? sIdx
+        for (let i = 0; i < count; i++) {
+          const raw = s.values[i]
+          if (raw === null || raw === undefined || !Number.isFinite(raw)) continue
+          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+
+          let v0: number
+          let v1: number
+          if (isStacked) {
+            if (v >= 0) {
+              v0 = posStack[i]!
+              v1 = v0 + v
+              posStack[i] = v1
+            } else {
+              v0 = negStack[i]!
+              v1 = v0 + v
+              negStack[i] = v1
+            }
+          } else {
+            v0 = baseVal
+            v1 = v
+          }
+
+          const center = catPos(i, count, catAxis, horizontal)
+          const offset = isStacked
+            ? -barWidth / 2
+            : -clusterSpan / 2 + sIdx * barWidth * (1 - overlapFrac)
+
+          let rect: Rect
+          if (horizontal) {
+            const x0 = mapValX(v0, valScale)
+            const x1 = mapValX(v1, valScale)
+            rect = {
+              x: Math.min(x0, x1),
+              y: center + offset,
+              width: Math.max(0.5, Math.abs(x1 - x0)),
+              height: Math.max(0.5, barWidth)
+            }
+          } else {
+            const y0 = mapValY(v0, valScale)
+            const y1 = mapValY(v1, valScale)
+            rect = {
+              x: center + offset,
+              y: Math.min(y0, y1),
+              width: Math.max(0.5, barWidth),
+              height: Math.max(0.5, Math.abs(y1 - y0))
+            }
+          }
+
+          const colorSlot = plot.varyColors && plot.series.length === 1 ? i : cIdx
+          const pt = s.points.get(i)
+          const invert = (pt?.invertIfNegative ?? s.invertIfNegative) && raw < 0 && pt?.spPr === undefined
+          const fill = invert
+            ? solid({ red: 255, green: 255, blue: 255, alpha: 1 })
+            : resolveSeriesFill(s, i, colorSlot, drawing)
+          const line = invert
+            ? defaultLine(seriesColor(colorSlot, drawing.scheme), 1)
+            : resolveSeriesLine(s, i, colorSlot, drawing, undefined)
+          const effects = readEffects(child(pt?.spPr ?? s.spPr, "a:effectLst"), drawing)
+          plotShapes.push(withEffects(canvas, solidBox(canvas, rect, fill, line), effects, rect, 0))
+
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            const pos = lblSpec.position ?? (isStacked ? "ctr" : "outEnd")
+            let lx = rect.x + rect.width / 2
+            let ly = rect.y + rect.height / 2
+            let anchorX: "left" | "center" | "right" = "center"
+            let anchorY: "top" | "middle" | "bottom" = "middle"
+            if (horizontal) {
+              if (pos === "outEnd") {
+                lx = raw >= 0 ? rect.x + rect.width + 4 : rect.x - 4
+                anchorX = raw >= 0 ? "left" : "right"
+              } else if (pos === "inEnd") {
+                lx = raw >= 0 ? rect.x + rect.width - 4 : rect.x + 4
+                anchorX = raw >= 0 ? "right" : "left"
+              } else if (pos === "inBase") {
+                lx = raw >= 0 ? rect.x + 4 : rect.x + rect.width - 4
+                anchorX = raw >= 0 ? "left" : "right"
+              }
+            } else {
+              if (pos === "outEnd") {
+                ly = raw >= 0 ? rect.y - 3 : rect.y + rect.height + 3
+                anchorY = raw >= 0 ? "bottom" : "top"
+              } else if (pos === "inEnd") {
+                ly = raw >= 0 ? rect.y + 3 : rect.y + rect.height - 3
+                anchorY = raw >= 0 ? "top" : "bottom"
+              } else if (pos === "inBase") {
+                ly = raw >= 0 ? rect.y + rect.height - 3 : rect.y + 3
+                anchorY = raw >= 0 ? "bottom" : "top"
+              }
+            }
+            enqueueLabel(lblSpec, {
+              seriesName: s.name,
+              category: categories[i] ?? String(i + 1),
+              value: isPercent ? v : raw,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              x: lx,
+              y: ly,
+              anchorX,
+              anchorY
+            })
+          }
+        }
+      }
+    } else if (plot.kind === "area") {
+      const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
+        computeScale({ dataMin: 0, dataMax: 1, forceZero: true })
+      const count = Math.max(
+        categories.length,
+        Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      )
+      if (count === 0) continue
+
+      const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
+      const isPercent = plot.grouping === "percentStacked"
+      const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
+      const catTotals = Arr.makeBy(count, (i) =>
+        Arr.reduce(plot.series, 0, (sum, s) => {
+          const v = s.values[i]
+          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
+        }))
+      const prevTop = Arr.makeBy(count, () => baseVal)
+
+      for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
+        const s = plot.series[sIdx]!
+        const cIdx = seriesColorIndex.get(s) ?? sIdx
+        const upper: Array<readonly [number, number]> = []
+        const lower: Array<readonly [number, number]> = []
+        for (let i = 0; i < count; i++) {
+          const raw = s.values[i] ?? 0
+          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+          const y0Val = isStacked ? prevTop[i]! : baseVal
+          const y1Val = isStacked ? y0Val + v : v
+          if (isStacked) prevTop[i] = y1Val
+          const x = catPos(i, count, hAxis, false)
+          upper.push([x, mapValY(y1Val, valScale)])
+          lower.push([x, mapValY(y0Val, valScale)])
+        }
+        if (upper.length >= 2) {
+          const p = new Path()
+          p.move(upper[0]![0], upper[0]![1])
+          for (let i = 1; i < upper.length; i++) p.line(upper[i]![0], upper[i]![1])
+          for (let i = lower.length - 1; i >= 0; i--) p.line(lower[i]![0], lower[i]![1])
+          p.close()
+          const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
+          const line = resolveSeriesLine(s, undefined, cIdx, drawing, undefined)
+          if (fill._tag !== "None") {
+            plotShapes.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
+          }
+          if (line !== undefined) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
+        }
+      }
+    } else if (plot.kind === "line") {
+      const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
+        computeScale({ dataMin: 0, dataMax: 1 })
+      const count = Math.max(
+        categories.length,
+        Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      )
+      if (count === 0) continue
+      const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
+      const isPercent = plot.grouping === "percentStacked"
+      const catTotals = Arr.makeBy(count, (i) =>
+        Arr.reduce(plot.series, 0, (sum, s) => {
+          const v = s.values[i]
+          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
+        }))
+      const stackAcc = Arr.makeBy(count, () => 0)
+
+      for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
+        const s = plot.series[sIdx]!
+        const cIdx = seriesColorIndex.get(s) ?? sIdx
+        const line = resolveSeriesLine(s, undefined, cIdx, drawing, 2.25)
+        const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
+        const smooth = s.smooth ?? plot.smooth
+
+        const segments: Array<Array<readonly [number, number]>> = []
+        let current: Array<readonly [number, number]> = []
+        const allPoints: Array<{ readonly i: number; readonly x: number; readonly y: number; readonly val: number }> =
+          []
+
+        for (let i = 0; i < count; i++) {
+          let raw = s.values[i]
+          if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+            if (parsed.dispBlanksAs === "zero") {
+              raw = 0
+            } else if (parsed.dispBlanksAs === "span") {
+              continue
+            } else {
+              if (current.length > 0) {
+                segments.push(current)
+                current = []
+              }
+              continue
+            }
+          }
+          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+          const plotted = isStacked ? (stackAcc[i] = stackAcc[i]! + v) : v
+          const x = catPos(i, count, hAxis, false)
+          const y = mapValY(plotted, valScale)
+          current.push([x, y])
+          allPoints.push({ i, x, y, val: isPercent ? v : raw })
+        }
+        if (current.length > 0) segments.push(current)
+
+        if (line !== undefined) {
+          for (const seg of segments) {
+            if (seg.length >= 2) {
+              plotShapes.push(strokeMarkup(canvas, curvePath(seg, smooth), line, plotRect, 0))
+            }
+          }
+        }
+
+        // Markers
+        const sym = s.marker?.symbol === "none"
+          ? "none"
+          : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
+          ? s.marker.symbol
+          : plot.showMarkers && s.marker !== undefined
+          ? autoSymbols[cIdx % autoSymbols.length]!
+          : "none"
+        const mSize = s.marker?.size ?? 5
+        const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
+        const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
+
+        for (const pt of allPoints) {
+          const dPt = s.points.get(pt.i)
+          const ptSym = dPt?.marker?.symbol ?? sym
+          if (ptSym !== "none") {
+            const pFill = dPt?.marker?.spPr === undefined ? mFill : readSpFill(dPt.marker.spPr, drawing, mFill)
+            const pLine = dPt?.marker?.spPr === undefined ? mLine : readSpLine(dPt.marker.spPr, drawing, mLine)
+            plotShapes.push(
+              markerMarkup(
+                canvas,
+                pt.x,
+                pt.y,
+                ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym,
+                dPt?.marker?.size ?? mSize,
+                pFill,
+                pLine
+              )
+            )
+          }
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(pt.i))
+          if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            const pos = lblSpec.position ?? "t"
+            const dy = pos === "b" ? 6 : pos === "ctr" ? 0 : -6
+            const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
+            enqueueLabel(lblSpec, {
+              seriesName: s.name,
+              category: categories[pt.i] ?? String(pt.i + 1),
+              value: pt.val,
+              cellRange: s.cellRangeLabels?.[pt.i],
+              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              x: pt.x + dx,
+              y: pt.y + dy,
+              anchorX: pos === "l" ? "right" : pos === "r" ? "left" : "center",
+              anchorY: pos === "b" ? "top" : pos === "ctr" ? "middle" : "bottom"
+            })
+          }
+        }
+      }
+    } else if (plot.kind === "scatter" || plot.kind === "bubble") {
+      const xScale = (hAxis === undefined ? undefined : scales.get(hAxis.id)) ??
+        computeScale({ dataMin: 0, dataMax: 1 })
+      const yScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
+        computeScale({ dataMin: 0, dataMax: 1 })
+      const maxBubble = plot.kind === "bubble"
+        ? Arr.reduce(
+          plot.series,
+          0,
+          (m, s) => Arr.reduce(s.bubbleSizes ?? [], m, (sm, b) => (b !== null && b > sm ? b : sm))
+        )
+        : 0
+      const maxR = Math.min(plotRect.width, plotRect.height) * 0.14 * (plot.bubbleScale / 100)
+
+      for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
+        const s = plot.series[sIdx]!
+        const cIdx = seriesColorIndex.get(s) ?? sIdx
+        const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
+        const wantsLine = plot.kind === "scatter" &&
+          (Str.includes("line")(plot.scatterStyle) || Str.includes("smooth")(plot.scatterStyle) ||
+            (child(s.spPr, "a:ln") !== undefined && child(child(s.spPr, "a:ln"), "a:noFill") === undefined))
+        const wantsMarker = plot.kind === "scatter" &&
+          (Str.includes("Marker")(plot.scatterStyle) || plot.scatterStyle === "marker" ||
+            (s.marker !== undefined && s.marker.symbol !== "none"))
+        const smooth = s.smooth ?? Str.includes("smooth")(plot.scatterStyle)
+        const line = wantsLine ? resolveSeriesLine(s, undefined, cIdx, drawing, 1.75) : undefined
+
+        const pts: Array<readonly [number, number]> = []
+        const count = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+        for (let i = 0; i < count; i++) {
+          const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
+          const yVal = s.values[i]
+          if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) continue
+          const px = mapValX(xVal, xScale)
+          const py = mapValY(yVal, yScale)
+          pts.push([px, py])
+
+          if (plot.kind === "bubble") {
+            const bVal = s.bubbleSizes?.[i] ?? 1
+            const ratio = maxBubble > 0 ? Math.max(0, bVal) / maxBubble : 0.5
+            const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
+            const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
+            const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
+            const bBox: Rect = { x: px - r, y: py - r, width: r * 2, height: r * 2 }
+            plotShapes.push(
+              `<circle cx="${shown(px)}" cy="${shown(py)}" r="${shown(r)}"${paintWith(canvas, "fill", ptFill, bBox)}${
+                ptLine === undefined
+                  ? ""
+                  : `${paintWith(canvas, "stroke", ptLine.fill, bBox)} stroke-width="${shown(ptLine.width)}"`
+              }/>`
+            )
+          }
+        }
+
+        if (line !== undefined && pts.length >= 2) {
+          plotShapes.push(strokeMarkup(canvas, curvePath(pts, smooth), line, plotRect, 0))
+        }
+        if (wantsMarker) {
+          const sym = s.marker?.symbol === "none"
+            ? "none"
+            : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
+            ? s.marker.symbol
+            : autoSymbols[cIdx % autoSymbols.length]!
+          const mSize = s.marker?.size ?? 5
+          const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
+          const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
+          for (const [px, py] of pts) plotShapes.push(markerMarkup(canvas, px, py, sym, mSize, mFill, mLine))
+        }
+      }
+    }
+  }
+
+  out.push(`<g clip-path="url(#${plotClipId})">${Arr.join(plotShapes, "")}</g>`)
+
+  // Draw axis lines, ticks, tick labels, and axis titles
+  for (const axis of axesList) {
+    if (axis.deleted) continue
+    const isVert = axis.pos === "l" || axis.pos === "r"
+    const crossAxis = parsed.axes.get(axis.crossAx)
+    const crossScale = crossAxis?.kind === "val" ? scales.get(crossAxis.id) : undefined
+
+    // Where the axis line itself sits (e.g. at zero when crossing a value axis with negative values)
+    let lineCoord: number
+    if (isVert) {
+      if (crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0) {
+        lineCoord = mapValX(0, crossScale)
+      } else if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
+        lineCoord = mapValX(crossAxis.crossesAt, crossScale)
+      } else {
+        lineCoord = axis.pos === "r" ? plotRect.x + plotRect.width : plotRect.x
+      }
+    } else {
+      if (crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0) {
+        lineCoord = mapValY(0, crossScale)
+      } else if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
+        lineCoord = mapValY(crossAxis.crossesAt, crossScale)
+      } else {
+        lineCoord = axis.pos === "t" ? plotRect.y : plotRect.y + plotRect.height
+      }
+    }
+
+    const axLine = readSpLine(axis.spPr, drawing, defaultAxisLine)
+    if (axLine !== undefined) {
+      if (isVert) {
+        out.push(lineSegment(canvas, lineCoord, plotRect.y, lineCoord, plotRect.y + plotRect.height, axLine))
+      } else {
+        out.push(lineSegment(canvas, plotRect.x, lineCoord, plotRect.x + plotRect.width, lineCoord, axLine))
+      }
+    }
+
+    // Tick marks & tick labels
+    const tickLabels = axisTickLabels.get(axis.id) ?? []
+    const rot = txPrRotation(axis.txPr)
+    const labelSide: "l" | "r" | "b" | "t" = axis.tickLblPos === "low"
+      ? (isVert ? "l" : "b")
+      : axis.tickLblPos === "high"
+      ? (isVert ? "r" : "t")
+      : axis.pos
+
+    const tickMarkRange = (side: "l" | "r" | "b" | "t"): readonly [number, number] | undefined => {
+      if (axis.majorTickMark === "none") return undefined
+      const dir = side === "l" || side === "t" ? -1 : 1
+      if (axis.majorTickMark === "out") return [0, dir * 3.5]
+      if (axis.majorTickMark === "in") return [0, -dir * 3.5]
+      return [-3, 3]
+    }
+    const tickRange = tickMarkRange(axis.pos)
+
+    if (axis.kind === "val") {
+      const scale = scales.get(axis.id)
+      if (scale !== undefined) {
+        for (let i = 0; i < scale.ticks.length; i++) {
+          const t = scale.ticks[i]!
+          const lbl = tickLabels[i]
+          if (isVert) {
+            const y = mapValY(t, scale)
+            if (tickRange !== undefined && axLine !== undefined) {
+              out.push(lineSegment(canvas, lineCoord + tickRange[0], y, lineCoord + tickRange[1], y, axLine))
+            }
+            if (lbl !== undefined && axis.tickLblPos !== "none") {
+              const lx = labelSide === "r" ? plotRect.x + plotRect.width + 5 : plotRect.x - 5
+              const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+                x: lx,
+                y,
+                width: lbl.w + 4,
+                height: lbl.h + 2,
+                anchorX: labelSide === "r" ? "left" : "right",
+                anchorY: "middle",
+                angle: rot
+              })
+              out.push(drawnLbl)
+            }
+          } else {
+            const x = mapValX(t, scale)
+            if (tickRange !== undefined && axLine !== undefined) {
+              out.push(lineSegment(canvas, x, lineCoord + tickRange[0], x, lineCoord + tickRange[1], axLine))
+            }
+            if (lbl !== undefined && axis.tickLblPos !== "none") {
+              const ly = labelSide === "t" ? plotRect.y - 5 : plotRect.y + plotRect.height + 5
+              const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+                x,
+                y: ly,
+                width: lbl.w + 4,
+                height: lbl.h + 2,
+                anchorX: "center",
+                anchorY: labelSide === "t" ? "bottom" : "top",
+                angle: rot
+              })
+              out.push(drawnLbl)
+            }
+          }
+        }
+      }
+    } else {
+      const count = categories.length
+      const skip = Math.max(1, Math.round(axis.tickLblSkip ?? 1))
+      for (let i = 0; i < count; i += skip) {
+        const lbl = tickLabels[i]
+        if (lbl === undefined || axis.tickLblPos === "none") continue
+        if (isVert) {
+          const y = catPos(i, count, axis, true)
+          const lx = labelSide === "r" ? plotRect.x + plotRect.width + 5 : plotRect.x - 5
+          const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+            x: lx,
+            y,
+            width: lbl.w + 4,
+            height: lbl.h + 2,
+            anchorX: labelSide === "r" ? "left" : "right",
+            anchorY: "middle",
+            angle: rot
+          })
+          out.push(drawnLbl)
+        } else {
+          const x = catPos(i, count, axis, false)
+          const ly = labelSide === "t" ? plotRect.y - 5 : plotRect.y + plotRect.height + 5
+          const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+            x,
+            y: ly,
+            width: lbl.w + 4,
+            height: lbl.h + 2,
+            anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
+            anchorY: labelSide === "t" ? "bottom" : "top",
+            angle: rot
+          })
+          out.push(drawnLbl)
+        }
+      }
+    }
+
+    // Axis title
+    const titleInfo = axisTitleBodies.get(axis.id)
+    if (titleInfo !== undefined) {
+      const drawnTitle = axis.pos === "l"
+        ? yield* drawAnchoredText(canvas, titleInfo.body, {
+          x: avail.x + titleInfo.h / 2 + 2,
+          y: plotRect.y + plotRect.height / 2,
+          width: titleInfo.w + 6,
+          height: titleInfo.h + 2,
+          angle: -90
+        })
+        : axis.pos === "r"
+        ? yield* drawAnchoredText(canvas, titleInfo.body, {
+          x: avail.x + avail.width - titleInfo.h / 2 - 2,
+          y: plotRect.y + plotRect.height / 2,
+          width: titleInfo.w + 6,
+          height: titleInfo.h + 2,
+          angle: 90
+        })
+        : axis.pos === "b"
+        ? yield* drawAnchoredText(canvas, titleInfo.body, {
+          x: plotRect.x + plotRect.width / 2,
+          y: avail.y + avail.height - titleInfo.h / 2 - 2,
+          width: titleInfo.w + 6,
+          height: titleInfo.h + 2
+        })
+        : yield* drawAnchoredText(canvas, titleInfo.body, {
+          x: plotRect.x + plotRect.width / 2,
+          y: avail.y + titleInfo.h / 2 + 2,
+          width: titleInfo.w + 6,
+          height: titleInfo.h + 2
+        })
+      out.push(drawnTitle)
+    }
+  }
+
+  // Draw data labels on top of everything
+  for (const drawLbl of dataLabelDraws) {
+    const drawnLbl = yield* drawLbl()
+    out.push(drawnLbl)
+  }
+
+  return Arr.join(out, "")
+})

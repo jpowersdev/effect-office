@@ -4,7 +4,7 @@ Directions for `@jpowersdev/effect-office` and its companion CLI. Unscheduled an
 
 ## Next
 
-- **Slide rendering** — the rest of what `Pptx.svg` does not draw yet (charts, WordArt, EMF and WMF pictures), and `Odp` slides as SVG.
+- **Slide rendering** — the rest of what `Pptx.svg` does not draw yet (WordArt, EMF and WMF pictures), and `Odp` slides as SVG.
 - **UI viewers (`@jpowersdev/effect-office/ui`)** — host-agnostic `effect/ui` viewers and editors for prose, workbooks, slides, email, calendars, and contacts on a tree-shakeable subpath export.
 
 ## Longer term

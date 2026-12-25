@@ -402,14 +402,179 @@ describe("Pptx.svg", () => {
       assert.deepStrictEqual(lines.map((y) => Math.round(y)), [24, 36])
     }))
 
-  it.effect("says what it leaves out", () =>
-    Effect.gen(function*() {
-      const chart = Pptx.empty.pipe(Pptx.append([Pptx.slide("Blank", {
-        shapes: [Pptx.chart(
-          { type: "column", categories: ["a"], series: [{ name: "b", values: [1] }] },
-          { x: 1, y: 1, width: 4, height: 3 }
-        )]
-      })]))
-      assert.deepStrictEqual((yield* Pptx.svg(chart, Pptx.nodes(chart)[0]!)).problems, ["a chart"])
-    }))
+  describe("charts", () => {
+    const drawChart = Effect.fnUntraced(function*(chart: Parameters<typeof Pptx.chart>[0]) {
+      const deck = Pptx.empty.pipe(
+        Pptx.append([Pptx.slide("Blank", {
+          shapes: [Pptx.chart(chart, { x: 1, y: 1, width: 6, height: 4 })]
+        })]),
+        Pptx.registerFont("Calibri", testSans)
+      )
+      return yield* Pptx.svg(deck, Pptx.nodes(deck)[0]!)
+    })
+
+    it.effect("draws a column chart with bars in its series colors", () =>
+      Effect.gen(function*() {
+        const drawn = yield* drawChart({
+          type: "column",
+          title: "Sales",
+          categories: ["Q1", "Q2", "Q3"],
+          series: [
+            { name: "East", values: [10, 20, 30], color: "112233" },
+            { name: "West", values: [15, 25, 5], color: "CC4400" }
+          ]
+        })
+        assert.deepStrictEqual(drawn.problems, [])
+        assert.include(drawn.svg, `fill="#112233"`)
+        assert.include(drawn.svg, `fill="#cc4400"`)
+      }))
+
+    it.effect("draws a horizontal stacked bar chart with data labels", () =>
+      Effect.gen(function*() {
+        const drawn = yield* drawChart({
+          type: "bar",
+          stacking: "percent",
+          categories: ["A", "B"],
+          series: [
+            { name: "One", values: [30, 60], color: "2255AA" },
+            { name: "Two", values: [70, 40], color: "EE7722" }
+          ],
+          dataLabels: { value: true }
+        })
+        assert.deepStrictEqual(drawn.problems, [])
+        assert.include(drawn.svg, `fill="#2255aa"`)
+        assert.include(drawn.svg, `fill="#ee7722"`)
+      }))
+
+    it.effect("draws a line chart with smooth curves, markers, and blank gaps", () =>
+      Effect.gen(function*() {
+        const drawn = yield* drawChart({
+          type: "line",
+          categories: ["Jan", "Feb", "Mar", "Apr", "May"],
+          blanks: "gap",
+          series: [
+            {
+              name: "Trend",
+              values: [1, 4, null, 2, 5],
+              color: "008844",
+              smooth: true,
+              marker: { symbol: "diamond", size: 6 }
+            }
+          ]
+        })
+        assert.deepStrictEqual(drawn.problems, [])
+        assert.include(drawn.svg, `stroke="#008844"`)
+        assert.include(drawn.svg, `fill="#008844"`)
+      }))
+
+    it.effect("draws a stacked area chart", () =>
+      Effect.gen(function*() {
+        const drawn = yield* drawChart({
+          type: "area",
+          stacking: "normal",
+          categories: ["Q1", "Q2", "Q3"],
+          series: [
+            { name: "Base", values: [10, 15, 12], color: "3366CC" },
+            { name: "Extra", values: [5, 8, 9], color: "99CCFF" }
+          ]
+        })
+        assert.deepStrictEqual(drawn.problems, [])
+        assert.include(drawn.svg, `fill="#3366cc"`)
+        assert.include(drawn.svg, `fill="#99ccff"`)
+      }))
+
+    it.effect("draws pie and doughnut charts with slice fills and percent labels", () =>
+      Effect.gen(function*() {
+        const doughnut = yield* drawChart({
+          type: "doughnut",
+          holeSize: 55,
+          firstSliceAngle: 45,
+          categories: ["A", "B", "C"],
+          series: [{
+            name: "Share",
+            values: [50, 30, 20],
+            pointColors: ["AA0000", "00AA00", "0000AA"]
+          }],
+          dataLabels: { percent: true }
+        })
+        assert.deepStrictEqual(doughnut.problems, [])
+        assert.include(doughnut.svg, `fill="#aa0000"`)
+        assert.include(doughnut.svg, `fill="#00aa00"`)
+        assert.include(doughnut.svg, `fill="#0000aa"`)
+
+        const pie = yield* drawChart({
+          type: "pie",
+          categories: ["X", "Y"],
+          series: [{ name: "Split", values: [75, 25], pointColors: ["123456", "654321"] }],
+          dataLabels: { percent: true, position: "outsideEnd" }
+        })
+        assert.deepStrictEqual(pie.problems, [])
+        assert.include(pie.svg, `fill="#123456"`)
+        assert.include(pie.svg, `fill="#654321"`)
+      }))
+
+    it.effect("draws a scatter chart and a combo chart with a secondary axis", () =>
+      Effect.gen(function*() {
+        const scatter = yield* drawChart({
+          type: "scatter",
+          series: [{
+            name: "Points",
+            x: [1, 2, 3],
+            values: [2, 5, 4],
+            color: "8844CC",
+            marker: { symbol: "circle", size: 6 }
+          }]
+        })
+        assert.deepStrictEqual(scatter.problems, [])
+        assert.include(scatter.svg, `fill="#8844cc"`)
+
+        const combo = yield* drawChart({
+          type: "column",
+          categories: ["Q1", "Q2", "Q3"],
+          series: [
+            { name: "Volume", values: [100, 150, 120], color: "4472C4" },
+            { name: "Rate", type: "line", secondary: true, values: [0.1, 0.2, 0.15], color: "ED7D31" }
+          ]
+        })
+        assert.deepStrictEqual(combo.problems, [])
+        assert.include(combo.svg, `fill="#4472c4"`)
+        assert.include(combo.svg, `stroke="#ed7d31"`)
+      }))
+
+    it.effect("reports unsupported chart kinds and 3-D chart looks in problems", () =>
+      Effect.gen(function*() {
+        const base = Pptx.empty.pipe(
+          Pptx.append([Pptx.slide("Blank", {
+            shapes: [Pptx.chart(
+              { type: "column", categories: ["a"], series: [{ name: "b", values: [1] }] },
+              { x: 1, y: 1, width: 4, height: 3 }
+            )]
+          })])
+        )
+        const written = yield* base.pipe(Pptx.encode, Effect.flatMap(Opc.decode))
+        const editChart = (replace: (xml: string) => string) => {
+          const parts = new Map(Arr.map([...written.parts], ([name, part]) => {
+            if (!name.startsWith("ppt/charts/chart")) return [name, part] as const
+            const xml = replace(new TextDecoder().decode(part.bytes))
+            return [name, { ...part, bytes: new TextEncoder().encode(xml) }] as const
+          }))
+          return Opc.encode({ ...written, parts }).pipe(
+            Effect.flatMap(Pptx.decode),
+            Effect.map(Pptx.registerFont("Calibri", testSans))
+          )
+        }
+        const surface = yield* editChart((xml) =>
+          xml.replace(/<c:barChart>[\s\S]*?<\/c:barChart>/, "<c:surfaceChart/>")
+        )
+        assert.include(
+          (yield* Pptx.svg(surface, Pptx.nodes(surface)[0]!)).problems,
+          "a chart of a kind that cannot be drawn"
+        )
+
+        const bar3d = yield* editChart((xml) =>
+          xml.replace("<c:barChart>", "<c:bar3DChart>").replace("</c:barChart>", "</c:bar3DChart>")
+        )
+        assert.include((yield* Pptx.svg(bar3d, Pptx.nodes(bar3d)[0]!)).problems, "the 3-D look of a chart")
+      }))
+  })
 })

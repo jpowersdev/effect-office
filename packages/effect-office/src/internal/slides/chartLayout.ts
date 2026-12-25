@@ -1,0 +1,389 @@
+/**
+ * Pure scale, color, text-measurement and box-layout helpers for DrawingML charts.
+ *
+ * @internal
+ */
+import * as Arr from "effect/Array"
+import * as Effect from "effect/Effect"
+import type * as Xml from "effect/encoding/Xml"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
+import * as Str from "effect/String"
+import type { OfficeError } from "../../OfficeError.ts"
+import type { Color } from "../colorGlyphs/paint.ts"
+import { child, descend, elements } from "../xml.ts"
+import type { ChartAxis, ChartTitle, ManualLayout } from "./chartData.ts"
+import { colorIn, mixed, type Scheme } from "./drawingColor.ts"
+import { degrees } from "./drawingStyle.ts"
+import { forAllLevels, readText, type TextContext } from "./drawingText.ts"
+import type { Rect } from "./svgCanvas.ts"
+import { layoutText, type TextBody } from "./textBody.ts"
+
+/** A computed numeric scale for a value or numeric X axis. */
+export interface AxisScale {
+  readonly min: number
+  readonly max: number
+  readonly step: number
+  readonly logBase?: number | undefined
+  readonly ticks: ReadonlyArray<number>
+  readonly reversed: boolean
+}
+
+const niceNumber = (range: number, round: boolean): number => {
+  if (range <= 0 || !Number.isFinite(range)) return 1
+  const exp = Math.floor(Math.log10(range))
+  const frac = range / 10 ** exp
+  const nice = round
+    ? frac < 1.5 ? 1 : frac < 3 ? 2 : frac < 7 ? 5 : 10
+    : frac <= 1
+    ? 1
+    : frac <= 2
+    ? 2
+    : frac <= 5
+    ? 5
+    : 10
+  return nice * 10 ** exp
+}
+
+/** Rounds away floating-point noise on tick values (`0.30000000000000004` -> `0.3`). */
+const cleanTick = (v: number): number => {
+  if (Math.abs(v) < 1e-12) return 0
+  return Number(v.toPrecision(12))
+}
+
+/** Computes a PowerPoint/Excel-like numeric axis scale. */
+export const computeScale = (options: {
+  readonly dataMin: number
+  readonly dataMax: number
+  readonly axis?: ChartAxis | undefined
+  readonly forceZero?: boolean | undefined
+  readonly percent?: boolean | undefined
+}): AxisScale => {
+  const { axis, dataMax, dataMin, forceZero = false, percent = false } = options
+  const reversed = axis?.reversed ?? false
+  const logBase = axis?.logBase !== undefined && axis.logBase > 1 ? axis.logBase : undefined
+
+  if (logBase !== undefined) {
+    const posMin = dataMin > 0 ? dataMin : 1
+    const posMax = dataMax > posMin ? dataMax : posMin * logBase
+    const minExp = axis?.min !== undefined && axis.min > 0
+      ? Math.log(axis.min) / Math.log(logBase)
+      : Math.floor(Math.log(posMin) / Math.log(logBase))
+    const maxExp = axis?.max !== undefined && axis.max > 0
+      ? Math.log(axis.max) / Math.log(logBase)
+      : Math.ceil(Math.log(posMax) / Math.log(logBase))
+    const lo = Math.min(minExp, maxExp)
+    const hi = Math.max(lo + 1, maxExp)
+    const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
+    const max = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
+    const ticks: Array<number> = []
+    for (let e = Math.ceil(lo); e <= Math.floor(hi) && ticks.length < 30; e++) {
+      ticks.push(cleanTick(logBase ** e))
+    }
+    if (ticks.length === 0) ticks.push(min, max)
+    return { min, max, step: logBase, logBase, ticks, reversed }
+  }
+
+  let lo = Number.isFinite(dataMin) ? dataMin : 0
+  let hi = Number.isFinite(dataMax) ? dataMax : 1
+  if (percent) {
+    lo = Math.min(0, lo)
+    hi = Math.max(1, hi)
+  } else if (forceZero) {
+    if (lo > 0) lo = 0
+    if (hi < 0) hi = 0
+  }
+  if (lo === hi) {
+    if (lo === 0) {
+      hi = 1
+    } else if (lo > 0) {
+      lo = 0
+      hi = lo === hi ? hi * 1.2 : hi
+    } else {
+      hi = 0
+    }
+  }
+
+  const rawMin = axis?.min ?? lo
+  const rawMax = axis?.max ?? hi
+  const span = Math.max(Math.abs(rawMax - rawMin), 1e-9)
+  const step = axis?.majorUnit !== undefined && axis.majorUnit > 0
+    ? axis.majorUnit
+    : percent
+    ? 0.2
+    : niceNumber(span / 5, true)
+
+  let min = axis?.min !== undefined ? axis.min : Math.floor(rawMin / step) * step
+  let max = axis?.max !== undefined ? axis.max : Math.ceil(rawMax / step) * step
+  // Give a bit of headroom when max lands right on the highest data point (unless percent or explicit)
+  if (axis?.max === undefined && !percent && max === rawMax && rawMax > 0) max += step
+  if (axis?.min === undefined && !percent && min === rawMin && rawMin < 0) min -= step
+  if (percent && axis?.max === undefined && dataMax <= 1 + 1e-9) max = 1
+  if (percent && axis?.min === undefined && dataMin >= -1e-9) min = 0
+  if (max <= min) max = min + step
+
+  const ticks: Array<number> = []
+  const count = Math.min(50, Math.floor((max - min) / step + 1e-6) + 1)
+  for (let i = 0; i < count; i++) {
+    const t = cleanTick(min + i * step)
+    if (t <= max + step * 1e-4) ticks.push(t)
+  }
+  return { min: cleanTick(min), max: cleanTick(max), step: cleanTick(step), ticks, reversed }
+}
+
+/** Maps a data value onto `[0, 1]` along `scale` (`0` = min end, `1` = max end, honoring `reversed`). */
+export const normalizeValue = (value: number, scale: AxisScale): number => {
+  let t: number
+  if (scale.logBase !== undefined) {
+    if (value <= 0) t = 0
+    else {
+      const denom = Math.log(scale.max) - Math.log(scale.min)
+      t = Option.getOrElse(Num.divide(Math.log(value) - Math.log(scale.min), denom), () => 0)
+    }
+  } else {
+    const denom = scale.max - scale.min
+    t = Option.getOrElse(Num.divide(value - scale.min, denom), () => 0)
+  }
+  return scale.reversed ? 1 - t : t
+}
+
+/** Default Office 2013+ accent palette when a theme lacks colors. */
+const fallbackAccents: ReadonlyArray<Color> = [
+  { red: 68, green: 114, blue: 196, alpha: 1 }, // accent1
+  { red: 237, green: 125, blue: 49, alpha: 1 }, // accent2
+  { red: 165, green: 165, blue: 165, alpha: 1 }, // accent3
+  { red: 255, green: 192, blue: 0, alpha: 1 }, // accent4
+  { red: 91, green: 155, blue: 213, alpha: 1 }, // accent5
+  { red: 112, green: 173, blue: 71, alpha: 1 } // accent6
+]
+
+const white: Color = { red: 255, green: 255, blue: 255, alpha: 1 }
+const dark: Color = { red: 0, green: 0, blue: 0, alpha: 1 }
+
+/** Accent color for series/point index `index`, cycling through `accent1..6` and then shades/tints. */
+export const seriesColor = (index: number, scheme: Scheme): Color => {
+  const slot = ((index % 6) + 6) % 6
+  const base = scheme(`accent${slot + 1}`) ?? fallbackAccents[slot]!
+  const cycle = Math.floor(index / 6) % 3
+  if (cycle === 1) return mixed(base, dark, 0.35)
+  if (cycle === 2) return mixed(base, white, 0.4)
+  return base
+}
+
+/** Default text color for chart labels (`dk1` lightened slightly, as Office 2013+ `#595959` uses). */
+export const chartTextColor = (scheme: Scheme): Color => {
+  const base = scheme("tx1") ?? scheme("dk1") ?? { red: 0, green: 0, blue: 0, alpha: 1 }
+  return mixed(base, white, 0.35)
+}
+
+/** Default subtle gray for chart gridlines and axis lines. */
+export const chartGridColor = (scheme: Scheme): Color => {
+  const base = scheme("tx1") ?? scheme("dk1") ?? { red: 0, green: 0, blue: 0, alpha: 1 }
+  return mixed(base, white, 0.85)
+}
+
+/** Builds a synthetic DrawingML `<a:rPr>` defaults element for chart text. */
+const defaultRunProps = (options: {
+  readonly size: number
+  readonly bold?: boolean | undefined
+  readonly color: Color
+}): Xml.Element => ({
+  name: "a:defRPr",
+  attributes: {
+    sz: String(Math.round(options.size * 100)),
+    ...(options.bold === true ? { b: "1" } : {})
+  },
+  children: [
+    {
+      name: "a:solidFill",
+      attributes: {},
+      children: [
+        {
+          name: "a:srgbClr",
+          attributes: {
+            val: Arr.join(
+              Arr.map(
+                [options.color.red, options.color.green, options.color.blue],
+                (c) => Str.padStart(2, "0")(Math.round(Num.clamp(c, { minimum: 0, maximum: 255 })).toString(16))
+              ),
+              ""
+            )
+          },
+          children: []
+        }
+      ]
+    },
+    { name: "a:latin", attributes: { typeface: "+mn-lt" }, children: [] }
+  ]
+})
+
+/** Extracts `<a:defRPr>` from a `<c:txPr>` element's first paragraph, if present. */
+const txPrDefaults = (txPr: Xml.Element | undefined): Xml.Element | undefined => {
+  const def = descend(txPr, "a:p", "a:pPr", "a:defRPr")
+  if (def !== undefined) return forAllLevels(def)
+  return undefined
+}
+
+/** Reads the rotation angle in degrees from a `<c:txPr>`'s `<a:bodyPr rot="..."/>`. */
+export const txPrRotation = (txPr: Xml.Element | undefined): number => {
+  const bodyPr = child(txPr, "a:bodyPr")
+  if (bodyPr?.attributes.rot === undefined) return 0
+  const angle = degrees(bodyPr.attributes.rot)
+  // PowerPoint writes `-60000000` (-1000 deg) to mean automatic horizontal rotation
+  return Math.abs(angle) > 90 ? 0 : angle
+}
+
+/** Builds a `TextBody` for a plain chart label (axis tick, legend entry, data label, or plain title). */
+export const buildPlainText = (
+  text: string,
+  options: {
+    readonly size: number
+    readonly bold?: boolean | undefined
+    readonly align?: "l" | "ctr" | "r" | undefined
+    readonly wrap?: boolean | undefined
+    readonly txPr?: Xml.Element | undefined
+    readonly chartTxPr?: Xml.Element | undefined
+    readonly color?: Color | undefined
+  },
+  context: TextContext
+): Effect.Effect<TextBody, OfficeError> => {
+  const color = options.color ?? chartTextColor(context.drawing.scheme)
+  const syntheticBody: Xml.Element = {
+    name: "p:txBody",
+    attributes: {},
+    children: [
+      {
+        name: "a:bodyPr",
+        attributes: {
+          lIns: "0",
+          tIns: "0",
+          rIns: "0",
+          bIns: "0",
+          wrap: options.wrap === true ? "square" : "none",
+          anchor: "ctr"
+        },
+        children: []
+      },
+      { name: "a:lstStyle", attributes: {}, children: [] },
+      ...Arr.map(Str.split(/\r?\n/)(text), (line): Xml.Element => ({
+        name: "a:p",
+        attributes: {},
+        children: [
+          ...(options.align === undefined
+            ? []
+            : [{ name: "a:pPr", attributes: { algn: options.align }, children: [] }]),
+          {
+            name: "a:r",
+            attributes: {},
+            children: [
+              { name: "a:rPr", attributes: {}, children: [] },
+              { name: "a:t", attributes: {}, children: [line] }
+            ]
+          }
+        ]
+      }))
+    ]
+  }
+  return readText(
+    syntheticBody,
+    {
+      lists: [
+        txPrDefaults(options.txPr),
+        txPrDefaults(options.chartTxPr),
+        forAllLevels(defaultRunProps({ size: options.size, bold: options.bold, color }))
+      ],
+      bodies: []
+    },
+    context
+  )
+}
+
+/** Builds a `TextBody` for a rich `<c:title>` or `<c:dLbl>` element. */
+export const buildRichText = (
+  title: Pick<ChartTitle, "text" | "rich" | "txPr">,
+  options: {
+    readonly size: number
+    readonly bold?: boolean | undefined
+    readonly align?: "l" | "ctr" | "r" | undefined
+    readonly wrap?: boolean | undefined
+    readonly chartTxPr?: Xml.Element | undefined
+    readonly color?: Color | undefined
+  },
+  context: TextContext
+): Effect.Effect<TextBody | undefined, OfficeError> => {
+  if (title.rich !== undefined) {
+    const color = options.color ?? chartTextColor(context.drawing.scheme)
+    const bodyPr = child(title.rich, "a:bodyPr")
+    const normalized: Xml.Element = {
+      ...title.rich,
+      name: "p:txBody",
+      children: [
+        {
+          name: "a:bodyPr",
+          attributes: {
+            lIns: "0",
+            tIns: "0",
+            rIns: "0",
+            bIns: "0",
+            anchor: "ctr",
+            ...(options.wrap === false ? { wrap: "none" } : {}),
+            ...bodyPr?.attributes
+          },
+          children: bodyPr?.children ?? []
+        },
+        ...Arr.filter(elements(title.rich), (el) => el.name !== "a:bodyPr")
+      ]
+    }
+    return readText(
+      normalized,
+      {
+        lists: [
+          txPrDefaults(title.txPr),
+          txPrDefaults(options.chartTxPr),
+          forAllLevels(defaultRunProps({ size: options.size, bold: options.bold, color }))
+        ],
+        bodies: []
+      },
+      context
+    )
+  }
+  if (title.text === undefined || title.text === "") return Effect.undefined
+  return buildPlainText(title.text, { ...options, txPr: title.txPr }, context)
+}
+
+/** Measures a `TextBody` inside `maxWidth` (points). */
+export const measureText = (
+  body: TextBody,
+  maxWidth = 10_000
+): { readonly width: number; readonly height: number } => {
+  const laid = layoutText(body, maxWidth, 10_000)
+  return { width: laid.width, height: laid.height }
+}
+
+/** Applies a `ManualLayout` to a chart box (`width` x `height` in points). */
+export const manualBox = (
+  layout: ManualLayout | undefined,
+  chartWidth: number,
+  chartHeight: number,
+  fallback: Rect
+): Rect => {
+  if (layout === undefined) return fallback
+  const x = layout.x !== undefined ? layout.x * chartWidth : fallback.x
+  const y = layout.y !== undefined ? layout.y * chartHeight : fallback.y
+  const width = layout.w !== undefined ? Math.max(1, layout.w * chartWidth) : fallback.width
+  const height = layout.h !== undefined ? Math.max(1, layout.h * chartHeight) : fallback.height
+  return { x, y, width, height }
+}
+
+/** Applies `c:clrMapOvr` over the slide's color scheme, if present. */
+export const chartScheme = (clrMapOvr: Xml.Element | undefined, base: Scheme): Scheme => {
+  if (clrMapOvr === undefined) return base
+  const override = child(clrMapOvr, "a:overrideClrMapping") ?? clrMapOvr
+  return (name) => base(override.attributes[name] ?? name)
+}
+
+/** Reads an explicit solid color from `spPr`, if any. */
+export const explicitFillColor = (spPr: Xml.Element | undefined, scheme: Scheme): Color | undefined => {
+  const solidFill = child(spPr, "a:solidFill")
+  return solidFill === undefined ? undefined : colorIn(solidFill, scheme)
+}
