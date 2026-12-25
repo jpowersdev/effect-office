@@ -752,16 +752,30 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
               const win = (op === "min" ? diff.c[0] <= 0n : diff.c[0] >= 0n) ? lb.form : rb.form
               out.push({ form: win, constraints: rb.constraints })
             } else {
-              const keys = constraintKeys(diff)
-              if (keys === undefined) return "auto"
-              const [leKey, geKey] = keys
-              if (rb.constraints.includes(leKey)) {
+              // All relative CSS units are non-negative (u_i >= 0), so a form whose constant and
+              // every unit coefficient share a sign has a statically known sign everywhere.
+              let allNonPos = diff.c[0] <= 0n
+              let allNonNeg = diff.c[0] >= 0n
+              for (const v of diff.coeffs.values()) {
+                if (v[0] > 0n) allNonPos = false
+                if (v[0] < 0n) allNonNeg = false
+              }
+              if (allNonPos) {
                 out.push({ form: op === "min" ? lb.form : rb.form, constraints: rb.constraints })
-              } else if (rb.constraints.includes(geKey)) {
+              } else if (allNonNeg) {
                 out.push({ form: op === "min" ? rb.form : lb.form, constraints: rb.constraints })
               } else {
-                out.push({ form: op === "min" ? lb.form : rb.form, constraints: [...rb.constraints, leKey] })
-                out.push({ form: op === "min" ? rb.form : lb.form, constraints: [...rb.constraints, geKey] })
+                const keys = constraintKeys(diff)
+                if (keys === undefined) return "auto"
+                const [leKey, geKey] = keys
+                if (rb.constraints.includes(leKey)) {
+                  out.push({ form: op === "min" ? lb.form : rb.form, constraints: rb.constraints })
+                } else if (rb.constraints.includes(geKey)) {
+                  out.push({ form: op === "min" ? rb.form : lb.form, constraints: rb.constraints })
+                } else {
+                  out.push({ form: op === "min" ? lb.form : rb.form, constraints: [...rb.constraints, leKey] })
+                  out.push({ form: op === "min" ? rb.form : lb.form, constraints: [...rb.constraints, geKey] })
+                }
               }
             }
             if (out.length > 64) return "auto"

@@ -2223,6 +2223,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
                 canUniformShift = true
               }
+            } else if (hasOverflow && overPosCount >= 2 && overPosCount === overNegCount) {
+              // Balanced k:k overflowing opposite-sign group: subtracting the same even shift S
+              // from every overflowing entry preserves ALL balanced subset sums (every 1:1, 2:2, ..., k:k
+              // linear combination) and all parities exactly.
+              const floor = nonOverSum + 2n
+              const shift = maxOverNeeded > maxPerEntry ? ((maxOverNeeded - maxPerEntry + 1n) / 2n) * 2n : 0n
+              if (shift > 0n && minOverAbs - shift >= floor) {
+                for (const [key, t] of totals.entries()) {
+                  const direct = pathDirectTurns.get(key)?.turns ?? 0n
+                  const st = t / gcdDiv
+                  const neededRaw = st - direct
+                  const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
+                  if (neededAbs > maxPerEntry) shiftByKey.set(key, shift)
+                }
+                canUniformShift = true
+              }
             }
             const bigMags: Array<bigint> = []
             const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
