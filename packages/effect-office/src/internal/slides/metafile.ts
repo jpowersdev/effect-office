@@ -235,18 +235,20 @@ const textElement = (
   text: string,
   minStroke: number,
   dxValues?: ReadonlyArray<number>,
-  dyValues?: ReadonlyArray<number>
+  dyValues?: ReadonlyArray<number>,
+  glyphPositions?: ReadonlyArray<readonly [number, number]>
 ): string => {
   const trimmed = Str.trimEnd(text)
   if (trimmed === "") return ""
   const [px, py] = mapPt(s, x, y)
-  const size = Math.max(minStroke * 4, scaleLen(s, Math.abs(s.font.height) || 12))
+  const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
+  const vyScale = Option.getOrElse(Num.divide(s.vey, s.wey), () => 1)
+  const fontScaleY = Math.hypot(s.m21 * vxScale, s.m22 * vyScale) || 1
+  const size = Math.max(minStroke * 4, (Math.abs(s.font.height) || 12) * fontScaleY)
   const hAlign = s.textAlign & 0x06
   let anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
   const vAlign = s.textAlign & 0x18
   const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
-  const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
-  const vyScale = Option.getOrElse(Num.divide(s.vey, s.wey), () => 1)
   const worldDeg = s.m12 !== 0 || s.m21 !== 0 || s.m11 * vxScale < 0
     ? Math.atan2(s.m12 * vyScale, s.m11 * vxScale) * 180 / Math.PI
     : 0
@@ -257,30 +259,48 @@ const textElement = (
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
   let xAttr = shown(px)
   let yAttr = shown(py + dy)
-  if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length >= 1) {
-    let totalAdv = 0
-    for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
-    const startX = hAlign === 0x06 ? px - totalAdv / 2 : hAlign === 0x02 ? px - totalAdv : px
+  if (glyphPositions !== undefined && glyphPositions.length >= trimmed.length && trimmed.length >= 1) {
     anchor = "start"
-    const xs: Array<string> = [shown(startX)]
-    let cur = startX
-    for (let i = 0; i < trimmed.length - 1; i++) {
-      cur += dxValues[i]!
-      xs.push(shown(cur))
+    const invRad = -totalDeg * Math.PI / 180
+    const cos = Math.cos(invRad)
+    const sin = Math.sin(invRad)
+    const xs: Array<string> = []
+    const ys: Array<string> = []
+    for (let i = 0; i < trimmed.length; i++) {
+      const [gx, gy] = glyphPositions[i]!
+      const rx = gx - px
+      const ry = gy - py
+      xs.push(shown(px + rx * cos - ry * sin))
+      ys.push(shown(py + dy + rx * sin + ry * cos))
     }
     xAttr = Arr.join(xs, " ")
-  }
-  if (
-    dyValues !== undefined && dyValues.length >= trimmed.length && trimmed.length > 1 &&
-    Arr.some(dyValues, (v) => v !== 0)
-  ) {
-    const ys: Array<string> = [shown(py + dy)]
-    let curY = py + dy
-    for (let i = 0; i < trimmed.length - 1; i++) {
-      curY += dyValues[i]!
-      ys.push(shown(curY))
-    }
     yAttr = Arr.join(ys, " ")
+  } else {
+    if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length >= 1) {
+      let totalAdv = 0
+      for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
+      const startX = hAlign === 0x06 ? px - totalAdv / 2 : hAlign === 0x02 ? px - totalAdv : px
+      anchor = "start"
+      const xs: Array<string> = [shown(startX)]
+      let cur = startX
+      for (let i = 0; i < trimmed.length - 1; i++) {
+        cur += dxValues[i]!
+        xs.push(shown(cur))
+      }
+      xAttr = Arr.join(xs, " ")
+    }
+    if (
+      dyValues !== undefined && dyValues.length >= trimmed.length && trimmed.length > 1 &&
+      Arr.some(dyValues, (v) => v !== 0)
+    ) {
+      const ys: Array<string> = [shown(py + dy)]
+      let curY = py + dy
+      for (let i = 0; i < trimmed.length - 1; i++) {
+        curY += dyValues[i]!
+        ys.push(shown(curY))
+      }
+      yAttr = Arr.join(ys, " ")
+    }
   }
   return `<text x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
     shown(size)
@@ -1379,6 +1399,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             let dyRawSum = 0
             let dxScaled: Array<number> | undefined
             let dyScaled: Array<number> | undefined
+            let glyphPositions: Array<readonly [number, number]> | undefined
             const isPdy = (fOptions & 0x2000) !== 0
             const strideBytes = isPdy ? 8 : 4
             if (offDx > 0 && off + offDx + chars * strideBytes <= end) {
@@ -1388,8 +1409,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const scaleY = Math.hypot(state.m21 * vxScale, state.m22 * vyScale) || 1
               dxRawSum = 0
               dxScaled = []
-              if (isPdy) dyScaled = []
+              if (isPdy) {
+                dyScaled = []
+                glyphPositions = []
+              }
+              const rad = -state.font.escapement * Math.PI / 1800
+              const cos = Math.cos(rad)
+              const sin = Math.sin(rad)
+              let logX = rx
+              let logY = ry
               for (let i = 0; i < chars; i++) {
+                if (isPdy) glyphPositions!.push(mapPt(state, logX, logY))
                 const dxi = view.getInt32(off + offDx + i * strideBytes, true)
                 dxRawSum += dxi
                 dxScaled.push(dxi * scaleX)
@@ -1397,6 +1427,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const dyi = view.getInt32(off + offDx + i * strideBytes + 4, true)
                   dyRawSum += dyi
                   dyScaled!.push(dyi * scaleY)
+                  logX += dxi * cos - dyi * sin
+                  logY += dxi * sin + dyi * cos
                 }
               }
             }
@@ -1410,7 +1442,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               state.cx += Math.round(advX * cos - advY * sin)
               state.cy += Math.round(advX * sin + advY * cos)
             }
-            const el = textElement(state, rx, ry, text, minStroke, dxScaled, dyScaled)
+            const el = textElement(state, rx, ry, text, minStroke, dxScaled, dyScaled, glyphPositions)
             if (el !== "") {
               if ((fOptions & 0x04) !== 0) {
                 const cid = `c${clipCount++}`

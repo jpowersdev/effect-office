@@ -42,7 +42,8 @@ const niceNumber = (range: number, round: boolean): number => {
     : frac <= 5
     ? 5
     : 10
-  return nice * 10 ** exp
+  const out = nice * 10 ** exp
+  return out > 0 && Number.isFinite(out) ? out : range
 }
 
 /** Rounds away floating-point noise on tick values (`0.30000000000000004` -> `0.3`) without losing step precision. */
@@ -145,11 +146,12 @@ export const computeScale = (options: {
   const span = rawMax !== rawMin
     ? Number.isFinite(rawDiff) ? Math.abs(rawDiff) : Math.abs(rawMax * 0.5 - rawMin * 0.5)
     : 1
-  const step = axis?.majorUnit !== undefined && axis.majorUnit > 0
+  const rawStep = axis?.majorUnit !== undefined && axis.majorUnit > 0
     ? axis.majorUnit
     : percent
     ? 0.2
     : niceNumber(Number.isFinite(rawDiff) ? span / 5 : span / 2.5, true)
+  const step = rawStep > 0 && Number.isFinite(rawStep) ? rawStep : span
 
   const rawMinStep = rawMin / step
   const rawMaxStep = rawMax / step
@@ -189,7 +191,13 @@ export const computeScale = (options: {
     const halfStep = (outMax * 0.5 - outMin * 0.5) / (fallbackCount - 1)
     for (let i = 0; i < fallbackCount; i++) {
       const raw = i === 0 ? outMin : i === fallbackCount - 1 ? outMax : (outMin * 0.5 + i * halfStep) * 2
-      if (Number.isFinite(raw) && (ticks.length === 0 || raw !== ticks[ticks.length - 1])) ticks.push(raw)
+      if (
+        Number.isFinite(raw) &&
+        Num.between(raw, { minimum: outMin, maximum: outMax }) &&
+        (ticks.length === 0 || raw > ticks[ticks.length - 1]!)
+      ) {
+        ticks.push(raw)
+      }
     }
   } else {
     const totalSteps = Math.max(0, Math.floor(rawSteps))
@@ -198,13 +206,14 @@ export const computeScale = (options: {
       const raw = i === 0 ? outMin : cleanTick(outMin + i * step, step)
       if (
         Num.between(raw, { minimum: outMin - maxTol, maximum: outMax + maxTol }) &&
-        (ticks.length === 0 || raw !== ticks[ticks.length - 1])
+        (ticks.length === 0 || raw > ticks[ticks.length - 1]!)
       ) {
         ticks.push(raw)
       }
     }
   }
-  return { min: outMin, max: outMax, step: cleanTick(step, step), ticks, reversed }
+  const cleanStep = cleanTick(step, step)
+  return { min: outMin, max: outMax, step: cleanStep > 0 ? cleanStep : step, ticks, reversed }
 }
 
 /** Maps a data value onto `[0, 1]` along `scale` (`0` = min end, `1` = max end, honoring `reversed`). */

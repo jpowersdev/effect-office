@@ -429,6 +429,8 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
   return Arr.makeBy(maxLen, (i) => String(i + 1))
 }
 
+const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE)
+
 const scaledShare = (raw: number, total: number, scale: number): number => {
   if (total <= 0) return 0
   return (raw / scale) / total
@@ -547,10 +549,10 @@ const valueBoundsFor = (
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
           if (v >= 0) {
-            posSum += v
+            posSum = clampFinite(posSum + v)
             if (isLogAxis) push(posSum)
           } else {
-            negSum += v
+            negSum = clampFinite(negSum + v)
           }
         }
         push(posSum)
@@ -1682,11 +1684,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           if (isStacked) {
             if (v >= 0) {
               v0 = posStack[i]!
-              v1 = v0 + v
+              v1 = clampFinite(v0 + v)
               posStack[i] = v1
             } else {
               v0 = negStack[i]!
-              v1 = v0 + v
+              v1 = clampFinite(v0 + v)
               negStack[i] = v1
             }
           } else {
@@ -1804,7 +1806,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const [catTotal, catScale] = catTotals[i]!
           const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
           const y0Val = isStacked ? prevTop[i]! : baseVal
-          const y1Val = isStacked ? y0Val + v : v
+          const y1Val = isStacked ? clampFinite(y0Val + v) : v
           if (isStacked) prevTop[i] = y1Val
           const x = catPos(i, count, hAxis, false)
           const yUpper = mapValY(y1Val, valScale)
@@ -1883,7 +1885,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
           const [catTotal, catScale] = catTotals[i]!
           const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
-          const plotted = isStacked ? (stackAcc[i] = stackAcc[i]! + v) : v
+          const plotted = isStacked ? (stackAcc[i] = clampFinite(stackAcc[i]! + v)) : v
           if (valScale.logBase !== undefined && plotted <= 0) {
             if (parsed.dispBlanksAs !== "span" && current.length > 0) {
               segments.push(current)
