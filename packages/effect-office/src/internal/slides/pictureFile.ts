@@ -1123,7 +1123,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const propRaw = unescapeCssIdent(trimCssSep(Str.slice(0, colon.value)(decl)))
       if (propRaw === undefined) continue
       const prop = Str.toLowerCase(propRaw)
-      if (prop !== "width" && prop !== "height") continue
+      if (prop !== "width" && prop !== "height" && prop !== "all") continue
       const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
       const bang = Str.indexOf("!")(rawVal)
       let imp = false
@@ -1136,6 +1136,19 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       const kwId = readCssIdent(valStr, 0)
       const kw = kwId !== undefined && kwId.end === valStr.length ? Str.toLowerCase(kwId.ident) : ""
+      if (prop === "all") {
+        if (kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" || kw === "revert-layer") {
+          if (imp || !styleWImp) {
+            styleW = "auto"
+            if (imp) styleWImp = true
+          }
+          if (imp || !styleHImp) {
+            styleH = "auto"
+            if (imp) styleHImp = true
+          }
+        }
+        continue
+      }
       let isRelative = false
       const relNum = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(valStr)
       if (relNum !== null) {

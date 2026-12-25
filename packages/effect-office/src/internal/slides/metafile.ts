@@ -236,11 +236,13 @@ const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number, invert?: boolean)
   const bitCount = view.getUint16(14, true)
   const compression = view.getUint32(16, true)
   const clrUsed = view.getUint32(32, true)
-  let paletteBytes = 0
-  if (clrUsed > 0) paletteBytes = clrUsed * 4
-  else if (bitCount <= 8) paletteBytes = (1 << bitCount) * 4
-  else if (compression === 3 && headerSize === 40) paletteBytes = 12
-  const relPixelOff = bitsOffset !== undefined ? bitsOffset : headerSize + paletteBytes
+  const maskBytes = compression === 3 && headerSize === 40 ? 12 : 0
+  const paletteBytes = clrUsed > 0
+    ? clrUsed * 4
+    : bitCount <= 8
+    ? (1 << bitCount) * 4
+    : 0
+  const relPixelOff = bitsOffset !== undefined ? bitsOffset : headerSize + maskBytes + paletteBytes
   const pixelOffset = 14 + relPixelOff
   const out = new Uint8Array(14 + dib.length)
   const outView = new DataView(out.buffer)
@@ -4529,19 +4531,21 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x0f43: // META_STRETCHDIB
       case 0x0b41: // META_DIBSTRETCHBLT
-        if (rsize >= (rfunc === 0x0f43 ? 28 : 26)) {
+        if (rsize >= 28) {
           const isStretchDib = rfunc === 0x0f43
+          const noBitmap = !isStretchDib && rsize === 28
           const dwRop = view.getUint32(p, true)
           const base = isStretchDib ? p + 6 : p + 4
           const cySrc = view.getInt16(base, true)
           const cxSrc = view.getInt16(base + 2, true)
           const ySrc = view.getInt16(base + 4, true)
           const xSrc = view.getInt16(base + 6, true)
-          const dh = view.getInt16(base + 8, true)
-          const dw = view.getInt16(base + 10, true)
-          const dy = view.getInt16(base + 12, true)
-          const dx = view.getInt16(base + 14, true)
-          const dibOff = base + 16
+          const destBase = noBitmap ? base + 10 : base + 8
+          const dh = view.getInt16(destBase, true)
+          const dw = view.getInt16(destBase + 2, true)
+          const dy = view.getInt16(destBase + 4, true)
+          const dx = view.getInt16(destBase + 6, true)
+          const dibOff = noBitmap ? off + rsize : base + 16
           if (dwRop === 0x00000042 || dwRop === 0x00ff0062 || dwRop === 0x00f00021) {
             wmfMap(dx, dy)
             wmfMap(dx + dw, dy + dh)
