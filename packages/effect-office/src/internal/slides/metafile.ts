@@ -629,6 +629,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const pathArcTurns = new Map<string, { readonly ccwLoop: string; readonly cwLoop: string; turns: bigint }>()
   const pathDirectTurns = new Map<string, bigint>()
   let pathDirectLoopCount = 0
+  let pathArcPartsCount = 0
 
   const emit = (el: string) => {
     if (el === "") return
@@ -1000,6 +1001,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           if (inPath) {
             const [px, py] = mapPt(state, state.cx, state.cy)
             pathParts.push(`M${shown(px)} ${shown(py)}`)
+            pathArcPartsCount++
             pathAtCp = true
           }
         }
@@ -1433,6 +1435,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.cy = endLogY
             if (inPath) {
               pathParts.push(d)
+              pathArcPartsCount++
               pathAtCp = true
             } else {
               emit(`<path fill="none"${strokeAttrs(state, minStroke)} d="${d}"/>`)
@@ -1637,6 +1640,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         pathArcTurns.clear()
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
+        pathArcPartsCount = 0
         break
       case 60: // EMR_ENDPATH
         if (inPath && pathArcTurns.size > 0) {
@@ -1654,19 +1658,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           for (const [key, entry] of pathArcTurns.entries()) {
             totals.set(key, entry.turns + (pathDirectTurns.get(key) ?? 0n))
           }
-          // When all full-turn windings are in pathArcTurns (no direct turns), dividing by an
-          // odd GCD (or even GCD/2) preserves all linear combinations AND even-odd parity.
+          // When all full-turn windings are in pathArcTurns (no direct turns or non-arc shapes),
+          // dividing by an odd GCD (or even GCD/2) preserves all linear combinations AND even-odd parity.
           let gcdDiv = 1n
-          if (pathDirectTurns.size === 0) {
+          if (pathDirectTurns.size === 0 && pathParts.length === pathArcPartsCount) {
             let g = 0n
             for (const t of totals.values()) {
               if (t !== 0n) g = g === 0n ? (t < 0n ? -t : t) : gcdBig(g, t)
             }
             if (g > 1n) gcdDiv = g % 2n === 0n ? (g > 2n ? g / 2n : 1n) : g
           }
-          const maxTotalLoops = 4096n
+          const maxTotalLoops = 16384n
           const entryCount = BigInt(Math.max(1, pathArcTurns.size))
           const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
+          let totalEmitted = 0n
           for (const [key, entry] of pathArcTurns.entries()) {
             const direct = pathDirectTurns.get(key) ?? 0n
             const total = totals.get(key)! / gcdDiv
@@ -1676,23 +1681,35 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               target = total
             } else {
               let cap = maxPerEntry
-              if ((cap % 2n) !== (absT % 2n)) cap = cap > 2n ? cap - 1n : cap + 1n
+              if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
               target = total < 0n ? -cap : cap
             }
             const needed = target - direct
             if (needed === 0n) {
-              if (direct === 0n) pathParts.push(entry.ccwLoop, entry.cwLoop)
+              if (direct === 0n && totalEmitted + 2n <= maxTotalLoops) {
+                pathParts.push(entry.ccwLoop, entry.cwLoop)
+                totalEmitted += 2n
+              }
             } else {
               const absN = needed < 0n ? -needed : needed
-              const cappedN = absN <= maxPerEntry ? Number(absN) : Number(maxPerEntry)
+              let cappedBig = absN <= maxPerEntry ? absN : maxPerEntry
+              if ((cappedBig % 2n) !== (absN % 2n)) cappedBig = cappedBig > 1n ? cappedBig - 1n : 1n
+              const remaining = maxTotalLoops - totalEmitted
+              if (cappedBig > remaining) {
+                cappedBig = remaining
+                if ((cappedBig % 2n) !== (absN % 2n) && cappedBig > 1n) cappedBig -= 1n
+              }
+              const cappedN = Number(cappedBig)
               const loop = needed > 0n ? entry.ccwLoop : entry.cwLoop
               for (let t = 0; t < cappedN; t++) pathParts.push(loop)
+              totalEmitted += cappedBig
             }
           }
           pathArcTurns.clear()
         }
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
+        pathArcPartsCount = 0
         inPath = false
         pathAtCp = false
         break
@@ -1703,6 +1720,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         pathArcTurns.clear()
         pathDirectTurns.clear()
         pathDirectLoopCount = 0
+        pathArcPartsCount = 0
         break
       case 61: // EMR_CLOSEFIGURE
         if (inPath) {

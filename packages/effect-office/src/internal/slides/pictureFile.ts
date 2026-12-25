@@ -481,18 +481,6 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       }
       if (ch === quote) quote = undefined
       i++
-    } else if (ch === "\\" && i + 1 < n) {
-      buf.push(ch, style[i + 1]!)
-      i += 2
-    } else if (ch === "\"" || ch === "'") {
-      quote = ch
-      buf.push(ch)
-      i++
-    } else if (ch === "/" && i + 1 < n && style[i + 1] === "*") {
-      const end = findAfter(style, "*/", i + 2)
-      buf.push("\u0000")
-      if (end < 0) break
-      i = end + 2
     } else if (
       (ch === "u" || ch === "U" || ch === "\\") &&
       (i === 0 || !/[a-zA-Z0-9_-]/.test(style[i - 1]!)) &&
@@ -523,6 +511,18 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       } else {
         blocks.push(")")
       }
+    } else if (ch === "\\" && i + 1 < n) {
+      buf.push(ch, style[i + 1]!)
+      i += 2
+    } else if (ch === "\"" || ch === "'") {
+      quote = ch
+      buf.push(ch)
+      i++
+    } else if (ch === "/" && i + 1 < n && style[i + 1] === "*") {
+      const end = findAfter(style, "*/", i + 2)
+      buf.push("\u0000")
+      if (end < 0) break
+      i = end + 2
     } else if (ch === "(" || ch === "[" || ch === "{") {
       blocks.push(ch === "(" ? ")" : ch === "[" ? "]" : "}")
       buf.push(ch)
