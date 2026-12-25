@@ -302,7 +302,7 @@ const textElement = (
       yAttr = Arr.join(ys, " ")
     }
   }
-  return `<text x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
+  return `<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
     shown(size)
   }" text-anchor="${anchor}"${weight}${style}${rot}>${escaped(trimmed)}</text>`
 }

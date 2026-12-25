@@ -433,13 +433,20 @@ const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Num
 
 /** Clips a straight line segment in normalized `[0, 1] x [0, 1]` plot space via Liang-Barsky. */
 const clipUnitSegment = (
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
 ): readonly [number, number, number, number] | undefined => {
-  const dx = x1 - x0
-  const dy = y1 - y0
+  // Orient from the endpoint closer to `[0, 1]` to avoid cancellation when one endpoint is huge (e.g. 1e20 -> 0)
+  const swap = Math.max(Math.abs(ax), Math.abs(ay)) > Math.max(Math.abs(bx), Math.abs(by))
+  const x0 = swap ? bx : ax
+  const y0 = swap ? by : ay
+  const x1 = swap ? ax : bx
+  const y1 = swap ? ay : by
+  const scale = !Number.isFinite(x1 - x0) || !Number.isFinite(y1 - y0) ? 0.5 : 1
+  const dx = x1 * scale - x0 * scale
+  const dy = y1 * scale - y0 * scale
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return undefined
   let t0 = 0
   let t1 = 1
@@ -455,12 +462,16 @@ const clipUnitSegment = (
     }
     return true
   }
-  const pad = 0.05
   if (
-    !clip(-dx, x0 + pad) || !clip(dx, 1 + pad - x0) ||
-    !clip(-dy, y0 + pad) || !clip(dy, 1 + pad - y0)
+    !clip(-dx, x0 * scale) || !clip(dx, (1 - x0) * scale) ||
+    !clip(-dy, y0 * scale) || !clip(dy, (1 - y0) * scale)
   ) return undefined
-  return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy]
+  const inv = 1 / scale
+  const cx0 = x0 + t0 * dx * inv
+  const cy0 = y0 + t0 * dy * inv
+  const cx1 = x0 + t1 * dx * inv
+  const cy1 = y0 + t1 * dy * inv
+  return swap ? [cx1, cy1, cx0, cy0] : [cx0, cy0, cx1, cy1]
 }
 
 const scaledShare = (raw: number, total: number, scale: number): number => {
@@ -2186,17 +2197,26 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               if (nSeg.length < 2) continue
               const p = new Path()
               let hasSeg = false
+              let prevEnd: readonly [number, number] | undefined
               for (let k = 0; k < nSeg.length - 1; k++) {
                 const [ax, ay] = nSeg[k]!
                 const [bx, by] = nSeg[k + 1]!
                 const clipped = clipUnitSegment(ax, ay, bx, by)
-                if (clipped === undefined) continue
+                if (clipped === undefined) {
+                  prevEnd = undefined
+                  continue
+                }
                 const x0 = plotRect.x + clipped[0] * plotRect.width
                 const y0 = plotRect.y + (1 - clipped[1]) * plotRect.height
                 const x1 = plotRect.x + clipped[2] * plotRect.width
                 const y1 = plotRect.y + (1 - clipped[3]) * plotRect.height
-                p.move(x0, y0)
-                p.line(x1, y1)
+                if (prevEnd !== undefined && Math.abs(x0 - prevEnd[0]) < 1e-6 && Math.abs(y0 - prevEnd[1]) < 1e-6) {
+                  p.line(x1, y1)
+                } else {
+                  p.move(x0, y0)
+                  p.line(x1, y1)
+                }
+                prevEnd = [x1, y1]
                 hasSeg = true
               }
               if (hasSeg) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
@@ -2296,6 +2316,17 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     }
     const tickRange = tickMarkRange(axis.pos)
 
+    const labelBaseX = axis.tickLblPos === "nextTo"
+      ? lineCoord
+      : labelSide === "r"
+      ? plotRect.x + plotRect.width
+      : plotRect.x
+    const labelBaseY = axis.tickLblPos === "nextTo"
+      ? lineCoord
+      : labelSide === "t"
+      ? plotRect.y
+      : plotRect.y + plotRect.height
+
     if (axis.kind === "val") {
       const scale = scales.get(axis.id)
       if (scale !== undefined) {
@@ -2308,7 +2339,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               out.push(lineSegment(canvas, lineCoord + tickRange[0], y, lineCoord + tickRange[1], y, axLine))
             }
             if (lbl !== undefined && axis.tickLblPos !== "none") {
-              const lx = labelSide === "r" ? plotRect.x + plotRect.width + 5 : plotRect.x - 5
+              const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
               const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
                 x: lx,
                 y,
@@ -2326,7 +2357,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               out.push(lineSegment(canvas, x, lineCoord + tickRange[0], x, lineCoord + tickRange[1], axLine))
             }
             if (lbl !== undefined && axis.tickLblPos !== "none") {
-              const ly = labelSide === "t" ? plotRect.y - 5 : plotRect.y + plotRect.height + 5
+              const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
               const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
                 x,
                 y: ly,
@@ -2344,10 +2375,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     } else {
       const count = catCountForAxis(axis.id)
       const skip = Math.max(1, Math.round(axis.tickLblSkip ?? 1))
+      const markSkip = Math.max(1, Math.round(axis.tickMarkSkip ?? 1))
       if (tickRange !== undefined && axLine !== undefined && count > 0) {
         const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
         if (crossBetween === "midCat") {
-          for (let i = 0; i < count; i++) {
+          for (let i = 0; i < count; i += markSkip) {
             const pos = catPos(i, count, axis, isVert)
             if (isVert) {
               out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
@@ -2356,7 +2388,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             }
           }
         } else {
-          for (let i = 0; i <= count; i++) {
+          for (let i = 0; i <= count; i += markSkip) {
             const frac = i / count
             if (isVert) {
               const y = plotRect.y + frac * plotRect.height
@@ -2373,7 +2405,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         if (lbl === undefined || axis.tickLblPos === "none") continue
         if (isVert) {
           const y = catPos(i, count, axis, true)
-          const lx = labelSide === "r" ? plotRect.x + plotRect.width + 5 : plotRect.x - 5
+          const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
           const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
             x: lx,
             y,
@@ -2386,7 +2418,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           out.push(drawnLbl)
         } else {
           const x = catPos(i, count, axis, false)
-          const ly = labelSide === "t" ? plotRect.y - 5 : plotRect.y + plotRect.height + 5
+          const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
           const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
             x,
             y: ly,

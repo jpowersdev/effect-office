@@ -511,6 +511,7 @@ export interface ChartAxis {
   readonly majorTickMark: "in" | "out" | "cross" | "none"
   readonly minorTickMark: "in" | "out" | "cross" | "none"
   readonly tickLblSkip?: number | undefined
+  readonly tickMarkSkip?: number | undefined
   readonly numFmt?: { readonly formatCode: string; readonly sourceLinked: boolean } | undefined
   readonly majorGridlines?: { readonly spPr?: Xml.Element | undefined } | undefined
   readonly minorGridlines?: { readonly spPr?: Xml.Element | undefined } | undefined
@@ -550,6 +551,7 @@ const readAxis = (el: Xml.Element, kind: ChartAxis["kind"]): ChartAxis | undefin
     majorTickMark: majorTickVal === "in" || majorTickVal === "cross" || majorTickVal === "none" ? majorTickVal : "out",
     minorTickMark: minorTickVal === "in" || minorTickVal === "out" || minorTickVal === "cross" ? minorTickVal : "none",
     tickLblSkip: numVal(tag(el, "tickLblSkip")),
+    tickMarkSkip: numVal(tag(el, "tickMarkSkip")),
     numFmt: readNumFmt(tag(el, "numFmt")),
     majorGridlines: majorGl === undefined ? undefined : { spPr: tag(majorGl, "spPr") },
     minorGridlines: minorGl === undefined ? undefined : { spPr: tag(minorGl, "spPr") },
