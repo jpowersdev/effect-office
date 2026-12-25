@@ -2047,7 +2047,44 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     } else {
       const count = catCountForAxis(axis.id)
       const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
-      if (crossBetween === "midCat") {
+      const dateRange = axis.kind === "date" ? dateRangeByAxis.get(axis.id) : undefined
+      if (dateRange !== undefined) {
+        const span = dateRange.max - dateRange.min
+        const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
+          ? axis.majorUnit
+          : Math.max(1, Math.ceil(span / 10))
+        if (crossBetween === "midCat") {
+          const total = Math.floor(span / rawStep + 1e-6)
+          const stride = total > 500 ? Math.ceil(total / 500) : 1
+          for (let k = 0; k <= total; k += stride) {
+            const v = dateRange.min + k * rawStep
+            if (v > dateRange.max + 1e-6) break
+            const rawFrac = (v - dateRange.min) / span
+            const frac = axis.reversed ? 1 - rawFrac : rawFrac
+            const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
+            if (isVert) {
+              out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
+            } else {
+              out.push(lineSegment(canvas, pos, plotRect.y, pos, plotRect.y + plotRect.height, glLine))
+            }
+          }
+        } else {
+          const slots = span + 1
+          const total = Math.floor(slots / rawStep + 1e-6)
+          const stride = total > 500 ? Math.ceil(total / 500) : 1
+          for (let k = 0; k <= total; k += stride) {
+            const rawFrac = (k * rawStep) / slots
+            if (rawFrac > 1 + 1e-6) break
+            const frac = axis.reversed ? 1 - rawFrac : rawFrac
+            const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
+            if (isVert) {
+              out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
+            } else {
+              out.push(lineSegment(canvas, pos, plotRect.y, pos, plotRect.y + plotRect.height, glLine))
+            }
+          }
+        }
+      } else if (crossBetween === "midCat") {
         for (let i = 0; i < count; i++) {
           const pos = catPos(i, count, axis, isVert)
           if (isVert) {
@@ -2157,7 +2194,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
-      const bandSize = (horizontal ? plotRect.height : plotRect.width) / count
+      const dateRange = catAxis?.kind === "date" ? dateRangeByAxis.get(catAxis.id) : undefined
+      const slotCount = dateRange !== undefined ? Math.max(count, dateRange.max - dateRange.min + 1) : count
+      const bandSize = (horizontal ? plotRect.height : plotRect.width) / slotCount
       const sCount = Math.max(1, plot.series.length)
       const gapFrac = Math.max(0, plot.gapWidth) / 100
       const overlapFrac = isStacked ? 1 : Num.clamp(plot.overlap, { minimum: -100, maximum: 100 }) / 100
@@ -2820,9 +2859,46 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const count = catCountForAxis(axis.id)
       const skip = Math.max(1, Math.round(axis.tickLblSkip ?? 1))
       const markSkip = Math.max(1, Math.round(axis.tickMarkSkip ?? 1))
+      const dateRange = axis.kind === "date" ? dateRangeByAxis.get(axis.id) : undefined
       if (tickRange !== undefined && axLine !== undefined && count > 0) {
         const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
-        if (crossBetween === "midCat") {
+        if (dateRange !== undefined) {
+          const span = dateRange.max - dateRange.min
+          const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
+            ? axis.majorUnit
+            : Math.max(1, Math.ceil(span / 10))
+          if (crossBetween === "midCat") {
+            const total = Math.floor(span / rawStep + 1e-6)
+            const stride = Math.max(markSkip, total > 500 ? Math.ceil(total / 500) : 1)
+            for (let k = 0; k <= total; k += stride) {
+              const v = dateRange.min + k * rawStep
+              if (v > dateRange.max + 1e-6) break
+              const rawFrac = (v - dateRange.min) / span
+              const frac = axis.reversed ? 1 - rawFrac : rawFrac
+              const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
+              if (isVert) {
+                out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
+              } else {
+                out.push(lineSegment(canvas, pos, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], axLine))
+              }
+            }
+          } else {
+            const slots = span + 1
+            const total = Math.floor(slots / rawStep + 1e-6)
+            const stride = Math.max(markSkip, total > 500 ? Math.ceil(total / 500) : 1)
+            for (let k = 0; k <= total; k += stride) {
+              const rawFrac = (k * rawStep) / slots
+              if (rawFrac > 1 + 1e-6) break
+              const frac = axis.reversed ? 1 - rawFrac : rawFrac
+              const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
+              if (isVert) {
+                out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
+              } else {
+                out.push(lineSegment(canvas, pos, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], axLine))
+              }
+            }
+          }
+        } else if (crossBetween === "midCat") {
           for (let i = 0; i < count; i += markSkip) {
             const pos = catPos(i, count, axis, isVert)
             if (isVert) {
@@ -2845,9 +2921,17 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
         }
       }
+      const dateCats = dateRange !== undefined ? catSourceForAxis(axis.id)?.categoryNumeric : undefined
       for (let i = 0; i < count; i += skip) {
         const lbl = tickLabels[i]
         if (lbl === undefined || axis.tickLblPos === "none") continue
+        if (dateRange !== undefined && dateCats !== undefined) {
+          const d = dateCats[i]
+          if (
+            d !== null && d !== undefined &&
+            !Num.between(d, { minimum: dateRange.min - 1e-6, maximum: dateRange.max + 1e-6 })
+          ) continue
+        }
         if (isVert) {
           const y = catPos(i, count, axis, true)
           const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5

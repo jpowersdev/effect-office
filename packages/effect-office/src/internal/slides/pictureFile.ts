@@ -494,12 +494,16 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       if (end < 0) break
       i = end + 2
     } else if (
-      (ch === "u" || ch === "U") &&
+      (ch === "u" || ch === "U" || ch === "\\") &&
       (i === 0 || !/[a-zA-Z0-9_-]/.test(style[i - 1]!)) &&
-      Str.toLowerCase(Str.slice(i, i + 4)(style)) === "url("
+      (() => {
+        const id = readCssIdent(style, i)
+        return id !== undefined && id.end < n && style[id.end] === "(" && Str.toLowerCase(id.ident) === "url"
+      })()
     ) {
-      buf.push(Str.slice(i, i + 4)(style))
-      i += 4
+      const id = readCssIdent(style, i)!
+      buf.push(Str.slice(i, id.end + 1)(style))
+      i = id.end + 1
       while (i < n && isCssWs(style[i]!)) {
         buf.push(style[i]!)
         i++
