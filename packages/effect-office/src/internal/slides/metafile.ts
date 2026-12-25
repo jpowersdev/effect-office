@@ -2462,11 +2462,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     }
                     return true
                   }
+                  const nonArcCount = pureArcs ? 0n : BigInt(Math.max(0, pathParts.length - pathArcPartsCount))
+                  const maxCancelDiff = nonOverSum + nonArcCount
                   if (restMany.length >= 2) {
                     let restAbsSum = 0n
                     for (const item of restMany) restAbsSum += item.abs
                     const fullDiff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
-                    if (fullDiff <= nonOverSum) {
+                    if (fullDiff <= maxCancelDiff) {
                       distributeShift(restMany)
                     } else {
                       // Group restMany by distinct magnitude so duplicate counts don't blow up subset search
@@ -2488,7 +2490,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           if (++visits > 20000) return false
                           if (picked.length >= 2 && hasUnhandled) {
                             const d = singleAbs > accSum ? singleAbs - accSum : accSum - singleAbs
-                            if (d <= nonOverSum && distributeShift(picked)) return true
+                            if (d <= maxCancelDiff && distributeShift(picked)) return true
                           }
                           if (gIdx >= groups.length) return false
                           const [absVal, items] = groups[gIdx]!
@@ -2499,7 +2501,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           ]
                           for (let cnt = ordered.length; cnt >= 0; cnt--) {
                             const nextSum = accSum + absVal * BigInt(cnt)
-                            if (nextSum > singleAbs + nonOverSum) continue
+                            if (nextSum > singleAbs + maxCancelDiff) continue
                             let nextUnhandled = hasUnhandled
                             for (let c = 0; c < cnt; c++) {
                               const it = ordered[c]!
@@ -2517,8 +2519,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       }
                     }
                   }
-                  const nonArcCount = pureArcs ? 0n : BigInt(Math.max(0, pathParts.length - pathArcPartsCount))
-                  const collideMargin = nonOverSum + nonArcCount
+                  let unshiftedRestSum = 0n
+                  for (const item of restMany) {
+                    if (!handledRestKeys.has(item.key) && item.needed <= maxPerEntry) {
+                      unshiftedRestSum += item.abs
+                    }
+                  }
+                  const collideMargin = maxCancelDiff + unshiftedRestSum
                   for (const item of restMany) {
                     if (handledRestKeys.has(item.key)) continue
                     const sameAbsShift = shiftByAbs.get(item.abs)
@@ -2527,20 +2534,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       continue
                     }
                     let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                    const res = item.abs - s
-                    const dist = res > pairTarget ? res - pairTarget : pairTarget - res
-                    if (dist <= collideMargin) {
-                      // Move residual strictly below pairTarget - collideMargin to avoid cancelling
-                      // with pairTarget + any combination of non-overflowing arcs or non-arc polygons.
-                      const desired = pairTarget - collideMargin - 2n
-                      if (desired >= 2n && item.abs > desired) {
-                        const bumped = ((item.abs - desired + 1n) / 2n) * 2n
-                        if (item.abs - bumped >= 2n) s = bumped
-                      } else if (item.abs - (s + 2n) >= 2n) {
-                        s += 2n
+                    if (s > 0n) {
+                      const res = item.abs - s
+                      const dist = res > pairTarget ? res - pairTarget : pairTarget - res
+                      if (dist <= collideMargin) {
+                        // Move residual strictly below pairTarget - collideMargin to avoid cancelling
+                        // with pairTarget + any combination of non-overflowing arcs, unshifted rest, or non-arc polygons.
+                        const desired = pairTarget - collideMargin - 2n
+                        if (desired >= 2n && item.abs > desired) {
+                          const bumped = ((item.abs - desired + 1n) / 2n) * 2n
+                          if (item.abs - bumped >= 2n) s = bumped
+                        } else if (item.abs - (s + 2n) >= 2n) {
+                          s += 2n
+                        }
                       }
+                      if (item.abs - s >= 2n) shiftByKey.set(item.key, s)
                     }
-                    if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
                   canUniformShift = true
                 }
