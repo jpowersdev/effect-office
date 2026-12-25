@@ -96,6 +96,8 @@ export const computeScale = (options: {
     let min = axis?.max !== undefined && axis.max > 0 && axis?.min === undefined
       ? (Number.isFinite(rawMin) && rawMin > 0 && rawMin < axis.max
         ? rawMin
+        : posMin > 0 && posMin < axis.max
+        ? posMin
         : axis.max / logBase > 0 && axis.max / logBase < axis.max
         ? axis.max / logBase
         : Number.MIN_VALUE)
@@ -127,7 +129,7 @@ export const computeScale = (options: {
         if (e > eEnd) break
         const v = cleanLog(logBase ** e)
         if (
-          Number.isFinite(v) && Num.between(v, { minimum: min - tol, maximum: max + tol }) &&
+          Number.isFinite(v) && v > 0 && Num.between(v, { minimum: min - tol, maximum: max + tol }) &&
           (ticks.length === 0 || v !== ticks[ticks.length - 1])
         ) {
           ticks.push(v)

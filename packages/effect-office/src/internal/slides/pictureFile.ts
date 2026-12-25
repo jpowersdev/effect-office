@@ -66,8 +66,12 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
     let left = parseFactor(depth)
     if (left === undefined) return undefined
     while (pos < n) {
+      const saved = pos
       skipWs()
-      if (pos >= n || (expr[pos] !== "*" && expr[pos] !== "/")) break
+      if (pos >= n || (expr[pos] !== "*" && expr[pos] !== "/")) {
+        pos = saved
+        break
+      }
       const op = expr[pos]!
       pos++
       const right = parseFactor(depth)
@@ -370,9 +374,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         valStr = Str.trim(Str.slice(0, bang.value)(rawVal))
       }
       const lowerVal = Str.toLowerCase(valStr)
-      const isPercent = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%$/i.test(lowerVal)
+      const isRelative = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:%|em|rem|ex|ch|vw|vh|vmin|vmax)$/i.test(lowerVal)
       const parsedVal: number | "auto" | undefined =
-        isPercent || lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
+        isRelative || lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
           lowerVal === "revert" || lowerVal === "revert-layer"
           ? "auto"
           : svgLengthPx(valStr) ?? evalCssCalcPx(valStr)
