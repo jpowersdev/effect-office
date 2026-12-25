@@ -231,9 +231,9 @@ const textElement = (s: DcState, x: number, y: number, text: string, minStroke: 
   const anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
   const vAlign = s.textAlign & 0x18
   const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
-  const rot = s.font.escapement !== 0
-    ? ` transform="rotate(${shown(-s.font.escapement / 10)} ${shown(px)} ${shown(py)})"`
-    : ""
+  const worldDeg = s.m12 !== 0 || s.m21 !== 0 ? Math.atan2(s.m12, s.m11) * 180 / Math.PI : 0
+  const totalDeg = worldDeg - s.font.escapement / 10
+  const rot = Math.abs(totalDeg) > 1e-4 ? ` transform="rotate(${shown(totalDeg)} ${shown(px)} ${shown(py)})"` : ""
   const weight = s.font.bold ? ` font-weight="bold"` : ""
   const style = s.font.italic ? ` font-style="italic"` : ""
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
@@ -811,22 +811,67 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       case 46: // EMR_CHORD
       case 47: // EMR_PIE
         if (rsize >= 40) {
-          const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
-          const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
-          const [sx, sy] = mapPt(state, view.getInt32(off + 24, true), view.getInt32(off + 28, true))
-          const [ex, ey] = mapPt(state, view.getInt32(off + 32, true), view.getInt32(off + 36, true))
+          const rawL = view.getInt32(off + 8, true)
+          const rawT = view.getInt32(off + 12, true)
+          const rawR = view.getInt32(off + 16, true)
+          const rawB = view.getInt32(off + 20, true)
+          const rawSx = view.getInt32(off + 24, true)
+          const rawSy = view.getInt32(off + 28, true)
+          const rawEx = view.getInt32(off + 32, true)
+          const rawEy = view.getInt32(off + 36, true)
           const mode = rtype === 47 ? "pie" : rtype === 46 ? "chord" : "arc"
-          const d = arcPathD(
-            (x1 + x2) / 2,
-            (y1 + y2) / 2,
-            Math.abs(x2 - x1) / 2,
-            Math.abs(y2 - y1) / 2,
-            sx,
-            sy,
-            ex,
-            ey,
-            mode
-          )
+          let d: string
+          if (state.m12 !== 0 || state.m21 !== 0) {
+            const cx = (rawL + rawR) / 2
+            const cy = (rawT + rawB) / 2
+            const rx = Math.abs(rawR - rawL) / 2
+            const ry = Math.abs(rawB - rawT) / 2
+            const a1 = Math.atan2((rawSy - cy) / Math.max(ry, 1e-6), (rawSx - cx) / Math.max(rx, 1e-6))
+            const a2 = Math.atan2((rawEy - cy) / Math.max(ry, 1e-6), (rawEx - cx) / Math.max(rx, 1e-6))
+            let delta = a1 - a2
+            while (delta <= 0) delta += Math.PI * 2
+            const segs = Math.max(1, Math.ceil(delta / (Math.PI / 2)))
+            const step = -delta / segs
+            const k = (4 / 3) * Math.tan(Math.abs(step) / 4)
+            const [s0, s1] = mapPt(state, cx + rx * Math.cos(a1), cy + ry * Math.sin(a1))
+            const parts: Array<string> = mode === "pie"
+              ? (() => {
+                const [mcx, mcy] = mapPt(state, cx, cy)
+                return [`M${shown(mcx)} ${shown(mcy)}L${shown(s0)} ${shown(s1)}`]
+              })()
+              : [`M${shown(s0)} ${shown(s1)}`]
+            for (let i = 0; i < segs; i++) {
+              const t0 = a1 + i * step
+              const t1 = t0 + step
+              const cos0 = Math.cos(t0)
+              const sin0 = Math.sin(t0)
+              const cos1 = Math.cos(t1)
+              const sin1 = Math.sin(t1)
+              // Tangent along decreasing angle (step < 0): (sin t, -cos t)
+              const [c1x, c1y] = mapPt(state, cx + rx * (cos0 + k * sin0), cy + ry * (sin0 - k * cos0))
+              const [c2x, c2y] = mapPt(state, cx + rx * (cos1 - k * sin1), cy + ry * (sin1 + k * cos1))
+              const [ex, ey] = mapPt(state, cx + rx * cos1, cy + ry * sin1)
+              parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
+            }
+            if (mode !== "arc") parts.push("Z")
+            d = Arr.join(parts, "")
+          } else {
+            const [x1, y1] = mapPt(state, rawL, rawT)
+            const [x2, y2] = mapPt(state, rawR, rawB)
+            const [sx, sy] = mapPt(state, rawSx, rawSy)
+            const [ex, ey] = mapPt(state, rawEx, rawEy)
+            d = arcPathD(
+              (x1 + x2) / 2,
+              (y1 + y2) / 2,
+              Math.abs(x2 - x1) / 2,
+              Math.abs(y2 - y1) / 2,
+              sx,
+              sy,
+              ex,
+              ey,
+              mode
+            )
+          }
           if (inPath) {
             pathParts.push(d)
             pathAtCp = false
@@ -1067,13 +1112,24 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi)
             if (href !== undefined) {
-              const [x1, y1] = mapPt(state, dx, dy)
-              const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
-              emit(
-                `<image href="${href}" x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
-                  shown(Math.abs(x2 - x1))
-                }" height="${shown(Math.abs(y2 - y1))}" preserveAspectRatio="none"/>`
-              )
+              if (state.m12 !== 0 || state.m21 !== 0) {
+                const [ox, oy] = mapPt(state, dx, dy)
+                const [ux, uy] = mapPt(state, dx + cxDest, dy)
+                const [vx, vy] = mapPt(state, dx, dy + cyDest)
+                emit(
+                  `<image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${shown(ux - ox)} ${
+                    shown(uy - oy)
+                  } ${shown(vx - ox)} ${shown(vy - oy)} ${shown(ox)} ${shown(oy)})" preserveAspectRatio="none"/>`
+                )
+              } else {
+                const [x1, y1] = mapPt(state, dx, dy)
+                const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
+                emit(
+                  `<image href="${href}" x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
+                    shown(Math.abs(x2 - x1))
+                  }" height="${shown(Math.abs(y2 - y1))}" preserveAspectRatio="none"/>`
+                )
+              }
             }
           }
         }
@@ -1089,42 +1145,61 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const cbBmi = view.getUint32(off + 88, true)
           const offBits = view.getUint32(off + 92, true)
           const cbBits = view.getUint32(off + 96, true)
+          const rotated = state.m12 !== 0 || state.m21 !== 0
           const [x1, y1] = mapPt(state, dx, dy)
           const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
           const rx = Math.min(x1, x2)
           const ry = Math.min(y1, y2)
           const rw = Math.abs(x2 - x1)
           const rh = Math.abs(y2 - y1)
+          const emitBlitFill = (fillAttr: string) => {
+            if (rotated) {
+              const p0 = mapPt(state, dx, dy)
+              const p1 = mapPt(state, dx + cxDest, dy)
+              const p2 = mapPt(state, dx + cxDest, dy + cyDest)
+              const p3 = mapPt(state, dx, dy + cyDest)
+              emit(
+                `<path${fillAttr} stroke="none" d="M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${
+                  shown(p2[0])
+                } ${shown(p2[1])}L${shown(p3[0])} ${shown(p3[1])}Z"/>`
+              )
+            } else {
+              emit(
+                `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
+                  shown(rh)
+                }"${fillAttr} stroke="none"/>`
+              )
+            }
+          }
           if (cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end) {
             const dib = new Uint8Array(cbBmi + cbBits)
             dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi)
             if (href !== undefined) {
-              emit(
-                `<image href="${href}" x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
-                  shown(rh)
-                }" preserveAspectRatio="none"/>`
-              )
+              if (rotated) {
+                const [ox, oy] = mapPt(state, dx, dy)
+                const [ux, uy] = mapPt(state, dx + cxDest, dy)
+                const [vx, vy] = mapPt(state, dx, dy + cyDest)
+                emit(
+                  `<image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${shown(ux - ox)} ${
+                    shown(uy - oy)
+                  } ${shown(vx - ox)} ${shown(vy - oy)} ${shown(ox)} ${shown(oy)})" preserveAspectRatio="none"/>`
+                )
+              } else {
+                emit(
+                  `<image href="${href}" x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
+                    shown(rh)
+                  }" preserveAspectRatio="none"/>`
+                )
+              }
             }
           } else if (dwRop === 0x00f00021) {
-            emit(
-              `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${shown(rh)}"${
-                fillAttrs(state)
-              } stroke="none"/>`
-            )
+            emitBlitFill(fillAttrs(state))
           } else if (dwRop === 0x00ff0062) {
-            emit(
-              `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
-                shown(rh)
-              }" fill="#ffffff" stroke="none"/>`
-            )
+            emitBlitFill(` fill="#ffffff"`)
           } else if (dwRop === 0x00000042) {
-            emit(
-              `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
-                shown(rh)
-              }" fill="#000000" stroke="none"/>`
-            )
+            emitBlitFill(` fill="#000000"`)
           }
         }
         break

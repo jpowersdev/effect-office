@@ -546,15 +546,25 @@ export const drawText = (
       Number.NEGATIVE_INFINITY,
       (max, one) => Math.max(max, one.x + along + one.line.width)
     )
+    const warpMinY = Arr.reduce(
+      laid.lines,
+      Number.POSITIVE_INFINITY,
+      (min, one) => Math.min(min, fromLeft ? room.height - down - one.top - one.height : down + one.top)
+    )
+    const warpMaxY = Arr.reduce(
+      laid.lines,
+      Number.NEGATIVE_INFINITY,
+      (max, one) => Math.max(max, (fromLeft ? room.height - down - one.top - one.height : down + one.top) + one.height)
+    )
     const warp = body.warp === undefined
       ? undefined
       : makeWarpMap(
         body.warp,
         {
           x: warpMinX,
-          y: down,
+          y: warpMinY,
           width: Math.max(1, warpMaxX - warpMinX),
-          height: Math.max(1, laid.height)
+          height: Math.max(1, warpMaxY - warpMinY)
         },
         area
       )

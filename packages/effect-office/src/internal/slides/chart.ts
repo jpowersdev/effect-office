@@ -447,8 +447,11 @@ const valueBoundsFor = (
   let percent = false
   let formatCode: string | undefined
 
+  const axis = parsed.axes.get(axisId)
+  const isLogAxis = axis?.logBase !== undefined && axis.logBase > 1
   const push = (v: number | null | undefined) => {
     if (v === null || v === undefined || !Number.isFinite(v)) return
+    if (isLogAxis && v <= 0) return
     if (v < min) min = v
     if (v > max) max = v
   }
@@ -1911,8 +1914,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             const rawY = s.values[i]
             const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
             if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) continue
-            const b = s.bubbleSizes?.[i]
-            if (b !== null && b !== undefined && b > sm) sm = b
+            const b = s.bubbleSizes?.[i] ?? 1
+            if (b > sm) sm = b
           }
           return sm
         })
