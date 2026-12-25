@@ -1954,10 +1954,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               let pairMaxNeeded = singleNeeded
               let hasExactPartner = false
               for (const m of manyList) {
-                if (m.abs === singleAbs) {
-                  hasExactPartner = true
-                  if (m.needed > pairMaxNeeded) pairMaxNeeded = m.needed
-                }
+                if (m.abs === singleAbs) hasExactPartner = true
+                if (m.abs >= singleAbs && m.needed > pairMaxNeeded) pairMaxNeeded = m.needed
               }
               if (hasExactPartner) {
                 const pairShift = pairMaxNeeded > maxPerEntry
