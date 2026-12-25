@@ -394,6 +394,51 @@ const formatDataLabelText = (
   return Arr.join(parts, spec.separator ?? ", ")
 }
 
+const chartLabelContext = (
+  textCtx: TextContext,
+  spec: DataLabelSpec,
+  info: {
+    readonly seriesName: string
+    readonly category: string
+    readonly value: number | null
+    readonly percent?: number | undefined
+    readonly bubbleSize?: number | null | undefined
+    readonly cellRange?: string | undefined
+    readonly valueFormatCode?: string | undefined
+  },
+  date1904: boolean
+): TextContext => {
+  const valCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked
+    ? spec.numFmt.formatCode
+    : info.valueFormatCode ?? spec.numFmt?.formatCode ?? "General"
+  const pctCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked && Str.includes("%")(spec.numFmt.formatCode)
+    ? spec.numFmt.formatCode
+    : "0%"
+  return {
+    ...textCtx,
+    field: (type) => {
+      switch (type) {
+        case "VALUE":
+          return info.value === null ? "" : formatNumber(info.value, valCode, date1904)
+        case "CATEGORYNAME":
+          return info.category
+        case "SERIESNAME":
+          return info.seriesName
+        case "PERCENTAGE":
+          return info.percent === undefined ? "" : formatNumber(info.percent, pctCode, date1904)
+        case "BUBBLESIZE":
+          return info.bubbleSize === undefined || info.bubbleSize === null
+            ? ""
+            : formatNumber(info.bubbleSize, "General", date1904)
+        case "CELLRANGE":
+          return info.cellRange ?? ""
+        default:
+          return textCtx.field(type)
+      }
+    }
+  }
+}
+
 /** Draws a text body centered at `(cx, cy)`, optionally rotated by `angleDeg` degrees. */
 const drawAnchoredText = Effect.fnUntraced(function*(
   canvas: Canvas,
@@ -1260,13 +1305,26 @@ const drawPiePlots = Effect.fnUntraced(function*(
           const anchorX = isOutside
             ? Math.cos(midRad) > 0.25 ? "left" : Math.cos(midRad) < -0.25 ? "right" : "center"
             : "center"
+          const labelCtx = chartLabelContext(
+            textCtx,
+            lblSpec,
+            {
+              seriesName: s.name,
+              category: s.categories[i] ?? String(i + 1),
+              value: v,
+              percent: share,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: s.valueFormatCode
+            },
+            parsed.date1904
+          )
           labelDraws.push(() =>
             Effect.gen(function*() {
               const body = lblSpec.rich !== undefined
                 ? yield* buildRichText(
                   { rich: lblSpec.rich, txPr: lblSpec.txPr },
                   { size: 9, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
-                  textCtx
+                  labelCtx
                 )
                 : yield* buildPlainText(
                   labelText!,
@@ -1799,32 +1857,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     if (text === undefined && spec.rich === undefined) return
     dataLabelDraws.push(() =>
       Effect.gen(function*() {
-        const valCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked
-          ? spec.numFmt.formatCode
-          : info.valueFormatCode ?? spec.numFmt?.formatCode ?? "General"
-        const labelCtx: TextContext = {
-          ...textCtx,
-          field: (type) => {
-            switch (type) {
-              case "VALUE":
-                return info.value === null ? "" : formatNumber(info.value, valCode, parsed.date1904)
-              case "CATEGORYNAME":
-                return info.category
-              case "SERIESNAME":
-                return info.seriesName
-              case "PERCENTAGE":
-                return info.percent === undefined ? "" : formatNumber(info.percent, "0%", parsed.date1904)
-              case "BUBBLESIZE":
-                return info.bubbleSize === undefined || info.bubbleSize === null
-                  ? ""
-                  : formatNumber(info.bubbleSize, "General", parsed.date1904)
-              case "CELLRANGE":
-                return info.cellRange ?? ""
-              default:
-                return textCtx.field(type)
-            }
-          }
-        }
+        const labelCtx = chartLabelContext(textCtx, spec, info, parsed.date1904)
         const body = spec.rich !== undefined
           ? yield* buildRichText(
             { rich: spec.rich, txPr: spec.txPr },

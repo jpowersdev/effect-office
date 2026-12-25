@@ -23,6 +23,7 @@ interface Pen {
   readonly style: number
   readonly width: number
   readonly color: string
+  readonly cosmetic?: boolean | undefined
 }
 
 interface Brush {
@@ -53,6 +54,7 @@ interface DcState {
   vey: number
   hasWindowExt: boolean
   hasViewportExt: boolean
+  mapMode: number
   m11: number
   m12: number
   m21: number
@@ -126,6 +128,7 @@ const makeState = (): DcState => ({
   vey: 1,
   hasWindowExt: false,
   hasViewportExt: false,
+  mapMode: 8,
   m11: 1,
   m12: 0,
   m21: 0,
@@ -182,7 +185,9 @@ const penDash = (style: number, w: number): string => {
 
 const strokeAttrs = (s: DcState, minWidth: number): string => {
   if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return ` stroke="none"`
-  const w = s.pen.width === 0 ? Math.max(minWidth, 1) : Math.max(minWidth, scaleLen(s, s.pen.width))
+  const w = s.pen.cosmetic === true || s.pen.width === 0
+    ? Math.max(minWidth, s.pen.width || 1)
+    : Math.max(minWidth, scaleLen(s, s.pen.width))
   return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="round" stroke-linejoin="round"${
     penDash(s.pen.style, w)
   }`
@@ -693,8 +698,19 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       case 14: // EMR_EOF
         off = bytes.length
         continue
+      case 17: // EMR_SETMAPMODE
+        if (rsize >= 12) {
+          state.mapMode = view.getUint32(off + 8, true)
+          if (state.mapMode === 1) {
+            state.wex = 1
+            state.wey = 1
+            state.vex = 1
+            state.vey = 1
+          }
+        }
+        break
       case 9: // EMR_SETWINDOWEXTEX
-        if (rsize >= 16) {
+        if (rsize >= 16 && (state.mapMode === 7 || state.mapMode === 8)) {
           state.wex = view.getInt32(off + 8, true)
           state.wey = view.getInt32(off + 12, true)
           if (!state.hasViewportExt) {
@@ -710,9 +726,30 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         }
         break
       case 11: // EMR_SETVIEWPORTEXTEX
-        if (rsize >= 16) {
+        if (rsize >= 16 && (state.mapMode === 7 || state.mapMode === 8)) {
           state.vex = view.getInt32(off + 8, true)
           state.vey = view.getInt32(off + 12, true)
+          state.hasViewportExt = true
+        }
+        break
+      case 31: // EMR_SCALEWINDOWEXTEX
+        if (rsize >= 24 && (state.mapMode === 7 || state.mapMode === 8)) {
+          const xNum = view.getInt32(off + 8, true)
+          const xDen = view.getInt32(off + 12, true)
+          const yNum = view.getInt32(off + 16, true)
+          const yDen = view.getInt32(off + 20, true)
+          if (xNum !== 0 && xDen !== 0) state.wex = (state.wex * xNum) / xDen
+          if (yNum !== 0 && yDen !== 0) state.wey = (state.wey * yNum) / yDen
+        }
+        break
+      case 32: // EMR_SCALEVIEWPORTEXTEX
+        if (rsize >= 24 && (state.mapMode === 7 || state.mapMode === 8)) {
+          const xNum = view.getInt32(off + 8, true)
+          const xDen = view.getInt32(off + 12, true)
+          const yNum = view.getInt32(off + 16, true)
+          const yDen = view.getInt32(off + 20, true)
+          if (xNum !== 0 && xDen !== 0) state.vex = (state.vex * xNum) / xDen
+          if (yNum !== 0 && yDen !== 0) state.vey = (state.vey * yNum) / yDen
           state.hasViewportExt = true
         }
         break
@@ -828,7 +865,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const style = view.getUint32(off + 12, true)
           const width = view.getInt32(off + 16, true)
           const color = colorRef(view.getUint32(off + 24, true))
-          objects.set(ih, { _tag: "Pen", style, width, color })
+          objects.set(ih, { _tag: "Pen", style, width, color, cosmetic: width === 0 })
         }
         break
       case 95: // EMR_EXTCREATEPEN
@@ -837,7 +874,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const style = view.getUint32(off + 28, true)
           const width = view.getUint32(off + 32, true)
           const color = colorRef(view.getUint32(off + 40, true))
-          objects.set(ih, { _tag: "Pen", style, width, color })
+          objects.set(ih, { _tag: "Pen", style, width, color, cosmetic: (style & 0x000f0000) === 0 || width === 0 })
         }
         break
       case 39: // EMR_CREATEBRUSHINDIRECT
