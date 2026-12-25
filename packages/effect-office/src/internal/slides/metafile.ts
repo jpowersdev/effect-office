@@ -319,6 +319,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const body: Array<string> = []
   let clipCount = 0
   let inPath = false
+  let pathAtCp = false
   let pathParts: Array<string> = []
 
   const emit = (el: string) => {
@@ -434,6 +435,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           if (inPath) {
             const [px, py] = mapPt(state, state.cx, state.cy)
             pathParts.push(`M${shown(px)} ${shown(py)}`)
+            pathAtCp = true
           }
         }
         break
@@ -553,10 +555,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.cx = nx
           state.cy = ny
           if (inPath) {
-            if (pathParts.length === 0 || Str.endsWith("Z")(pathParts[pathParts.length - 1]!)) {
-              pathParts.push(`M${shown(x1)} ${shown(y1)}`)
-            }
+            if (!pathAtCp) pathParts.push(`M${shown(x1)} ${shown(y1)}`)
             pathParts.push(`L${shown(x2)} ${shown(y2)}`)
+            pathAtCp = true
           } else {
             emit(
               `<path fill="none"${strokeAttrs(state, minStroke)} d="M${shown(x1)} ${shown(y1)}L${shown(x2)} ${
@@ -577,6 +578,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const lw = Math.abs(x2 - x1)
           const lh = Math.abs(y2 - y1)
           if (inPath) {
+            pathAtCp = false
             if (rtype === 42) {
               const cx = lx + lw / 2
               const cy = ly + lh / 2
@@ -654,6 +656,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           )
           if (inPath) {
             pathParts.push(d)
+            pathAtCp = false
           } else {
             emit(
               `<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`
@@ -679,8 +682,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const isTo = rtype === 5 || rtype === 6 || rtype === 88 || rtype === 89
           const isPoly = rtype === 3 || rtype === 86
           if (pts.length > 0) {
-            const hasOpenSubpath = inPath && pathParts.length > 0 &&
-              !Str.endsWith("Z")(pathParts[pathParts.length - 1]!)
+            const hasOpenSubpath = inPath && pathAtCp
             const d = isBez
               ? bezierD(pts, isTo, hasOpenSubpath)
               : isTo
@@ -703,6 +705,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             if (inPath) {
               pathParts.push(d)
+              pathAtCp = isTo
             } else {
               emit(`<path${isPoly ? fillAttrs(state) : ` fill="none"`}${strokeAttrs(state, minStroke)} d="${d}"/>`)
             }
@@ -730,21 +733,30 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             const d = Arr.join(segs, "")
             if (d !== "") {
-              if (inPath) pathParts.push(d)
-              else emit(`<path${isPoly ? fillAttrs(state) : ` fill="none"`}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+              if (inPath) {
+                pathParts.push(d)
+                pathAtCp = false
+              } else {
+                emit(`<path${isPoly ? fillAttrs(state) : ` fill="none"`}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+              }
             }
           }
         }
         break
       case 59: // EMR_BEGINPATH
         inPath = true
+        pathAtCp = false
         pathParts = []
         break
       case 60: // EMR_ENDPATH
         inPath = false
+        pathAtCp = false
         break
       case 61: // EMR_CLOSEFIGURE
-        if (inPath) pathParts.push("Z")
+        if (inPath) {
+          pathParts.push("Z")
+          pathAtCp = false
+        }
         break
       case 62: // EMR_FILLPATH
       case 63: // EMR_STROKEANDFILLPATH
@@ -779,7 +791,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.clipId = id
             state.clipRect = undefined
             state.clipContent = merged
-            state.clipD = state.clipD !== undefined ? `${state.clipD}${d}` : undefined
+            state.clipD = undefined
           } else if (iMode === 3 && state.clipD !== undefined) {
             // RGN_XOR: symmetric difference via evenodd winding
             const id = `c${clipCount++}`
@@ -854,6 +866,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           if (iMode === 5 && cbRgnData === 0) {
             state.clipId = undefined
             state.clipRect = undefined
+            state.clipContent = undefined
+            state.clipD = undefined
           } else if (cbRgnData >= 32 && off + 16 + 32 <= end) {
             const [x1, y1] = mapPt(state, view.getInt32(off + 32, true), view.getInt32(off + 36, true))
             const [x2, y2] = mapPt(state, view.getInt32(off + 40, true), view.getInt32(off + 44, true))
@@ -861,13 +875,16 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const t = Math.min(y1, y2)
             const r = Math.max(x1, x2)
             const b = Math.max(y1, y2)
+            const w = Math.max(0, r - l)
+            const h = Math.max(0, b - t)
+            const rectShape = `<rect x="${shown(l)}" y="${shown(t)}" width="${shown(w)}" height="${shown(h)}"/>`
             state.clipRect = [l, t, r, b]
+            state.clipContent = rectShape
+            state.clipD = `M${shown(l)} ${shown(t)}L${shown(l + w)} ${shown(t)}L${shown(l + w)} ${shown(t + h)}L${
+              shown(l)
+            } ${shown(t + h)}Z`
             const id = `c${clipCount++}`
-            defs.push(
-              `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${shown(r - l)}" height="${
-                shown(b - t)
-              }"/></clipPath>`
-            )
+            defs.push(`<clipPath id="${id}">${rectShape}</clipPath>`)
             state.clipId = id
           }
         }

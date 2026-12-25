@@ -150,15 +150,13 @@ export const breakRanges = (
           if (segments[pIdx]![0] === firstStart) pIdx++
           continue
         }
-        // At least segments[pIdx] fits; find the furthest segment that fits on this line.
-        // Gallop with `last = false` (monotonically non-increasing even with soft hyphens),
-        // then back off if a trailing soft hyphen pushes the final segment over the width.
+        // At least segments[pIdx] fits; gallop with `last = true` to find the furthest segment that fits.
         let lo = pIdx
         let hi = pIdx
         let step = 1
         while (hi + 1 < segments.length) {
           const next = Math.min(segments.length - 1, hi + step)
-          if (fits(firstStart, segments[next]![1], false)) {
+          if (fits(firstStart, segments[next]![1], true)) {
             lo = next
             hi = next
             step *= 2
@@ -169,10 +167,9 @@ export const breakRanges = (
         }
         while (lo + 1 < hi) {
           const mid = (lo + hi) >>> 1
-          if (fits(firstStart, segments[mid]![1], false)) lo = mid
+          if (fits(firstStart, segments[mid]![1], true)) lo = mid
           else hi = mid
         }
-        while (lo > pIdx && !fits(firstStart, segments[lo]![1], true)) lo--
         const endIdx = lo
         const isLast = endIdx + 1 === segments.length
         push(firstStart, segments[endIdx]![1], true, isLast)

@@ -73,14 +73,15 @@ export const computeScale = (options: {
       ? Math.log(axis.max) / Math.log(logBase)
       : Math.ceil(Math.log(posMax) / Math.log(logBase))
     const lo = Math.min(minExp, maxExp)
-    const hi = Math.max(lo + 1, maxExp)
+    const hi = axis?.max !== undefined && axis.max > 0 ? Math.max(lo, maxExp) : Math.max(lo + 1, maxExp)
     const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
     const max = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
     const ticks: Array<number> = []
     for (let e = Math.ceil(lo); e <= Math.floor(hi) && ticks.length < 30; e++) {
-      ticks.push(cleanTick(logBase ** e))
+      const v = cleanTick(logBase ** e)
+      if (Num.between(v, { minimum: min - 1e-9, maximum: max + 1e-9 })) ticks.push(v)
     }
-    if (ticks.length === 0) ticks.push(min, max)
+    if (ticks.length === 0) ticks.push(cleanTick(min), cleanTick(max))
     return { min, max, step: logBase, logBase, ticks, reversed }
   }
 

@@ -517,17 +517,29 @@ const valueBoundsFor = (
       continue
     }
 
+    const plotCatCount = plot.kind === "scatter" || plot.kind === "bubble"
+      ? 0
+      : Arr.reduce(
+        plot.series,
+        0,
+        (m, s) => Math.max(m, s.categories.length, s.categoryNumeric?.length ?? 0, s.values.length)
+      )
     for (const s of plot.series) {
       if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
-      for (let i = 0; i < s.values.length; i++) {
+      const isScatterOrBubble = plot.kind === "scatter" || plot.kind === "bubble"
+      const len = isScatterOrBubble
+        ? Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+        : Math.max(s.values.length, plotCatCount)
+      for (let i = 0; i < len; i++) {
+        const hasX = !isScatterOrBubble ||
+          s.xValues === undefined ||
+          (s.xValues[i] !== null && s.xValues[i] !== undefined)
+        if (!hasX) continue
         const v = s.values[i]
         if (v !== null && v !== undefined) {
           push(v)
         } else if (parsed.dispBlanksAs === "zero") {
-          const hasX = plot.kind !== "scatter" && plot.kind !== "bubble"
-            ? true
-            : s.xValues === undefined || (s.xValues[i] !== null && s.xValues[i] !== undefined)
-          if (hasX) push(0)
+          push(0)
         }
       }
     }
@@ -606,6 +618,7 @@ interface LegendEntry {
   readonly kind: "box" | "line"
   readonly fill: Fill
   readonly line: Line | undefined
+  readonly showLine?: boolean | undefined
   readonly markerSymbol?: string | undefined
 }
 
@@ -716,11 +729,18 @@ export const drawChart = (
                   : undefined)
                 : s.marker.symbol
               : undefined
+            const scatterShowsLine = plot.kind === "scatter" &&
+              (Str.includes("line")(plot.scatterStyle) || Str.includes("smooth")(plot.scatterStyle) ||
+                (child(s.spPr, "a:ln") !== undefined && child(child(s.spPr, "a:ln"), "a:noFill") === undefined))
+            const showLine = plot.kind === "scatter"
+              ? scatterShowsLine
+              : child(child(s.spPr, "a:ln"), "a:noFill") === undefined
             legendEntries.push({
               label: s.name || `Series ${idx + 1}`,
               kind: isLine ? "line" : "box",
               fill: resolveSeriesFill(s, undefined, cIdx, drawing),
-              line: resolveSeriesLine(s, undefined, cIdx, drawing, isLine ? 2 : undefined),
+              line: resolveSeriesLine(s, undefined, cIdx, drawing, isLine && showLine ? 2 : undefined),
+              showLine,
               markerSymbol: markerSym
             })
           }
@@ -919,8 +939,10 @@ export const drawChart = (
         for (const item of row) {
           const midY = cy + rowH / 2
           if (item.entry.kind === "line") {
-            const ln = item.entry.line ?? defaultLine(mainColor(item.entry.fill) ?? seriesColor(0, scheme), 1.75)
-            out.push(lineSegment(canvas, cx, midY, cx + swatchW, midY, ln))
+            if (item.entry.showLine !== false) {
+              const ln = item.entry.line ?? defaultLine(mainColor(item.entry.fill) ?? seriesColor(0, scheme), 1.75)
+              out.push(lineSegment(canvas, cx, midY, cx + swatchW, midY, ln))
+            }
             if (item.entry.markerSymbol !== undefined) {
               out.push(
                 markerMarkup(
@@ -1272,8 +1294,10 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   const catSourceForAxis = (axisId: string | undefined): ChartSeries | undefined => {
     if (axisId !== undefined) {
       const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axisId))
-      const scoped = Arr.findFirst(Arr.flatMap(scopedPlots, (p) => p.series), hasCat)
-      if (scoped._tag === "Some") return scoped.value
+      if (scopedPlots.length > 0) {
+        const scoped = Arr.findFirst(Arr.flatMap(scopedPlots, (p) => p.series), hasCat)
+        return scoped._tag === "Some" ? scoped.value : undefined
+      }
     }
     return globalCatSource
   }
@@ -1301,7 +1325,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       }
     }
     if (src !== undefined && src.categories[i] !== undefined) return src.categories[i]!
-    return categories[i] ?? String(i + 1)
+    const hasScopedPlot = axis !== undefined && Arr.some(plots, (p) => p.axIds.includes(axis.id))
+    return hasScopedPlot ? String(i + 1) : (categories[i] ?? String(i + 1))
   }
 
   for (const axis of axesList) {
@@ -1322,9 +1347,10 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const rot = txPrRotation(axis.txPr)
     const rad = Math.abs(rot) * Math.PI / 180
     const axisCatSource = catSourceForAxis(axis.id)
+    const axisCatCount = axis.kind === "val" ? 0 : catCountForAxis(axis.id)
     const axisCategories = axisCatSource !== undefined && axisCatSource.categories.length > 0
       ? axisCatSource.categories
-      : categories
+      : Arr.makeBy(axisCatCount, (i) => String(i + 1))
     const labels: Array<string> = axis.kind === "val"
       ? Arr.map(
         scales.get(axis.id)?.ticks ?? [],

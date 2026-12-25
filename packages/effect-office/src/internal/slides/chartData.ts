@@ -132,7 +132,6 @@ const readNumCache = (
   if (cache === undefined) return { values: [] }
   const formatCode = ownText(tag(cache, "formatCode")) || undefined
   const pts = tags(cache, "pt")
-  if (pts.length === 0) return { values: [], formatCode }
   let maxIdx = -1
   const entries: Array<readonly [number, number | null]> = []
   for (const pt of pts) {
