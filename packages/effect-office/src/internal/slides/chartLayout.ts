@@ -86,10 +86,12 @@ export const computeScale = (options: {
     } else if (hi <= lo + 1e-9 && axis?.max === undefined) {
       hi = lo + 1
     }
-    const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
-    const max = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
+    const rawMin = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
+    const rawMax = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
+    const min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : posMin
+    const max = Number.isFinite(rawMax) && rawMax > min ? rawMax : posMax
     const tol = Math.max(min, max) * 1e-9
-    const cleanLog = (v: number): number => Number(v.toPrecision(12))
+    const cleanLog = (v: number): number => Number(v.toPrecision(15))
     const ticks: Array<number> = []
     const eStart = Math.ceil(lo - 1e-9)
     const eEnd = Math.floor(hi + 1e-9)
@@ -132,8 +134,20 @@ export const computeScale = (options: {
     ? 0.2
     : niceNumber(span / 5, true)
 
-  let min = axis?.min !== undefined ? axis.min : Math.floor(rawMin / step) * step
-  let max = axis?.max !== undefined ? axis.max : Math.ceil(rawMax / step) * step
+  const rawMinStep = rawMin / step
+  const rawMaxStep = rawMax / step
+  let min = axis?.min !== undefined
+    ? axis.min
+    : Number.isFinite(rawMinStep)
+    ? Math.floor(rawMinStep) * step
+    : rawMin
+  let max = axis?.max !== undefined
+    ? axis.max
+    : Number.isFinite(rawMaxStep)
+    ? Math.ceil(rawMaxStep) * step
+    : rawMax
+  if (!Number.isFinite(min)) min = rawMin
+  if (!Number.isFinite(max)) max = rawMax
   // Give a bit of headroom when max lands right on the highest data point (unless percent or explicit)
   if (axis?.max === undefined && !percent && max === rawMax && rawMax > 0) max += step
   if (axis?.min === undefined && !percent && min === rawMin && rawMin < 0) min -= step
