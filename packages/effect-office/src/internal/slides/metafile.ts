@@ -1963,6 +1963,224 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               nonOverSum += directOnlySum
               // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
               const hasOverflow = totalAbsSum > maxTotalLoops
+              const exactTargets = new Map<string, bigint>()
+              let exactSolved = false
+              if (hasOverflow && compArc.size <= 14) {
+                // Exact rational RREF solver over pairwise-overlapping cliques:
+                // finds a scaled integer vector x_i (same signs & parities, sum |x_i - direct_i| <= maxTotalLoops)
+                // that preserves EVERY zero-sum clique (A x = b) and EVERY non-zero clique (sum != 0).
+                const varKeys: Array<string> = []
+                const varTotals: Array<bigint> = []
+                const varDirects: Array<bigint> = []
+                const nodeBoxes: Array<{ minX: number; maxX: number; minY: number; maxY: number }> = []
+                const pushBox = (e: {
+                  readonly cx: number
+                  readonly cy: number
+                  readonly ux: number
+                  readonly uy: number
+                  readonly vx: number
+                  readonly vy: number
+                }): void => {
+                  const hw = Math.hypot(e.ux, e.vx)
+                  const hh = Math.hypot(e.uy, e.vy)
+                  nodeBoxes.push({ minX: e.cx - hw, maxX: e.cx + hw, minY: e.cy - hh, maxY: e.cy + hh })
+                }
+                for (const [key, e] of compArc.entries()) {
+                  varKeys.push(key)
+                  varTotals.push(compTotals.get(key)! / gcdDiv)
+                  varDirects.push(compDirect.get(key)?.turns ?? 0n)
+                  pushBox(e)
+                }
+                const fixedTurns: Array<bigint> = []
+                for (const [key, de] of compDirect.entries()) {
+                  if (compArc.has(key) || de.turns === 0n) continue
+                  fixedTurns.push(de.turns)
+                  pushBox(de)
+                }
+                const nVars = varKeys.length
+                const nAll = nVars + fixedTurns.length
+                if (nAll <= 16) {
+                  const adjMask: Array<number> = Arr.makeBy(nAll, () => 0)
+                  for (let i = 0; i < nAll; i++) {
+                    const a = nodeBoxes[i]!
+                    for (let j = i + 1; j < nAll; j++) {
+                      const b = nodeBoxes[j]!
+                      const overlaps = !pureArcs || (
+                        a.maxX >= b.minX - 1e-6 && b.maxX >= a.minX - 1e-6 &&
+                        a.maxY >= b.minY - 1e-6 && b.maxY >= a.minY - 1e-6
+                      )
+                      if (overlaps) {
+                        adjMask[i] = adjMask[i]! | (1 << j)
+                        adjMask[j] = adjMask[j]! | (1 << i)
+                      }
+                    }
+                  }
+                  const zeroRows: Array<{ readonly varMask: number; readonly fixedSum: bigint }> = []
+                  const nonZeroChecks: Array<{ readonly varMask: number; readonly fixedSum: bigint }> = []
+                  let cliqueVisits = 0
+                  const enumCliques = (
+                    start: number,
+                    candMask: number,
+                    vMask: number,
+                    fSum: bigint,
+                    tSum: bigint
+                  ): void => {
+                    if (++cliqueVisits > 40000) return
+                    if (vMask !== 0) {
+                      if (tSum === 0n) zeroRows.push({ varMask: vMask, fixedSum: fSum })
+                      else nonZeroChecks.push({ varMask: vMask, fixedSum: fSum })
+                    }
+                    for (let i = start; i < nAll; i++) {
+                      if ((candMask & (1 << i)) === 0) continue
+                      const nextCand = candMask & adjMask[i]!
+                      if (i < nVars) {
+                        enumCliques(i + 1, nextCand, vMask | (1 << i), fSum, tSum + varTotals[i]!)
+                      } else {
+                        const ft = fixedTurns[i - nVars]!
+                        enumCliques(i + 1, nextCand, vMask, fSum + ft, tSum + ft)
+                      }
+                    }
+                  }
+                  enumCliques(0, (1 << nAll) - 1, 0, 0n, 0n)
+                  if (cliqueVisits <= 40000) {
+                    // Exact rational RREF on zeroRows: sum_{i in varMask} x_i = -fixedSum
+                    type Q = readonly [bigint, bigint]
+                    const qNorm = (n: bigint, d: bigint): Q => {
+                      if (n === 0n) return [0n, 1n]
+                      const nn = d < 0n ? -n : n
+                      const dd = d < 0n ? -d : d
+                      const g = gcdBig(nn, dd)
+                      return [nn / g, dd / g]
+                    }
+                    const qSub = (a: Q, b: Q): Q => qNorm(a[0] * b[1] - b[0] * a[1], a[1] * b[1])
+                    const qMul = (a: Q, b: Q): Q => qNorm(a[0] * b[0], a[1] * b[1])
+                    const qDiv = (a: Q, b: Q): Q => qNorm(a[0] * b[1], a[1] * b[0])
+                    const mat: Array<Array<Q>> = []
+                    for (const zr of zeroRows) {
+                      const row: Array<Q> = []
+                      for (let c = 0; c < nVars; c++) row.push((zr.varMask & (1 << c)) !== 0 ? [1n, 1n] : [0n, 1n])
+                      row.push([-zr.fixedSum, 1n])
+                      mat.push(row)
+                    }
+                    const pivotCols: Array<number> = []
+                    let rCur = 0
+                    for (let col = 0; col < nVars && rCur < mat.length; col++) {
+                      let piv = -1
+                      for (let r = rCur; r < mat.length; r++) {
+                        if (mat[r]![col]![0] !== 0n) {
+                          piv = r
+                          break
+                        }
+                      }
+                      if (piv === -1) continue
+                      const tmp = mat[rCur]!
+                      mat[rCur] = mat[piv]!
+                      mat[piv] = tmp
+                      const pVal = mat[rCur]![col]!
+                      for (let c = col; c <= nVars; c++) mat[rCur]![c] = qDiv(mat[rCur]![c]!, pVal)
+                      for (let r = 0; r < mat.length; r++) {
+                        if (r === rCur) continue
+                        const f = mat[r]![col]!
+                        if (f[0] === 0n) continue
+                        for (let c = col; c <= nVars; c++) {
+                          mat[r]![c] = qSub(mat[r]![c]!, qMul(f, mat[rCur]![c]!))
+                        }
+                      }
+                      pivotCols.push(col)
+                      rCur++
+                    }
+                    const pivotSet = new Set(pivotCols)
+                    const freeCols: Array<number> = []
+                    for (let c = 0; c < nVars; c++) {
+                      if (!pivotSet.has(c)) freeCols.push(c)
+                    }
+                    let commonDen = 1n
+                    for (let r = 0; r < pivotCols.length; r++) {
+                      for (const fc of freeCols) {
+                        const d = mat[r]![fc]![1]
+                        commonDen = (commonDen / gcdBig(commonDen, d)) * d
+                        if (commonDen > 1024n) break
+                      }
+                      if (commonDen > 1024n) break
+                    }
+                    if (freeCols.length > 0 && commonDen <= 1024n) {
+                      const stepUnit = 2n * commonDen
+                      const evalCand = (freeVals: ReadonlyArray<bigint>): Array<bigint> | undefined => {
+                        const x: Array<bigint> = Arr.makeBy(nVars, () => 0n)
+                        for (let fi = 0; fi < freeCols.length; fi++) x[freeCols[fi]!] = freeVals[fi]!
+                        for (let r = 0; r < pivotCols.length; r++) {
+                          const pc = pivotCols[r]!
+                          let deltaNum = 0n
+                          for (let fi = 0; fi < freeCols.length; fi++) {
+                            const fc = freeCols[fi]!
+                            const m = mat[r]![fc]!
+                            if (m[0] === 0n) continue
+                            const df = x[fc]! - varTotals[fc]!
+                            deltaNum += (m[0] * (commonDen / m[1])) * df
+                          }
+                          if (deltaNum % commonDen !== 0n) return undefined
+                          x[pc] = varTotals[pc]! - deltaNum / commonDen
+                        }
+                        let loopSum = 0n
+                        for (let i = 0; i < nVars; i++) {
+                          const orig = varTotals[i]!
+                          const xi = x[i]!
+                          if (orig > 0n && xi <= 0n) return undefined
+                          if (orig < 0n && xi >= 0n) return undefined
+                          if (orig === 0n && xi !== 0n) return undefined
+                          const need = xi - varDirects[i]!
+                          const absN = need < 0n ? -need : need
+                          loopSum += absN === 0n && varDirects[i]! === 0n ? 2n : absN
+                        }
+                        if (loopSum > maxTotalLoops) return undefined
+                        return x
+                      }
+                      const hasCollision = (x: ReadonlyArray<bigint>): boolean => {
+                        for (const chk of nonZeroChecks) {
+                          let s = chk.fixedSum
+                          for (let i = 0; i < nVars; i++) {
+                            if ((chk.varMask & (1 << i)) !== 0) s += x[i]!
+                          }
+                          if (s === 0n) return true
+                        }
+                        return false
+                      }
+                      const scaleNumerators = [85n, 70n, 50n, 30n, 15n]
+                      for (const numPct of scaleNumerators) {
+                        const baseFree: Array<bigint> = []
+                        for (const fc of freeCols) {
+                          const orig = varTotals[fc]!
+                          const target = (orig * maxTotalLoops * numPct) / (totalAbsSum * 100n)
+                          const k = (orig - target) / stepUnit
+                          baseFree.push(orig - k * stepUnit)
+                        }
+                        let sol = evalCand(baseFree)
+                        if (sol !== undefined && !hasCollision(sol)) {
+                          for (let i = 0; i < nVars; i++) exactTargets.set(varKeys[i]!, sol[i]!)
+                          exactSolved = true
+                          break
+                        }
+                        // Perturb individual free variables by small multiples of stepUnit to clear any collision
+                        for (let mult = 1n; mult <= 8n && !exactSolved; mult++) {
+                          for (let fi = 0; fi < freeCols.length && !exactSolved; fi++) {
+                            for (const dir of [1n, -1n]) {
+                              const trial = [...baseFree]
+                              trial[fi] = trial[fi]! + dir * mult * stepUnit
+                              sol = evalCand(trial)
+                              if (sol !== undefined && !hasCollision(sol)) {
+                                for (let i = 0; i < nVars; i++) exactTargets.set(varKeys[i]!, sol[i]!)
+                                exactSolved = true
+                                break
+                              }
+                            }
+                          }
+                        }
+                        if (exactSolved) break
+                      }
+                    }
+                  }
+                }
+              }
               // Shifting a 1:k opposite-sign group by per-entry even shifts s_i (with the single
               // side shifted by sum(s_i)) preserves the exact full-intersection winding sum AND all parities
               // even for unequal magnitudes (e.g. +40001, -28000, -12001 -> +10921, -2, -10919).
@@ -1970,7 +2188,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const singleIsPos = overPosCount === 1 && allNegCount >= 1
               const shiftByKey = new Map<string, bigint>()
               let canUniformShift = false
-              if (hasOverflow && isOneToMany) {
+              if (hasOverflow && !exactSolved && isOneToMany) {
                 let singleKey = ""
                 let singleNeeded = 0n
                 let singleAbs = 0n
@@ -2261,7 +2479,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   }
                   canUniformShift = true
                 }
-              } else if (hasOverflow && overPosCount >= 2 && overPosCount === overNegCount) {
+              } else if (hasOverflow && !exactSolved && overPosCount >= 2 && overPosCount === overNegCount) {
                 // Balanced k:k overflowing opposite-sign group: subtracting the same even shift S
                 // from every overflowing entry (or per-pair even shift S_i when scales differ)
                 // preserves balanced subset sums and all parities. Avoid any shift S that falls in
@@ -2487,6 +2705,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 let target: bigint
                 if (!hasOverflow) {
                   target = total
+                } else if (exactSolved) {
+                  target = exactTargets.get(key)!
                 } else if (canUniformShift) {
                   const deltaShift = shiftByKey.get(key) ?? 0n
                   const shifted = absT - deltaShift
@@ -2515,7 +2735,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   }
                 } else {
                   const absN = needed < 0n ? -needed : needed
-                  let cappedBig = !hasOverflow ? absN : absN <= maxPerEntry ? absN : maxPerEntry
+                  let cappedBig = !hasOverflow || exactSolved ? absN : absN <= maxPerEntry ? absN : maxPerEntry
                   if ((cappedBig % 2n) !== (absN % 2n)) cappedBig = cappedBig > 1n ? cappedBig - 1n : 1n
                   const remaining = maxTotalLoops - totalEmitted
                   if (cappedBig > remaining) {
@@ -2562,7 +2782,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               for (const [key, e] of pathArcTurns.entries()) addNode(key, e)
               for (const [key, e] of pathDirectTurns.entries()) addNode(key, e)
               const visited = new Uint8Array(nodes.length)
-              const totalArcCount = BigInt(pathArcTurns.size)
+              type ArcComp = {
+                readonly compArc: typeof pathArcTurns
+                readonly compDirect: typeof pathDirectTurns
+                readonly minLoops: bigint
+              }
+              const comps: Array<ArcComp> = []
               for (let i = 0; i < nodes.length; i++) {
                 if (visited[i] === 1) continue
                 const queue: Array<number> = [i]
@@ -2588,10 +2813,43 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   }
                 }
                 if (compArc.size > 0) {
-                  const share = (32768n * BigInt(compArc.size)) / totalArcCount
-                  const budget = share > 4n * BigInt(compArc.size) ? share : 4n * BigInt(compArc.size)
-                  emitArcComponent(compArc, compDirect, budget, true)
+                  let minLoops = 0n
+                  if (compArc.size === 1 && compDirect.size === 0) {
+                    for (const e of compArc.values()) minLoops = e.turns === 0n ? 2n : e.turns % 2n === 0n ? 2n : 1n
+                  } else {
+                    let g = 0n
+                    if (compDirect.size === 0) {
+                      for (const e of compArc.values()) {
+                        if (e.turns !== 0n) g = g === 0n ? (e.turns < 0n ? -e.turns : e.turns) : gcdBig(g, e.turns)
+                      }
+                    }
+                    const gd = g > 1n ? (g % 2n === 0n ? (g > 2n ? g / 2n : 1n) : g) : 1n
+                    for (const [k, e] of compArc.entries()) {
+                      const d = compDirect.get(k)?.turns ?? 0n
+                      const st = (e.turns + d) / gd
+                      const need = st - d
+                      const absN = need < 0n ? -need : need
+                      minLoops += absN === 0n && d === 0n ? 2n : absN
+                    }
+                  }
+                  comps.push({ compArc, compDirect, minLoops })
                 }
+              }
+              // Allocate global 32768-loop budget so non-overflowing components keep their exact
+              // loop counts and only genuinely overflowing components share the remaining budget.
+              let remBudget = 32768n
+              let remArcCount = 0n
+              const sortedComps = [...comps].sort((a, b) =>
+                a.minLoops < b.minLoops ? -1 : a.minLoops > b.minLoops ? 1 : 0
+              )
+              for (const c of sortedComps) remArcCount += BigInt(c.compArc.size)
+              for (const c of sortedComps) {
+                const cArc = BigInt(c.compArc.size)
+                const fairShare = remArcCount > 0n ? (remBudget * cArc) / remArcCount : remBudget
+                const budget = c.minLoops <= fairShare ? c.minLoops : fairShare > 4n * cArc ? fairShare : 4n * cArc
+                emitArcComponent(c.compArc, c.compDirect, budget, true)
+                remBudget = remBudget > budget ? remBudget - budget : 0n
+                remArcCount -= cArc
               }
             } else {
               emitArcComponent(pathArcTurns, pathDirectTurns, 32768n, pureArcs)
