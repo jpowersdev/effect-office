@@ -2549,6 +2549,46 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     }
                     if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
+                  // Verify no subset of unhandled restMany entries falsely sums to pairTarget ± maxCancelDiff.
+                  const unhandledRest = Arr.filter(restMany, (it) => !handledRestKeys.has(it.key))
+                  if (Num.between(unhandledRest.length, { minimum: 2, maximum: 12 })) {
+                    const bumpStep = ((maxCancelDiff + 3n) / 2n) * 2n
+                    for (let attempt = 0; attempt < 16; attempt++) {
+                      let collidedMask = 0
+                      const subsetCount = 1 << unhandledRest.length
+                      for (let mask = 1; mask < subsetCount; mask++) {
+                        let rSum = 0n
+                        let origSum = 0n
+                        for (let i = 0; i < unhandledRest.length; i++) {
+                          if ((mask & (1 << i)) === 0) continue
+                          const it = unhandledRest[i]!
+                          origSum += it.abs
+                          rSum += it.abs - (shiftByKey.get(it.key) ?? 0n)
+                        }
+                        const origDist = origSum > singleAbs ? origSum - singleAbs : singleAbs - origSum
+                        if (origDist <= maxCancelDiff) continue
+                        const rDist = rSum > pairTarget ? rSum - pairTarget : pairTarget - rSum
+                        if (rDist <= maxCancelDiff) {
+                          collidedMask = mask
+                          break
+                        }
+                      }
+                      if (collidedMask === 0) break
+                      let bumped = false
+                      for (let i = 0; i < unhandledRest.length; i++) {
+                        if ((collidedMask & (1 << i)) === 0) continue
+                        const it = unhandledRest[i]!
+                        const curS = shiftByKey.get(it.key) ?? 0n
+                        const step = it.abs - (curS + bumpStep) >= 2n ? bumpStep : 2n
+                        if (it.abs - (curS + step) >= 2n) {
+                          shiftByKey.set(it.key, curS + step)
+                          bumped = true
+                          break
+                        }
+                      }
+                      if (!bumped) break
+                    }
+                  }
                   canUniformShift = true
                 }
               } else if (hasOverflow && !exactSolved && overPosCount >= 2 && overPosCount === overNegCount) {
