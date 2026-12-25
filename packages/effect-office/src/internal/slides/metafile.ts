@@ -889,6 +889,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const [x2, y2] = mapPt(state, rawR, rawB)
             const [sx, sy] = mapPt(state, rawSx, rawSy)
             const [ex, ey] = mapPt(state, rawEx, rawEy)
+            const det = (state.m11 * state.m22 - state.m12 * state.m21) *
+              (state.vex / (state.wex || 1)) * (state.vey / (state.wey || 1))
             const arc = arcPathD(
               (x1 + x2) / 2,
               (y1 + y2) / 2,
@@ -899,7 +901,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               ex,
               ey,
               mode,
-              clockwise
+              det < 0 ? !clockwise : clockwise
             )
             if (isArcTo) {
               const [cpx, cpy] = mapPt(state, state.cx, state.cy)

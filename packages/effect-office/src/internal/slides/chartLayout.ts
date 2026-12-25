@@ -45,9 +45,10 @@ const niceNumber = (range: number, round: boolean): number => {
   return nice * 10 ** exp
 }
 
-/** Rounds away floating-point noise on tick values (`0.30000000000000004` -> `0.3`). */
-const cleanTick = (v: number): number => {
-  if (Math.abs(v) < 1e-12) return 0
+/** Rounds away floating-point noise on tick values (`0.30000000000000004` -> `0.3`) without losing step precision. */
+const cleanTick = (v: number, step: number): number => {
+  if (Math.abs(v) < step * 1e-9) return 0
+  if (step < Math.abs(v) * 1e-12) return v
   return Number(v.toPrecision(15))
 }
 
@@ -109,7 +110,7 @@ export const computeScale = (options: {
 
   const rawMin = axis?.min ?? lo
   const rawMax = axis?.max ?? hi
-  const span = Math.max(Math.abs(rawMax - rawMin), 1e-9)
+  const span = rawMax !== rawMin ? Math.abs(rawMax - rawMin) : 1
   const step = axis?.majorUnit !== undefined && axis.majorUnit > 0
     ? axis.majorUnit
     : percent
@@ -128,10 +129,10 @@ export const computeScale = (options: {
   const ticks: Array<number> = []
   const count = Math.min(50, Math.floor((max - min) / step + 1e-6) + 1)
   for (let i = 0; i < count; i++) {
-    const t = cleanTick(min + i * step)
-    if (t <= max + step * 1e-4) ticks.push(t)
+    const t = cleanTick(min + i * step, step)
+    if (t <= max + step * 1e-4 && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
   }
-  return { min: cleanTick(min), max: cleanTick(max), step: cleanTick(step), ticks, reversed }
+  return { min: cleanTick(min, step), max: cleanTick(max, step), step: cleanTick(step, step), ticks, reversed }
 }
 
 /** Maps a data value onto `[0, 1]` along `scale` (`0` = min end, `1` = max end, honoring `reversed`). */

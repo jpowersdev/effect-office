@@ -423,6 +423,7 @@ export interface PlotGroup {
   readonly radarStyle: string
   readonly bubbleScale: number
   readonly sizeRepresents: "area" | "w"
+  readonly showNegBubbles: boolean
   readonly showMarkers: boolean
   readonly smooth: boolean
   readonly series: ReadonlyArray<ChartSeries>
@@ -479,6 +480,7 @@ const readPlotGroup = (el: Xml.Element, kind: PlotKind, is3D: boolean): PlotGrou
     radarStyle,
     bubbleScale: numVal(tag(el, "bubbleScale")) ?? 100,
     sizeRepresents: valAttr(tag(el, "sizeRepresents")) === "w" ? "w" : "area",
+    showNegBubbles: boolVal(tag(el, "showNegBubbles")) ?? false,
     showMarkers: boolVal(tag(el, "marker")) ?? true,
     smooth: boolVal(tag(el, "smooth")) ?? false,
     series,

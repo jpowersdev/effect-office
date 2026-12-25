@@ -1367,10 +1367,20 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       ? axisCatSource.categories
       : Arr.makeBy(axisCatCount, (i) => String(i + 1))
     const labels: Array<string> = axis.kind === "val"
-      ? Arr.map(
-        scales.get(axis.id)?.ticks ?? [],
-        (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
-      )
+      ? (() => {
+        const ticks = scales.get(axis.id)?.ticks ?? []
+        const formatted = Arr.map(
+          ticks,
+          (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
+        )
+        const fmt = axis.numFmt !== undefined && !axis.numFmt.sourceLinked
+          ? axis.numFmt.formatCode
+          : formatByAxis.get(axis.id) ?? axis.numFmt?.formatCode ?? "General"
+        if (fmt === "General" && ticks.length >= 2 && new Set(formatted).size < new Set(ticks).size) {
+          return Arr.map(ticks, (t) => String(t))
+        }
+        return formatted
+      })()
       : axisCatSource !== undefined && axisCatSource.categoryNumeric !== undefined &&
           (axis.kind === "date" || axis.numFmt !== undefined || axisCatSource.categoryFormatCode !== undefined)
       ? Arr.map(
@@ -1931,7 +1941,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               (yScale.logBase !== undefined && yVal <= 0)
             ) continue
             const b = s.bubbleSizes?.[i] ?? 1
-            if (b > sm) sm = b
+            if (b < 0 && !plot.showNegBubbles) continue
+            const mag = Math.abs(b)
+            if (mag > sm) sm = mag
           }
           return sm
         })
@@ -1977,7 +1989,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
           const bVal = plot.kind === "bubble" ? (s.bubbleSizes?.[i] ?? 1) : undefined
           if (plot.kind === "bubble") {
-            const ratio = maxBubble > 0 ? Math.max(0, bVal!) / maxBubble : 0.5
+            if (bVal! < 0 && !plot.showNegBubbles) continue
+            const mag = Math.abs(bVal!)
+            const ratio = maxBubble > 0 ? mag / maxBubble : 0.5
             const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
             const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
             const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
