@@ -431,47 +431,63 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
 
 const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE)
 
-/** Clips a straight line segment in normalized `[0, 1] x [0, 1]` plot space via Liang-Barsky. */
+/** Clips a straight line segment to `[0, 1] x [0, 1]` using exact edge intersections (Cohen-Sutherland). */
 const clipUnitSegment = (
   ax: number,
   ay: number,
   bx: number,
   by: number
 ): readonly [number, number, number, number] | undefined => {
-  // Orient from the endpoint closer to `[0, 1]` to avoid cancellation when one endpoint is huge (e.g. 1e20 -> 0)
-  const swap = Math.max(Math.abs(ax), Math.abs(ay)) > Math.max(Math.abs(bx), Math.abs(by))
-  const x0 = swap ? bx : ax
-  const y0 = swap ? by : ay
-  const x1 = swap ? ax : bx
-  const y1 = swap ? ay : by
-  const scale = !Number.isFinite(x1 - x0) || !Number.isFinite(y1 - y0) ? 0.5 : 1
-  const dx = x1 * scale - x0 * scale
-  const dy = y1 * scale - y0 * scale
-  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return undefined
-  let t0 = 0
-  let t1 = 1
-  const clip = (p: number, q: number): boolean => {
-    if (p === 0) return q >= 0
-    const r = q / p
-    if (p < 0) {
-      if (r > t1) return false
-      if (r > t0) t0 = r
-    } else {
-      if (r < t0) return false
-      if (r < t1) t1 = r
-    }
-    return true
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(bx) || !Number.isFinite(by)) {
+    return undefined
   }
-  if (
-    !clip(-dx, x0 * scale) || !clip(dx, (1 - x0) * scale) ||
-    !clip(-dy, y0 * scale) || !clip(dy, (1 - y0) * scale)
-  ) return undefined
-  const inv = 1 / scale
-  const cx0 = x0 + t0 * dx * inv
-  const cy0 = y0 + t0 * dy * inv
-  const cx1 = x0 + t1 * dx * inv
-  const cy1 = y0 + t1 * dy * inv
-  return swap ? [cx1, cy1, cx0, cy0] : [cx0, cy0, cx1, cy1]
+  const code = (x: number, y: number): number => (x < 0 ? 1 : x > 1 ? 2 : 0) | (y < 0 ? 4 : y > 1 ? 8 : 0)
+  // Scaled direction avoids overflow when endpoints are ±1e308
+  const scale = !Number.isFinite(bx - ax) || !Number.isFinite(by - ay) ? 0.5 : 1
+  const dx = bx * scale - ax * scale
+  const dy = by * scale - ay * scale
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return undefined
+  let x0 = ax
+  let y0 = ay
+  let x1 = bx
+  let y1 = by
+  let c0 = code(x0, y0)
+  let c1 = code(x1, y1)
+  for (let iter = 0; iter < 16; iter++) {
+    if ((c0 | c1) === 0) return [x0, y0, x1, y1]
+    if ((c0 & c1) !== 0) return undefined
+    const out = c0 !== 0 ? c0 : c1
+    // Pick the endpoint closer to `[0, 1]` as reference to avoid floating-point cancellation
+    const use0 = Math.max(Math.abs(x0), Math.abs(y0)) <= Math.max(Math.abs(x1), Math.abs(y1))
+    const rx = use0 ? x0 : x1
+    const ry = use0 ? y0 : y1
+    let nx: number
+    let ny: number
+    if ((out & 8) !== 0) {
+      ny = 1
+      nx = dy === 0 ? rx : dx === 0 ? rx : rx + (1 - ry) * (dx / dy)
+    } else if ((out & 4) !== 0) {
+      ny = 0
+      nx = dy === 0 ? rx : dx === 0 ? rx : rx + (0 - ry) * (dx / dy)
+    } else if ((out & 2) !== 0) {
+      nx = 1
+      ny = dx === 0 ? ry : dy === 0 ? ry : ry + (1 - rx) * (dy / dx)
+    } else {
+      nx = 0
+      ny = dx === 0 ? ry : dy === 0 ? ry : ry + (0 - rx) * (dy / dx)
+    }
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return undefined
+    if (out === c0) {
+      x0 = nx
+      y0 = ny
+      c0 = code(x0, y0)
+    } else {
+      x1 = nx
+      y1 = ny
+      c1 = code(x1, y1)
+    }
+  }
+  return (c0 | c1) === 0 ? [x0, y0, x1, y1] : undefined
 }
 
 const scaledShare = (raw: number, total: number, scale: number): number => {
@@ -1593,8 +1609,56 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       : plotRect.x + frac * plotRect.width
   }
 
-  // Draw major gridlines first (behind data)
+  const minorTicksOf = (scale: AxisScale, axis: ChartAxis): ReadonlyArray<number> => {
+    const out: Array<number> = []
+    if (scale.logBase !== undefined && scale.logBase > 1) {
+      const subMax = Math.min(10, Math.floor(scale.logBase))
+      for (let i = 0; i < scale.ticks.length - 1 && out.length < 500; i++) {
+        const base = scale.ticks[i]!
+        for (let k = 2; k < subMax; k++) {
+          const v = base * k
+          if (v > scale.min && v < scale.max) out.push(v)
+        }
+      }
+      return out
+    }
+    const axisDiv = stackScaleByAxis.get(axis.id) ?? 1
+    const mStep = axis.minorUnit !== undefined && axis.minorUnit > 0 ? axis.minorUnit / axisDiv : scale.step / 5
+    if (!(mStep > 0) || !Number.isFinite(mStep)) return out
+    const rawCount = (scale.max - scale.min) / mStep
+    if (!Number.isFinite(rawCount) || rawCount <= 0) return out
+    const total = Math.floor(rawCount + 1e-6)
+    const stride = total > 500 ? Math.ceil(total / 500) : 1
+    const majorSet = scale.ticks
+    for (let i = 1; i < total && out.length < 500; i += stride) {
+      const v = scale.min + i * mStep
+      if (v <= scale.min || v >= scale.max) continue
+      const isMajor = Arr.some(majorSet, (mt) => Math.abs(mt - v) < mStep * 1e-3)
+      if (!isMajor) out.push(v)
+    }
+    return out
+  }
+
+  // Draw minor and major gridlines first (behind data)
   for (const axis of axesList) {
+    if (axis.minorGridlines !== undefined && axis.kind === "val") {
+      const scale = scales.get(axis.id)
+      if (scale !== undefined) {
+        const mLine = readSpLine(axis.minorGridlines.spPr, drawing, defaultGrid)
+        if (mLine !== undefined) {
+          const isVert = axis.pos === "l" || axis.pos === "r"
+          for (const mt of minorTicksOf(scale, axis)) {
+            if (isVert) {
+              const y = mapValY(mt, scale)
+              out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, mLine))
+            } else {
+              const x = mapValX(mt, scale)
+              out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, mLine))
+            }
+          }
+        }
+      }
+    }
     if (axis.majorGridlines === undefined) continue
     const glLine = readSpLine(axis.majorGridlines.spPr, drawing, defaultGrid)
     if (glLine === undefined) continue
@@ -2270,6 +2334,18 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     if (isVert) {
       if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
         lineCoord = mapValX(crossAxis.crossesAt / crossDiv, crossScale)
+      } else if (crossAxis?.crosses === "max") {
+        lineCoord = crossScale !== undefined
+          ? mapValX(crossScale.max, crossScale)
+          : crossAxis.reversed
+          ? plotRect.x
+          : plotRect.x + plotRect.width
+      } else if (crossAxis?.crosses === "min") {
+        lineCoord = crossScale !== undefined
+          ? mapValX(crossScale.min, crossScale)
+          : crossAxis.reversed
+          ? plotRect.x + plotRect.width
+          : plotRect.x
       } else if (
         crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
       ) {
@@ -2280,6 +2356,18 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     } else {
       if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
         lineCoord = mapValY(crossAxis.crossesAt / crossDiv, crossScale)
+      } else if (crossAxis?.crosses === "max") {
+        lineCoord = crossScale !== undefined
+          ? mapValY(crossScale.max, crossScale)
+          : crossAxis.reversed
+          ? plotRect.y + plotRect.height
+          : plotRect.y
+      } else if (crossAxis?.crosses === "min") {
+        lineCoord = crossScale !== undefined
+          ? mapValY(crossScale.min, crossScale)
+          : crossAxis.reversed
+          ? plotRect.y
+          : plotRect.y + plotRect.height
       } else if (
         crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
       ) {
@@ -2307,14 +2395,19 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       ? (isVert ? "r" : "t")
       : axis.pos
 
-    const tickMarkRange = (side: "l" | "r" | "b" | "t"): readonly [number, number] | undefined => {
-      if (axis.majorTickMark === "none") return undefined
+    const tickMarkRange = (
+      side: "l" | "r" | "b" | "t",
+      kind: "in" | "out" | "cross" | "none",
+      len: number
+    ): readonly [number, number] | undefined => {
+      if (kind === "none") return undefined
       const dir = side === "l" || side === "t" ? -1 : 1
-      if (axis.majorTickMark === "out") return [0, dir * 3.5]
-      if (axis.majorTickMark === "in") return [0, -dir * 3.5]
-      return [-3, 3]
+      if (kind === "out") return [0, dir * len]
+      if (kind === "in") return [0, -dir * len]
+      return [-len * 0.85, len * 0.85]
     }
-    const tickRange = tickMarkRange(axis.pos)
+    const tickRange = tickMarkRange(axis.pos, axis.majorTickMark, 3.5)
+    const minorTickRange = tickMarkRange(axis.pos, axis.minorTickMark, 2)
 
     const labelBaseX = axis.tickLblPos === "nextTo"
       ? lineCoord
@@ -2330,6 +2423,17 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     if (axis.kind === "val") {
       const scale = scales.get(axis.id)
       if (scale !== undefined) {
+        if (minorTickRange !== undefined && axLine !== undefined) {
+          for (const mt of minorTicksOf(scale, axis)) {
+            if (isVert) {
+              const y = mapValY(mt, scale)
+              out.push(lineSegment(canvas, lineCoord + minorTickRange[0], y, lineCoord + minorTickRange[1], y, axLine))
+            } else {
+              const x = mapValX(mt, scale)
+              out.push(lineSegment(canvas, x, lineCoord + minorTickRange[0], x, lineCoord + minorTickRange[1], axLine))
+            }
+          }
+        }
         for (let i = 0; i < scale.ticks.length; i++) {
           const t = scale.ticks[i]!
           const lbl = tickLabels[i]
@@ -2389,11 +2493,12 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
         } else {
           for (let i = 0; i <= count; i += markSkip) {
-            const frac = i / count
             if (isVert) {
+              const frac = axis.reversed ? i / count : 1 - i / count
               const y = plotRect.y + frac * plotRect.height
               out.push(lineSegment(canvas, lineCoord + tickRange[0], y, lineCoord + tickRange[1], y, axLine))
             } else {
+              const frac = axis.reversed ? 1 - i / count : i / count
               const x = plotRect.x + frac * plotRect.width
               out.push(lineSegment(canvas, x, lineCoord + tickRange[0], x, lineCoord + tickRange[1], axLine))
             }
