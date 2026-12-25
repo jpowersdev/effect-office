@@ -493,7 +493,17 @@ const drawLine = Effect.fnUntraced(function*(
     const { highlight } = piece.style.font.look
     if (highlight === undefined) continue
     const area = { x: x + piece.x, y: top, width: piece.width, height }
-    out.push(`<rect${paintWith(canvas, "fill", highlight, area)}${rectAttributes(area)}/>`)
+    if (warp !== undefined) {
+      const p = new Path()
+      p.move(area.x, area.y)
+      p.line(area.x + area.width, area.y)
+      p.line(area.x + area.width, area.y + area.height)
+      p.line(area.x, area.y + area.height)
+      p.close()
+      out.push(`<path${paintWith(canvas, "fill", highlight, area)} d="${pathData(warpPath(p, warp))}"/>`)
+    } else {
+      out.push(`<rect${paintWith(canvas, "fill", highlight, area)}${rectAttributes(area)}/>`)
+    }
   }
   for (const piece of line.pieces) {
     const { effects, link } = piece.style.font.look

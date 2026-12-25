@@ -95,7 +95,7 @@ export const computeScale = (options: {
     const rawMax = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
     const min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : posMin
     const max = Number.isFinite(rawMax) && rawMax > min ? rawMax : posMax
-    const tol = Math.max(min, max) * 1e-9
+    const tol = Math.min(Math.max(min, max) * 1e-9, Math.max(0, max - min) * 1e-4)
     const cleanLog = (v: number): number => {
       const rounded = Number(v.toPrecision(15))
       return Number.isFinite(rounded) ? rounded : v
@@ -118,7 +118,13 @@ export const computeScale = (options: {
         }
       }
     }
-    if (ticks.length === 0) ticks.push(cleanLog(min), cleanLog(max))
+    if (ticks.length === 0) {
+      const cMin = cleanLog(min)
+      const cMax = cleanLog(max)
+      if (cMin < cMax) ticks.push(cMin, cMax)
+      else if (min < max) ticks.push(min, max)
+      else ticks.push(min)
+    }
     return { min, max, step: logBase, logBase, ticks, reversed }
   }
 

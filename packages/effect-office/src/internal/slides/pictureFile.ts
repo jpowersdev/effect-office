@@ -39,6 +39,22 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   return v
 }
 
+const decodeXmlChars = (s: string | undefined): string | undefined => {
+  if (s === undefined || !Str.includes("&#")(s)) return s
+  const re = /&#(?:x([0-9a-f]+)|(\d+));/gi
+  const out: Array<string> = []
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(s)) !== null) {
+    out.push(Str.slice(last, m.index)(s))
+    const cp = m[1] !== undefined ? Number.parseInt(m[1], 16) : Number.parseInt(m[2]!, 10)
+    if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) out.push(String.fromCodePoint(cp))
+    last = m.index + m[0].length
+  }
+  out.push(Str.slice(last)(s))
+  return Arr.join(out, "")
+}
+
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const encoding = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe
     ? "utf-16le"
@@ -62,11 +78,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     else if (name === "height") hAttr = val
     else if (name === "viewbox") vb = val
   }
-  const w = svgLengthPx(wAttr)
-  const h = svgLengthPx(hAttr)
+  const w = svgLengthPx(decodeXmlChars(wAttr))
+  const h = svgLengthPx(decodeXmlChars(hAttr))
   if (w !== undefined && h !== undefined) return [w, h]
-  if (vb !== undefined) {
-    const parts = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(vb)), Str.isNonEmpty), Number)
+  const vbDecoded = decodeXmlChars(vb)
+  if (vbDecoded !== undefined) {
+    const parts = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(vbDecoded)), Str.isNonEmpty), Number)
     if (
       parts.length === 4 && parts[2]! > 0 && parts[3]! > 0 && Number.isFinite(parts[2]) && Number.isFinite(parts[3])
     ) {
@@ -109,8 +126,14 @@ const inspect = (
   if (startsWith(bytes, "GIF8") && bytes.length > 10) {
     return ["image/gif", view.getUint16(6, true), view.getUint16(8, true)]
   }
-  if (startsWith(bytes, "BM") && bytes.length > 26) {
-    return ["image/bmp", Math.abs(view.getInt32(18, true)), Math.abs(view.getInt32(22, true))]
+  if (startsWith(bytes, "BM") && bytes.length >= 22) {
+    const dibSize = view.getUint32(14, true)
+    if (dibSize === 12) {
+      return ["image/bmp", view.getUint16(18, true), view.getUint16(20, true)]
+    }
+    if (bytes.length >= 26) {
+      return ["image/bmp", Math.abs(view.getInt32(18, true)), Math.abs(view.getInt32(22, true))]
+    }
   }
   if (startsWith(bytes, "RIFF") && bytes.length >= 12 && startsWith(bytes.subarray(8), "WEBP")) {
     const [w, h] = inspectWebpSize(bytes, view)

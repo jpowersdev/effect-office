@@ -75,6 +75,10 @@ interface DcState {
   clipRect: readonly [number, number, number, number] | undefined
   clipOffX: number
   clipOffY: number
+  maskMinX: number
+  maskMinY: number
+  maskMaxX: number
+  maskMaxY: number
 }
 
 const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000" }
@@ -143,7 +147,11 @@ const makeState = (): DcState => ({
   maskId: undefined,
   clipRect: undefined,
   clipOffX: 0,
-  clipOffY: 0
+  clipOffY: 0,
+  maskMinX: 0,
+  maskMinY: 0,
+  maskMaxX: 0,
+  maskMaxY: 0
 })
 
 const mapPt = (s: DcState, x: number, y: number): readonly [number, number] => {
@@ -415,6 +423,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   state.wey = vbH
   state.vex = vbW
   state.vey = vbH
+  state.maskMinX = vbX
+  state.maskMinY = vbY
+  state.maskMaxX = vbX + vbW
+  state.maskMaxY = vbY + vbH
   const stack: Array<DcState> = []
   const objects = new Map<number, GdiObject>()
   const defs: Array<string> = []
@@ -438,13 +450,32 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }
   }
 
-  const maskOpen = (id: string): string =>
-    `<mask id="${id}" maskUnits="userSpaceOnUse" x="${shown(vbX)}" y="${shown(vbY)}" width="${shown(vbW)}" height="${
-      shown(vbH)
+  const resetMaskBounds = () => {
+    state.maskMinX = vbX
+    state.maskMinY = vbY
+    state.maskMaxX = vbX + vbW
+    state.maskMaxY = vbY + vbH
+  }
+
+  const expandMaskBounds = (): readonly [number, number, number, number] => {
+    const mx = Math.min(state.maskMinX, vbX - state.clipOffX)
+    const my = Math.min(state.maskMinY, vbY - state.clipOffY)
+    const mr = Math.max(state.maskMaxX, vbX + vbW - state.clipOffX)
+    const mb = Math.max(state.maskMaxY, vbY + vbH - state.clipOffY)
+    state.maskMinX = mx
+    state.maskMinY = my
+    state.maskMaxX = mr
+    state.maskMaxY = mb
+    return [mx, my, mr - mx, mb - my]
+  }
+
+  const maskOpen = (id: string, mx: number, my: number, mw: number, mh: number): string =>
+    `<mask id="${id}" maskUnits="userSpaceOnUse" x="${shown(mx)}" y="${shown(my)}" width="${shown(mw)}" height="${
+      shown(mh)
     }">`
 
-  const fullMaskRect = (fill: string, extra = ""): string =>
-    `<rect x="${shown(vbX)}" y="${shown(vbY)}" width="${shown(vbW)}" height="${shown(vbH)}" fill="${fill}"${extra}/>`
+  const maskRect = (mx: number, my: number, mw: number, mh: number, fill: string, extra = ""): string =>
+    `<rect x="${shown(mx)}" y="${shown(my)}" width="${shown(mw)}" height="${shown(mh)}" fill="${fill}"${extra}/>`
 
   const applyEmfClip = (d: string, rule: "nonzero" | "evenodd", iMode: number) => {
     if (d === "") return
@@ -457,6 +488,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipRect = undefined
       state.clipOffX = 0
       state.clipOffY = 0
+      resetMaskBounds()
       return
     }
     if (state.maskId === undefined && state.clipId === undefined) {
@@ -464,8 +496,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       if (iMode === 3 || iMode === 4) {
         // RGN_XOR or RGN_DIFF against unrestricted canvas = Canvas \ P
         const id = `m${clipCount++}`
+        resetMaskBounds()
         defs.push(
-          `${maskOpen(id)}${fullMaskRect("#ffffff")}<path fill="#000000" fill-rule="${rule}" d="${d}"/></mask>`
+          `${maskOpen(id, vbX, vbY, vbW, vbH)}${
+            maskRect(vbX, vbY, vbW, vbH, "#ffffff")
+          }<path fill="#000000" fill-rule="${rule}" d="${d}"/></mask>`
         )
         state.maskId = id
         state.clipId = undefined
@@ -480,6 +515,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipRect = undefined
       state.clipOffX = 0
       state.clipOffY = 0
+      resetMaskBounds()
       return
     }
     const tx = state.clipOffX !== 0 || state.clipOffY !== 0
@@ -496,10 +532,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }
     // Lift any existing <clipPath> into a <mask> so AND/OR/XOR/DIFF compose with 100% accuracy.
     // Pending clip offsets distribute over boolean ops: T(dx,dy)(M) op P = T(dx,dy)(M op T(-dx,-dy)(P)).
+    const [mx, my, mw, mh] = expandMaskBounds()
     let prevMask = state.maskId
     if (prevMask === undefined && state.clipId !== undefined) {
       const liftId = `m${clipCount++}`
-      defs.push(`${maskOpen(liftId)}${fullMaskRect("#ffffff", ` clip-path="url(#${state.clipId})"`)}</mask>`)
+      defs.push(
+        `${maskOpen(liftId, mx, my, mw, mh)}${
+          maskRect(mx, my, mw, mh, "#ffffff", ` clip-path="url(#${state.clipId})"`)
+        }</mask>`
+      )
       prevMask = liftId
     }
     if (prevMask === undefined) return
@@ -508,22 +549,32 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     const id = `m${clipCount++}`
     if (iMode === 1) {
       // RGN_AND: prev ∩ P
-      defs.push(`${maskOpen(id)}<g mask="url(#${prevMask})">${white}</g></mask>`)
+      defs.push(`${maskOpen(id, mx, my, mw, mh)}<g mask="url(#${prevMask})">${white}</g></mask>`)
     } else if (iMode === 2) {
       // RGN_OR: prev ∪ P
-      defs.push(`${maskOpen(id)}${fullMaskRect("#ffffff", ` mask="url(#${prevMask})"`)}${white}</mask>`)
+      defs.push(
+        `${maskOpen(id, mx, my, mw, mh)}${
+          maskRect(mx, my, mw, mh, "#ffffff", ` mask="url(#${prevMask})"`)
+        }${white}</mask>`
+      )
     } else if (iMode === 4) {
       // RGN_DIFF: prev \ P
-      defs.push(`${maskOpen(id)}${fullMaskRect("#ffffff", ` mask="url(#${prevMask})"`)}${black}</mask>`)
+      defs.push(
+        `${maskOpen(id, mx, my, mw, mh)}${
+          maskRect(mx, my, mw, mh, "#ffffff", ` mask="url(#${prevMask})"`)
+        }${black}</mask>`
+      )
     } else if (iMode === 3) {
       // RGN_XOR: (prev \ P) ∪ (P \ prev)
       const invId = `m${clipCount++}`
       defs.push(
-        `${maskOpen(invId)}${fullMaskRect("#ffffff")}${fullMaskRect("#000000", ` mask="url(#${prevMask})"`)}</mask>`
+        `${maskOpen(invId, mx, my, mw, mh)}${maskRect(mx, my, mw, mh, "#ffffff")}${
+          maskRect(mx, my, mw, mh, "#000000", ` mask="url(#${prevMask})"`)
+        }</mask>`
       )
       defs.push(
-        `${maskOpen(id)}<g mask="url(#${prevMask})">${
-          fullMaskRect("#ffffff")
+        `${maskOpen(id, mx, my, mw, mh)}<g mask="url(#${prevMask})">${
+          maskRect(mx, my, mw, mh, "#ffffff")
         }${black}</g><g mask="url(#${invId})">${white}</g></mask>`
       )
     } else {
@@ -1288,6 +1339,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.clipRect = undefined
             state.clipOffX = 0
             state.clipOffY = 0
+            resetMaskBounds()
           } else if (cbRgnData >= 32 && off + 16 + 32 <= end) {
             const nCount = view.getUint32(off + 24, true)
             const rgnEnd = Math.min(end, off + 16 + cbRgnData)
