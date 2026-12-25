@@ -387,7 +387,7 @@ const findSvgOpenTag = (src: string): string | undefined => {
   let i = src[0] === "\ufeff" ? 1 : 0
   const n = src.length
   while (i < n) {
-    while (i < n && /\s/.test(src[i]!)) i++
+    while (i < n && (src[i] === " " || src[i] === "\t" || src[i] === "\r" || src[i] === "\n")) i++
     if (i >= n || src[i] !== "<") return undefined
     if (Str.startsWith("<!--", i)(src)) {
       const end = findAfter(src, "-->", i + 4)
@@ -431,7 +431,7 @@ const findSvgOpenTag = (src: string): string | undefined => {
         }
       }
     } else {
-      const m = /^<(?:[a-zA-Z_][\w.-]*:)?svg(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(Str.slice(i)(src))
+      const m = /^<(?:[^ \t\r\n/>"'<:]+:)?svg(?=[ \t\r\n/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(Str.slice(i)(src))
       return m?.[1]
     }
   }
@@ -448,10 +448,21 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
   while (i < n) {
     const ch = style[i]!
     if (quote !== undefined) {
+      if (ch === "\n" || ch === "\r" || ch === "\f") {
+        quote = undefined
+        buf.push(ch)
+        i++
+        continue
+      }
       buf.push(ch)
       if (ch === "\\" && i + 1 < n) {
-        buf.push(style[i + 1]!)
-        i += 2
+        if (style[i + 1] === "\r" && i + 2 < n && style[i + 2] === "\n") {
+          buf.push(style[i + 1]!, style[i + 2]!)
+          i += 3
+        } else {
+          buf.push(style[i + 1]!)
+          i += 2
+        }
         continue
       }
       if (ch === quote) quote = undefined
