@@ -1660,9 +1660,20 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const padded = len + (len % 2)
           if (p + 2 + padded + 4 <= off + rsize) {
             const text = readNullTerminatedAscii(bytes, p + 2, len)
-            const y = view.getInt16(p + 2 + padded, true)
-            const x = view.getInt16(p + 2 + padded + 2, true)
-            wmfMap(x, y)
+            const rawY = view.getInt16(p + 2 + padded, true)
+            const rawX = view.getInt16(p + 2 + padded + 2, true)
+            const useCp = (state.textAlign & 0x01) !== 0
+            const x = useCp ? state.cx : rawX
+            const y = useCp ? state.cy : rawY
+            const fontSize = Math.abs(state.font.height) || 12
+            const adv = Math.max(fontSize * 0.6, text.length * fontSize * 0.65)
+            const hAlign = state.textAlign & 0x06
+            const vAlign = state.textAlign & 0x18
+            const x0 = hAlign === 0x06 ? x - adv / 2 : hAlign === 0x02 ? x - adv : x
+            const y0 = vAlign === 0x18 ? y - fontSize : vAlign === 0x08 ? y - fontSize * 1.2 : y
+            wmfMap(x0, y0)
+            wmfMap(x0 + adv, y0 + fontSize * 1.2)
+            if (useCp) state.cx += Math.round(adv)
             emit(
               textElement(
                 { ...state, wx: 0, wy: 0, wex: 1, wey: 1, vx: 0, vy: 0, vex: 1, vey: 1 },
@@ -1685,30 +1696,79 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const len = view.getUint16(p + 4, true)
           const fwOpts = view.getUint16(p + 6, true)
           const hasRect = (fwOpts & 0x06) !== 0
-          if ((fwOpts & 0x02) !== 0 && rsize >= 22) {
+          let clipRect: readonly [number, number, number, number] | undefined
+          if (hasRect && rsize >= 22) {
             const rl = view.getInt16(p + 8, true)
             const rt = view.getInt16(p + 10, true)
             const rr = view.getInt16(p + 12, true)
             const rb = view.getInt16(p + 14, true)
-            emit(
-              `<rect x="${shown(Math.min(rl, rr))}" y="${shown(Math.min(rt, rb))}" width="${
-                shown(Math.abs(rr - rl))
-              }" height="${shown(Math.abs(rb - rt))}" fill="${state.bkColor}" stroke="none"/>`
-            )
+            if ((fwOpts & 0x04) !== 0) {
+              clipRect = [Math.min(rl, rr), Math.min(rt, rb), Math.max(rl, rr), Math.max(rt, rb)]
+            }
+            if ((fwOpts & 0x02) !== 0) {
+              wmfMap(rl, rt)
+              wmfMap(rr, rb)
+              emit(
+                `<rect x="${shown(Math.min(rl, rr))}" y="${shown(Math.min(rt, rb))}" width="${
+                  shown(Math.abs(rr - rl))
+                }" height="${shown(Math.abs(rb - rt))}" fill="${state.bkColor}" stroke="none"/>`
+              )
+            }
           }
           const strOff = p + 8 + (hasRect ? 8 : 0)
           if (len > 0 && strOff + len <= off + rsize) {
             const text = readNullTerminatedAscii(bytes, strOff, len)
-            wmfMap(x, y)
-            emit(
-              textElement(
-                { ...state, wx: 0, wy: 0, wex: 1, wey: 1, vx: 0, vy: 0, vex: 1, vey: 1 },
-                x,
-                y,
-                text,
-                minStroke
-              )
+            const fontSize = Math.abs(state.font.height) || 12
+            const dxOff = strOff + len + (len % 2)
+            let dxSum: number | undefined
+            if (dxOff + len * 2 <= off + rsize) {
+              let sum = 0
+              for (let i = 0; i < len; i++) sum += view.getInt16(dxOff + i * 2, true)
+              dxSum = sum
+            }
+            const adv = dxSum !== undefined ? dxSum : Math.max(fontSize * 0.6, text.length * fontSize * 0.65)
+            const hAlign = state.textAlign & 0x06
+            const vAlign = state.textAlign & 0x18
+            const x0 = hAlign === 0x06 ? x - adv / 2 : hAlign === 0x02 ? x - adv : x
+            const y0 = vAlign === 0x18 ? y - fontSize : vAlign === 0x08 ? y - fontSize * 1.2 : y
+            if (clipRect !== undefined) {
+              wmfMap(clipRect[0], clipRect[1])
+              wmfMap(clipRect[2], clipRect[3])
+            } else {
+              wmfMap(x0, y0)
+              wmfMap(x0 + adv, y0 + fontSize * 1.2)
+            }
+            if (useCp) state.cx += Math.round(adv)
+            const el = textElement(
+              { ...state, wx: 0, wy: 0, wex: 1, wey: 1, vx: 0, vy: 0, vex: 1, vey: 1 },
+              x,
+              y,
+              text,
+              minStroke
             )
+            if (el !== "") {
+              if (clipRect !== undefined) {
+                const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
+                  ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
+                  : undefined
+                const cid = `c${clipCount++}`
+                wmfClips.push({
+                  id: cid,
+                  prevId: state.clipId,
+                  l: clipRect[0],
+                  t: clipRect[1],
+                  r: clipRect[2],
+                  b: clipRect[3],
+                  win,
+                  org: [state.wx, state.wy]
+                })
+                if (win !== undefined) lastWin = win
+                else hasUnwindowedDraw = true
+                body.push({ el, win, org: [state.wx, state.wy], clipId: cid })
+              } else {
+                emit(el)
+              }
+            }
           }
         }
         break

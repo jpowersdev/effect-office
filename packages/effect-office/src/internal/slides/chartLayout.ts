@@ -91,9 +91,13 @@ export const computeScale = (options: {
     const tol = Math.max(min, max) * 1e-9
     const cleanLog = (v: number): number => Number(v.toPrecision(12))
     const ticks: Array<number> = []
-    for (let e = Math.ceil(lo - 1e-9); e <= Math.floor(hi + 1e-9) && ticks.length < 30; e++) {
+    const eStart = Math.ceil(lo - 1e-9)
+    const eEnd = Math.floor(hi + 1e-9)
+    const eCount = eEnd >= eStart ? eEnd - eStart + 1 : 0
+    const eStride = eCount > 50 ? Math.ceil(eCount / 50) : 1
+    for (let e = eStart; e <= eEnd && ticks.length < 60; e += eStride) {
       const v = cleanLog(logBase ** e)
-      if (Num.between(v, { minimum: min - tol, maximum: max + tol })) ticks.push(v)
+      if (Number.isFinite(v) && Num.between(v, { minimum: min - tol, maximum: max + tol })) ticks.push(v)
     }
     if (ticks.length === 0) ticks.push(cleanLog(min), cleanLog(max))
     return { min, max, step: logBase, logBase, ticks, reversed }
@@ -145,18 +149,28 @@ export const computeScale = (options: {
   const ticks: Array<number> = []
   const ulp = Math.max(Math.abs(outMin), Math.abs(outMax)) * Number.EPSILON * 4
   const countEps = Num.clamp(ulp / step, { minimum: 1e-6, maximum: 0.25 })
-  const totalSteps = Math.max(0, Math.floor((outMax - outMin) / step + countEps))
+  const rawSteps = (outMax - outMin) / step + countEps
   const maxTicks = 500
-  const stride = totalSteps + 1 > maxTicks ? Math.ceil((totalSteps + 1) / maxTicks) : 1
   const spanTol = Math.max(ulp, Math.abs(outMax - outMin) * 1e-4)
   const maxTol = Math.min(step * 1e-4, spanTol)
-  for (let i = 0; i <= totalSteps; i += stride) {
-    const raw = i === 0 ? outMin : cleanTick(outMin + i * step, step)
-    if (
-      Num.between(raw, { minimum: outMin - maxTol, maximum: outMax + maxTol }) &&
-      (ticks.length === 0 || raw !== ticks[ticks.length - 1])
-    ) {
-      ticks.push(raw)
+  if (!Number.isFinite(rawSteps)) {
+    const fallbackCount = 6
+    const effStep = (outMax - outMin) / (fallbackCount - 1)
+    for (let i = 0; i < fallbackCount; i++) {
+      const raw = i === 0 ? outMin : i === fallbackCount - 1 ? outMax : outMin + i * effStep
+      if (Number.isFinite(raw) && (ticks.length === 0 || raw !== ticks[ticks.length - 1])) ticks.push(raw)
+    }
+  } else {
+    const totalSteps = Math.max(0, Math.floor(rawSteps))
+    const stride = totalSteps + 1 > maxTicks ? Math.ceil((totalSteps + 1) / maxTicks) : 1
+    for (let i = 0; i <= totalSteps && ticks.length < maxTicks; i += stride) {
+      const raw = i === 0 ? outMin : cleanTick(outMin + i * step, step)
+      if (
+        Num.between(raw, { minimum: outMin - maxTol, maximum: outMax + maxTol }) &&
+        (ticks.length === 0 || raw !== ticks[ticks.length - 1])
+      ) {
+        ticks.push(raw)
+      }
     }
   }
   return { min: outMin, max: outMax, step: cleanTick(step, step), ticks, reversed }
