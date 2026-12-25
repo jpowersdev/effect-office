@@ -139,20 +139,32 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     else if (name === "viewbox") vb = val
     else if (name === "style") styleAttr = val
   }
-  let styleW: string | undefined
-  let styleH: string | undefined
+  let styleW: number | undefined
+  let styleH: number | undefined
+  let styleWImp = false
+  let styleHImp = false
   const styleDecoded = decodeXmlChars(styleAttr)
   if (styleDecoded !== undefined) {
     for (const decl of Str.split(";")(styleDecoded)) {
-      const sm = /^\s*(width|height)\s*:\s*([^!]+?)(?:\s*!important)?\s*$/i.exec(decl)
+      const sm = /^\s*(width|height)\s*:\s*([^!]+?)\s*(!important)?\s*$/i.exec(decl)
       if (sm !== null) {
-        if (Str.toLowerCase(sm[1]!) === "width") styleW = sm[2]
-        else styleH = sm[2]
+        const px = svgLengthPx(sm[2])
+        if (px === undefined) continue
+        const imp = sm[3] !== undefined
+        if (Str.toLowerCase(sm[1]!) === "width") {
+          if (imp || !styleWImp) {
+            styleW = px
+            if (imp) styleWImp = true
+          }
+        } else if (imp || !styleHImp) {
+          styleH = px
+          if (imp) styleHImp = true
+        }
       }
     }
   }
-  const w = svgLengthPx(styleW) ?? svgLengthPx(decodeXmlChars(wAttr))
-  const h = svgLengthPx(styleH) ?? svgLengthPx(decodeXmlChars(hAttr))
+  const w = styleW ?? svgLengthPx(decodeXmlChars(wAttr))
+  const h = styleH ?? svgLengthPx(decodeXmlChars(hAttr))
   if (w !== undefined && h !== undefined) return [w, h]
   const vbDecoded = decodeXmlChars(vb)
   if (vbDecoded !== undefined) {

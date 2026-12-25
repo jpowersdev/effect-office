@@ -477,8 +477,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       const nums = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(m[2]!)), Str.isNonEmpty), Number)
       if (cmd === "A") {
         for (let i = 0; i + 6 < nums.length; i += 7) {
-          const rx = Math.abs(nums[i]!)
-          const ry = Math.abs(nums[i + 1]!)
+          const rx = Math.abs(nums[i]!) * 2
+          const ry = Math.abs(nums[i + 1]!) * 2
           const ex = nums[i + 5]!
           const ey = nums[i + 6]!
           add(ex - rx, ey - ry)

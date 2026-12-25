@@ -343,20 +343,40 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
   let curY = 0
   let startX = 0
   let startY = 0
-  const maxSeg = 4
 
-  const warpedLineSteps = (x0: number, y0: number, x1: number, y1: number): number => {
-    const base = Num.clamp(Math.ceil(Math.hypot(x1 - x0, y1 - y0) / maxSeg), { minimum: 1, maximum: 24 })
-    if (base >= 16) return base
-    const [p0x, p0y] = map(x0, y0)
-    const [p1x, p1y] = map(x1, y1)
-    for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
-      const [mx, my] = map(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
-      const lx = p0x + (p1x - p0x) * t
-      const ly = p0y + (p1y - p0y) * t
-      if (Math.hypot(mx - lx, my - ly) > 0.25) return Math.max(base, 24)
+  const emitAdaptive = (
+    evalPt: (t: number) => readonly [number, number],
+    t0: number,
+    p0x: number,
+    p0y: number,
+    t1: number,
+    p1x: number,
+    p1y: number,
+    depth: number,
+    emitEnd: boolean
+  ) => {
+    if (depth >= 8) {
+      if (emitEnd) out.line(p1x, p1y)
+      return
     }
-    return base
+    const tm = (t0 + t1) * 0.5
+    const [pmx, pmy] = evalPt(tm)
+    let flat = Math.hypot(pmx - (p0x + p1x) * 0.5, pmy - (p0y + p1y) * 0.5) <= 0.15
+    if (flat && depth < 3) {
+      for (const f of [0.25, 0.75]) {
+        const [qx, qy] = evalPt(t0 + (t1 - t0) * f)
+        if (Math.hypot(qx - (p0x + (p1x - p0x) * f), qy - (p0y + (p1y - p0y) * f)) > 0.15) {
+          flat = false
+          break
+        }
+      }
+    }
+    if (flat) {
+      if (emitEnd) out.line(p1x, p1y)
+    } else {
+      emitAdaptive(evalPt, t0, p0x, p0y, tm, pmx, pmy, depth + 1, true)
+      emitAdaptive(evalPt, tm, pmx, pmy, t1, p1x, p1y, depth + 1, emitEnd)
+    }
   }
 
   for (const cmd of commands) {
@@ -370,12 +390,11 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
     } else if (cmd === lineTo) {
       const tx = points[at++]!
       const ty = points[at++]!
-      const steps = warpedLineSteps(curX, curY, tx, ty)
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps
-        const [nx, ny] = map(curX + (tx - curX) * t, curY + (ty - curY) * t)
-        out.line(nx, ny)
-      }
+      const [p0x, p0y] = map(curX, curY)
+      const [p1x, p1y] = map(tx, ty)
+      const sx = curX
+      const sy = curY
+      emitAdaptive((t) => map(sx + (tx - sx) * t, sy + (ty - sy) * t), 0, p0x, p0y, 1, p1x, p1y, 0, true)
       curX = tx
       curY = ty
     } else if (cmd === cubicTo) {
@@ -385,7 +404,9 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
       const y2 = points[at++]!
       const x3 = points[at++]!
       const y3 = points[at++]!
-      const [nx0, ny0] = map(curX, curY)
+      const sx = curX
+      const sy = curY
+      const [nx0, ny0] = map(sx, sy)
       const [nx1, ny1] = map(x1, y1)
       const [nx2, ny2] = map(x2, y2)
       const [nx3, ny3] = map(x3, y3)
@@ -395,34 +416,40 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
       }
       let needsSubdiv = false
       for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
-        const [wx, wy] = map(evalCubic(curX, x1, x2, x3, t), evalCubic(curY, y1, y2, y3, t))
+        const [wx, wy] = map(evalCubic(sx, x1, x2, x3, t), evalCubic(sy, y1, y2, y3, t))
         const cx = evalCubic(nx0, nx1, nx2, nx3, t)
         const cy = evalCubic(ny0, ny1, ny2, ny3, t)
-        if (Math.hypot(wx - cx, wy - cy) > 0.25) {
+        if (Math.hypot(wx - cx, wy - cy) > 0.15) {
           needsSubdiv = true
           break
         }
       }
       if (needsSubdiv) {
-        const steps = 24
-        for (let i = 1; i <= steps; i++) {
-          const t = i / steps
-          const [wx, wy] = map(evalCubic(curX, x1, x2, x3, t), evalCubic(curY, y1, y2, y3, t))
-          out.line(wx, wy)
-        }
+        emitAdaptive(
+          (t) => map(evalCubic(sx, x1, x2, x3, t), evalCubic(sy, y1, y2, y3, t)),
+          0,
+          nx0,
+          ny0,
+          1,
+          nx3,
+          ny3,
+          0,
+          true
+        )
       } else {
         out.cubic(nx1, ny1, nx2, ny2, nx3, ny3)
       }
       curX = x3
       curY = y3
     } else {
-      const steps = warpedLineSteps(curX, curY, startX, startY)
-      if (steps > 1) {
-        for (let i = 1; i < steps; i++) {
-          const t = i / steps
-          const [nx, ny] = map(curX + (startX - curX) * t, curY + (startY - curY) * t)
-          out.line(nx, ny)
-        }
+      if (curX !== startX || curY !== startY) {
+        const [p0x, p0y] = map(curX, curY)
+        const [p1x, p1y] = map(startX, startY)
+        const sx = curX
+        const sy = curY
+        const ex = startX
+        const ey = startY
+        emitAdaptive((t) => map(sx + (ex - sx) * t, sy + (ey - sy) * t), 0, p0x, p0y, 1, p1x, p1y, 0, false)
       }
       out.close()
       curX = startX
