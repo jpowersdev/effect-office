@@ -1393,9 +1393,16 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   const { canvas } = drawing
   const out: Array<string> = []
   const categories = collectCategories(plots)
-  const n = categories.length
+  const n = Math.max(
+    categories.length,
+    Arr.reduce(plots, 0, (m, p) => Arr.reduce(p.series, m, (sm, s) => Math.max(sm, s.values.length)))
+  )
   if (n < 3) return ""
 
+  const catAxis = Arr.findFirst(
+    [...parsed.axes.values()],
+    (a) => a.kind !== "val" && Arr.some(plots, (p) => Arr.contains(p.axIds, a.id))
+  ).pipe((o) => (o._tag === "Some" ? o.value : undefined))
   const valAxis = Arr.findFirst([...parsed.axes.values()], (a) => a.kind === "val").pipe((o) =>
     o._tag === "Some" ? o.value : undefined
   )
@@ -1413,7 +1420,8 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   const cx = plotRect.x + plotRect.width / 2
   const cy = plotRect.y + plotRect.height / 2
   const radius = Math.max(12, Math.min(plotRect.width, plotRect.height) / 2 - labelPad)
-  const angleOf = (i: number) => (i / n) * Math.PI * 2 - Math.PI / 2
+  const dir = catAxis?.reversed === true ? -1 : 1
+  const angleOf = (i: number) => dir * (i / n) * Math.PI * 2 - Math.PI / 2
   const gridLine = defaultLine(chartGridColor(drawing.scheme), 0.75)
 
   // Web gridlines
@@ -1433,10 +1441,6 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   }
 
   // Spokes + category labels
-  const catAxis = Arr.findFirst(
-    [...parsed.axes.values()],
-    (a) => a.kind !== "val" && Arr.some(plots, (p) => Arr.contains(p.axIds, a.id))
-  ).pipe((o) => (o._tag === "Some" ? o.value : undefined))
   const catSeries = Arr.findFirst(
     Arr.flatMap(plots, (p) => p.series),
     (s) => s.categories.length > 0 || (s.categoryNumeric?.length ?? 0) > 0
@@ -1449,7 +1453,7 @@ const drawRadarPlots = Effect.fnUntraced(function*(
     const numCat = catSeries?.categoryNumeric?.[i]
     const cat = numCat !== undefined && numCat !== null && Number.isFinite(numCat)
       ? formatAxisNumber(numCat, catAxis, catSeries?.categoryFormatCode, parsed.date1904)
-      : categories[i] ?? ""
+      : categories[i] ?? String(i + 1)
     if (cat !== "") {
       const body = yield* buildPlainText(cat, { size: 9, align: "ctr", chartTxPr: parsed.txPr }, textCtx)
       const m = measureText(body)
@@ -1497,7 +1501,16 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           ? autoSymbols[cIdx % autoSymbols.length]!
           : s.marker.symbol
         const mSize = s.marker?.size ?? 5
-        for (const [px, py] of pts) out.push(markerMarkup(canvas, px, py, sym, mSize, fill, line))
+        for (let i = 0; i < pts.length; i++) {
+          const [px, py] = pts[i]!
+          const dPt = s.points.get(i)
+          const ptSym = dPt?.marker?.symbol ?? sym
+          if (ptSym === "none") continue
+          const resolvedSym = ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym
+          const pFill = dPt?.marker?.spPr !== undefined ? readSpFill(dPt.marker.spPr, drawing, fill) : fill
+          const pLine = dPt?.marker?.spPr !== undefined ? readSpLine(dPt.marker.spPr, drawing, line) : line
+          out.push(markerMarkup(canvas, px, py, resolvedSym, dPt?.marker?.size ?? mSize, pFill, pLine))
+        }
       }
     }
   }

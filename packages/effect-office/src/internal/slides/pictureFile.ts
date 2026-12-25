@@ -243,7 +243,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         imp = true
         valStr = Str.trim(Str.slice(0, bang.value)(rawVal))
       }
-      const parsedVal: number | "auto" | undefined = Str.toLowerCase(valStr) === "auto" ? "auto" : svgLengthPx(valStr)
+      const lowerVal = Str.toLowerCase(valStr)
+      const parsedVal: number | "auto" | undefined =
+        lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" ? "auto" : svgLengthPx(valStr)
       if (parsedVal === undefined) continue
       if (prop === "width") {
         if (imp || !styleWImp) {

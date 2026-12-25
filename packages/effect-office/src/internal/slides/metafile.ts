@@ -185,9 +185,12 @@ const penDash = (style: number, w: number): string => {
 
 const strokeAttrs = (s: DcState, minWidth: number): string => {
   if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return ` stroke="none"`
+  const scaled = scaleLen(s, s.pen.width)
   const w = s.pen.cosmetic === true || s.pen.width === 0
     ? s.pen.width > 0 ? s.pen.width : 1
-    : Math.max(minWidth, scaleLen(s, s.pen.width))
+    : scaled > 0
+    ? scaled
+    : minWidth
   return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="round" stroke-linejoin="round"${
     penDash(s.pen.style, w)
   }`
