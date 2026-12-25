@@ -245,7 +245,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       const lowerVal = Str.toLowerCase(valStr)
       const parsedVal: number | "auto" | undefined =
-        lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" ? "auto" : svgLengthPx(valStr)
+        lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
+          lowerVal === "revert" || lowerVal === "revert-layer"
+          ? "auto"
+          : svgLengthPx(valStr)
       if (parsedVal === undefined) continue
       if (prop === "width") {
         if (imp || !styleWImp) {

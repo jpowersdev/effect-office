@@ -198,7 +198,7 @@ const markerMarkup = (
   line: Line | undefined
 ): string => {
   if (symbol === "none") return ""
-  const r = Math.max(1.5, sizePt / 2)
+  const r = Math.max(0.5, sizePt / 2)
   const box: Rect = { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }
   const strokeOnly = (p: Path): string => {
     const stroke = line ?? defaultLine(mainColor(fill) ?? { red: 68, green: 114, blue: 196, alpha: 1 }, 1.5)
@@ -1478,22 +1478,54 @@ const drawRadarPlots = Effect.fnUntraced(function*(
       const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
       const line = resolveSeriesLine(s, undefined, cIdx, drawing, plot.radarStyle === "filled" ? undefined : 2)
       const p = new Path()
-      const pts: Array<readonly [number, number]> = []
+      const pts: Array<readonly [number, number] | undefined> = []
+      const populated: Array<readonly [number, number]> = []
       for (let i = 0; i < n; i++) {
-        const v = s.values[i] ?? 0
+        const rawV = s.values[i]
+        const v = (rawV === null || rawV === undefined)
+          ? (parsed.dispBlanksAs === "zero" ? 0 : undefined)
+          : rawV
+        if (v === undefined) {
+          pts.push(undefined)
+          continue
+        }
         const r = Num.clamp(normalizeValue(v, scale), { minimum: 0, maximum: 1 }) * radius
         const a = angleOf(i)
         const px = cx + Math.cos(a) * r
         const py = cy + Math.sin(a) * r
         pts.push([px, py])
-        if (i === 0) p.move(px, py)
-        else p.line(px, py)
+        populated.push([px, py])
       }
-      p.close()
-      if (plot.radarStyle === "filled" && fill._tag !== "None") {
-        out.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
+      const hasGaps = parsed.dispBlanksAs === "gap" && populated.length < n
+      if (hasGaps) {
+        // Draw contiguous runs around the circle (including wrap-around from n-1 to 0)
+        const firstGap = pts.indexOf(undefined)
+        let started = false
+        for (let step = 0; step < n; step++) {
+          const idx = (firstGap + 1 + step) % n
+          const pt = pts[idx]
+          if (pt === undefined) {
+            started = false
+          } else if (!started) {
+            p.move(pt[0], pt[1])
+            started = true
+          } else {
+            p.line(pt[0], pt[1])
+          }
+        }
+      } else if (populated.length > 0) {
+        p.move(populated[0]![0], populated[0]![1])
+        for (let i = 1; i < populated.length; i++) p.line(populated[i]![0], populated[i]![1])
+        if (populated.length >= 2) p.close()
       }
-      if (line !== undefined) out.push(strokeMarkup(canvas, p, line, plotRect, 0))
+      if (plot.radarStyle === "filled" && fill._tag !== "None" && populated.length >= 3) {
+        const fillPath = new Path()
+        fillPath.move(populated[0]![0], populated[0]![1])
+        for (let i = 1; i < populated.length; i++) fillPath.line(populated[i]![0], populated[i]![1])
+        fillPath.close()
+        out.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(fillPath)}"/>`)
+      }
+      if (line !== undefined && populated.length >= 2) out.push(strokeMarkup(canvas, p, line, plotRect, 0))
       if (plot.radarStyle === "marker") {
         const sym = s.marker?.symbol === "none"
           ? "none"
@@ -1501,14 +1533,18 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           ? autoSymbols[cIdx % autoSymbols.length]!
           : s.marker.symbol
         const mSize = s.marker?.size ?? 5
+        const mFill = s.marker?.spPr !== undefined ? readSpFill(s.marker.spPr, drawing, fill) : fill
+        const mLine = s.marker?.spPr !== undefined ? readSpLine(s.marker.spPr, drawing, line) : line
         for (let i = 0; i < pts.length; i++) {
-          const [px, py] = pts[i]!
+          const pt = pts[i]
+          if (pt === undefined) continue
+          const [px, py] = pt
           const dPt = s.points.get(i)
           const ptSym = dPt?.marker?.symbol ?? sym
           if (ptSym === "none") continue
           const resolvedSym = ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym
-          const pFill = dPt?.marker?.spPr !== undefined ? readSpFill(dPt.marker.spPr, drawing, fill) : fill
-          const pLine = dPt?.marker?.spPr !== undefined ? readSpLine(dPt.marker.spPr, drawing, line) : line
+          const pFill = dPt?.marker?.spPr !== undefined ? readSpFill(dPt.marker.spPr, drawing, mFill) : mFill
+          const pLine = dPt?.marker?.spPr !== undefined ? readSpLine(dPt.marker.spPr, drawing, mLine) : mLine
           out.push(markerMarkup(canvas, px, py, resolvedSym, dPt?.marker?.size ?? mSize, pFill, pLine))
         }
       }

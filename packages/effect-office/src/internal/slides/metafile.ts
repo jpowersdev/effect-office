@@ -191,7 +191,11 @@ const strokeAttrs = (s: DcState, minWidth: number): string => {
     : scaled > 0
     ? scaled
     : minWidth
-  return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="round" stroke-linejoin="round"${
+  const capBits = s.pen.style & 0x00000f00
+  const cap = capBits === 0x00000200 ? "butt" : capBits === 0x00000100 ? "square" : "round"
+  const joinBits = s.pen.style & 0x0000f000
+  const join = joinBits === 0x00002000 ? "miter" : joinBits === 0x00001000 ? "bevel" : "round"
+  return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="${cap}" stroke-linejoin="${join}"${
     penDash(s.pen.style, w)
   }`
 }
