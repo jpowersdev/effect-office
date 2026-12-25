@@ -374,7 +374,10 @@ const textElement = (
   const [px, py] = mapPt(s, x, y)
   const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
   const vyScale = Option.getOrElse(Num.divide(s.vey, s.wey), () => 1)
+  const fontScaleX = Math.hypot(s.m11 * vxScale, s.m12 * vyScale) || 1
   const fontScaleY = Math.hypot(s.m21 * vxScale, s.m22 * vyScale) || 1
+  const aspect = fontScaleX / fontScaleY
+  const stretchX = Number.isFinite(aspect) && aspect > 0 && Math.abs(aspect - 1) > 1e-4 ? aspect : 1
   const size = Math.max(minStroke * 4, (Math.abs(s.font.height) || 12) * fontScaleY)
   const hAlign = s.textAlign & 0x06
   let anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
@@ -385,6 +388,11 @@ const textElement = (
     : 0
   const totalDeg = worldDeg - s.font.escapement / 10
   const rot = Math.abs(totalDeg) > 1e-4 ? ` transform="rotate(${shown(totalDeg)} ${shown(px)} ${shown(py)})"` : ""
+  const textTransform = stretchX !== 1
+    ? ` transform="translate(${shown(px)} ${shown(py)})${
+      Math.abs(totalDeg) > 1e-4 ? ` rotate(${shown(totalDeg)})` : ""
+    } scale(${shown(stretchX)} 1) translate(${shown(-px)} ${shown(-py)})"`
+    : rot
   const weight = s.font.bold ? ` font-weight="bold"` : ""
   const style = s.font.italic ? ` font-style="italic"` : ""
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
@@ -401,7 +409,7 @@ const textElement = (
       const [gx, gy] = glyphPositions[i]!
       const rx = gx - px
       const ry = gy - py
-      xs.push(shown(px + rx * cos - ry * sin))
+      xs.push(shown(px + (rx * cos - ry * sin) / stretchX))
       ys.push(shown(py + dy + rx * sin + ry * cos))
     }
     xAttr = Arr.join(xs, " ")
@@ -410,12 +418,16 @@ const textElement = (
     if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length >= 1) {
       let totalAdv = 0
       for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
-      const startX = hAlign === 0x06 ? px - totalAdv / 2 : hAlign === 0x02 ? px - totalAdv : px
+      const startX = hAlign === 0x06
+        ? px - (totalAdv / 2) / stretchX
+        : hAlign === 0x02
+        ? px - totalAdv / stretchX
+        : px
       anchor = "start"
       const xs: Array<string> = [shown(startX)]
       let cur = startX
       for (let i = 0; i < trimmed.length - 1; i++) {
-        cur += dxValues[i]!
+        cur += dxValues[i]! / stretchX
         xs.push(shown(cur))
       }
       xAttr = Arr.join(xs, " ")
@@ -489,7 +501,7 @@ const textElement = (
   }
   return `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
     shown(size)
-  }" text-anchor="${anchor}"${weight}${style}${deco}${rot}>${escaped(trimmed)}</text>`
+  }" text-anchor="${anchor}"${weight}${style}${deco}${textTransform}>${escaped(trimmed)}</text>`
 }
 
 const arcPathD = (

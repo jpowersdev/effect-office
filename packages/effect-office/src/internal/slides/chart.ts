@@ -2227,9 +2227,10 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             enqueueLabel(lblSpec, {
               seriesName: s.name,
               category: formatCategory(i, catAxis, s),
-              value: isPercent ? v : raw,
+              value: raw,
+              percent: isPercent ? v : undefined,
               cellRange: s.cellRangeLabels?.[i],
-              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              valueFormatCode: s.valueFormatCode,
               x: lx,
               y: ly,
               anchorX,
@@ -2304,9 +2305,10 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             enqueueLabel(lblSpec, {
               seriesName: s.name,
               category: formatCategory(i, hAxis, s),
-              value: isPercent ? v : raw,
+              value: raw,
+              percent: isPercent ? v : undefined,
               cellRange: s.cellRangeLabels?.[i],
-              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              valueFormatCode: s.valueFormatCode,
               x,
               y: (yUpper + yLower) / 2,
               anchorX: "center",
@@ -2339,8 +2341,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
         const segments: Array<Array<readonly [number, number]>> = []
         let current: Array<readonly [number, number]> = []
-        const allPoints: Array<{ readonly i: number; readonly x: number; readonly y: number; readonly val: number }> =
-          []
+        const allPoints: Array<{
+          readonly i: number
+          readonly x: number
+          readonly y: number
+          readonly val: number
+          readonly pct?: number | undefined
+        }> = []
 
         for (let i = 0; i < count; i++) {
           let raw = s.values[i]
@@ -2370,7 +2377,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const x = catPos(i, count, hAxis, false)
           const y = mapValY(plotted, valScale)
           current.push([x, y])
-          allPoints.push({ i, x, y, val: isPercent ? v : raw })
+          allPoints.push({ i, x, y, val: raw, pct: isPercent ? v : undefined })
         }
         if (current.length > 0) segments.push(current)
 
@@ -2412,8 +2419,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               seriesName: s.name,
               category: formatCategory(pt.i, hAxis, s),
               value: pt.val,
+              percent: pt.pct,
               cellRange: s.cellRangeLabels?.[pt.i],
-              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              valueFormatCode: s.valueFormatCode,
               x: pt.x + dx,
               y: pt.y + dy,
               anchorX: pos === "l" ? "right" : pos === "r" ? "left" : "center",
