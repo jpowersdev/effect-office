@@ -1965,13 +1965,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const hasOverflow = totalAbsSum > maxTotalLoops
               const exactTargets = new Map<string, bigint>()
               let exactSolved = false
-              if (hasOverflow && compArc.size <= 14) {
-                // Exact rational RREF solver over pairwise-overlapping cliques:
-                // finds a scaled integer vector x_i (same signs & parities, sum |x_i - direct_i| <= maxTotalLoops)
-                // that preserves EVERY zero-sum clique (A x = b) and EVERY non-zero clique (sum != 0).
+              if (hasOverflow && pureArcs && compArc.size <= 14) {
+                // Exact rational RREF solver over pairwise-overlapping cliques in device-space winding
+                // (turns * orient): finds a scaled integer vector x_i (same signs & parities,
+                // sum |x_i - direct_i| <= maxTotalLoops) that preserves EVERY zero-sum clique (A x = b)
+                // and EVERY non-zero clique (sum != 0).
                 const varKeys: Array<string> = []
                 const varTotals: Array<bigint> = []
                 const varDirects: Array<bigint> = []
+                const varOrients: Array<bigint> = []
                 const nodeBoxes: Array<{ minX: number; maxX: number; minY: number; maxY: number }> = []
                 const pushBox = (e: {
                   readonly cx: number
@@ -1987,14 +1989,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
                 for (const [key, e] of compArc.entries()) {
                   varKeys.push(key)
-                  varTotals.push(compTotals.get(key)! / gcdDiv)
-                  varDirects.push(compDirect.get(key)?.turns ?? 0n)
+                  varOrients.push(e.orient)
+                  varTotals.push((compTotals.get(key)! / gcdDiv) * e.orient)
+                  varDirects.push((compDirect.get(key)?.turns ?? 0n) * e.orient)
                   pushBox(e)
                 }
                 const fixedTurns: Array<bigint> = []
                 for (const [key, de] of compDirect.entries()) {
                   if (compArc.has(key) || de.turns === 0n) continue
-                  fixedTurns.push(de.turns)
+                  fixedTurns.push(de.turns * de.orient)
                   pushBox(de)
                 }
                 const nVars = varKeys.length
@@ -2135,47 +2138,66 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         if (loopSum > maxTotalLoops) return undefined
                         return x
                       }
-                      const hasCollision = (x: ReadonlyArray<bigint>): boolean => {
+                      const countCollisions = (x: ReadonlyArray<bigint>): number => {
+                        let cnt = 0
                         for (const chk of nonZeroChecks) {
                           let s = chk.fixedSum
                           for (let i = 0; i < nVars; i++) {
                             if ((chk.varMask & (1 << i)) !== 0) s += x[i]!
                           }
-                          if (s === 0n) return true
+                          if (s === 0n) cnt++
                         }
-                        return false
+                        return cnt
                       }
                       const scaleNumerators = [85n, 70n, 50n, 30n, 15n]
                       for (const numPct of scaleNumerators) {
-                        const baseFree: Array<bigint> = []
+                        const curFree: Array<bigint> = []
                         for (const fc of freeCols) {
                           const orig = varTotals[fc]!
                           const target = (orig * maxTotalLoops * numPct) / (totalAbsSum * 100n)
                           const k = (orig - target) / stepUnit
-                          baseFree.push(orig - k * stepUnit)
+                          curFree.push(orig - k * stepUnit)
                         }
-                        let sol = evalCand(baseFree)
-                        if (sol !== undefined && !hasCollision(sol)) {
-                          for (let i = 0; i < nVars; i++) exactTargets.set(varKeys[i]!, sol[i]!)
+                        let curSol = evalCand(curFree)
+                        let curCols = curSol !== undefined ? countCollisions(curSol) : 1_000_000
+                        if (curSol !== undefined && curCols === 0) {
+                          for (let i = 0; i < nVars; i++) exactTargets.set(varKeys[i]!, curSol[i]! * varOrients[i]!)
                           exactSolved = true
                           break
                         }
-                        // Perturb individual free variables by small multiples of stepUnit to clear any collision
-                        for (let mult = 1n; mult <= 8n && !exactSolved; mult++) {
-                          for (let fi = 0; fi < freeCols.length && !exactSolved; fi++) {
-                            for (const dir of [1n, -1n]) {
-                              const trial = [...baseFree]
-                              trial[fi] = trial[fi]! + dir * mult * stepUnit
-                              sol = evalCand(trial)
-                              if (sol !== undefined && !hasCollision(sol)) {
-                                for (let i = 0; i < nVars; i++) exactTargets.set(varKeys[i]!, sol[i]!)
-                                exactSolved = true
-                                break
+                        // Iterative greedy descent: perturb free variables by small multiples of stepUnit
+                        // so multiple simultaneous rounding collisions are cleared one by one.
+                        for (let step = 0; step < 32 && curCols > 0; step++) {
+                          let bestFree: Array<bigint> | undefined
+                          let bestSol: Array<bigint> | undefined
+                          let bestCols = curCols
+                          for (let mult = 1n; mult <= 4n && bestCols > 0; mult++) {
+                            for (let fi = 0; fi < freeCols.length && bestCols > 0; fi++) {
+                              for (const dir of [1n, -1n]) {
+                                const trial = [...curFree]
+                                trial[fi] = trial[fi]! + dir * mult * stepUnit
+                                const sol = evalCand(trial)
+                                if (sol === undefined) continue
+                                const cols = countCollisions(sol)
+                                if (cols < bestCols) {
+                                  bestCols = cols
+                                  bestFree = trial
+                                  bestSol = sol
+                                  if (cols === 0) break
+                                }
                               }
                             }
                           }
+                          if (bestFree === undefined || bestSol === undefined) break
+                          for (let fi = 0; fi < freeCols.length; fi++) curFree[fi] = bestFree[fi]!
+                          curSol = bestSol
+                          curCols = bestCols
                         }
-                        if (exactSolved) break
+                        if (curSol !== undefined && curCols === 0) {
+                          for (let i = 0; i < nVars; i++) exactTargets.set(varKeys[i]!, curSol[i]! * varOrients[i]!)
+                          exactSolved = true
+                          break
+                        }
                       }
                     }
                   }
