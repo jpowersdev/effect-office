@@ -1423,11 +1423,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             }
             const fullTurnsNum = Math.trunc(absSweep / 360)
-            if (
-              absSweep <= 360 * 64 &&
-              (!inPath ||
-                ((fullTurnsNum !== 1 || remDelta !== 0) && pathDirectLoopCount + fullTurnsNum <= 2048))
-            ) {
+            if (absSweep <= 360 * 64 && (!inPath || pathDirectLoopCount + fullTurnsNum <= 2048)) {
               for (let t = 0; t < fullTurnsNum; t++) {
                 buildArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI, parts)
               }
@@ -1830,29 +1826,48 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             if (allSameCenter) {
               items.sort((a, b) => b.area - a.area)
               let strictlyNested = true
-              let sawDeferred = false
-              for (let idx = 0; idx < items.length; idx++) {
-                if (idx > 0 && !ellipseContains(items[idx - 1]!, items[idx]!)) {
-                  strictlyNested = false
-                  break
-                }
-                if (items[idx]!.deferred !== undefined) sawDeferred = true
-                else if (sawDeferred) {
-                  // Direct-only circle inside a deferred circle: skip concentric reduction
+              for (let idx = 1; idx < items.length; idx++) {
+                if (!ellipseContains(items[idx - 1]!, items[idx]!)) {
                   strictlyNested = false
                   break
                 }
               }
               if (strictlyNested) {
-                let cumS = 0n
-                let prevActualT = 0n
+                const cumS: Array<bigint> = []
+                let runS = 0n
                 for (const item of items) {
-                  cumS += item.totalTurns * item.orient
+                  runS += item.totalTurns * item.orient
+                  cumS.push(runS)
+                }
+                let prevActualT = 0n
+                for (let idx = 0; idx < items.length; idx++) {
+                  const item = items[idx]!
                   if (item.deferred === undefined) {
                     prevActualT += item.directTurns * item.orient
                     continue
                   }
-                  const targetT = cumS === 0n ? 0n : cumS % 2n !== 0n ? 1n : 2n
+                  // Inspect any immediately following direct-only circles before the next deferred circle.
+                  let targetT: bigint | undefined
+                  let cumD = 0n
+                  const forbidden = new Set<bigint>()
+                  for (let k = idx + 1; k < items.length && items[k]!.deferred === undefined; k++) {
+                    cumD += items[k]!.directTurns * items[k]!.orient
+                    if (cumS[k]! === 0n) {
+                      targetT = -cumD
+                      break
+                    }
+                    forbidden.add(-cumD)
+                  }
+                  if (targetT === undefined) {
+                    const curS = cumS[idx]!
+                    if (curS === 0n) {
+                      targetT = 0n
+                    } else {
+                      let cand = curS % 2n !== 0n ? 1n : 2n
+                      while (forbidden.has(cand)) cand += 2n
+                      targetT = cand
+                    }
+                  }
                   const delta = targetT - (prevActualT + item.directTurns * item.orient)
                   prevActualT = targetT
                   if (delta === 0n) {
