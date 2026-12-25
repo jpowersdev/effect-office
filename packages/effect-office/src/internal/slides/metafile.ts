@@ -632,13 +632,28 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       readonly ccwLoop: string
       readonly cwLoop: string
       readonly centerKey: string
-      readonly rx: number
-      readonly ry: number
+      readonly ux: number
+      readonly uy: number
+      readonly vx: number
+      readonly vy: number
+      readonly area: number
       readonly orient: bigint
       turns: bigint
     }
   >()
-  const pathDirectTurns = new Map<string, bigint>()
+  const pathDirectTurns = new Map<
+    string,
+    {
+      readonly centerKey: string
+      readonly ux: number
+      readonly uy: number
+      readonly vx: number
+      readonly vy: number
+      readonly area: number
+      readonly orient: bigint
+      turns: bigint
+    }
+  >()
   let pathDirectLoopCount = 0
   let pathArcPartsCount = 0
   let pathConnX0: number | undefined
@@ -1408,7 +1423,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             }
             const fullTurnsNum = Math.trunc(absSweep / 360)
-            if (absSweep <= 360 * 64 && (!inPath || pathDirectLoopCount + fullTurnsNum <= 2048)) {
+            if (
+              absSweep <= 360 * 64 &&
+              (!inPath ||
+                ((fullTurnsNum !== 1 || remDelta !== 0) && pathDirectLoopCount + fullTurnsNum <= 2048))
+            ) {
               for (let t = 0; t < fullTurnsNum; t++) {
                 buildArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI, parts)
               }
@@ -1419,7 +1438,26 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const [sux, suy] = mapPt(state, acx, acy + radius)
                 const key = `${shown(scx)},${shown(scy)},${shown(srx)},${shown(sry)},${shown(sux)},${shown(suy)}`
                 const signedTurns = sweepDeg > 0 ? BigInt(fullTurnsNum) : -BigInt(fullTurnsNum)
-                pathDirectTurns.set(key, (pathDirectTurns.get(key) ?? 0n) + signedTurns)
+                const existing = pathDirectTurns.get(key)
+                if (existing !== undefined) {
+                  existing.turns += signedTurns
+                } else {
+                  const ux = srx - scx
+                  const uy = sry - scy
+                  const vx = sux - scx
+                  const vy = suy - scy
+                  const det = ux * vy - uy * vx
+                  pathDirectTurns.set(key, {
+                    centerKey: `${shown(scx)},${shown(scy)}`,
+                    ux,
+                    uy,
+                    vx,
+                    vy,
+                    area: Math.abs(det),
+                    orient: det < 0 ? -1n : 1n,
+                    turns: signedTurns
+                  })
+                }
               }
               buildArcSegs(a1, remDelta, parts)
             } else if (inPath) {
@@ -1439,13 +1477,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const cwParts: Array<string> = [`M${shown(srx)} ${shown(sry)}`]
                 buildArcSegs(0, 2 * Math.PI, cwParts)
                 cwParts.push("Z")
-                const det = (srx - scx) * (suy - scy) - (sry - scy) * (sux - scx)
+                const ux = srx - scx
+                const uy = sry - scy
+                const vx = sux - scx
+                const vy = suy - scy
+                const det = ux * vy - uy * vx
                 pathArcTurns.set(key, {
                   ccwLoop: Arr.join(ccwParts, ""),
                   cwLoop: Arr.join(cwParts, ""),
                   centerKey: `${shown(scx)},${shown(scy)}`,
-                  rx: Math.hypot(srx - scx, sry - scy),
-                  ry: Math.hypot(sux - scx, suy - scy),
+                  ux,
+                  uy,
+                  vx,
+                  vy,
+                  area: Math.abs(det),
                   orient: det < 0 ? -1n : 1n,
                   turns: signedTurns
                 })
@@ -1702,46 +1747,119 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
           const totals = new Map<string, bigint>()
           for (const [key, entry] of pathArcTurns.entries()) {
-            totals.set(key, entry.turns + (pathDirectTurns.get(key) ?? 0n))
+            totals.set(key, entry.turns + (pathDirectTurns.get(key)?.turns ?? 0n))
           }
-          // Exact O(N) concentric reduction: when all shapes are nested concentric AngleArcs with no
-          // direct turns or other subpaths, cumulative annulus winding S_j maps to T_j in {0, 1, 2},
-          // preserving BOTH nonzero (WINDING) and evenodd (ALTERNATE) fills in <= 2 loops per circle!
+          // Exact O(N) concentric reduction: when all ellipses share the same center and are strictly
+          // nested (verified via 2x2 spectral norm ||M_outer^{-1} M_inner||_2 <= 1, handling shear/rotation),
+          // cumulative annulus winding S_j maps to T_j in {0, 1, 2}, preserving BOTH WINDING and ALTERNATE.
+          const ellipseContains = (
+            outer: { readonly ux: number; readonly uy: number; readonly vx: number; readonly vy: number },
+            inner: { readonly ux: number; readonly uy: number; readonly vx: number; readonly vy: number }
+          ): boolean => {
+            const detO = outer.ux * outer.vy - outer.uy * outer.vx
+            if (Math.abs(detO) < 1e-12) return false
+            // M = outer^{-1} * inner
+            const a = (outer.vy * inner.ux - outer.vx * inner.uy) / detO
+            const b = (outer.vy * inner.vx - outer.vx * inner.vy) / detO
+            const c = (-outer.uy * inner.ux + outer.ux * inner.uy) / detO
+            const d = (-outer.uy * inner.vx + outer.ux * inner.vy) / detO
+            const frob2 = a * a + b * b + c * c + d * d
+            const detM = a * d - b * c
+            const disc = Math.max(0, frob2 * frob2 - 4 * detM * detM)
+            const sigmaMax2 = 0.5 * (frob2 + Math.sqrt(disc))
+            return sigmaMax2 <= 1 + 1e-6
+          }
           let concentricHandled = false
-          if (pathDirectTurns.size === 0 && pathParts.length === pathArcPartsCount) {
-            const entries = Array.from(pathArcTurns.entries())
-            const firstCenter = entries[0]?.[1].centerKey
+          if (pathParts.length === pathArcPartsCount) {
+            type ConcentricItem = {
+              readonly key: string
+              readonly centerKey: string
+              readonly ux: number
+              readonly uy: number
+              readonly vx: number
+              readonly vy: number
+              readonly area: number
+              readonly orient: bigint
+              readonly directTurns: bigint
+              readonly deferred?: { readonly ccwLoop: string; readonly cwLoop: string } | undefined
+              readonly totalTurns: bigint
+            }
+            const items: Array<ConcentricItem> = []
+            for (const [key, entry] of pathArcTurns.entries()) {
+              const directTurns = pathDirectTurns.get(key)?.turns ?? 0n
+              items.push({
+                key,
+                centerKey: entry.centerKey,
+                ux: entry.ux,
+                uy: entry.uy,
+                vx: entry.vx,
+                vy: entry.vy,
+                area: entry.area,
+                orient: entry.orient,
+                directTurns,
+                deferred: { ccwLoop: entry.ccwLoop, cwLoop: entry.cwLoop },
+                totalTurns: entry.turns + directTurns
+              })
+            }
+            for (const [key, entry] of pathDirectTurns.entries()) {
+              if (pathArcTurns.has(key)) continue
+              items.push({
+                key,
+                centerKey: entry.centerKey,
+                ux: entry.ux,
+                uy: entry.uy,
+                vx: entry.vx,
+                vy: entry.vy,
+                area: entry.area,
+                orient: entry.orient,
+                directTurns: entry.turns,
+                deferred: undefined,
+                totalTurns: entry.turns
+              })
+            }
+            const firstCenter = items[0]?.centerKey
             let allSameCenter = firstCenter !== undefined
             if (allSameCenter) {
-              for (const [, e] of entries) {
-                if (e.centerKey !== firstCenter) {
+              for (const it of items) {
+                if (it.centerKey !== firstCenter) {
                   allSameCenter = false
                   break
                 }
               }
             }
             if (allSameCenter) {
-              entries.sort(([, a], [, b]) => b.rx - a.rx || b.ry - a.ry)
+              items.sort((a, b) => b.area - a.area)
               let strictlyNested = true
-              for (let idx = 1; idx < entries.length; idx++) {
-                if (entries[idx]![1].ry > entries[idx - 1]![1].ry + 1e-6) {
+              let sawDeferred = false
+              for (let idx = 0; idx < items.length; idx++) {
+                if (idx > 0 && !ellipseContains(items[idx - 1]!, items[idx]!)) {
+                  strictlyNested = false
+                  break
+                }
+                if (items[idx]!.deferred !== undefined) sawDeferred = true
+                else if (sawDeferred) {
+                  // Direct-only circle inside a deferred circle: skip concentric reduction
                   strictlyNested = false
                   break
                 }
               }
               if (strictlyNested) {
                 let cumS = 0n
-                let prevT = 0n
-                for (const [key, entry] of entries) {
-                  cumS += totals.get(key)! * entry.orient
-                  const nextT = cumS === 0n ? 0n : cumS % 2n !== 0n ? 1n : 2n
-                  const delta = nextT - prevT
-                  prevT = nextT
+                let prevActualT = 0n
+                for (const item of items) {
+                  cumS += item.totalTurns * item.orient
+                  if (item.deferred === undefined) {
+                    prevActualT += item.directTurns * item.orient
+                    continue
+                  }
+                  const targetT = cumS === 0n ? 0n : cumS % 2n !== 0n ? 1n : 2n
+                  const delta = targetT - (prevActualT + item.directTurns * item.orient)
+                  prevActualT = targetT
                   if (delta === 0n) {
-                    pathParts.push(entry.ccwLoop, entry.cwLoop)
+                    if (item.directTurns === 0n) pathParts.push(item.deferred.ccwLoop, item.deferred.cwLoop)
                   } else {
                     const count = delta < 0n ? Number(-delta) : Number(delta)
-                    const loop = delta * entry.orient > 0n ? entry.ccwLoop : entry.cwLoop
+                    const loop = delta * item.orient > 0n ? item.deferred.ccwLoop : item.deferred.cwLoop
                     for (let t = 0; t < count; t++) pathParts.push(loop)
                   }
                 }
@@ -1769,7 +1887,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             let posCount = 0
             let negCount = 0
             for (const [key, t] of totals.entries()) {
-              const direct = pathDirectTurns.get(key) ?? 0n
+              const direct = pathDirectTurns.get(key)?.turns ?? 0n
               const st = t / gcdDiv
               const neededRaw = st - direct
               const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
@@ -1800,7 +1918,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             let totalEmitted = 0n
             for (const [key, entry] of pathArcTurns.entries()) {
-              const direct = pathDirectTurns.get(key) ?? 0n
+              const direct = pathDirectTurns.get(key)?.turns ?? 0n
               const total = totals.get(key)! / gcdDiv
               const absT = total < 0n ? -total : total
               let target: bigint
