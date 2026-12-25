@@ -476,6 +476,7 @@ const valueBoundsFor = (
           const rawY = s.values[i]
           const y = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
           if (y === null || y === undefined || (otherIsLog && y <= 0)) continue
+          if (plot.kind === "bubble" && !plot.showNegBubbles && (s.bubbleSizes?.[i] ?? 1) < 0) continue
           push(s.xValues !== undefined ? s.xValues[i] : i + 1)
         }
       }
@@ -551,6 +552,7 @@ const valueBoundsFor = (
         const hasX = !isScatterOrBubble ||
           (xVal !== null && xVal !== undefined && (!otherIsLog || xVal > 0))
         if (!hasX) continue
+        if (plot.kind === "bubble" && !plot.showNegBubbles && (s.bubbleSizes?.[i] ?? 1) < 0) continue
         const v = s.values[i]
         if (v !== null && v !== undefined) {
           push(v)
@@ -1376,7 +1378,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const fmt = axis.numFmt !== undefined && !axis.numFmt.sourceLinked
           ? axis.numFmt.formatCode
           : formatByAxis.get(axis.id) ?? axis.numFmt?.formatCode ?? "General"
-        if (fmt === "General" && ticks.length >= 2 && new Set(formatted).size < new Set(ticks).size) {
+        if (Str.toLowerCase(fmt) === "general" && ticks.length >= 2 && new Set(formatted).size < new Set(ticks).size) {
           return Arr.map(ticks, (t) => String(t))
         }
         return formatted

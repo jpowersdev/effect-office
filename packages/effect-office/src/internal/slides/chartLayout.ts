@@ -127,10 +127,12 @@ export const computeScale = (options: {
   if (max <= min) max = min + step
 
   const ticks: Array<number> = []
-  const count = Math.min(50, Math.floor((max - min) / step + 1e-6) + 1)
+  const ulp = Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 4
+  const count = Math.min(50, Math.floor((max - min) / step + Math.max(1e-6, ulp / step)) + 1)
+  const maxTol = Math.max(step * 1e-4, ulp)
   for (let i = 0; i < count; i++) {
     const t = cleanTick(min + i * step, step)
-    if (t <= max + step * 1e-4 && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
+    if (t <= max + maxTol && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
   }
   return { min: cleanTick(min, step), max: cleanTick(max, step), step: cleanTick(step, step), ticks, reversed }
 }

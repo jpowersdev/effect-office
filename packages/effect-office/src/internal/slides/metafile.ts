@@ -1749,9 +1749,17 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   if (body.length === 0) return undefined
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
+  const flipX = hasWindowExt && state.wex < 0
+  const flipY = hasWindowExt && state.wey < 0
+  const inner = Arr.join(body, "")
+  const content = flipX || flipY
+    ? `<g transform="translate(${shown(flipX ? 2 * vbX + vbW : 0)} ${shown(flipY ? 2 * vbY + vbH : 0)}) scale(${
+      flipX ? -1 : 1
+    } ${flipY ? -1 : 1})">${inner}</g>`
+    : inner
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
     shown(vbH)
-  }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${Arr.join(body, "")}</svg>`
+  }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${content}</svg>`
   return { svg, width: widthPt, height: heightPt }
 }
 
