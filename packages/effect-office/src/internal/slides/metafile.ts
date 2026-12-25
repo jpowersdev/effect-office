@@ -2299,7 +2299,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   pairShift = ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n
                 }
                 if (pairShift > 0n && singleAbs - pairShift >= floor) {
-                  const pairTarget = singleAbs - pairShift
+                  let pairTarget = singleAbs - pairShift
                   shiftByKey.set(singleKey, pairShift)
                   const restMany: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
                   for (const item of manyList) {
@@ -2629,6 +2629,47 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                             }
                           }
                           if (bumped) break
+                        }
+                      }
+                      if (!bumped) {
+                        // All colliding members are pairShift-shifted (e.g. [40000,-34540,-34540]):
+                        // increasing pairShift by delta shifts a k>=2 subset by -k*delta vs -delta on
+                        // pairTarget, breaking the collision while preserving every 1:1 difference.
+                        const pairShifted = Arr.filter(manyList, (it) => !restManyKeys.has(it.key))
+                        for (const delta of [bumpStep, 2n]) {
+                          if (pairTarget - delta < floor) continue
+                          let ok = true
+                          for (const it of pairShifted) {
+                            const curS = shiftByKey.get(it.key) ?? 0n
+                            if (it.abs - (curS + delta) < floor) {
+                              ok = false
+                              break
+                            }
+                          }
+                          const hsTargets: Array<string> = []
+                          for (const hs of handledSubsets) {
+                            let foundKey: string | undefined
+                            for (const b of hs) {
+                              const curS = shiftByKey.get(b.key) ?? 0n
+                              if (curS + delta <= b.maxS) {
+                                foundKey = b.key
+                                break
+                              }
+                            }
+                            if (foundKey === undefined) {
+                              ok = false
+                              break
+                            }
+                            hsTargets.push(foundKey)
+                          }
+                          if (!ok) continue
+                          pairShift += delta
+                          pairTarget -= delta
+                          shiftByKey.set(singleKey, pairShift)
+                          for (const it of pairShifted) shiftByKey.set(it.key, (shiftByKey.get(it.key) ?? 0n) + delta)
+                          for (const hk of hsTargets) shiftByKey.set(hk, (shiftByKey.get(hk) ?? 0n) + delta)
+                          bumped = true
+                          break
                         }
                       }
                       if (!bumped) break
