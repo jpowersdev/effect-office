@@ -1956,10 +1956,23 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 if (m.abs >= singleAbs && m.needed > pairMaxNeeded) pairMaxNeeded = m.needed
               }
               const floor = nonOverSum + 2n
-              // Round pairShift up to a multiple of 4 when possible so both mod-2 and mod-4 parities
-              // are preserved (e.g. 40002 = 2*20001 stays 2 mod 4 so equal odd halves still sum to it).
+              // Compute required shift modulus (lcm of 2*k for any equal-magnitude group with k*abs === singleAbs)
+              // so equal magnitudes in a cancelling subset receive identical even shifts (e.g. 40002 = 3*13334 -> mod 6).
+              let shiftMod = 4n
+              const absCounts = new Map<bigint, number>()
+              for (const m of manyList) absCounts.set(m.abs, (absCounts.get(m.abs) ?? 0) + 1)
+              for (const [mAbs, cnt] of absCounts.entries()) {
+                if (mAbs > 0n && singleAbs > mAbs && singleAbs % mAbs === 0n) {
+                  const k = singleAbs / mAbs
+                  if (k >= 2n && k <= BigInt(cnt)) {
+                    const need = 2n * k
+                    const lcm = (shiftMod / gcdBig(shiftMod, need)) * need
+                    if (lcm <= 1024n) shiftMod = lcm
+                  }
+                }
+              }
               let pairShift = pairMaxNeeded > maxPerEntry
-                ? ((pairMaxNeeded - maxPerEntry + 3n) / 4n) * 4n
+                ? ((pairMaxNeeded - maxPerEntry + shiftMod - 1n) / shiftMod) * shiftMod
                 : 0n
               if (pairShift > 0n && singleAbs - pairShift < floor) {
                 pairShift = ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n

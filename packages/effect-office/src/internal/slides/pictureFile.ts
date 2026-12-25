@@ -193,12 +193,15 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type Rat = readonly [bigint, bigint]
+  type LinExpr = { readonly num: bigint; readonly den: bigint; readonly rel: ReadonlyMap<string, Rat> }
   type CalcVal = {
     readonly num: bigint
     readonly den: bigint
     readonly rel: ReadonlyMap<string, Rat>
     readonly lo: Rat | undefined
     readonly hi: Rat | undefined
+    readonly upperBounds?: ReadonlyArray<LinExpr> | undefined
+    readonly lowerBounds?: ReadonlyArray<LinExpr> | undefined
     readonly isLength: boolean
   }
   const emptyRel: ReadonlyMap<string, Rat> = new Map()
@@ -265,25 +268,59 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     a === undefined ? b : b === undefined ? a : cmpRat(a, b) <= 0 ? a : b
   const maxOptRat = (a: Rat | undefined, b: Rat | undefined): Rat | undefined =>
     a === undefined ? b : b === undefined ? a : cmpRat(a, b) >= 0 ? a : b
-  const cmpPair = (a: CalcVal, b: CalcVal): number | undefined => {
-    if (!a.rel.has("?") && !b.rel.has("?")) {
-      const ptDiff = cmpCalc(a, b)
-      const dRel = combineRel(a.rel, b.rel, -1n)
-      if (dRel !== undefined) {
-        let allNonNeg = ptDiff >= 0
-        let allNonPos = ptDiff <= 0
-        for (const [, [rn]] of dRel.entries()) {
-          if (rn < 0n) allNonNeg = false
-          if (rn > 0n) allNonPos = false
-        }
-        if (allNonNeg && allNonPos) return 0
-        if (allNonNeg) return 1
-        if (allNonPos) return -1
-      }
+  const cmpLin = (a: LinExpr, b: LinExpr): number | undefined => {
+    if (a.rel.has("?") || b.rel.has("?")) return undefined
+    const ptDiff = cmpCalc(a, b)
+    const dRel = combineRel(a.rel, b.rel, -1n)
+    if (dRel === undefined) return undefined
+    let allNonNeg = ptDiff >= 0
+    let allNonPos = ptDiff <= 0
+    for (const [, [rn]] of dRel.entries()) {
+      if (rn < 0n) allNonNeg = false
+      if (rn > 0n) allNonPos = false
     }
+    if (allNonNeg && allNonPos) return 0
+    if (allNonNeg) return 1
+    if (allNonPos) return -1
+    return undefined
+  }
+  const cmpPair = (a: CalcVal, b: CalcVal): number | undefined => {
+    const direct = cmpLin(a, b)
+    if (direct !== undefined) return direct
     if (a.hi !== undefined && b.lo !== undefined && cmpRat(a.hi, b.lo) <= 0) return -1
     if (a.lo !== undefined && b.hi !== undefined && cmpRat(a.lo, b.hi) >= 0) return 1
+    // Symbolic dominance: a <= b if any upper bound of a is <= b (or <= any lower bound of b)
+    const aUppers: ReadonlyArray<LinExpr> = a.upperBounds ?? (a.rel.has("?") ? [] : [a])
+    const bLowers: ReadonlyArray<LinExpr> = b.lowerBounds ?? (b.rel.has("?") ? [] : [b])
+    for (const au of aUppers) {
+      for (const bl of bLowers) {
+        const c = cmpLin(au, bl)
+        if (c !== undefined && c <= 0) return -1
+      }
+    }
+    const aLowers: ReadonlyArray<LinExpr> = a.lowerBounds ?? (a.rel.has("?") ? [] : [a])
+    const bUppers: ReadonlyArray<LinExpr> = b.upperBounds ?? (b.rel.has("?") ? [] : [b])
+    for (const al of aLowers) {
+      for (const bu of bUppers) {
+        const c = cmpLin(al, bu)
+        if (c !== undefined && c >= 0) return 1
+      }
+    }
     return undefined
+  }
+  const collectBounds = (list: ReadonlyArray<CalcVal>, kind: "upper" | "lower"): ReadonlyArray<LinExpr> => {
+    const out: Array<LinExpr> = []
+    for (const item of list) {
+      if (out.length >= 16) break
+      const src = kind === "upper"
+        ? (item.upperBounds ?? (item.rel.has("?") ? [] : [item]))
+        : (item.lowerBounds ?? (item.rel.has("?") ? [] : [item]))
+      for (const b of src) {
+        if (out.length >= 16) break
+        out.push(b)
+      }
+    }
+    return out
   }
   const evalMin = (list: ReadonlyArray<CalcVal>): CalcVal => {
     let best: CalcVal | undefined = list[0]!
@@ -314,7 +351,15 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         if (dom) return list[i]!
       }
     }
-    return best ?? { num: 0n, den: 1n, rel: unknownRel, lo, hi, isLength: list[0]!.isLength }
+    return best ?? {
+      num: 0n,
+      den: 1n,
+      rel: unknownRel,
+      lo,
+      hi,
+      upperBounds: collectBounds(list, "upper"),
+      isLength: list[0]!.isLength
+    }
   }
   const evalMax = (list: ReadonlyArray<CalcVal>): CalcVal => {
     let best: CalcVal | undefined = list[0]!
@@ -344,7 +389,15 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         if (dom) return list[i]!
       }
     }
-    return best ?? { num: 0n, den: 1n, rel: unknownRel, lo, hi, isLength: list[0]!.isLength }
+    return best ?? {
+      num: 0n,
+      den: 1n,
+      rel: unknownRel,
+      lo,
+      hi,
+      lowerBounds: collectBounds(list, "lower"),
+      isLength: list[0]!.isLength
+    }
   }
   const combineRel = (
     a: ReadonlyMap<string, Rat>,
@@ -379,7 +432,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     return out
   }
   const unknownRel: ReadonlyMap<string, Rat> = new Map([["?", [1n, 1n]]])
-  const cmpCalc = (a: CalcVal, b: CalcVal): number => {
+  const cmpCalc = (a: LinExpr, b: LinExpr): number => {
     const diff = a.num * b.den - b.num * a.den
     return diff < 0n ? -1 : diff > 0n ? 1 : 0
   }
