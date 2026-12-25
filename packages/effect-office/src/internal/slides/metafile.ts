@@ -2013,33 +2013,121 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   if (rBounds.length === 0) return false
                   const remShift = pairShift - fixedShift
                   if (remShift < rMinSum || remShift > rMaxSum) return false
-                  const chosenShifts = Arr.map(rBounds, (b) => b.minS)
-                  let extra = remShift - rMinSum
-                  // Distribute extra evenly across entries so equal magnitudes receive equal shifts
-                  while (extra > 0n) {
-                    let activeCount = 0n
-                    for (let i = 0; i < rBounds.length; i++) {
-                      if (chosenShifts[i]! + 2n <= rBounds[i]!.maxS) activeCount++
-                    }
-                    if (activeCount === 0n) break
-                    const step = ((extra / activeCount) / 2n) * 2n
-                    const unit = step >= 2n ? step : 2n
-                    let progressed = false
-                    for (let i = 0; i < rBounds.length && extra > 0n; i++) {
-                      const room = rBounds[i]!.maxS - chosenShifts[i]!
-                      if (room < 2n) continue
-                      let add = unit < room ? unit : room
-                      if (add > extra) add = extra
-                      add = (add / 2n) * 2n
-                      if (add >= 2n) {
-                        chosenShifts[i] = chosenShifts[i]! + add
-                        extra -= add
-                        progressed = true
+                  let absSum = 0n
+                  for (const b of rBounds) absSum += b.abs
+                  const remRes = absSum - remShift
+                  // Distribute residuals proportionally to magnitude so distinct magnitudes stay
+                  // distinct (preventing false winding cancellations) while equal magnitudes match.
+                  const chosenShifts = Arr.map(rBounds, (b) => {
+                    const targetRes = absSum > 0n ? (remRes * b.abs + absSum / 2n) / absSum : 0n
+                    const rawShift = b.abs - targetRes
+                    let evenShift = ((rawShift + 1n) / 2n) * 2n
+                    if (evenShift < b.minS) evenShift = b.minS
+                    if (evenShift > b.maxS) evenShift = b.maxS
+                    return evenShift
+                  })
+                  let chosenSum = 0n
+                  for (const s of chosenShifts) chosenSum += s
+                  let diff = remShift - chosenSum
+                  while (diff !== 0n) {
+                    if (diff > 0n) {
+                      let activeCount = 0n
+                      for (let i = 0; i < rBounds.length; i++) {
+                        if (chosenShifts[i]! + 2n <= rBounds[i]!.maxS) activeCount++
+                      }
+                      if (activeCount === 0n) break
+                      if (diff >= 4n * activeCount) {
+                        const unit = ((diff / activeCount) / 2n) * 2n
+                        let progressed = false
+                        for (let i = 0; i < rBounds.length && diff > 0n; i++) {
+                          const room = rBounds[i]!.maxS - chosenShifts[i]!
+                          if (room < 2n) continue
+                          let add = unit < room ? unit : room
+                          if (add > diff) add = diff
+                          add = (add / 2n) * 2n
+                          if (add >= 2n) {
+                            chosenShifts[i] = chosenShifts[i]! + add
+                            diff -= add
+                            progressed = true
+                          }
+                        }
+                        if (!progressed) break
+                      } else {
+                        let bestIdx = -1
+                        let bestErr = 0n
+                        for (let i = 0; i < rBounds.length; i++) {
+                          if (chosenShifts[i]! + 2n > rBounds[i]!.maxS) continue
+                          const err = (rBounds[i]!.abs - chosenShifts[i]!) * absSum - remRes * rBounds[i]!.abs
+                          if (bestIdx === -1 || err > bestErr) {
+                            bestIdx = i
+                            bestErr = err
+                          }
+                        }
+                        if (bestIdx === -1) break
+                        chosenShifts[bestIdx] = chosenShifts[bestIdx]! + 2n
+                        diff -= 2n
+                      }
+                    } else {
+                      const need = -diff
+                      let activeCount = 0n
+                      for (let i = 0; i < rBounds.length; i++) {
+                        if (chosenShifts[i]! - 2n >= rBounds[i]!.minS) activeCount++
+                      }
+                      if (activeCount === 0n) break
+                      if (need >= 4n * activeCount) {
+                        const unit = ((need / activeCount) / 2n) * 2n
+                        let progressed = false
+                        for (let i = 0; i < rBounds.length && diff < 0n; i++) {
+                          const room = chosenShifts[i]! - rBounds[i]!.minS
+                          if (room < 2n) continue
+                          let sub = unit < room ? unit : room
+                          if (sub > -diff) sub = -diff
+                          sub = (sub / 2n) * 2n
+                          if (sub >= 2n) {
+                            chosenShifts[i] = chosenShifts[i]! - sub
+                            diff += sub
+                            progressed = true
+                          }
+                        }
+                        if (!progressed) break
+                      } else {
+                        let bestIdx = -1
+                        let bestErr = 0n
+                        for (let i = 0; i < rBounds.length; i++) {
+                          if (chosenShifts[i]! - 2n < rBounds[i]!.minS) continue
+                          const err = (rBounds[i]!.abs - chosenShifts[i]!) * absSum - remRes * rBounds[i]!.abs
+                          if (bestIdx === -1 || err < bestErr) {
+                            bestIdx = i
+                            bestErr = err
+                          }
+                        }
+                        if (bestIdx === -1) break
+                        chosenShifts[bestIdx] = chosenShifts[bestIdx]! - 2n
+                        diff += 2n
                       }
                     }
-                    if (!progressed) break
                   }
-                  if (extra !== 0n) return false
+                  if (diff !== 0n) return false
+                  // Preserve strict ordering of residuals for distinct magnitudes when room permits.
+                  for (let i = 0; i < rBounds.length; i++) {
+                    for (let j = i + 1; j < rBounds.length; j++) {
+                      const ai = rBounds[i]!.abs
+                      const aj = rBounds[j]!.abs
+                      if (ai === aj) continue
+                      const lo = ai < aj ? i : j
+                      const hi = ai < aj ? j : i
+                      const resLo = rBounds[lo]!.abs - chosenShifts[lo]!
+                      const resHi = rBounds[hi]!.abs - chosenShifts[hi]!
+                      if (
+                        resLo >= resHi &&
+                        chosenShifts[lo]! + 2n <= rBounds[lo]!.maxS &&
+                        chosenShifts[hi]! - 2n >= rBounds[hi]!.minS
+                      ) {
+                        chosenShifts[lo] = chosenShifts[lo]! + 2n
+                        chosenShifts[hi] = chosenShifts[hi]! - 2n
+                      }
+                    }
+                  }
                   for (let i = 0; i < rBounds.length; i++) {
                     const b = rBounds[i]!
                     const chosen = chosenShifts[i]!

@@ -193,23 +193,20 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type Rat = readonly [bigint, bigint]
-  type LinExpr = { readonly num: bigint; readonly den: bigint; readonly rel: ReadonlyMap<string, Rat> }
-  type CalcVal = {
-    readonly num: bigint
-    readonly den: bigint
-    readonly rel: ReadonlyMap<string, Rat>
-    readonly lo: Rat | undefined
-    readonly hi: Rat | undefined
-    readonly upperBounds?: ReadonlyArray<LinExpr> | undefined
-    readonly lowerBounds?: ReadonlyArray<LinExpr> | undefined
-    readonly isLength: boolean
-  }
-  const emptyRel: ReadonlyMap<string, Rat> = new Map()
-  const isRel = (c: CalcVal): boolean => c.rel.size > 0
-  const cmpRat = (a: Rat, b: Rat): number => {
-    const diff = a[0] * b[1] - b[0] * a[1]
-    return diff < 0n ? -1 : diff > 0n ? 1 : 0
-  }
+  type MathAst =
+    | { readonly _tag: "num"; readonly rat: Rat }
+    | { readonly _tag: "len"; readonly rat: Rat; readonly unit: string | undefined }
+    | { readonly _tag: "bin"; readonly op: "+" | "-" | "*" | "/"; readonly left: MathAst; readonly right: MathAst }
+    | { readonly _tag: "fn"; readonly name: "min" | "max"; readonly args: ReadonlyArray<MathAst> }
+    | {
+      readonly _tag: "clamp"
+      readonly min: MathAst | undefined
+      readonly val: MathAst
+      readonly max: MathAst | undefined
+    }
+  type ParsedNode = { readonly ast: MathAst; readonly isLength: boolean }
+  const relUnits = new Set<string>()
+  const absConstants: Array<Rat> = []
   const gcdBig = (a: bigint, b: bigint): bigint => {
     let x = a < 0n ? -a : a
     let y = b < 0n ? -b : b
@@ -235,244 +232,8 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if ((nVal < 0n ? -nVal : nVal).toString(2).length > 65536 || dVal.toString(2).length > 65536) return undefined
     return [nVal, dVal]
   }
-  const makeRat = (
-    num: bigint,
-    den: bigint,
-    isLength: boolean,
-    rel: ReadonlyMap<string, Rat> = emptyRel
-  ): CalcVal | undefined => {
-    const r = reduceRat(num, den)
-    if (r === undefined) return undefined
-    let hasPosRel = false
-    let hasNegRel = false
-    for (const [unit, [rn]] of rel.entries()) {
-      if (unit === "?") {
-        hasPosRel = true
-        hasNegRel = true
-        break
-      }
-      if (rn > 0n) hasPosRel = true
-      else if (rn < 0n) hasNegRel = true
-    }
-    const lo: Rat | undefined = hasNegRel ? undefined : r
-    const hi: Rat | undefined = hasPosRel ? undefined : r
-    return { num: r[0], den: r[1], rel, lo, hi, isLength }
-  }
-  const addOptRat = (a: Rat | undefined, b: Rat | undefined): Rat | undefined =>
-    a === undefined || b === undefined ? undefined : reduceRat(a[0] * b[1] + b[0] * a[1], a[1] * b[1])
-  const subOptRat = (a: Rat | undefined, b: Rat | undefined): Rat | undefined =>
-    a === undefined || b === undefined ? undefined : reduceRat(a[0] * b[1] - b[0] * a[1], a[1] * b[1])
-  const mulOptRat = (a: Rat | undefined, fn: bigint, fd: bigint): Rat | undefined =>
-    a === undefined ? undefined : reduceRat(a[0] * fn, a[1] * fd)
-  const minOptRat = (a: Rat | undefined, b: Rat | undefined): Rat | undefined =>
-    a === undefined ? b : b === undefined ? a : cmpRat(a, b) <= 0 ? a : b
-  const maxOptRat = (a: Rat | undefined, b: Rat | undefined): Rat | undefined =>
-    a === undefined ? b : b === undefined ? a : cmpRat(a, b) >= 0 ? a : b
-  const cmpLin = (a: LinExpr, b: LinExpr): number | undefined => {
-    if (a.rel.has("?") || b.rel.has("?")) return undefined
-    const ptDiff = cmpCalc(a, b)
-    const dRel = combineRel(a.rel, b.rel, -1n)
-    if (dRel === undefined) return undefined
-    let allNonNeg = ptDiff >= 0
-    let allNonPos = ptDiff <= 0
-    for (const [, [rn]] of dRel.entries()) {
-      if (rn < 0n) allNonNeg = false
-      if (rn > 0n) allNonPos = false
-    }
-    if (allNonNeg && allNonPos) return 0
-    if (allNonNeg) return 1
-    if (allNonPos) return -1
-    return undefined
-  }
-  const cmpPair = (a: CalcVal, b: CalcVal): number | undefined => {
-    const direct = cmpLin(a, b)
-    if (direct !== undefined) return direct
-    if (a.hi !== undefined && b.lo !== undefined && cmpRat(a.hi, b.lo) <= 0) return -1
-    if (a.lo !== undefined && b.hi !== undefined && cmpRat(a.lo, b.hi) >= 0) return 1
-    // Symbolic dominance: a <= b if any upper bound of a is <= b (or <= any lower bound of b)
-    const aUppers: ReadonlyArray<LinExpr> = a.upperBounds ?? (a.rel.has("?") ? [] : [a])
-    const bLowers: ReadonlyArray<LinExpr> = b.lowerBounds ?? (b.rel.has("?") ? [] : [b])
-    for (const au of aUppers) {
-      for (const bl of bLowers) {
-        const c = cmpLin(au, bl)
-        if (c !== undefined && c <= 0) return -1
-      }
-    }
-    const aLowers: ReadonlyArray<LinExpr> = a.lowerBounds ?? (a.rel.has("?") ? [] : [a])
-    const bUppers: ReadonlyArray<LinExpr> = b.upperBounds ?? (b.rel.has("?") ? [] : [b])
-    for (const al of aLowers) {
-      for (const bu of bUppers) {
-        const c = cmpLin(al, bu)
-        if (c !== undefined && c >= 0) return 1
-      }
-    }
-    return undefined
-  }
-  const boundsOf = (c: CalcVal, kind: "upper" | "lower"): ReadonlyArray<LinExpr> =>
-    kind === "upper"
-      ? (c.upperBounds ?? (c.rel.has("?") ? [] : [c]))
-      : (c.lowerBounds ?? (c.rel.has("?") ? [] : [c]))
-  const combineLinBounds = (
-    as: ReadonlyArray<LinExpr>,
-    bs: ReadonlyArray<LinExpr>,
-    sign: 1n | -1n
-  ): ReadonlyArray<LinExpr> | undefined => {
-    if (as.length === 0 || bs.length === 0) return undefined
-    const out: Array<LinExpr> = []
-    for (const a of as) {
-      for (const b of bs) {
-        if (out.length >= 16) return out
-        const rRel = combineRel(a.rel, b.rel, sign)
-        const rNum = reduceRat(a.num * b.den + sign * b.num * a.den, a.den * b.den)
-        if (rRel !== undefined && rNum !== undefined) {
-          out.push({ num: rNum[0], den: rNum[1], rel: rRel })
-        }
-      }
-    }
-    return out.length > 0 ? out : undefined
-  }
-  const scaleLinBounds = (
-    bs: ReadonlyArray<LinExpr>,
-    fn: bigint,
-    fd: bigint
-  ): ReadonlyArray<LinExpr> | undefined => {
-    if (bs.length === 0) return undefined
-    const out: Array<LinExpr> = []
-    for (const b of bs) {
-      const rRel = scaleRel(b.rel, fn, fd)
-      const rNum = reduceRat(b.num * fn, b.den * fd)
-      if (rRel !== undefined && rNum !== undefined) {
-        out.push({ num: rNum[0], den: rNum[1], rel: rRel })
-      }
-    }
-    return out.length > 0 ? out : undefined
-  }
-  const collectBounds = (list: ReadonlyArray<CalcVal>, kind: "upper" | "lower"): ReadonlyArray<LinExpr> => {
-    const out: Array<LinExpr> = []
-    for (const item of list) {
-      if (out.length >= 16) break
-      const src = kind === "upper"
-        ? (item.upperBounds ?? (item.rel.has("?") ? [] : [item]))
-        : (item.lowerBounds ?? (item.rel.has("?") ? [] : [item]))
-      for (const b of src) {
-        if (out.length >= 16) break
-        out.push(b)
-      }
-    }
-    return out
-  }
-  const evalMin = (list: ReadonlyArray<CalcVal>): CalcVal => {
-    let best: CalcVal | undefined = list[0]!
-    let lo: Rat | undefined = best.lo
-    let hi: Rat | undefined = best.hi
-    for (let i = 1; i < list.length; i++) {
-      const cur = list[i]!
-      lo = lo === undefined || cur.lo === undefined ? undefined : minOptRat(lo, cur.lo)
-      hi = minOptRat(hi, cur.hi)
-      if (best !== undefined) {
-        const c = cmpPair(cur, best)
-        if (c === undefined) best = undefined
-        else if (c < 0) best = cur
-      }
-    }
-    // Check if any single element is guaranteed <= every other element
-    if (best === undefined) {
-      for (let i = 0; i < list.length; i++) {
-        let dom = true
-        for (let j = 0; j < list.length; j++) {
-          if (i === j) continue
-          const c = cmpPair(list[i]!, list[j]!)
-          if (c === undefined || c > 0) {
-            dom = false
-            break
-          }
-        }
-        if (dom) return list[i]!
-      }
-    }
-    return best ?? {
-      num: 0n,
-      den: 1n,
-      rel: unknownRel,
-      lo,
-      hi,
-      upperBounds: collectBounds(list, "upper"),
-      isLength: list[0]!.isLength
-    }
-  }
-  const evalMax = (list: ReadonlyArray<CalcVal>): CalcVal => {
-    let best: CalcVal | undefined = list[0]!
-    let lo: Rat | undefined = best.lo
-    let hi: Rat | undefined = best.hi
-    for (let i = 1; i < list.length; i++) {
-      const cur = list[i]!
-      lo = maxOptRat(lo, cur.lo)
-      hi = hi === undefined || cur.hi === undefined ? undefined : maxOptRat(hi, cur.hi)
-      if (best !== undefined) {
-        const c = cmpPair(cur, best)
-        if (c === undefined) best = undefined
-        else if (c > 0) best = cur
-      }
-    }
-    if (best === undefined) {
-      for (let i = 0; i < list.length; i++) {
-        let dom = true
-        for (let j = 0; j < list.length; j++) {
-          if (i === j) continue
-          const c = cmpPair(list[i]!, list[j]!)
-          if (c === undefined || c < 0) {
-            dom = false
-            break
-          }
-        }
-        if (dom) return list[i]!
-      }
-    }
-    return best ?? {
-      num: 0n,
-      den: 1n,
-      rel: unknownRel,
-      lo,
-      hi,
-      lowerBounds: collectBounds(list, "lower"),
-      isLength: list[0]!.isLength
-    }
-  }
-  const combineRel = (
-    a: ReadonlyMap<string, Rat>,
-    b: ReadonlyMap<string, Rat>,
-    sign: 1n | -1n
-  ): ReadonlyMap<string, Rat> | undefined => {
-    if (a.size === 0 && b.size === 0) return emptyRel
-    const out = new Map<string, Rat>(a)
-    for (const [unit, [bn, bd]] of b.entries()) {
-      const prev = out.get(unit)
-      const next = prev === undefined
-        ? reduceRat(sign * bn, bd)
-        : reduceRat(prev[0] * bd + sign * bn * prev[1], prev[1] * bd)
-      if (next === undefined) return undefined
-      if (next[0] === 0n) out.delete(unit)
-      else out.set(unit, next)
-    }
-    return out
-  }
-  const scaleRel = (
-    rel: ReadonlyMap<string, Rat>,
-    fNum: bigint,
-    fDen: bigint
-  ): ReadonlyMap<string, Rat> | undefined => {
-    if (rel.size === 0 || fNum === 0n) return emptyRel
-    const out = new Map<string, Rat>()
-    for (const [unit, [rn, rd]] of rel.entries()) {
-      const next = reduceRat(rn * fNum, rd * fDen)
-      if (next === undefined) return undefined
-      if (next[0] !== 0n) out.set(unit, next)
-    }
-    return out
-  }
-  const unknownRel: ReadonlyMap<string, Rat> = new Map([["?", [1n, 1n]]])
-  const cmpCalc = (a: LinExpr, b: LinExpr): number => {
-    const diff = a.num * b.den - b.num * a.den
+  const cmpRat = (a: Rat, b: Rat): number => {
+    const diff = a[0] * b[1] - b[0] * a[1]
     return diff < 0n ? -1 : diff > 0n ? 1 : 0
   }
   let pos = 0
@@ -492,7 +253,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     }
     return sawWs
   }
-  const parseMathFn = (depth: number): CalcVal | undefined => {
+  const parseMathFn = (depth: number): ParsedNode | undefined => {
     if (depth > 64) return undefined
     skipSep()
     if (pos >= n) return undefined
@@ -501,10 +262,10 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     const fnName = Str.toLowerCase(id.ident)
     if (fnName !== "calc" && fnName !== "min" && fnName !== "max" && fnName !== "clamp") return undefined
     pos = id.end + 1
-    const args: Array<CalcVal | undefined> = []
+    const args: Array<ParsedNode | undefined> = []
     while (true) {
       skipSep()
-      let arg: CalcVal | undefined
+      let arg: ParsedNode | undefined
       const allowNone = fnName === "clamp" && (args.length === 0 || args.length === 2)
       const noneId = allowNone ? readCssIdent(expr, pos) : undefined
       if (noneId !== undefined && Str.toLowerCase(noneId.ident) === "none") {
@@ -536,30 +297,24 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (valArg === undefined) return undefined
       if (minArg !== undefined && minArg.isLength !== valArg.isLength) return undefined
       if (maxArg !== undefined && maxArg.isLength !== valArg.isLength) return undefined
-      if (minArg !== undefined && maxArg !== undefined) {
-        const c = cmpPair(minArg, maxArg)
-        if (c !== undefined && c >= 0) return minArg
+      return {
+        ast: { _tag: "clamp", min: minArg?.ast, val: valArg.ast, max: maxArg?.ast },
+        isLength: valArg.isLength
       }
-      if (minArg !== undefined) {
-        const cmv = cmpPair(minArg, valArg)
-        if (cmv !== undefined && cmv >= 0) return minArg
-      }
-      const upper = maxArg !== undefined ? evalMin([valArg, maxArg]) : valArg
-      return minArg !== undefined ? evalMax([minArg, upper]) : upper
     }
     const first = args[0]
     if (first === undefined) return undefined
-    const concreteArgs: Array<CalcVal> = [first]
+    const astArgs: Array<MathAst> = [first.ast]
     for (let i = 1; i < args.length; i++) {
       const a = args[i]
       if (a === undefined || a.isLength !== first.isLength) return undefined
-      concreteArgs.push(a)
+      astArgs.push(a.ast)
     }
-    return fnName === "min" ? evalMin(concreteArgs) : evalMax(concreteArgs)
+    return { ast: { _tag: "fn", name: fnName === "min" ? "min" : "max", args: astArgs }, isLength: first.isLength }
   }
-  const parseExpr = (depth: number): CalcVal | undefined => {
+  const parseExpr = (depth: number): ParsedNode | undefined => {
     if (depth > 64) return undefined
-    let left: CalcVal | undefined = parseTerm(depth)
+    let left: ParsedNode | undefined = parseTerm(depth)
     if (left === undefined) return undefined
     while (pos < n) {
       const saved = pos
@@ -570,46 +325,18 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       }
       // CSS math functions require actual whitespace (not just comments) on both sides of binary + and -
       if (!sawWsBefore) return undefined
-      const op = expr[pos]!
+      const op: "+" | "-" = expr[pos] === "+" ? "+" : "-"
       pos++
       const sawWsAfter = skipSep()
       if (!sawWsAfter) return undefined
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
-      if (left.rel.has("?") || right.rel.has("?")) {
-        const sign: 1n | -1n = op === "+" ? 1n : -1n
-        left = {
-          num: 0n,
-          den: 1n,
-          rel: unknownRel,
-          lo: op === "+" ? addOptRat(left.lo, right.lo) : subOptRat(left.lo, right.hi),
-          hi: op === "+" ? addOptRat(left.hi, right.hi) : subOptRat(left.hi, right.lo),
-          upperBounds: combineLinBounds(
-            boundsOf(left, "upper"),
-            boundsOf(right, op === "+" ? "upper" : "lower"),
-            sign
-          ),
-          lowerBounds: combineLinBounds(
-            boundsOf(left, "lower"),
-            boundsOf(right, op === "+" ? "lower" : "upper"),
-            sign
-          ),
-          isLength: left.isLength
-        }
-      } else {
-        const nextRel = combineRel(left.rel, right.rel, op === "+" ? 1n : -1n)
-        if (nextRel === undefined) return undefined
-        const nextNum = op === "+"
-          ? left.num * right.den + right.num * left.den
-          : left.num * right.den - right.num * left.den
-        left = makeRat(nextNum, left.den * right.den, left.isLength, nextRel)
-        if (left === undefined) return undefined
-      }
+      left = { ast: { _tag: "bin", op, left: left.ast, right: right.ast }, isLength: left.isLength }
     }
     return left
   }
-  const parseTerm = (depth: number): CalcVal | undefined => {
-    let left: CalcVal | undefined = parseFactor(depth)
+  const parseTerm = (depth: number): ParsedNode | undefined => {
+    let left: ParsedNode | undefined = parseFactor(depth)
     if (left === undefined) return undefined
     while (pos < n) {
       const saved = pos
@@ -618,71 +345,24 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         pos = saved
         break
       }
-      const op = expr[pos]!
+      const op: "*" | "/" = expr[pos] === "*" ? "*" : "/"
       pos++
       const right = parseFactor(depth)
       if (right === undefined) return undefined
       if (op === "*") {
         if (left.isLength && right.isLength) return undefined
-        const numFactor: CalcVal = left.isLength ? right : left
-        const lenFactor: CalcVal = left.isLength ? left : right
-        if (numFactor.num === 0n) {
-          left = {
-            num: 0n,
-            den: 1n,
-            rel: emptyRel,
-            lo: [0n, 1n],
-            hi: [0n, 1n],
-            isLength: left.isLength || right.isLength
-          }
-        } else if (lenFactor.rel.has("?")) {
-          const isNeg: boolean = numFactor.num < 0n
-          left = {
-            num: 0n,
-            den: 1n,
-            rel: unknownRel,
-            lo: mulOptRat(isNeg ? lenFactor.hi : lenFactor.lo, numFactor.num, numFactor.den),
-            hi: mulOptRat(isNeg ? lenFactor.lo : lenFactor.hi, numFactor.num, numFactor.den),
-            upperBounds: scaleLinBounds(boundsOf(lenFactor, isNeg ? "lower" : "upper"), numFactor.num, numFactor.den),
-            lowerBounds: scaleLinBounds(boundsOf(lenFactor, isNeg ? "upper" : "lower"), numFactor.num, numFactor.den),
-            isLength: left.isLength || right.isLength
-          }
-        } else {
-          const nextRel = scaleRel(lenFactor.rel, numFactor.num, numFactor.den)
-          if (nextRel === undefined) return undefined
-          left = makeRat(
-            lenFactor.num * numFactor.num,
-            lenFactor.den * numFactor.den,
-            left.isLength || right.isLength,
-            nextRel
-          )
-          if (left === undefined) return undefined
+        left = {
+          ast: { _tag: "bin", op: "*", left: left.ast, right: right.ast },
+          isLength: left.isLength || right.isLength
         }
       } else {
-        if (right.isLength || right.num === 0n) return undefined
-        if (left.rel.has("?")) {
-          const isNeg: boolean = right.num < 0n
-          left = {
-            num: 0n,
-            den: 1n,
-            rel: unknownRel,
-            lo: mulOptRat(isNeg ? left.hi : left.lo, right.den, right.num),
-            hi: mulOptRat(isNeg ? left.lo : left.hi, right.den, right.num),
-            upperBounds: scaleLinBounds(boundsOf(left, isNeg ? "lower" : "upper"), right.den, right.num),
-            lowerBounds: scaleLinBounds(boundsOf(left, isNeg ? "upper" : "lower"), right.den, right.num),
-            isLength: left.isLength
-          }
-        } else {
-          const nextRel = scaleRel(left.rel, right.den, right.num)
-          if (nextRel === undefined) return undefined
-          left = makeRat(left.num * right.den, left.den * right.num, left.isLength, nextRel)
-          if (left === undefined) return undefined
-        }
+        if (right.isLength) return undefined
+        left = { ast: { _tag: "bin", op: "/", left: left.ast, right: right.ast }, isLength: left.isLength }
       }
     }
     return left
   }
-  const parseFactor = (depth: number): CalcVal | undefined => {
+  const parseFactor = (depth: number): ParsedNode | undefined => {
     if (depth > 64) return undefined
     skipSep()
     if (pos >= n) return undefined
@@ -710,17 +390,10 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (rat === undefined) return undefined
     if (pos < n && expr[pos] === "%") {
       pos++
-      if (rat[0] === 0n) return { num: 0n, den: 1n, rel: emptyRel, lo: [0n, 1n], hi: [0n, 1n], isLength: true }
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
-      return {
-        num: 0n,
-        den: 1n,
-        rel: new Map([["%", r]]),
-        lo: r[0] > 0n ? [0n, 1n] : undefined,
-        hi: r[0] < 0n ? [0n, 1n] : undefined,
-        isLength: true
-      }
+      if (r[0] !== 0n) relUnits.add("%")
+      return { ast: { _tag: "len", rat: r, unit: r[0] === 0n ? undefined : "%" }, isLength: true }
     }
     let rawUnit: string | undefined
     if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
@@ -729,34 +402,128 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       rawUnit = unitId.ident
       pos = unitId.end
     }
-    if (rawUnit === undefined) return makeRat(rat[0], rat[1], false)
+    if (rawUnit === undefined) {
+      const r = reduceRat(rat[0], rat[1])
+      if (r === undefined) return undefined
+      return { ast: { _tag: "num", rat: r }, isLength: false }
+    }
     const unit = Str.toLowerCase(rawUnit)
     if (
       unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
       unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
     ) {
-      if (rat[0] === 0n) return { num: 0n, den: 1n, rel: emptyRel, lo: [0n, 1n], hi: [0n, 1n], isLength: true }
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
-      return {
-        num: 0n,
-        den: 1n,
-        rel: new Map([[unit, r]]),
-        lo: r[0] > 0n ? [0n, 1n] : undefined,
-        hi: r[0] < 0n ? [0n, 1n] : undefined,
-        isLength: true
-      }
+      if (r[0] !== 0n) relUnits.add(unit)
+      return { ast: { _tag: "len", rat: r, unit: r[0] === 0n ? undefined : unit }, isLength: true }
     }
     const uRat = cssUnitToPtRat(unit)
     if (uRat === undefined) return undefined
-    return makeRat(rat[0] * uRat[0], rat[1] * uRat[1], true)
+    const r = reduceRat(rat[0] * uRat[0], rat[1] * uRat[1])
+    if (r === undefined) return undefined
+    if (r[0] > 0n) absConstants.push(r)
+    else if (r[0] < 0n) absConstants.push([-r[0], r[1]])
+    return { ast: { _tag: "len", rat: r, unit: undefined }, isLength: true }
   }
-  const result = parseMathFn(0)
+  const evalAst = (node: MathAst, env: ReadonlyMap<string, Rat>): Rat | undefined => {
+    if (node._tag === "num") return node.rat
+    if (node._tag === "len") {
+      if (node.unit === undefined) return node.rat
+      const uVal = env.get(node.unit) ?? [0n, 1n]
+      return reduceRat(node.rat[0] * uVal[0], node.rat[1] * uVal[1])
+    }
+    if (node._tag === "bin") {
+      const l = evalAst(node.left, env)
+      const r = evalAst(node.right, env)
+      if (l === undefined || r === undefined) return undefined
+      if (node.op === "+") return reduceRat(l[0] * r[1] + r[0] * l[1], l[1] * r[1])
+      if (node.op === "-") return reduceRat(l[0] * r[1] - r[0] * l[1], l[1] * r[1])
+      if (node.op === "*") return reduceRat(l[0] * r[0], l[1] * r[1])
+      if (r[0] === 0n) return undefined
+      return reduceRat(l[0] * r[1], l[1] * r[0])
+    }
+    if (node._tag === "fn") {
+      let best = evalAst(node.args[0]!, env)
+      if (best === undefined) return undefined
+      for (let i = 1; i < node.args.length; i++) {
+        const cur = evalAst(node.args[i]!, env)
+        if (cur === undefined) return undefined
+        const c = cmpRat(cur, best)
+        if (node.name === "min" ? c < 0 : c > 0) best = cur
+      }
+      return best
+    }
+    const v = evalAst(node.val, env)
+    if (v === undefined) return undefined
+    let res = v
+    if (node.max !== undefined) {
+      const hi = evalAst(node.max, env)
+      if (hi === undefined) return undefined
+      if (cmpRat(hi, res) < 0) res = hi
+    }
+    if (node.min !== undefined) {
+      const lo = evalAst(node.min, env)
+      if (lo === undefined) return undefined
+      if (cmpRat(lo, res) > 0) res = lo
+    }
+    return res
+  }
+  const parsed = parseMathFn(0)
   skipSep()
-  if (result === undefined || !result.isLength || pos !== n) return undefined
-  if (isRel(result)) return "auto"
-  if (result.num <= 0n) return undefined
-  const finalPt = ratToNumber(result.num, result.den)
+  if (parsed === undefined || !parsed.isLength || pos !== n) return undefined
+  const zeroEnv = new Map<string, Rat>()
+  const baseVal = evalAst(parsed.ast, zeroEnv)
+  if (baseVal === undefined) return undefined
+  if (relUnits.size > 0) {
+    // A continuous piecewise-linear CSS math expression over non-negative relative units is an
+    // absolute constant iff it evaluates to baseVal across all breakpoints and extreme probes.
+    let minPos: Rat | undefined
+    let maxPos: Rat | undefined
+    for (const c of absConstants) {
+      if (minPos === undefined || cmpRat(c, minPos) < 0) minPos = c
+      if (maxPos === undefined || cmpRat(c, maxPos) > 0) maxPos = c
+    }
+    const probes: Array<Rat> = [[1n, 1n], [17n, 1n]]
+    if (minPos !== undefined) {
+      const halfMin = reduceRat(minPos[0], minPos[1] * 2n)
+      if (halfMin !== undefined) probes.push(halfMin)
+    }
+    if (maxPos !== undefined) {
+      const big = reduceRat(maxPos[0] * 1024n + maxPos[1], maxPos[1])
+      if (big !== undefined) probes.push(big)
+    } else {
+      probes.push([1000000n, 1n])
+    }
+    for (let i = 0; i < Math.min(absConstants.length, 8); i++) {
+      probes.push(absConstants[i]!)
+      if (i + 1 < Math.min(absConstants.length, 8)) {
+        const a = absConstants[i]!
+        const b = absConstants[i + 1]!
+        const mid = reduceRat(a[0] * b[1] + b[0] * a[1], a[1] * b[1] * 2n)
+        if (mid !== undefined) probes.push(mid)
+      }
+    }
+    const units = Array.from(relUnits)
+    for (const u of units) {
+      for (const p of probes) {
+        const env = new Map<string, Rat>([[u, p]])
+        const v = evalAst(parsed.ast, env)
+        if (v === undefined || cmpRat(v, baseVal) !== 0) return "auto"
+      }
+    }
+    if (units.length > 1) {
+      for (let pi = 0; pi < probes.length; pi++) {
+        const env = new Map<string, Rat>()
+        for (let ui = 0; ui < units.length; ui++) {
+          env.set(units[ui]!, probes[(pi + ui) % probes.length]!)
+        }
+        const v = evalAst(parsed.ast, env)
+        if (v === undefined || cmpRat(v, baseVal) !== 0) return "auto"
+      }
+    }
+  }
+  if (baseVal[0] <= 0n) return undefined
+  const finalPt = ratToNumber(baseVal[0], baseVal[1])
   if (!Number.isFinite(finalPt) || finalPt <= 0) return undefined
   return finalPt
 }
