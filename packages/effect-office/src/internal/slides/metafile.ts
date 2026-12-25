@@ -2549,23 +2549,24 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     }
                     if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
-                  // Verify no subset of restMany (including handled + unhandled combinations)
-                  // falsely sums to pairTarget ± maxCancelDiff; bump an unhandled member to break collisions.
-                  if (Num.between(restMany.length, { minimum: 2, maximum: 12 })) {
+                  // Verify no subset of manyList (including pairShift-shifted + handled + unhandled)
+                  // falsely sums to pairTarget ± maxCancelDiff; bump an unhandled restMany member to break collisions.
+                  const restManyKeys = new Set(Arr.map(restMany, (it) => it.key))
+                  if (Num.between(manyList.length, { minimum: 2, maximum: 12 })) {
                     const bumpStep = ((maxCancelDiff + 3n) / 2n) * 2n
                     for (let attempt = 0; attempt < 16; attempt++) {
                       let collidedMask = 0
-                      const subsetCount = 1 << restMany.length
+                      const subsetCount = 1 << manyList.length
                       for (let mask = 1; mask < subsetCount; mask++) {
                         let rSum = 0n
                         let origSum = 0n
                         let hasUnhandled = false
-                        for (let i = 0; i < restMany.length; i++) {
+                        for (let i = 0; i < manyList.length; i++) {
                           if ((mask & (1 << i)) === 0) continue
-                          const it = restMany[i]!
+                          const it = manyList[i]!
                           origSum += it.abs
                           rSum += it.abs - (shiftByKey.get(it.key) ?? 0n)
-                          if (!handledRestKeys.has(it.key)) hasUnhandled = true
+                          if (restManyKeys.has(it.key) && !handledRestKeys.has(it.key)) hasUnhandled = true
                         }
                         if (!hasUnhandled) continue
                         const origDist = origSum > singleAbs ? origSum - singleAbs : singleAbs - origSum
@@ -2578,10 +2579,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       }
                       if (collidedMask === 0) break
                       let bumped = false
-                      for (let i = 0; i < restMany.length; i++) {
+                      for (let i = 0; i < manyList.length; i++) {
                         if ((collidedMask & (1 << i)) === 0) continue
-                        const it = restMany[i]!
-                        if (handledRestKeys.has(it.key)) continue
+                        const it = manyList[i]!
+                        if (!restManyKeys.has(it.key) || handledRestKeys.has(it.key)) continue
                         const curS = shiftByKey.get(it.key) ?? 0n
                         const step = it.abs - (curS + bumpStep) >= 2n ? bumpStep : 2n
                         if (it.abs - (curS + step) >= 2n) {
