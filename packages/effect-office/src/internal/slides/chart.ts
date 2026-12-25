@@ -1963,7 +1963,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const raw = (Date.UTC(y, m, d) - epochMs) / 86_400_000
         return !parsed.date1904 && raw <= 60 ? raw - 1 : raw
       }
-      const [startY, startM, startD] = serialToYmd(dateRange.min)
+      const dayFloor = Math.floor(dateRange.min)
+      const fracDay = dateRange.min - dayFloor
+      const [startY, startM, startD] = serialToYmd(dayFloor)
       const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
       const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
       const [endY, endM] = serialToYmd(Math.ceil(limit))
@@ -1985,7 +1987,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const ty = Math.floor(totalM / 12)
         const tm = totalM - ty * 12
         const td = Math.min(startD, daysInMonth(ty, tm))
-        const serial = ymdToSerial(ty, tm, td)
+        const serial = ymdToSerial(ty, tm, td) + fracDay
         if (serial > limit) break
         const rawFrac = (serial - dateRange.min) / slots
         if (Number.isFinite(rawFrac) && rawFrac >= -1e-6 && rawFrac <= 1 + 1e-6) {

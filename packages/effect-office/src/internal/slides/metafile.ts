@@ -1673,19 +1673,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const maxTotalLoops = 16384n
           const entryCount = BigInt(Math.max(1, pathArcTurns.size))
           const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
-          // If any scaled entry exceeds maxPerEntry, preserve distinct magnitude ordering in the
-          // top band of maxPerEntry so concentric arcs like (+8194, -8192) don't collapse to 0.
-          let hasOverflow = false
+          let maxAbs = 0n
+          let minAbs = -1n
           for (const t of totals.values()) {
-            if (((t < 0n ? -t : t) / gcdDiv) > maxPerEntry) {
-              hasOverflow = true
-              break
-            }
+            const a = (t < 0n ? -t : t) / gcdDiv
+            if (a > maxAbs) maxAbs = a
+            if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
           }
+          const hasOverflow = maxAbs > maxPerEntry
+          // If all overflowing entries can be shifted down by a single even constant while staying >= 2,
+          // shifting preserves exact pairwise differences AND exact even-odd parity (e.g. +8196, -8192, -2).
+          const evenShift = hasOverflow ? ((maxAbs - maxPerEntry + 1n) / 2n) * 2n : 0n
+          const canUniformShift = hasOverflow && minAbs >= 0n && minAbs - evenShift >= 2n
           const bigMags: Array<bigint> = []
-          const rankReserve = hasOverflow ? entryCount * 2n + 2n : 0n
+          const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
           const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
-          if (hasOverflow && rankThreshold < maxPerEntry) {
+          if (hasOverflow && !canUniformShift && rankThreshold < maxPerEntry) {
             for (const t of totals.values()) {
               const a = (t < 0n ? -t : t) / gcdDiv
               if (a > rankThreshold && !bigMags.includes(a)) bigMags.push(a)
@@ -1698,7 +1701,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const total = totals.get(key)! / gcdDiv
             const absT = total < 0n ? -total : total
             let target: bigint
-            if (absT <= rankThreshold) {
+            if (!hasOverflow) {
+              target = total
+            } else if (canUniformShift && absT > 0n) {
+              const shifted = absT - evenShift
+              target = total < 0n ? -shifted : shifted
+            } else if (absT <= rankThreshold) {
               target = total
             } else if (bigMags.length > 0) {
               const rank = BigInt(bigMags.indexOf(absT))

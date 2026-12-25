@@ -310,20 +310,20 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     ) {
       return undefined
     }
-    const px = unit === "pt"
-      ? v * (96 / 72)
+    const pt = unit === "pt"
+      ? v
       : unit === "pc"
-      ? v * 16
+      ? v * 12
       : unit === "in"
-      ? v * 96
+      ? v * 72
       : unit === "cm"
-      ? v * (96 / 2.54)
+      ? v * (72 / 2.54)
       : unit === "mm"
-      ? v * (96 / 25.4)
+      ? v * (72 / 25.4)
       : unit === "q"
-      ? v * (96 / 101.6)
-      : v
-    return { value: px, isLength: true, isRelative: false }
+      ? v * (72 / 101.6)
+      : v * 0.75
+    return { value: pt, isLength: true, isRelative: false }
   }
   const result = parseMathFn(0)
   skipSep()
@@ -341,17 +341,17 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   const v = Number(numMatch[1])
   if (!Number.isFinite(v) || v <= 0) return undefined
   const rest = Str.slice(numMatch[0].length)(trimmed)
-  if (rest === "") return v
+  if (rest === "") return v * 0.75
   const unitId = readCssIdent(rest, 0)
   if (unitId === undefined || unitId.end !== rest.length) return undefined
   const unit = Str.toLowerCase(unitId.ident)
-  if (unit === "px") return v
-  if (unit === "pt") return v * (96 / 72)
-  if (unit === "pc") return v * 16
-  if (unit === "in") return v * 96
-  if (unit === "cm") return v * (96 / 2.54)
-  if (unit === "mm") return v * (96 / 25.4)
-  if (unit === "q") return v * (96 / 101.6)
+  if (unit === "px") return v * 0.75
+  if (unit === "pt") return v
+  if (unit === "pc") return v * 12
+  if (unit === "in") return v * 72
+  if (unit === "cm") return v * (72 / 2.54)
+  if (unit === "mm") return v * (72 / 25.4)
+  if (unit === "q") return v * (72 / 101.6)
   return undefined
 }
 
@@ -552,7 +552,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     : "utf-8"
   const head = new TextDecoder(encoding, { fatal: false }).decode(bytes.subarray(0, 262144))
   const tag = findSvgOpenTag(head)
-  if (tag === undefined) return [96, 96]
+  if (tag === undefined) return [72, 72]
   let wAttr: string | undefined
   let hAttr: string | undefined
   let vb: string | undefined
@@ -680,10 +680,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       if (w !== undefined) return [w, mulDiv(w, parts[3]!, parts[2]!)]
       if (h !== undefined) return [mulDiv(h, parts[2]!, parts[3]!), h]
-      return [parts[2]!, parts[3]!]
+      return [parts[2]! * 0.75, parts[3]! * 0.75]
     }
   }
-  return [w ?? 96, h ?? 96]
+  return [w ?? 72, h ?? 72]
 }
 
 const inspectWebpSize = (bytes: Uint8Array, view: DataView): readonly [number, number] => {
@@ -744,7 +744,12 @@ export const pictureFile = (bytes: Uint8Array, path: string): PictureFile | unde
   const found = inspect(bytes, path)
   if (found !== undefined) {
     const [type, width, height] = found
-    const file = { href: `data:${type};base64,${Base64.encode(bytes)}`, width: width * 0.75, height: height * 0.75 }
+    const scale = type === "image/svg+xml" ? 1 : 0.75
+    const file = {
+      href: `data:${type};base64,${Base64.encode(bytes)}`,
+      width: width * scale,
+      height: height * scale
+    }
     files.set(bytes, file)
     return file
   }
