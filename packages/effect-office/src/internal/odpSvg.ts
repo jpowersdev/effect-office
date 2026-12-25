@@ -167,7 +167,7 @@ const buildStyleSheet = (pkg: OdfPackage): StyleSheet => {
         const end = parseColor(el.attributes["draw:end-color"])
         if (name !== undefined && start !== undefined && end !== undefined) {
           const rawAngle = Number(el.attributes["draw:angle"] ?? "0")
-          const angle = Number.isFinite(rawAngle) ? (90 - rawAngle / 10 + 360) % 360 : 90
+          const angle = Number.isFinite(rawAngle) ? (90 + rawAngle / 10 + 360) % 360 : 90
           gradients.set(name, {
             _tag: "Linear",
             stops: [{ offset: 0, color: start }, { offset: 1, color: end }],
@@ -547,7 +547,12 @@ export const drawOdpSlide = (
       isMaster: boolean
     ): Effect.Effect<string, OfficeError> =>
       Effect.gen(function*() {
-        if (isMaster && el.attributes["presentation:placeholder"] === "true") return ""
+        if (
+          isMaster &&
+          (el.attributes["presentation:placeholder"] === "true" || el.attributes["presentation:class"] !== undefined)
+        ) {
+          return ""
+        }
         if (el.name === "presentation:notes") return ""
 
         if (el.name === "draw:g") {
@@ -564,7 +569,8 @@ export const drawOdpSlide = (
 
         const presStyle = styles.resolve(el.attributes["presentation:style-name"], "presentation")
         const drawStyle = styles.resolve(el.attributes["draw:style-name"], "graphic")
-        const merged = mergeProps(presStyle, drawStyle)
+        const textStyle = styles.resolve(el.attributes["draw:text-style-name"], "paragraph")
+        const merged = mergeProps(mergeProps(presStyle, drawStyle), textStyle)
         const presClass = el.attributes["presentation:class"]
         const defaultSize = presClass === "title" || presClass === "subtitle" ? "32pt" : "18pt"
         const textProps = { "fo:font-size": defaultSize, ...merged.text }
@@ -594,10 +600,19 @@ export const drawOdpSlide = (
             out.push(`<rect${fillAttr}${strokeAttr}${rectAttributes(box)}/>`)
           }
           const img = child(el, "draw:image")
+          const hasObject = child(el, "draw:object") !== undefined || child(el, "draw:plugin") !== undefined
+          let drewReplacement = false
           if (img !== undefined) {
-            const pic = resolveImageHref(pkg, img.attributes["xlink:href"], canvas)
-            if (pic !== undefined) {
-              out.push(`<image href="${pic.href}"${rectAttributes(box)} preserveAspectRatio="none"/>`)
+            const href = img.attributes["xlink:href"]
+            const normalized = href === undefined ? undefined : Str.startsWith("./")(href) ? Str.slice(2)(href) : href
+            if (hasObject && (normalized === undefined || pkg.parts.get(normalized)?.bytes === undefined)) {
+              // Missing ObjectReplacement preview for an embedded object; reported below
+            } else {
+              const pic = resolveImageHref(pkg, href, canvas)
+              if (pic !== undefined) {
+                out.push(`<image href="${pic.href}"${rectAttributes(box)} preserveAspectRatio="none"/>`)
+                drewReplacement = true
+              }
             }
           }
           const textBox = child(el, "draw:text-box")
@@ -611,7 +626,7 @@ export const drawOdpSlide = (
             const drawnTable = yield* drawOdpTable(table, box, textProps, styles, fonts, canvas)
             out.push(drawnTable)
           }
-          if (child(el, "draw:object") !== undefined || child(el, "draw:plugin") !== undefined) {
+          if (hasObject && !drewReplacement) {
             canvas.problem("an embedded object that cannot be drawn")
           }
           return wrapTf(Arr.join(out, ""))
@@ -619,10 +634,17 @@ export const drawOdpSlide = (
 
         if (el.name === "draw:rect" || el.name === "draw:custom-shape") {
           const out: Array<string> = []
-          const rx = toPt(el.attributes["draw:corner-radius"]) ?? 0
-          const round = rx > 0 ? ` rx="${shown(rx)}" ry="${shown(rx)}"` : ""
-          out.push(`<rect${fillAttr}${strokeAttr}${rectAttributes(box)}${round}/>`)
-          const body = yield* buildOdfTextBody(el, textProps, merged.paragraph, merged.graphic, styles, fonts)
+          const geom = el.name === "draw:custom-shape" ? child(el, "draw:enhanced-geometry") : undefined
+          const isFontwork = geom?.attributes["draw:text-path"] === "true"
+          if (!isFontwork) {
+            const rx = toPt(el.attributes["draw:corner-radius"]) ?? 0
+            const round = rx > 0 ? ` rx="${shown(rx)}" ry="${shown(rx)}"` : ""
+            out.push(`<rect${fillAttr}${strokeAttr}${rectAttributes(box)}${round}/>`)
+          }
+          const shapeTextProps = isFontwork && merged.graphic["draw:fill-color"] !== undefined
+            ? { ...textProps, "fo:color": merged.graphic["draw:fill-color"] }
+            : textProps
+          const body = yield* buildOdfTextBody(el, shapeTextProps, merged.paragraph, merged.graphic, styles, fonts)
           if (body.paragraphs.length > 0) {
             const drawn = yield* drawText(canvas, body, box, 0)
             out.push(drawn)

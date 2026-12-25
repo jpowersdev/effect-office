@@ -101,7 +101,7 @@ const adjDeg = (warp: TextWarp, name: string, fallbackDeg: number): number => {
  * Evaluates a preset text warp mapping normalized `(u, v) in [0, 1] x [0, 1]` to normalized
  * `(x, y) in [0, 1] x [0, 1]` inside the shape's text room.
  */
-const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
+const evaluateUnit = (warp: TextWarp, u: number, v: number, textRatio: number): Point => {
   const { preset } = warp
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t
   const envelope = (yTop: number, yBot: number, xOut = u): Point => [xOut, lerp(yTop, yBot, v)]
@@ -258,32 +258,49 @@ const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
     }
     case "textArchUp":
     case "textArchUpPour": {
-      const startDeg = adjDeg(warp, "adj1", 180)
-      const endDeg = adjDeg(warp, "adj2", 0)
-      const sweep = endDeg >= startDeg ? endDeg - startDeg : 360 - (startDeg - endDeg)
-      const deg = startDeg + (sweep === 0 ? 180 : sweep) * u
+      const startDeg = warp.adjustments.adj !== undefined
+        ? adjDeg(warp, "adj", 180)
+        : adjDeg(warp, "adj1", 180)
+      const normStart = ((startDeg % 360) + 360) % 360
+      // Symmetric around top (270 deg): sweep clockwise from startDeg to (540 - startDeg)
+      const endDeg = normStart <= 270 ? 540 - normStart : 540 - normStart + 360
+      const sweep = ((endDeg - normStart) % 360) || 180
+      const deg = normStart + sweep * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textArchUpPour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.42
+      const thick = preset === "textArchUpPour"
+        ? adjShare(warp, "adj2", 0.5, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.4, { minimum: 0.35, maximum: 0.85 })
       const r = lerp(0.5, 0.5 * (1 - thick), v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
     case "textArchDown":
     case "textArchDownPour": {
-      const startDeg = adjDeg(warp, "adj1", 180)
-      const endDeg = adjDeg(warp, "adj2", 0)
-      const sweep = startDeg >= endDeg ? startDeg - endDeg : 360 - (endDeg - startDeg)
-      const deg = startDeg - (sweep === 0 ? 180 : sweep) * u
+      const endDeg = warp.adjustments.adj !== undefined
+        ? adjDeg(warp, "adj", 0)
+        : adjDeg(warp, "adj1", 0)
+      const normEnd = ((endDeg % 360) + 360) % 360
+      // Symmetric around bottom (90 deg): sweep counter-clockwise from (180 - endDeg) through 90 to endDeg
+      const startDeg = ((180 - normEnd) % 360 + 360) % 360
+      let sweep = startDeg - normEnd
+      if (sweep <= 0) sweep += 360
+      const deg = startDeg - sweep * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textArchDownPour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.42
+      const thick = preset === "textArchDownPour"
+        ? adjShare(warp, "adj2", 0.5, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.4, { minimum: 0.35, maximum: 0.85 })
       const r = lerp(0.5 * (1 - thick), 0.5, v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
     case "textCircle":
     case "textCirclePour": {
-      const startDeg = adjDeg(warp, "adj1", -180)
+      const startDeg = warp.adjustments.adj !== undefined
+        ? adjDeg(warp, "adj", -180)
+        : adjDeg(warp, "adj1", -180)
       const deg = startDeg + 360 * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textCirclePour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.38
+      const thick = preset === "textCirclePour"
+        ? adjShare(warp, "adj2", 0.5, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.2, { minimum: 0.35, maximum: 0.8 })
       const r = lerp(0.5, 0.5 * (1 - thick), v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
@@ -291,7 +308,9 @@ const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
     case "textButtonPour": {
       const deg = 180 + 180 * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textButtonPour" ? adjShare(warp, "adj2", 0.45, 0.15, 0.85) : 0.35
+      const thick = preset === "textButtonPour"
+        ? adjShare(warp, "adj2", 0.45, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.2, { minimum: 0.35, maximum: 0.8 })
       const r = lerp(0.5, 0.5 * (1 - thick), v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
@@ -306,10 +325,11 @@ export const makeWarpMap = (warp: TextWarp, source: Rect, room: Rect): WarpMap =
   const sh = Math.max(1, source.height)
   const rw = Math.max(1, room.width)
   const rh = Math.max(1, room.height)
+  const textRatio = sh / rh
   return (x, y) => {
     const u = (x - source.x) / sw
     const v = (y - source.y) / sh
-    const [nu, nv] = evaluateUnit(warp, u, v)
+    const [nu, nv] = evaluateUnit(warp, u, v, textRatio)
     return [nu * rw, nv * rh]
   }
 }
