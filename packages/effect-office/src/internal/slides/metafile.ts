@@ -291,6 +291,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const minStroke = Math.max(vbW, vbH) / 1000
 
   let state = makeState()
+  state.wex = vbW
+  state.wey = vbH
+  state.vex = vbW
+  state.vey = vbH
+  let hasViewportExt = false
   const stack: Array<DcState> = []
   const objects = new Map<number, GdiObject>()
   const defs: Array<string> = []
@@ -322,13 +327,19 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     return Arr.join(segs, "")
   }
 
-  const bezierD = (pts: ReadonlyArray<readonly [number, number]>, fromCurrent: boolean): string => {
+  const bezierD = (
+    pts: ReadonlyArray<readonly [number, number]>,
+    fromCurrent: boolean,
+    continuePath = false
+  ): string => {
     if (pts.length === 0) return ""
     const segs: Array<string> = []
     let i = 0
     if (fromCurrent) {
-      const [sx, sy] = mapPt(state, state.cx, state.cy)
-      segs.push(`M${shown(sx)} ${shown(sy)}`)
+      if (!continuePath) {
+        const [sx, sy] = mapPt(state, state.cx, state.cy)
+        segs.push(`M${shown(sx)} ${shown(sy)}`)
+      }
     } else {
       segs.push(`M${shown(pts[0]![0])} ${shown(pts[0]![1])}`)
       i = 1
@@ -359,6 +370,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 16) {
           state.wex = view.getInt32(off + 8, true)
           state.wey = view.getInt32(off + 12, true)
+          if (!hasViewportExt) {
+            state.vex = state.wex
+            state.vey = state.wey
+          }
         }
         break
       case 10: // EMR_SETWINDOWORGEX
@@ -371,6 +386,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 16) {
           state.vex = view.getInt32(off + 8, true)
           state.vey = view.getInt32(off + 12, true)
+          hasViewportExt = true
         }
         break
       case 12: // EMR_SETVIEWPORTORGEX
@@ -600,13 +616,16 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const isPoly = rtype === 3 || rtype === 86
           if (pts.length > 0) {
             const d = isBez
-              ? bezierD(pts, isTo)
+              ? bezierD(pts, isTo, inPath && pathParts.length > 0)
               : isTo
               ? (() => {
-                const [sx, sy] = mapPt(state, state.cx, state.cy)
-                return `M${shown(sx)} ${shown(sy)}${
-                  Arr.join(Arr.map(pts, ([px, py]) => `L${shown(px)} ${shown(py)}`), "")
-                }`
+                const prefix = inPath && pathParts.length > 0
+                  ? ""
+                  : (() => {
+                    const [sx, sy] = mapPt(state, state.cx, state.cy)
+                    return `M${shown(sx)} ${shown(sy)}`
+                  })()
+                return `${prefix}${Arr.join(Arr.map(pts, ([px, py]) => `L${shown(px)} ${shown(py)}`), "")}`
               })()
               : polyD(pts, isPoly)
             if (isTo && count > 0) {
@@ -680,7 +699,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           pathParts = []
         }
         break
-      case 75: // EMR_INTERSECTCLIPRECT
+      case 30: // EMR_INTERSECTCLIPRECT
         if (rsize >= 24) {
           const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
           const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
@@ -691,6 +710,25 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }" height="${shown(Math.abs(y2 - y1))}"/></clipPath>`
           )
           state.clipId = id
+        }
+        break
+      case 75: // EMR_EXTSELECTCLIPRGN
+        if (rsize >= 16) {
+          const cbRgnData = view.getUint32(off + 8, true)
+          const iMode = view.getUint32(off + 12, true)
+          if (iMode === 5 && cbRgnData === 0) {
+            state.clipId = undefined
+          } else if (cbRgnData >= 32 && off + 16 + 32 <= end) {
+            const [x1, y1] = mapPt(state, view.getInt32(off + 32, true), view.getInt32(off + 36, true))
+            const [x2, y2] = mapPt(state, view.getInt32(off + 40, true), view.getInt32(off + 44, true))
+            const id = `c${clipCount++}`
+            defs.push(
+              `<clipPath id="${id}"><rect x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
+                shown(Math.abs(x2 - x1))
+              }" height="${shown(Math.abs(y2 - y1))}"/></clipPath>`
+            )
+            state.clipId = id
+          }
         }
         break
       case 81: // EMR_STRETCHDIBITS
@@ -726,24 +764,47 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const dy = view.getInt32(off + 28, true)
           const cxDest = view.getInt32(off + 32, true)
           const cyDest = view.getInt32(off + 36, true)
+          const dwRop = view.getUint32(off + 40, true)
           const offBmi = view.getUint32(off + 84, true)
           const cbBmi = view.getUint32(off + 88, true)
           const offBits = view.getUint32(off + 92, true)
           const cbBits = view.getUint32(off + 96, true)
+          const [x1, y1] = mapPt(state, dx, dy)
+          const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
+          const rx = Math.min(x1, x2)
+          const ry = Math.min(y1, y2)
+          const rw = Math.abs(x2 - x1)
+          const rh = Math.abs(y2 - y1)
           if (cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end) {
             const dib = new Uint8Array(cbBmi + cbBits)
             dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi)
             if (href !== undefined) {
-              const [x1, y1] = mapPt(state, dx, dy)
-              const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
               emit(
-                `<image href="${href}" x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
-                  shown(Math.abs(x2 - x1))
-                }" height="${shown(Math.abs(y2 - y1))}" preserveAspectRatio="none"/>`
+                `<image href="${href}" x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
+                  shown(rh)
+                }" preserveAspectRatio="none"/>`
               )
             }
+          } else if (dwRop === 0x00f00021) {
+            emit(
+              `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${shown(rh)}"${
+                fillAttrs(state)
+              } stroke="none"/>`
+            )
+          } else if (dwRop === 0x00ff0062) {
+            emit(
+              `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
+                shown(rh)
+              }" fill="#ffffff" stroke="none"/>`
+            )
+          } else if (dwRop === 0x00000042) {
+            emit(
+              `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
+                shown(rh)
+              }" fill="#000000" stroke="none"/>`
+            )
           }
         }
         break
@@ -1094,11 +1155,25 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x0a32: // META_EXTTEXTOUT
         if (rsize >= 14) {
-          const y = view.getInt16(p, true)
-          const x = view.getInt16(p + 2, true)
+          const rawY = view.getInt16(p, true)
+          const rawX = view.getInt16(p + 2, true)
+          const useCp = (state.textAlign & 0x01) !== 0
+          const x = useCp ? state.cx : rawX
+          const y = useCp ? state.cy : rawY
           const len = view.getUint16(p + 4, true)
           const fwOpts = view.getUint16(p + 6, true)
           const hasRect = (fwOpts & 0x06) !== 0
+          if ((fwOpts & 0x02) !== 0 && rsize >= 22) {
+            const rl = view.getInt16(p + 8, true)
+            const rt = view.getInt16(p + 10, true)
+            const rr = view.getInt16(p + 12, true)
+            const rb = view.getInt16(p + 14, true)
+            emit(
+              `<rect x="${shown(Math.min(rl, rr))}" y="${shown(Math.min(rt, rb))}" width="${
+                shown(Math.abs(rr - rl))
+              }" height="${shown(Math.abs(rb - rt))}" fill="${state.bkColor}" stroke="none"/>`
+            )
+          }
           const strOff = p + 8 + (hasRect ? 8 : 0)
           if (len > 0 && strOff + len <= off + rsize) {
             const text = readNullTerminatedAscii(bytes, strOff, len)
