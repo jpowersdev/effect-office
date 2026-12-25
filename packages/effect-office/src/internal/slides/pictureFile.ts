@@ -448,6 +448,10 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         const c = cmpPair(minArg, maxArg)
         if (c !== undefined && c >= 0) return minArg
       }
+      if (minArg !== undefined) {
+        const cmv = cmpPair(minArg, valArg)
+        if (cmv !== undefined && cmv >= 0) return minArg
+      }
       const upper = maxArg !== undefined ? evalMin([valArg, maxArg]) : valArg
       return minArg !== undefined ? evalMax([minArg, upper]) : upper
     }

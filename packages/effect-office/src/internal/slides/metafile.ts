@@ -1952,169 +1952,141 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
               }
               let pairMaxNeeded = singleNeeded
-              let hasExactPartner = false
               for (const m of manyList) {
-                if (m.abs === singleAbs) hasExactPartner = true
                 if (m.abs >= singleAbs && m.needed > pairMaxNeeded) pairMaxNeeded = m.needed
               }
-              if (hasExactPartner) {
-                const pairShift = pairMaxNeeded > maxPerEntry
-                  ? ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n
-                  : 0n
-                const floor = nonOverSum + 2n
-                if (pairShift > 0n && singleAbs - pairShift >= floor) {
-                  const pairTarget = singleAbs - pairShift
-                  shiftByKey.set(singleKey, pairShift)
-                  const restMany: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
-                  for (const item of manyList) {
-                    if (item.abs === singleAbs || item.abs - pairShift >= floor) {
-                      shiftByKey.set(item.key, pairShift)
-                    } else {
-                      restMany.push(item)
-                    }
+              const floor = nonOverSum + 2n
+              // Round pairShift up to a multiple of 4 when possible so both mod-2 and mod-4 parities
+              // are preserved (e.g. 40002 = 2*20001 stays 2 mod 4 so equal odd halves still sum to it).
+              let pairShift = pairMaxNeeded > maxPerEntry
+                ? ((pairMaxNeeded - maxPerEntry + 3n) / 4n) * 4n
+                : 0n
+              if (pairShift > 0n && singleAbs - pairShift < floor) {
+                pairShift = ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n
+              }
+              if (pairShift > 0n && singleAbs - pairShift >= floor) {
+                const pairTarget = singleAbs - pairShift
+                shiftByKey.set(singleKey, pairShift)
+                const restMany: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
+                for (const item of manyList) {
+                  if (item.abs === singleAbs || item.abs - pairShift >= floor) {
+                    shiftByKey.set(item.key, pairShift)
+                  } else {
+                    restMany.push(item)
                   }
-                  const handledRestKeys = new Set<string>()
-                  const shiftByAbs = new Map<bigint, bigint>()
-                  const distributeShift = (
-                    subset: ReadonlyArray<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
-                  ): boolean => {
-                    let rMinSum = 0n
-                    let rMaxSum = 0n
-                    const rBounds: Array<{ readonly key: string; readonly abs: bigint; minS: bigint; maxS: bigint }> =
-                      []
-                    for (const item of subset) {
-                      const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                      const maxRaw = item.abs - floor
-                      const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
-                      if (maxS < minS) return false
-                      rMinSum += minS
-                      rMaxSum += maxS
-                      rBounds.push({ key: item.key, abs: item.abs, minS, maxS })
-                    }
-                    if (pairShift < rMinSum || pairShift > rMaxSum) return false
-                    const chosenShifts = Arr.map(rBounds, (b) => b.minS)
-                    let extra = pairShift - rMinSum
-                    // Distribute extra evenly across entries so equal magnitudes receive equal shifts
-                    while (extra > 0n) {
-                      let activeCount = 0n
-                      for (let i = 0; i < rBounds.length; i++) {
-                        if (chosenShifts[i]! + 2n <= rBounds[i]!.maxS) activeCount++
-                      }
-                      if (activeCount === 0n) break
-                      const step = ((extra / activeCount) / 2n) * 2n
-                      const unit = step >= 2n ? step : 2n
-                      let progressed = false
-                      for (let i = 0; i < rBounds.length && extra > 0n; i++) {
-                        const room = rBounds[i]!.maxS - chosenShifts[i]!
-                        if (room < 2n) continue
-                        let add = unit < room ? unit : room
-                        if (add > extra) add = extra
-                        add = (add / 2n) * 2n
-                        if (add >= 2n) {
-                          chosenShifts[i] = chosenShifts[i]! + add
-                          extra -= add
-                          progressed = true
-                        }
-                      }
-                      if (!progressed) break
-                    }
-                    if (extra !== 0n) return false
-                    for (let i = 0; i < rBounds.length; i++) {
-                      const b = rBounds[i]!
-                      const chosen = chosenShifts[i]!
-                      shiftByKey.set(b.key, chosen)
-                      if (!shiftByAbs.has(b.abs)) shiftByAbs.set(b.abs, chosen)
-                      handledRestKeys.add(b.key)
-                    }
-                    return true
-                  }
-                  if (restMany.length >= 2) {
-                    let restAbsSum = 0n
-                    for (const item of restMany) restAbsSum += item.abs
-                    const fullDiff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
-                    if (fullDiff <= nonOverSum) {
-                      distributeShift(restMany)
-                    } else if (restMany.length <= 16) {
-                      // Search cancelling subsets of any size 2..restMany.length in restMany
-                      const chosen: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
-                      let visits = 0
-                      const findSubset = (startIdx: number, accSum: bigint, targetLen: number): boolean => {
-                        if (++visits > 20000) return false
-                        if (chosen.length === targetLen) {
-                          const d = singleAbs > accSum ? singleAbs - accSum : accSum - singleAbs
-                          return d <= nonOverSum && distributeShift(chosen)
-                        }
-                        for (let idx = startIdx; idx < restMany.length; idx++) {
-                          const it = restMany[idx]!
-                          if (handledRestKeys.has(it.key)) continue
-                          if (accSum + it.abs > singleAbs + nonOverSum) continue
-                          chosen.push(it)
-                          if (findSubset(idx + 1, accSum + it.abs, targetLen)) return true
-                          chosen.pop()
-                        }
-                        return false
-                      }
-                      for (let sz = 2; sz <= restMany.length && visits <= 20000; sz++) {
-                        while (findSubset(0, 0n, sz)) {
-                          chosen.length = 0
-                        }
-                        chosen.length = 0
-                      }
-                    }
-                  }
-                  for (const item of restMany) {
-                    if (handledRestKeys.has(item.key)) continue
-                    const sameAbsShift = shiftByAbs.get(item.abs)
-                    if (sameAbsShift !== undefined && item.abs - sameAbsShift >= floor) {
-                      shiftByKey.set(item.key, sameAbsShift)
-                      continue
-                    }
-                    let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                    if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
-                    if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
-                  }
-                  canUniformShift = true
                 }
-              } else {
-                let manyAbsSum = 0n
-                for (const item of manyList) manyAbsSum += item.abs
-                const diffFromCancel = singleAbs > manyAbsSum ? singleAbs - manyAbsSum : manyAbsSum - singleAbs
-                if (manyList.length === 1 || diffFromCancel <= nonOverSum) {
-                  const floor = nonOverSum + 2n
-                  const singleNeedMin = singleNeeded > maxPerEntry
-                    ? ((singleNeeded - maxPerEntry + 1n) / 2n) * 2n
-                    : 0n
-                  let manyMinSum = 0n
-                  let manyMaxSum = 0n
-                  const manyBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
-                  let feasible = true
-                  for (const item of manyList) {
+                const handledRestKeys = new Set<string>()
+                const shiftByAbs = new Map<bigint, bigint>()
+                const distributeShift = (
+                  subset: ReadonlyArray<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
+                ): boolean => {
+                  let rMinSum = 0n
+                  let rMaxSum = 0n
+                  const rBounds: Array<{ readonly key: string; readonly abs: bigint; minS: bigint; maxS: bigint }> = []
+                  for (const item of subset) {
                     const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
                     const maxRaw = item.abs - floor
                     const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
-                    if (maxS < minS) {
-                      feasible = false
-                      break
-                    }
-                    manyMinSum += minS
-                    manyMaxSum += maxS
-                    manyBounds.push({ key: item.key, minS, maxS })
+                    if (maxS < minS) return false
+                    rMinSum += minS
+                    rMaxSum += maxS
+                    rBounds.push({ key: item.key, abs: item.abs, minS, maxS })
                   }
-                  const singleMaxRaw = singleAbs - floor
-                  const singleMaxS = singleMaxRaw >= 0n ? (singleMaxRaw / 2n) * 2n : -1n
-                  const targetTotalS = singleNeedMin > manyMinSum ? singleNeedMin : manyMinSum
-                  if (feasible && targetTotalS > 0n && targetTotalS <= singleMaxS && targetTotalS <= manyMaxSum) {
-                    let extra = targetTotalS - manyMinSum
-                    for (const b of manyBounds) {
-                      const room = b.maxS - b.minS
-                      const add = extra < room ? extra : room
-                      shiftByKey.set(b.key, b.minS + add)
-                      extra -= add
+                  if (pairShift < rMinSum || pairShift > rMaxSum) return false
+                  const chosenShifts = Arr.map(rBounds, (b) => b.minS)
+                  let extra = pairShift - rMinSum
+                  // Distribute extra evenly across entries so equal magnitudes receive equal shifts
+                  while (extra > 0n) {
+                    let activeCount = 0n
+                    for (let i = 0; i < rBounds.length; i++) {
+                      if (chosenShifts[i]! + 2n <= rBounds[i]!.maxS) activeCount++
                     }
-                    shiftByKey.set(singleKey, targetTotalS)
-                    canUniformShift = true
+                    if (activeCount === 0n) break
+                    const step = ((extra / activeCount) / 2n) * 2n
+                    const unit = step >= 2n ? step : 2n
+                    let progressed = false
+                    for (let i = 0; i < rBounds.length && extra > 0n; i++) {
+                      const room = rBounds[i]!.maxS - chosenShifts[i]!
+                      if (room < 2n) continue
+                      let add = unit < room ? unit : room
+                      if (add > extra) add = extra
+                      add = (add / 2n) * 2n
+                      if (add >= 2n) {
+                        chosenShifts[i] = chosenShifts[i]! + add
+                        extra -= add
+                        progressed = true
+                      }
+                    }
+                    if (!progressed) break
+                  }
+                  if (extra !== 0n) return false
+                  for (let i = 0; i < rBounds.length; i++) {
+                    const b = rBounds[i]!
+                    const chosen = chosenShifts[i]!
+                    shiftByKey.set(b.key, chosen)
+                    if (!shiftByAbs.has(b.abs)) shiftByAbs.set(b.abs, chosen)
+                    handledRestKeys.add(b.key)
+                  }
+                  return true
+                }
+                if (restMany.length >= 2) {
+                  let restAbsSum = 0n
+                  for (const item of restMany) restAbsSum += item.abs
+                  const fullDiff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
+                  if (fullDiff <= nonOverSum) {
+                    distributeShift(restMany)
+                  } else {
+                    // Group restMany by distinct magnitude so duplicate counts don't blow up subset search
+                    const byAbs = new Map<
+                      bigint,
+                      Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
+                    >()
+                    for (const it of restMany) {
+                      const list = byAbs.get(it.abs)
+                      if (list !== undefined) list.push(it)
+                      else byAbs.set(it.abs, [it])
+                    }
+                    const groups = Array.from(byAbs.entries())
+                    if (groups.length <= 16) {
+                      const picked: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
+                      let visits = 0
+                      const searchGroups = (gIdx: number, accSum: bigint): boolean => {
+                        if (++visits > 20000) return false
+                        if (picked.length >= 2) {
+                          const d = singleAbs > accSum ? singleAbs - accSum : accSum - singleAbs
+                          if (d <= nonOverSum && distributeShift(picked)) return true
+                        }
+                        if (gIdx >= groups.length) return false
+                        const [absVal, items] = groups[gIdx]!
+                        const avail = Arr.filter(items, (it) => !handledRestKeys.has(it.key))
+                        // Try taking cnt items from this group (from avail.length down to 0)
+                        for (let cnt = avail.length; cnt >= 0; cnt--) {
+                          const nextSum = accSum + absVal * BigInt(cnt)
+                          if (nextSum > singleAbs + nonOverSum) continue
+                          for (let c = 0; c < cnt; c++) picked.push(avail[c]!)
+                          if (searchGroups(gIdx + 1, nextSum)) return true
+                          picked.length -= cnt
+                        }
+                        return false
+                      }
+                      while (searchGroups(0, 0n)) {
+                        picked.length = 0
+                      }
+                    }
                   }
                 }
+                for (const item of restMany) {
+                  if (handledRestKeys.has(item.key)) continue
+                  const sameAbsShift = shiftByAbs.get(item.abs)
+                  if (sameAbsShift !== undefined && item.abs - sameAbsShift >= floor) {
+                    shiftByKey.set(item.key, sameAbsShift)
+                    continue
+                  }
+                  let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                  if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
+                  if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
+                }
+                canUniformShift = true
               }
             }
             const bigMags: Array<bigint> = []
