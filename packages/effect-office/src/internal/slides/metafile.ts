@@ -39,6 +39,8 @@ interface GdiFont {
   readonly family: string
   readonly bold: boolean
   readonly italic: boolean
+  readonly underline?: boolean | undefined
+  readonly strikeout?: boolean | undefined
   readonly escapement: number
   readonly charSet?: number | undefined
 }
@@ -270,6 +272,16 @@ const win1252Extra: Readonly<Record<number, number>> = {
   0x9f: 0x0178
 }
 
+const isDbcsLead = (charSet: number | undefined, b: number): boolean => {
+  if (charSet === 128) {
+    return Num.between(b, { minimum: 0x81, maximum: 0x9f }) || Num.between(b, { minimum: 0xe0, maximum: 0xfc })
+  }
+  if (charSet === 129 || charSet === 134 || charSet === 136) {
+    return Num.between(b, { minimum: 0x81, maximum: 0xfe })
+  }
+  return false
+}
+
 const charsetEncoding = (charSet: number | undefined): string | undefined => {
   switch (charSet) {
     case 128:
@@ -418,9 +430,13 @@ const textElement = (
       yAttr = Arr.join(ys, " ")
     }
   }
+  const decoParts: Array<string> = []
+  if (s.font.underline === true) decoParts.push("underline")
+  if (s.font.strikeout === true) decoParts.push("line-through")
+  const deco = decoParts.length > 0 ? ` text-decoration="${Arr.join(decoParts, " ")}"` : ""
   return `<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
     shown(size)
-  }" text-anchor="${anchor}"${weight}${style}${rot}>${escaped(trimmed)}</text>`
+  }" text-anchor="${anchor}"${weight}${style}${deco}${rot}>${escaped(trimmed)}</text>`
 }
 
 const arcPathD = (
@@ -1028,9 +1044,21 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const escapement = view.getInt32(off + 20, true)
           const weight = view.getInt32(off + 28, true)
           const italic = bytes[off + 32] !== 0
+          const underline = bytes[off + 33] !== 0
+          const strikeout = bytes[off + 34] !== 0
           const charSet = bytes[off + 35]
           const family = readUtf16Le(bytes, off + 40, Math.min(32, Math.floor(Math.max(0, end - (off + 40)) / 2)))
-          objects.set(ih, { _tag: "Font", height, family, bold: weight >= 600, italic, escapement, charSet })
+          objects.set(ih, {
+            _tag: "Font",
+            height,
+            family,
+            bold: weight >= 600,
+            italic,
+            underline,
+            strikeout,
+            escapement,
+            charSet
+          })
         }
         break
       case 40: // EMR_DELETEOBJECT
@@ -1849,13 +1877,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const sin = Math.sin(rad)
               const rawSteps: Array<readonly [number, number]> = []
               const cs = state.font.charSet
-              const isDbcs = rtype === 83 && !isGlyphIndex && (cs === 128 || cs === 129 || cs === 134 || cs === 136)
-              const isLead = (b: number): boolean =>
-                cs === 128
-                  ? Num.between(b, { minimum: 0x81, maximum: 0x9f }) || Num.between(b, { minimum: 0xe0, maximum: 0xfc })
-                  : Num.between(b, { minimum: 0x81, maximum: 0xfe })
+              const isDbcs = rtype === 83 && !isGlyphIndex
               for (let i = 0; i < chars;) {
-                const span = isDbcs && i + 1 < maxChars && isLead(bytes[off + offStr + i]!) ? 2 : 1
+                const span = isDbcs && i + 1 < maxChars && isDbcsLead(cs, bytes[off + offStr + i]!) ? 2 : 1
                 let dxi = 0
                 let dyi = 0
                 for (let k = 0; k < span && i + k < chars; k++) {
@@ -2119,9 +2143,21 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const escapement = view.getInt16(p + 4, true)
           const weight = view.getInt16(p + 8, true)
           const italic = bytes[p + 10] !== 0
+          const underline = bytes[p + 11] !== 0
+          const strikeout = bytes[p + 12] !== 0
           const charSet = bytes[p + 13]
           const family = readNullTerminatedAscii(bytes, p + 18, Math.min(32, rsize - 24), charSet)
-          addObj({ _tag: "Font", height, family, bold: weight >= 600, italic, escapement, charSet })
+          addObj({
+            _tag: "Font",
+            height,
+            family,
+            bold: weight >= 600,
+            italic,
+            underline,
+            strikeout,
+            escapement,
+            charSet
+          })
         }
         break
       case 0x00f7: // META_CREATEPALETTE
@@ -2364,8 +2400,11 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             if (dxOff + len * 2 <= off + rsize) {
               let sum = 0
               dxArr = []
-              for (let i = 0; i < len; i++) {
-                const dxi = view.getInt16(dxOff + i * 2, true)
+              for (let i = 0; i < len;) {
+                const span = i + 1 < len && isDbcsLead(state.font.charSet, bytes[strOff + i]!) ? 2 : 1
+                let dxi = 0
+                for (let k = 0; k < span && i + k < len; k++) dxi += view.getInt16(dxOff + (i + k) * 2, true)
+                i += span
                 sum += dxi
                 dxArr.push(dxi)
               }

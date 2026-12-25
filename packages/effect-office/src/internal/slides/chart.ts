@@ -2286,7 +2286,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const sym = resolveSeriesMarkerSymbol(plot, s, cIdx) ?? "none"
         const mSize = s.marker?.size ?? 5
         const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-        const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
+        const mLine = s.marker?.spPr === undefined ? line : readSpLine(s.marker.spPr, drawing, line)
 
         for (const pt of allPoints) {
           const dPt = s.points.get(pt.i)
