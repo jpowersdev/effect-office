@@ -362,9 +362,8 @@ const textElement = (
   y: number,
   text: string,
   minStroke: number,
-  dxValues?: ReadonlyArray<number>,
-  dyValues?: ReadonlyArray<number>,
-  glyphPositions?: ReadonlyArray<readonly [number, number]>
+  dxLog?: ReadonlyArray<number>,
+  dyLog?: ReadonlyArray<number>
 ): string => {
   if (
     text === "" ||
@@ -374,73 +373,63 @@ const textElement = (
   const [px, py] = mapPt(s, x, y)
   const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
   const vyScale = Option.getOrElse(Num.divide(s.vey, s.wey), () => 1)
-  const fontScaleX = Math.hypot(s.m11 * vxScale, s.m12 * vyScale) || 1
-  const fontScaleY = Math.hypot(s.m21 * vxScale, s.m22 * vyScale) || 1
-  const aspect = fontScaleX / fontScaleY
-  const stretchX = Number.isFinite(aspect) && aspect > 0 && Math.abs(aspect - 1) > 1e-4 ? aspect : 1
-  const size = Math.max(minStroke * 4, (Math.abs(s.font.height) || 12) * fontScaleY)
+  const a = s.m11 * vxScale
+  const b = s.m12 * vyScale
+  const c = s.m21 * vxScale
+  const d = s.m22 * vyScale
+  const rad = -s.font.escapement * Math.PI / 1800
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const mA = a * cos + c * sin
+  const mB = b * cos + d * sin
+  const mC = -a * sin + c * cos
+  const mD = -b * sin + d * cos
+  const isIdentity = Math.abs(mA - 1) < 1e-6 && Math.abs(mB) < 1e-6 && Math.abs(mC) < 1e-6 && Math.abs(mD - 1) < 1e-6
+  const scaleY = Math.hypot(mC, mD) || 1
+  const rawLogSize = Math.abs(s.font.height) || 12
+  const size = Math.max(minStroke * 4 / scaleY, rawLogSize)
   const hAlign = s.textAlign & 0x06
+  const alignFrac = hAlign === 0x06 ? 0.5 : hAlign === 0x02 ? 1 : 0
   let anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
   const vAlign = s.textAlign & 0x18
   const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
-  const worldDeg = s.m12 !== 0 || s.m21 !== 0 || s.m11 * vxScale < 0
-    ? Math.atan2(s.m12 * vyScale, s.m11 * vxScale) * 180 / Math.PI
-    : 0
-  const totalDeg = worldDeg - s.font.escapement / 10
-  const rot = Math.abs(totalDeg) > 1e-4 ? ` transform="rotate(${shown(totalDeg)} ${shown(px)} ${shown(py)})"` : ""
-  const textTransform = stretchX !== 1
-    ? ` transform="translate(${shown(px)} ${shown(py)})${
-      Math.abs(totalDeg) > 1e-4 ? ` rotate(${shown(totalDeg)})` : ""
-    } scale(${shown(stretchX)} 1) translate(${shown(-px)} ${shown(-py)})"`
-    : rot
+  const ox = isIdentity ? px : 0
+  const oy = isIdentity ? py : 0
   const weight = s.font.bold ? ` font-weight="bold"` : ""
   const style = s.font.italic ? ` font-style="italic"` : ""
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
-  let xAttr = shown(px)
-  let yAttr = shown(py + dy)
-  if (glyphPositions !== undefined && glyphPositions.length >= trimmed.length && trimmed.length >= 1) {
+  let xAttr = shown(ox)
+  let yAttr = shown(oy + dy)
+  const hasDx = dxLog !== undefined && dxLog.length >= trimmed.length && trimmed.length >= 1
+  const hasDy = dyLog !== undefined && dyLog.length >= trimmed.length && trimmed.length >= 1 &&
+    Arr.some(dyLog, (v) => v !== 0)
+  let startU = ox
+  let startV = oy
+  if (hasDx || hasDy) {
+    let totalDx = 0
+    let totalDy = 0
+    if (dxLog !== undefined) {
+      for (let i = 0; i < dxLog.length; i++) totalDx += dxLog[i]!
+    }
+    if (dyLog !== undefined) {
+      for (let i = 0; i < dyLog.length; i++) totalDy += dyLog[i]!
+    }
+    startU = ox - totalDx * alignFrac
+    startV = oy - totalDy * alignFrac
     anchor = "start"
-    const invRad = -totalDeg * Math.PI / 180
-    const cos = Math.cos(invRad)
-    const sin = Math.sin(invRad)
-    const xs: Array<string> = []
-    const ys: Array<string> = []
-    for (let i = 0; i < trimmed.length; i++) {
-      const [gx, gy] = glyphPositions[i]!
-      const rx = gx - px
-      const ry = gy - py
-      xs.push(shown(px + (rx * cos - ry * sin) / stretchX))
-      ys.push(shown(py + dy + rx * sin + ry * cos))
+    const xs: Array<string> = [shown(startU)]
+    let curU = startU
+    for (let i = 0; i < trimmed.length - 1; i++) {
+      curU += dxLog?.[i] ?? 0
+      xs.push(shown(curU))
     }
     xAttr = Arr.join(xs, " ")
-    yAttr = Arr.join(ys, " ")
-  } else {
-    if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length >= 1) {
-      let totalAdv = 0
-      for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
-      const startX = hAlign === 0x06
-        ? px - (totalAdv / 2) / stretchX
-        : hAlign === 0x02
-        ? px - totalAdv / stretchX
-        : px
-      anchor = "start"
-      const xs: Array<string> = [shown(startX)]
-      let cur = startX
+    if (hasDy) {
+      const ys: Array<string> = [shown(startV + dy)]
+      let curV = startV + dy
       for (let i = 0; i < trimmed.length - 1; i++) {
-        cur += dxValues[i]! / stretchX
-        xs.push(shown(cur))
-      }
-      xAttr = Arr.join(xs, " ")
-    }
-    if (
-      dyValues !== undefined && dyValues.length >= trimmed.length && trimmed.length > 1 &&
-      Arr.some(dyValues, (v) => v !== 0)
-    ) {
-      const ys: Array<string> = [shown(py + dy)]
-      let curY = py + dy
-      for (let i = 0; i < trimmed.length - 1; i++) {
-        curY += dyValues[i]!
-        ys.push(shown(curY))
+        curV += dyLog?.[i] ?? 0
+        ys.push(shown(curV))
       }
       yAttr = Arr.join(ys, " ")
     }
@@ -452,56 +441,61 @@ const textElement = (
   let bgRect = ""
   if (s.bkMode === 2) {
     const bgH = size * 1.15
-    if (glyphPositions !== undefined && glyphPositions.length >= trimmed.length && trimmed.length >= 1) {
-      const invRad = -totalDeg * Math.PI / 180
-      const cos = Math.cos(invRad)
-      const sin = Math.sin(invRad)
+    if (hasDy) {
       const bgRects: Array<string> = []
+      let curU = startU
+      let curV = startV
       for (let i = 0; i < trimmed.length;) {
         const hi = Option.getOrElse(Str.charCodeAt(i)(trimmed), () => 0)
         const lo = Option.getOrElse(Str.charCodeAt(i + 1)(trimmed), () => 0)
         const isPair = i + 1 < trimmed.length &&
           Num.between(hi, { minimum: 0xd800, maximum: 0xdbff }) &&
           Num.between(lo, { minimum: 0xdc00, maximum: 0xdfff })
-        const [gx, gy] = glyphPositions[i]!
-        const rx = gx - px
-        const ry = gy - py
-        const bx = px + rx * cos - ry * sin
-        const by = py + dy + rx * sin + ry * cos - size * 0.85
-        const rawDx = isPair
-          ? (dxValues?.[i] ?? 0) + (dxValues?.[i + 1] ?? 0)
-          : (dxValues?.[i] ?? size * 0.6)
-        const bw = Math.max(size * 0.6, Math.abs(rawDx))
+        const stepX = isPair
+          ? (dxLog?.[i] ?? 0) + (dxLog?.[i + 1] ?? 0)
+          : (dxLog?.[i] ?? size * 0.6)
+        const stepY = isPair
+          ? (dyLog?.[i] ?? 0) + (dyLog?.[i + 1] ?? 0)
+          : (dyLog?.[i] ?? 0)
+        const bw = Math.max(size * 0.6, Math.abs(stepX))
         if (bw > 0 && bgH > 0) {
           bgRects.push(
-            `<rect x="${shown(bx)}" y="${shown(by)}" width="${shown(bw)}" height="${
+            `<rect x="${shown(curU)}" y="${shown(curV + dy - size * 0.85)}" width="${shown(bw)}" height="${
               shown(bgH)
-            }" fill="${s.bkColor}" stroke="none"${rot}/>`
+            }" fill="${s.bkColor}" stroke="none"/>`
           )
         }
+        curU += stepX
+        curV += stepY
         i += isPair ? 2 : 1
       }
       bgRect = Arr.join(bgRects, "")
     } else {
       let totalAdv = 0
-      if (dxValues !== undefined && dxValues.length > 0) {
-        for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
+      if (dxLog !== undefined && dxLog.length > 0) {
+        for (let i = 0; i < dxLog.length; i++) totalAdv += dxLog[i]!
       } else {
         totalAdv = trimmed.length * size * 0.6
       }
       const bgW = Math.max(0, totalAdv)
-      const bgX = hAlign === 0x06 ? px - bgW / 2 : hAlign === 0x02 ? px - bgW : px
-      const bgY = py + dy - size * 0.85
+      const bgX = ox - bgW * alignFrac
+      const bgY = oy + dy - size * 0.85
       if (bgW > 0 && bgH > 0) {
         bgRect = `<rect x="${shown(bgX)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
           shown(bgH)
-        }" fill="${s.bkColor}" stroke="none"${rot}/>`
+        }" fill="${s.bkColor}" stroke="none"/>`
       }
     }
   }
-  return `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
-    shown(size)
-  }" text-anchor="${anchor}"${weight}${style}${deco}${textTransform}>${escaped(trimmed)}</text>`
+  const inner =
+    `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
+      shown(size)
+    }" text-anchor="${anchor}"${weight}${style}${deco}>${escaped(trimmed)}</text>`
+  return isIdentity
+    ? inner
+    : `<g transform="matrix(${shown(mA, 6)} ${shown(mB, 6)} ${shown(mC, 6)} ${shown(mD, 6)} ${shown(px)} ${
+      shown(py)
+    })">${inner}</g>`
 }
 
 const arcPathD = (
@@ -1921,26 +1915,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               : readNullTerminatedAscii(bytes, off + offStr, maxChars, state.font.charSet)
             let dxRawSum: number | undefined
             let dyRawSum = 0
-            let dxScaled: Array<number> | undefined
-            let dyScaled: Array<number> | undefined
-            let glyphPositions: Array<readonly [number, number]> | undefined
+            let dxLog: Array<number> | undefined
+            let dyLog: Array<number> | undefined
             const isPdy = (fOptions & 0x2000) !== 0
             const strideBytes = isPdy ? 8 : 4
             if (offDx > 0 && off + offDx + chars * strideBytes <= end) {
-              const vxScale = Math.abs(Option.getOrElse(Num.divide(state.vex, state.wex), () => 1))
-              const vyScale = Math.abs(Option.getOrElse(Num.divide(state.vey, state.wey), () => 1))
-              const scaleX = Math.hypot(state.m11 * vxScale, state.m12 * vyScale) || 1
-              const scaleY = Math.hypot(state.m21 * vxScale, state.m22 * vyScale) || 1
               dxRawSum = 0
-              dxScaled = []
-              if (isPdy) {
-                dyScaled = []
-                glyphPositions = []
-              }
-              const rad = -state.font.escapement * Math.PI / 1800
-              const cos = Math.cos(rad)
-              const sin = Math.sin(rad)
-              const rawSteps: Array<readonly [number, number]> = []
+              dxLog = []
+              if (isPdy) dyLog = []
               const cs = state.font.charSet
               const isDbcs = rtype === 83 && !isGlyphIndex
               for (let i = 0; i < chars;) {
@@ -1953,28 +1935,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
                 i += span
                 dxRawSum += dxi
-                dxScaled.push(dxi * scaleX)
+                dxLog.push(dxi)
                 if (isPdy) {
                   dyRawSum += dyi
-                  dyScaled!.push(dyi * scaleY)
-                  rawSteps.push([dxi * cos - dyi * sin, dxi * sin + dyi * cos])
-                }
-              }
-              if (isPdy) {
-                let totLx = 0
-                let totLy = 0
-                for (const [lx, ly] of rawSteps) {
-                  totLx += lx
-                  totLy += ly
-                }
-                const hAlign = state.textAlign & 0x06
-                const alignFrac = hAlign === 0x06 ? 0.5 : hAlign === 0x02 ? 1 : 0
-                let logX = rx - totLx * alignFrac
-                let logY = ry - totLy * alignFrac
-                for (const [lx, ly] of rawSteps) {
-                  glyphPositions!.push(mapPt(state, logX, logY))
-                  logX += lx
-                  logY += ly
+                  dyLog!.push(dyi)
                 }
               }
             }
@@ -1989,7 +1953,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               state.cy += Math.round(advX * sin + advY * cos)
             }
             if (isGlyphIndex) break
-            const el = textElement(state, rx, ry, text, minStroke, dxScaled, dyScaled, glyphPositions)
+            const el = textElement(state, rx, ry, text, minStroke, dxLog, dyLog)
             if (el !== "") {
               if ((fOptions & 0x04) !== 0) {
                 const cid = `c${clipCount++}`
