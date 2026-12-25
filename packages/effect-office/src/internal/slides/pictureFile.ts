@@ -109,17 +109,70 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type CalcVal = {
-    readonly value: number
-    readonly scale: number
+    readonly num: bigint
+    readonly den: bigint
     readonly isLength: boolean
     readonly isRelative: boolean
   }
-  const toPt = (c: CalcVal): number => c.value * c.scale
+  const gcdBig = (a: bigint, b: bigint): bigint => {
+    let x = a < 0n ? -a : a
+    let y = b < 0n ? -b : b
+    while (y !== 0n) {
+      const r = x % y
+      x = y
+      y = r
+    }
+    return x
+  }
+  const makeRat = (num: bigint, den: bigint, isLength: boolean, isRelative: boolean): CalcVal | undefined => {
+    if (den === 0n) return undefined
+    let nVal = num
+    let dVal = den
+    if (dVal < 0n) {
+      nVal = -nVal
+      dVal = -dVal
+    }
+    if (nVal === 0n) return { num: 0n, den: 1n, isLength, isRelative }
+    const g = gcdBig(nVal, dVal)
+    nVal /= g
+    dVal /= g
+    if ((nVal < 0n ? -nVal : nVal).toString(2).length > 4096 || dVal.toString(2).length > 4096) return undefined
+    return { num: nVal, den: dVal, isLength, isRelative }
+  }
+  const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined => {
+    const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(rawNum)
+    if (m === null) return undefined
+    const neg = m[1] === "-"
+    const intPart = m[2] ?? ""
+    const fracPart = m[3] ?? ""
+    const digits = intPart + fracPart
+    if (digits === "") return undefined
+    const exp = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
+    if (!Number.isFinite(exp) || Math.abs(exp) > 400) return undefined
+    const rawInt = BigInt(digits)
+    if (rawInt === 0n) return [0n, 1n]
+    const netExp = exp - fracPart.length
+    if (Math.abs(netExp) > 500) return undefined
+    const signed = neg ? -rawInt : rawInt
+    return netExp >= 0
+      ? [signed * (10n ** BigInt(netExp)), 1n]
+      : [signed, 10n ** BigInt(-netExp)]
+  }
   const cmpCalc = (a: CalcVal, b: CalcVal): number => {
-    const maxS = Math.max(a.scale, b.scale)
-    const av = a.scale === maxS ? a.value : a.value * (a.scale / maxS)
-    const bv = b.scale === maxS ? b.value : b.value * (b.scale / maxS)
-    return av < bv ? -1 : av > bv ? 1 : 0
+    const diff = a.num * b.den - b.num * a.den
+    return diff < 0n ? -1 : diff > 0n ? 1 : 0
+  }
+  const ratToNumber = (r: CalcVal): number => {
+    if (r.num <= 0n) return 0
+    const nb = r.num.toString(2).length
+    const db = r.den.toString(2).length
+    const shift = nb - db - 54
+    const scaled = shift >= 0
+      ? Number(r.num / (r.den << BigInt(shift)))
+      : Number((r.num << BigInt(-shift)) / r.den)
+    if (shift > 1000) return (scaled * 2 ** (shift - 512)) * 2 ** 512
+    if (shift < -1000) return (scaled * 2 ** (shift + 512)) * 2 ** -512
+    return scaled * 2 ** shift
   }
   let pos = 0
   const n = expr.length
@@ -183,7 +236,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (minArg !== undefined && minArg.isLength !== valArg.isLength) return undefined
       if (maxArg !== undefined && maxArg.isLength !== valArg.isLength) return undefined
       if (valArg.isRelative || minArg?.isRelative === true || maxArg?.isRelative === true) {
-        return { value: valArg.value, scale: valArg.scale, isLength: valArg.isLength, isRelative: true }
+        return { num: valArg.num, den: valArg.den, isLength: valArg.isLength, isRelative: true }
       }
       let clamped = valArg
       if (maxArg !== undefined && cmpCalc(maxArg, clamped) < 0) clamped = maxArg
@@ -198,7 +251,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (a === undefined || a.isLength !== first.isLength) return undefined
       if (a.isRelative) isRelative = true
     }
-    if (isRelative) return { value: first.value, scale: first.scale, isLength: first.isLength, isRelative: true }
+    if (isRelative) return { num: first.num, den: first.den, isLength: first.isLength, isRelative: true }
     if (fnName === "min") {
       let best = first
       for (let i = 1; i < args.length; i++) {
@@ -214,7 +267,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   }
   const parseExpr = (depth: number): CalcVal | undefined => {
     if (depth > 64) return undefined
-    let left = parseTerm(depth)
+    let left: CalcVal | undefined = parseTerm(depth)
     if (left === undefined) return undefined
     while (pos < n) {
       const saved = pos
@@ -231,20 +284,20 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (!sawWsAfter) return undefined
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
-      const maxS: number = Math.max(left.scale, right.scale)
-      const lv: number = left.scale === maxS ? left.value : left.value * (left.scale / maxS)
-      const rv: number = right.scale === maxS ? right.value : right.value * (right.scale / maxS)
-      left = {
-        value: op === "+" ? lv + rv : lv - rv,
-        scale: maxS,
-        isLength: left.isLength,
-        isRelative: left.isRelative || right.isRelative
+      if (left.isRelative || right.isRelative) {
+        left = { num: 1n, den: 1n, isLength: left.isLength, isRelative: true }
+      } else {
+        const nextNum = op === "+"
+          ? left.num * right.den + right.num * left.den
+          : left.num * right.den - right.num * left.den
+        left = makeRat(nextNum, left.den * right.den, left.isLength, false)
+        if (left === undefined) return undefined
       }
     }
     return left
   }
   const parseTerm = (depth: number): CalcVal | undefined => {
-    let left = parseFactor(depth)
+    let left: CalcVal | undefined = parseFactor(depth)
     if (left === undefined) return undefined
     while (pos < n) {
       const saved = pos
@@ -259,19 +312,19 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (right === undefined) return undefined
       if (op === "*") {
         if (left.isLength && right.isLength) return undefined
-        left = {
-          value: left.value * right.value,
-          scale: left.scale * right.scale,
-          isLength: left.isLength || right.isLength,
-          isRelative: left.isRelative || right.isRelative
+        if (left.isRelative || right.isRelative) {
+          left = { num: 1n, den: 1n, isLength: left.isLength || right.isLength, isRelative: true }
+        } else {
+          left = makeRat(left.num * right.num, left.den * right.den, left.isLength || right.isLength, false)
+          if (left === undefined) return undefined
         }
       } else {
-        if (right.isLength || right.value === 0) return undefined
-        left = {
-          value: left.value / right.value,
-          scale: left.scale / right.scale,
-          isLength: left.isLength,
-          isRelative: left.isRelative || right.isRelative
+        if (right.isLength || right.num === 0n) return undefined
+        if (left.isRelative || right.isRelative) {
+          left = { num: 1n, den: 1n, isLength: left.isLength, isRelative: true }
+        } else {
+          left = makeRat(left.num * right.den, left.den * right.num, left.isLength, false)
+          if (left === undefined) return undefined
         }
       }
     }
@@ -301,11 +354,11 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     const numMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(rest)
     if (numMatch === null) return undefined
     pos += numMatch[0].length
-    const v = Number(numMatch[1])
-    if (!Number.isFinite(v)) return undefined
+    const rat = parseDecimalRat(numMatch[1]!)
+    if (rat === undefined) return undefined
     if (pos < n && expr[pos] === "%") {
       pos++
-      return { value: v, scale: 1, isLength: true, isRelative: true }
+      return { num: rat[0], den: rat[1], isLength: true, isRelative: true }
     }
     let rawUnit: string | undefined
     if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
@@ -314,13 +367,13 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       rawUnit = unitId.ident
       pos = unitId.end
     }
-    if (rawUnit === undefined) return { value: v, scale: 1, isLength: false, isRelative: false }
+    if (rawUnit === undefined) return makeRat(rat[0], rat[1], false, false)
     const unit = Str.toLowerCase(rawUnit)
     if (
       unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
       unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
     ) {
-      return { value: v, scale: 1, isLength: true, isRelative: true }
+      return { num: rat[0], den: rat[1], isLength: true, isRelative: true }
     }
     if (
       unit !== "px" && unit !== "pt" && unit !== "pc" && unit !== "in" &&
@@ -328,26 +381,27 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     ) {
       return undefined
     }
-    const scale = unit === "pt"
-      ? 1
+    const [uNum, uDen]: readonly [bigint, bigint] = unit === "pt"
+      ? [1n, 1n]
       : unit === "pc"
-      ? 12
+      ? [12n, 1n]
       : unit === "in"
-      ? 72
+      ? [72n, 1n]
       : unit === "cm"
-      ? 72 / 2.54
+      ? [3600n, 127n]
       : unit === "mm"
-      ? 72 / 25.4
+      ? [360n, 127n]
       : unit === "q"
-      ? 72 / 101.6
-      : 0.75
-    return { value: v, scale, isLength: true, isRelative: false }
+      ? [90n, 127n]
+      : [3n, 4n]
+    return makeRat(rat[0] * uNum, rat[1] * uDen, true, false)
   }
   const result = parseMathFn(0)
   skipSep()
   if (result === undefined || !result.isLength || pos !== n) return undefined
   if (result.isRelative) return "auto"
-  const finalPt = toPt(result)
+  if (result.num <= 0n) return undefined
+  const finalPt = ratToNumber(result)
   if (!Number.isFinite(finalPt) || finalPt <= 0) return undefined
   return finalPt
 }

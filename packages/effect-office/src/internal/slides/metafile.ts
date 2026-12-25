@@ -626,7 +626,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let inPath = false
   let pathAtCp = false
   let pathParts: Array<string> = []
-  const pathArcTurns = new Map<string, { readonly ccwLoop: string; readonly cwLoop: string; turns: bigint }>()
+  const pathArcTurns = new Map<
+    string,
+    {
+      readonly ccwLoop: string
+      readonly cwLoop: string
+      readonly centerKey: string
+      readonly rx: number
+      readonly ry: number
+      turns: bigint
+    }
+  >()
   const pathDirectTurns = new Map<string, bigint>()
   let pathDirectLoopCount = 0
   let pathArcPartsCount = 0
@@ -1422,6 +1432,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 pathArcTurns.set(key, {
                   ccwLoop: Arr.join(ccwParts, ""),
                   cwLoop: Arr.join(cwParts, ""),
+                  centerKey: `${shown(scx)},${shown(scy)}`,
+                  rx: Math.hypot(srx - scx, sry - scy),
+                  ry: Math.hypot(sux - scx, suy - scy),
                   turns: signedTurns
                 })
               }
@@ -1660,96 +1673,145 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           for (const [key, entry] of pathArcTurns.entries()) {
             totals.set(key, entry.turns + (pathDirectTurns.get(key) ?? 0n))
           }
-          // When all full-turn windings are in pathArcTurns (no direct turns or non-arc shapes),
-          // dividing by an odd GCD (or even GCD/2) preserves all linear combinations AND even-odd parity.
-          let gcdDiv = 1n
+          // Exact O(N) concentric reduction: when all shapes are nested concentric AngleArcs with no
+          // direct turns or other subpaths, cumulative annulus winding S_j maps to T_j in {0, 1, 2},
+          // preserving BOTH nonzero (WINDING) and evenodd (ALTERNATE) fills in <= 2 loops per circle!
+          let concentricHandled = false
           if (pathDirectTurns.size === 0 && pathParts.length === pathArcPartsCount) {
-            let g = 0n
-            for (const t of totals.values()) {
-              if (t !== 0n) g = g === 0n ? (t < 0n ? -t : t) : gcdBig(g, t)
+            const entries = Array.from(pathArcTurns.entries())
+            const firstCenter = entries[0]?.[1].centerKey
+            let allSameCenter = firstCenter !== undefined
+            if (allSameCenter) {
+              for (const [, e] of entries) {
+                if (e.centerKey !== firstCenter) {
+                  allSameCenter = false
+                  break
+                }
+              }
             }
-            if (g > 1n) gcdDiv = g % 2n === 0n ? (g > 2n ? g / 2n : 1n) : g
-          }
-          const maxTotalLoops = 32768n
-          const entryCount = BigInt(Math.max(1, pathArcTurns.size))
-          const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
-          let totalAbsSum = 0n
-          let maxAbs = 0n
-          let minAbs = -1n
-          let posCount = 0
-          let negCount = 0
-          for (const [key, t] of totals.entries()) {
-            const direct = pathDirectTurns.get(key) ?? 0n
-            const st = t / gcdDiv
-            const a = st < 0n ? -st : st
-            totalAbsSum += a === 0n && direct === 0n ? 2n : a
-            if (a > maxAbs) maxAbs = a
-            if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
-            if (st > 0n) posCount++
-            else if (st < 0n) negCount++
-          }
-          // Only clamp/shift when the SUM of all entries actually exceeds maxTotalLoops.
-          const hasOverflow = totalAbsSum > maxTotalLoops
-          // Shifting by a single even constant preserves all subset winding sums ONLY for a single opposite-sign pair.
-          const evenShift = hasOverflow ? ((maxAbs - maxPerEntry + 1n) / 2n) * 2n : 0n
-          const canUniformShift = hasOverflow && posCount === 1 && negCount === 1 && minAbs >= 0n &&
-            minAbs - evenShift >= 2n
-          const bigMags: Array<bigint> = []
-          const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
-          const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
-          if (hasOverflow && !canUniformShift && rankThreshold < maxPerEntry) {
-            for (const t of totals.values()) {
-              const a = (t < 0n ? -t : t) / gcdDiv
-              if (a > rankThreshold && !bigMags.includes(a)) bigMags.push(a)
+            if (allSameCenter) {
+              entries.sort(([, a], [, b]) => b.rx - a.rx || b.ry - a.ry)
+              let strictlyNested = true
+              for (let idx = 1; idx < entries.length; idx++) {
+                if (entries[idx]![1].ry > entries[idx - 1]![1].ry + 1e-6) {
+                  strictlyNested = false
+                  break
+                }
+              }
+              if (strictlyNested) {
+                let cumS = 0n
+                let prevT = 0n
+                for (const [key, entry] of entries) {
+                  cumS += totals.get(key)!
+                  const nextT = cumS === 0n ? 0n : cumS % 2n !== 0n ? 1n : 2n
+                  const delta = nextT - prevT
+                  prevT = nextT
+                  if (delta === 0n) {
+                    pathParts.push(entry.ccwLoop, entry.cwLoop)
+                  } else {
+                    const count = delta < 0n ? Number(-delta) : Number(delta)
+                    const loop = delta > 0n ? entry.ccwLoop : entry.cwLoop
+                    for (let t = 0; t < count; t++) pathParts.push(loop)
+                  }
+                }
+                concentricHandled = true
+              }
             }
-            bigMags.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
           }
-          let totalEmitted = 0n
-          for (const [key, entry] of pathArcTurns.entries()) {
-            const direct = pathDirectTurns.get(key) ?? 0n
-            const total = totals.get(key)! / gcdDiv
-            const absT = total < 0n ? -total : total
-            let target: bigint
-            if (!hasOverflow) {
-              target = total
-            } else if (canUniformShift && absT > 0n) {
-              const shifted = absT - evenShift
-              target = total < 0n ? -shifted : shifted
-            } else if (absT <= rankThreshold) {
-              target = total
-            } else if (bigMags.length > 0) {
-              const rank = BigInt(bigMags.indexOf(absT))
-              let cap = rankThreshold + 2n + rank * 2n
-              if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
-              if (cap > maxPerEntry) {
-                cap = maxPerEntry
+          if (!concentricHandled) {
+            // When all full-turn windings are in pathArcTurns (no direct turns or non-arc shapes),
+            // dividing by an odd GCD (or even GCD/2) preserves all linear combinations AND even-odd parity.
+            let gcdDiv = 1n
+            if (pathDirectTurns.size === 0 && pathParts.length === pathArcPartsCount) {
+              let g = 0n
+              for (const t of totals.values()) {
+                if (t !== 0n) g = g === 0n ? (t < 0n ? -t : t) : gcdBig(g, t)
+              }
+              if (g > 1n) gcdDiv = g % 2n === 0n ? (g > 2n ? g / 2n : 1n) : g
+            }
+            const maxTotalLoops = 32768n
+            const entryCount = BigInt(Math.max(1, pathArcTurns.size))
+            const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
+            let totalAbsSum = 0n
+            let maxAbs = 0n
+            let minAbs = -1n
+            let posCount = 0
+            let negCount = 0
+            for (const [key, t] of totals.entries()) {
+              const direct = pathDirectTurns.get(key) ?? 0n
+              const st = t / gcdDiv
+              const neededRaw = st - direct
+              const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
+              const a = st < 0n ? -st : st
+              totalAbsSum += neededAbs === 0n && direct === 0n ? 2n : neededAbs
+              if (a > maxAbs) maxAbs = a
+              if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
+              if (st > 0n) posCount++
+              else if (st < 0n) negCount++
+            }
+            // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
+            const hasOverflow = totalAbsSum > maxTotalLoops
+            // Shifting by a single even constant preserves all subset winding sums ONLY for a single opposite-sign pair.
+            const evenShift = hasOverflow ? ((maxAbs - maxPerEntry + 1n) / 2n) * 2n : 0n
+            const canUniformShift = hasOverflow && posCount === 1 && negCount === 1 && minAbs >= 0n &&
+              minAbs - evenShift >= 2n
+            const bigMags: Array<bigint> = []
+            const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
+            const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
+            if (hasOverflow && !canUniformShift && rankThreshold < maxPerEntry) {
+              for (const t of totals.values()) {
+                const a = (t < 0n ? -t : t) / gcdDiv
+                if (a > rankThreshold && !bigMags.includes(a)) bigMags.push(a)
+              }
+              bigMags.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            }
+            let totalEmitted = 0n
+            for (const [key, entry] of pathArcTurns.entries()) {
+              const direct = pathDirectTurns.get(key) ?? 0n
+              const total = totals.get(key)! / gcdDiv
+              const absT = total < 0n ? -total : total
+              let target: bigint
+              if (!hasOverflow) {
+                target = total
+              } else if (canUniformShift && absT > 0n) {
+                const shifted = absT - evenShift
+                target = total < 0n ? -shifted : shifted
+              } else if (absT <= rankThreshold) {
+                target = total
+              } else if (bigMags.length > 0) {
+                const rank = BigInt(bigMags.indexOf(absT))
+                let cap = rankThreshold + 2n + rank * 2n
                 if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
+                if (cap > maxPerEntry) {
+                  cap = maxPerEntry
+                  if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
+                }
+                target = total < 0n ? -cap : cap
+              } else {
+                let cap = maxPerEntry
+                if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
+                target = total < 0n ? -cap : cap
               }
-              target = total < 0n ? -cap : cap
-            } else {
-              let cap = maxPerEntry
-              if ((cap % 2n) !== (absT % 2n)) cap = cap > 1n ? cap - 1n : 1n
-              target = total < 0n ? -cap : cap
-            }
-            const needed = target - direct
-            if (needed === 0n) {
-              if (direct === 0n && totalEmitted + 2n <= maxTotalLoops) {
-                pathParts.push(entry.ccwLoop, entry.cwLoop)
-                totalEmitted += 2n
+              const needed = target - direct
+              if (needed === 0n) {
+                if (direct === 0n && totalEmitted + 2n <= maxTotalLoops) {
+                  pathParts.push(entry.ccwLoop, entry.cwLoop)
+                  totalEmitted += 2n
+                }
+              } else {
+                const absN = needed < 0n ? -needed : needed
+                let cappedBig = !hasOverflow ? absN : absN <= maxPerEntry ? absN : maxPerEntry
+                if ((cappedBig % 2n) !== (absN % 2n)) cappedBig = cappedBig > 1n ? cappedBig - 1n : 1n
+                const remaining = maxTotalLoops - totalEmitted
+                if (cappedBig > remaining) {
+                  cappedBig = remaining
+                  if ((cappedBig % 2n) !== (absN % 2n) && cappedBig > 1n) cappedBig -= 1n
+                }
+                const cappedN = Number(cappedBig)
+                const loop = needed > 0n ? entry.ccwLoop : entry.cwLoop
+                for (let t = 0; t < cappedN; t++) pathParts.push(loop)
+                totalEmitted += cappedBig
               }
-            } else {
-              const absN = needed < 0n ? -needed : needed
-              let cappedBig = !hasOverflow ? absN : absN <= maxPerEntry ? absN : maxPerEntry
-              if ((cappedBig % 2n) !== (absN % 2n)) cappedBig = cappedBig > 1n ? cappedBig - 1n : 1n
-              const remaining = maxTotalLoops - totalEmitted
-              if (cappedBig > remaining) {
-                cappedBig = remaining
-                if ((cappedBig % 2n) !== (absN % 2n) && cappedBig > 1n) cappedBig -= 1n
-              }
-              const cappedN = Number(cappedBig)
-              const loop = needed > 0n ? entry.ccwLoop : entry.cwLoop
-              for (let t = 0; t < cappedN; t++) pathParts.push(loop)
-              totalEmitted += cappedBig
             }
           }
           pathArcTurns.clear()
