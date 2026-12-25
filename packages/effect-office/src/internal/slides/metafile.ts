@@ -1220,18 +1220,25 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const rawR = view.getInt32(off + 16, true)
           const rawB = view.getInt32(off + 20, true)
           const rotated = state.m12 !== 0 || state.m21 !== 0
+          const det = (state.m11 * state.m22 - state.m12 * state.m21) *
+            (state.vex / (state.wex || 1)) * (state.vey / (state.wey || 1))
+          const logicalCw = state.arcDirection === 2
           if (rotated) {
-            const p0 = mapPt(state, rawL, rawT)
-            const p1 = mapPt(state, rawR, rawT)
-            const p2 = mapPt(state, rawR, rawB)
-            const p3 = mapPt(state, rawL, rawB)
+            const l = Math.min(rawL, rawR)
+            const r = Math.max(rawL, rawR)
+            const t = Math.min(rawT, rawB)
+            const b = Math.max(rawT, rawB)
+            const p0 = mapPt(state, l, t)
+            const p1 = mapPt(state, r, t)
+            const p2 = mapPt(state, r, b)
+            const p3 = mapPt(state, l, b)
             let d: string
             if (rtype === 42) {
               const k = 0.5522847498
-              const cx = (rawL + rawR) / 2
-              const cy = (rawT + rawB) / 2
-              const rx = Math.abs(rawR - rawL) / 2
-              const ry = (state.arcDirection === 2 ? 1 : -1) * Math.abs(rawB - rawT) / 2
+              const cx = (l + r) / 2
+              const cy = (t + b) / 2
+              const rx = (r - l) / 2
+              const ry = (logicalCw ? 1 : -1) * (b - t) / 2
               const m = (x: number, y: number) => mapPt(state, x, y)
               const [a0, a1] = m(cx + rx, cy)
               const [c1x, c1y] = m(cx + rx, cy + ry * k)
@@ -1253,10 +1260,6 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 shown(c8y)
               } ${shown(a0)} ${shown(a1)}Z`
             } else if (rtype === 44 && rsize >= 32) {
-              const l = Math.min(rawL, rawR)
-              const r = Math.max(rawL, rawR)
-              const t = Math.min(rawT, rawB)
-              const b = Math.max(rawT, rawB)
               const rx = Math.min((r - l) / 2, Math.abs(view.getInt32(off + 24, true)) / 2)
               const ry = Math.min((b - t) / 2, Math.abs(view.getInt32(off + 28, true)) / 2)
               if (rx > 0 || ry > 0) {
@@ -1278,24 +1281,42 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const [q0, q1] = m(l, t + ry)
                 const [c7x, c7y] = m(l, t + ry - ry * k)
                 const [c8x, c8y] = m(l + rx - rx * k, t)
-                d = `M${shown(s0)} ${shown(s1)}L${shown(e0)} ${shown(e1)}C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${
-                  shown(c2y)
-                } ${shown(f0)} ${shown(f1)}L${shown(g0)} ${shown(g1)}C${shown(c3x)} ${shown(c3y)} ${shown(c4x)} ${
-                  shown(c4y)
-                } ${shown(h0)} ${shown(h1)}L${shown(j0)} ${shown(j1)}C${shown(c5x)} ${shown(c5y)} ${shown(c6x)} ${
-                  shown(c6y)
-                } ${shown(n0)} ${shown(n1)}L${shown(q0)} ${shown(q1)}C${shown(c7x)} ${shown(c7y)} ${shown(c8x)} ${
-                  shown(c8y)
-                } ${shown(s0)} ${shown(s1)}Z`
+                d = logicalCw
+                  ? `M${shown(s0)} ${shown(s1)}L${shown(e0)} ${shown(e1)}C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${
+                    shown(c2y)
+                  } ${shown(f0)} ${shown(f1)}L${shown(g0)} ${shown(g1)}C${shown(c3x)} ${shown(c3y)} ${shown(c4x)} ${
+                    shown(c4y)
+                  } ${shown(h0)} ${shown(h1)}L${shown(j0)} ${shown(j1)}C${shown(c5x)} ${shown(c5y)} ${shown(c6x)} ${
+                    shown(c6y)
+                  } ${shown(n0)} ${shown(n1)}L${shown(q0)} ${shown(q1)}C${shown(c7x)} ${shown(c7y)} ${shown(c8x)} ${
+                    shown(c8y)
+                  } ${shown(s0)} ${shown(s1)}Z`
+                  : `M${shown(s0)} ${shown(s1)}C${shown(c8x)} ${shown(c8y)} ${shown(c7x)} ${shown(c7y)} ${shown(q0)} ${
+                    shown(q1)
+                  }L${shown(n0)} ${shown(n1)}C${shown(c6x)} ${shown(c6y)} ${shown(c5x)} ${shown(c5y)} ${shown(j0)} ${
+                    shown(j1)
+                  }L${shown(h0)} ${shown(h1)}C${shown(c4x)} ${shown(c4y)} ${shown(c3x)} ${shown(c3y)} ${shown(g0)} ${
+                    shown(g1)
+                  }L${shown(f0)} ${shown(f1)}C${shown(c2x)} ${shown(c2y)} ${shown(c1x)} ${shown(c1y)} ${shown(e0)} ${
+                    shown(e1)
+                  }L${shown(s0)} ${shown(s1)}Z`
               } else {
-                d = `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
-                  shown(p3[0])
-                } ${shown(p3[1])}Z`
+                d = logicalCw
+                  ? `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+                    shown(p3[0])
+                  } ${shown(p3[1])}Z`
+                  : `M${shown(p0[0])} ${shown(p0[1])}L${shown(p3[0])} ${shown(p3[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+                    shown(p1[0])
+                  } ${shown(p1[1])}Z`
               }
             } else {
-              d = `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
-                shown(p3[0])
-              } ${shown(p3[1])}Z`
+              d = logicalCw
+                ? `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+                  shown(p3[0])
+                } ${shown(p3[1])}Z`
+                : `M${shown(p0[0])} ${shown(p0[1])}L${shown(p3[0])} ${shown(p3[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+                  shown(p1[0])
+                } ${shown(p1[1])}Z`
             }
             if (inPath) {
               pathAtCp = false
@@ -1313,14 +1334,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const lh = Math.abs(y2 - y1)
           if (inPath) {
             pathAtCp = false
+            const devCw = logicalCw !== (det < 0)
+            const sweep = devCw ? 1 : 0
             if (rtype === 42) {
               const cx = lx + lw / 2
               const cy = ly + lh / 2
               const rx = lw / 2
               const ry = lh / 2
-              const det = (state.m11 * state.m22 - state.m12 * state.m21) *
-                (state.vex / (state.wex || 1)) * (state.vey / (state.wey || 1))
-              const sweep = (state.arcDirection === 2) !== (det < 0) ? 1 : 0
               pathParts.push(
                 `M${shown(cx + rx)} ${shown(cy)}A${shown(rx)} ${shown(ry)} 0 1 ${sweep} ${shown(cx - rx)} ${
                   shown(cy)
@@ -1337,21 +1357,35 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 : 0
               if (rx > 0 || ry > 0) {
                 pathParts.push(
-                  `M${shown(lx + rx)} ${shown(ly)}L${shown(lx + lw - rx)} ${shown(ly)}A${shown(rx)} ${
-                    shown(ry)
-                  } 0 0 1 ${shown(lx + lw)} ${shown(ly + ry)}L${shown(lx + lw)} ${shown(ly + lh - ry)}A${shown(rx)} ${
-                    shown(ry)
-                  } 0 0 1 ${shown(lx + lw - rx)} ${shown(ly + lh)}L${shown(lx + rx)} ${shown(ly + lh)}A${shown(rx)} ${
-                    shown(ry)
-                  } 0 0 1 ${shown(lx)} ${shown(ly + lh - ry)}L${shown(lx)} ${shown(ly + ry)}A${shown(rx)} ${
-                    shown(ry)
-                  } 0 0 1 ${shown(lx + rx)} ${shown(ly)}Z`
+                  devCw
+                    ? `M${shown(lx + rx)} ${shown(ly)}L${shown(lx + lw - rx)} ${shown(ly)}A${shown(rx)} ${
+                      shown(ry)
+                    } 0 0 1 ${shown(lx + lw)} ${shown(ly + ry)}L${shown(lx + lw)} ${shown(ly + lh - ry)}A${shown(rx)} ${
+                      shown(ry)
+                    } 0 0 1 ${shown(lx + lw - rx)} ${shown(ly + lh)}L${shown(lx + rx)} ${shown(ly + lh)}A${shown(rx)} ${
+                      shown(ry)
+                    } 0 0 1 ${shown(lx)} ${shown(ly + lh - ry)}L${shown(lx)} ${shown(ly + ry)}A${shown(rx)} ${
+                      shown(ry)
+                    } 0 0 1 ${shown(lx + rx)} ${shown(ly)}Z`
+                    : `M${shown(lx + rx)} ${shown(ly)}A${shown(rx)} ${shown(ry)} 0 0 0 ${shown(lx)} ${shown(ly + ry)}L${
+                      shown(lx)
+                    } ${shown(ly + lh - ry)}A${shown(rx)} ${shown(ry)} 0 0 0 ${shown(lx + rx)} ${shown(ly + lh)}L${
+                      shown(lx + lw - rx)
+                    } ${shown(ly + lh)}A${shown(rx)} ${shown(ry)} 0 0 0 ${shown(lx + lw)} ${shown(ly + lh - ry)}L${
+                      shown(lx + lw)
+                    } ${shown(ly + ry)}A${shown(rx)} ${shown(ry)} 0 0 0 ${shown(lx + lw - rx)} ${shown(ly)}L${
+                      shown(lx + rx)
+                    } ${shown(ly)}Z`
                 )
               } else {
                 pathParts.push(
-                  `M${shown(lx)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly + lh)}L${
-                    shown(lx)
-                  } ${shown(ly + lh)}Z`
+                  devCw
+                    ? `M${shown(lx)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly)}L${shown(lx + lw)} ${shown(ly + lh)}L${
+                      shown(lx)
+                    } ${shown(ly + lh)}Z`
+                    : `M${shown(lx)} ${shown(ly)}L${shown(lx)} ${shown(ly + lh)}L${shown(lx + lw)} ${shown(ly + lh)}L${
+                      shown(lx + lw)
+                    } ${shown(ly)}Z`
                 )
               }
             }
