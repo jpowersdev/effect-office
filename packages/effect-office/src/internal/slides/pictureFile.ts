@@ -285,11 +285,12 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     pos += numMatch[0].length
     const v = Number(numMatch[1])
     if (!Number.isFinite(v)) return undefined
-    let rawUnit: string | undefined
     if (pos < n && expr[pos] === "%") {
-      rawUnit = "%"
       pos++
-    } else if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
+      return { value: v, isLength: true, isRelative: true }
+    }
+    let rawUnit: string | undefined
+    if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
       const unitId = readCssIdent(expr, pos)
       if (unitId === undefined) return undefined
       rawUnit = unitId.ident
@@ -298,7 +299,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (rawUnit === undefined) return { value: v, isLength: false, isRelative: false }
     const unit = Str.toLowerCase(rawUnit)
     if (
-      unit === "%" || unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
+      unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
       unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
     ) {
       return { value: v, isLength: true, isRelative: true }
@@ -527,7 +528,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let hAttr: string | undefined
   let vb: string | undefined
   let styleAttr: string | undefined
-  const attrRe = /(?:^|\s)([^\s=/>"'<]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  const attrRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
   let m: RegExpExecArray | null
   while ((m = attrRe.exec(tag)) !== null) {
     const name = m[1]!
