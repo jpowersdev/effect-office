@@ -31,9 +31,7 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
   if (Option.isNone(open)) return undefined
   const expr = Str.trim(Str.slice(open.value + 1, -1)(trimmed))
   if (expr === "") return undefined
-  // Percentage or font-relative calc() is valid CSS with no fixed px size -> resolves like auto
-  if (/%|\b(?:em|rem|ex|ch|vw|vh|vmin|vmax)\b/i.test(expr)) return "auto"
-  type CalcVal = { readonly value: number; readonly isLength: boolean }
+  type CalcVal = { readonly value: number; readonly isLength: boolean; readonly isRelative: boolean }
   let pos = 0
   const n = expr.length
   const skipWs = () => {
@@ -44,13 +42,23 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
     let left = parseTerm(depth)
     if (left === undefined) return undefined
     while (pos < n) {
+      const wsBefore = pos
       skipWs()
       if (pos >= n || (expr[pos] !== "+" && expr[pos] !== "-")) break
+      // CSS calc() requires whitespace on both sides of binary + and -
+      if (pos === wsBefore) return undefined
       const op = expr[pos]!
       pos++
+      const wsAfter = pos
+      skipWs()
+      if (pos === wsAfter) return undefined
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
-      left = { value: op === "+" ? left.value + right.value : left.value - right.value, isLength: left.isLength }
+      left = {
+        value: op === "+" ? left.value + right.value : left.value - right.value,
+        isLength: left.isLength,
+        isRelative: left.isRelative || right.isRelative
+      }
     }
     return left
   }
@@ -66,10 +74,18 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
       if (right === undefined) return undefined
       if (op === "*") {
         if (left.isLength && right.isLength) return undefined
-        left = { value: left.value * right.value, isLength: left.isLength || right.isLength }
+        left = {
+          value: left.value * right.value,
+          isLength: left.isLength || right.isLength,
+          isRelative: left.isRelative || right.isRelative
+        }
       } else {
         if (right.isLength || right.value === 0) return undefined
-        left = { value: left.value / right.value, isLength: left.isLength }
+        left = {
+          value: left.value / right.value,
+          isLength: left.isLength,
+          isRelative: left.isRelative || right.isRelative
+        }
       }
     }
     return left
@@ -96,13 +112,21 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
       pos++
       return inner
     }
-    const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?/i.exec(rest)
+    const m =
+      /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(%|px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh|vmin|vmax)?(?![a-zA-Z0-9_%-])/i
+        .exec(rest)
     if (m === null) return undefined
     pos += m[0].length
     const v = Number(m[1])
     if (!Number.isFinite(v)) return undefined
-    if (m[2] === undefined) return { value: v, isLength: false }
+    if (m[2] === undefined) return { value: v, isLength: false, isRelative: false }
     const unit = Str.toLowerCase(m[2])
+    if (
+      unit === "%" || unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
+      unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
+    ) {
+      return { value: v, isLength: true, isRelative: true }
+    }
     const px = unit === "pt"
       ? v * 96 / 72
       : unit === "pc"
@@ -116,13 +140,13 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
       : unit === "q"
       ? v * 96 / 101.6
       : v
-    return { value: px, isLength: true }
+    return { value: px, isLength: true, isRelative: false }
   }
   const result = parseExpr(0)
   skipWs()
-  if (result === undefined || !result.isLength || pos !== n || !Number.isFinite(result.value) || result.value <= 0) {
-    return undefined
-  }
+  if (result === undefined || !result.isLength || pos !== n) return undefined
+  if (result.isRelative) return "auto"
+  if (!Number.isFinite(result.value) || result.value <= 0) return undefined
   return result.value
 }
 

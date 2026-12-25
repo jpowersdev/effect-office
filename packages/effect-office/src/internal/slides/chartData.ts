@@ -113,7 +113,6 @@ const maxCachePoints = 50_000
 const readStringCache = (cache: Xml.Element | undefined): ReadonlyArray<string> => {
   if (cache === undefined) return []
   const pts = tags(cache, "pt")
-  if (pts.length === 0) return []
   let maxIdx = -1
   const entries: Array<readonly [number, string]> = []
   for (const pt of pts) {
