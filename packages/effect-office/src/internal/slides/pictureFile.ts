@@ -25,6 +25,51 @@ const startsWith = (bytes: Uint8Array, text: string): boolean =>
 
 const files = new WeakMap<Uint8Array, PictureFile>()
 
+const cssRelativeLengthUnits: ReadonlySet<string> = new Set([
+  "em",
+  "rem",
+  "ex",
+  "rex",
+  "cap",
+  "rcap",
+  "ch",
+  "rch",
+  "ic",
+  "ric",
+  "lh",
+  "rlh",
+  "vw",
+  "vh",
+  "vi",
+  "vb",
+  "vmin",
+  "vmax",
+  "svw",
+  "svh",
+  "svi",
+  "svb",
+  "svmin",
+  "svmax",
+  "lvw",
+  "lvh",
+  "lvi",
+  "lvb",
+  "lvmin",
+  "lvmax",
+  "dvw",
+  "dvh",
+  "dvi",
+  "dvb",
+  "dvmin",
+  "dvmax",
+  "cqw",
+  "cqh",
+  "cqi",
+  "cqb",
+  "cqmin",
+  "cqmax"
+])
+
 const isCssWs = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f"
 
 const trimCssSep = (s: string): string => {
@@ -407,10 +452,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       return { ast: { _tag: "num", rat: r }, isLength: false }
     }
     const unit = Str.toLowerCase(rawUnit)
-    if (
-      unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
-      unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
-    ) {
+    if (cssRelativeLengthUnits.has(unit)) {
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
       if (r[0] !== 0n) relUnits.add(unit)
@@ -1158,9 +1200,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         } else {
           const uId = readCssIdent(unitRest, 0)
           if (uId !== undefined && uId.end === unitRest.length) {
-            const u = Str.toLowerCase(uId.ident)
-            isRelative = u === "em" || u === "rem" || u === "ex" || u === "ch" || u === "vw" || u === "vh" ||
-              u === "vmin" || u === "vmax"
+            isRelative = cssRelativeLengthUnits.has(Str.toLowerCase(uId.ident))
           }
         }
       }

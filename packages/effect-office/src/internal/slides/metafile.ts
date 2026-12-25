@@ -4356,17 +4356,25 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x061d: // META_PATBLT
         if (rsize >= 18) {
-          const h = view.getInt16(p + 4, true)
-          const w = view.getInt16(p + 6, true)
-          const y = view.getInt16(p + 8, true)
-          const x = view.getInt16(p + 10, true)
-          wmfMap(x, y)
-          wmfMap(x + w, y + h)
-          emit(
-            `<rect x="${shown(Math.min(x, x + w))}" y="${shown(Math.min(y, y + h))}" width="${
-              shown(Math.abs(w))
-            }" height="${shown(Math.abs(h))}"${fillAttrs(state)} stroke="none"/>`
-          )
+          const dwRop = view.getUint32(p, true)
+          if (dwRop !== 0x00aa0029) {
+            const h = view.getInt16(p + 4, true)
+            const w = view.getInt16(p + 6, true)
+            const y = view.getInt16(p + 8, true)
+            const x = view.getInt16(p + 10, true)
+            wmfMap(x, y)
+            wmfMap(x + w, y + h)
+            const fillAttr = dwRop === 0x00000042
+              ? ` fill="#000000"`
+              : dwRop === 0x00ff0062
+              ? ` fill="#ffffff"`
+              : fillAttrs(state)
+            emit(
+              `<rect x="${shown(Math.min(x, x + w))}" y="${shown(Math.min(y, y + h))}" width="${
+                shown(Math.abs(w))
+              }" height="${shown(Math.abs(h))}"${fillAttr} stroke="none"/>`
+            )
+          }
         }
         break
       case 0x0521: // META_TEXTOUT
@@ -4531,21 +4539,45 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x0f43: // META_STRETCHDIB
       case 0x0b41: // META_DIBSTRETCHBLT
-        if (rsize >= 28) {
+      case 0x0940: // META_DIBBITBLT
+        if (rsize >= (rfunc === 0x0940 ? 24 : 28)) {
           const isStretchDib = rfunc === 0x0f43
-          const noBitmap = !isStretchDib && rsize === 28
+          const isBitBlt = rfunc === 0x0940
+          const noBitmap = isBitBlt ? rsize === 24 : !isStretchDib && rsize === 28
           const dwRop = view.getUint32(p, true)
           const base = isStretchDib ? p + 6 : p + 4
-          const cySrc = view.getInt16(base, true)
-          const cxSrc = view.getInt16(base + 2, true)
-          const ySrc = view.getInt16(base + 4, true)
-          const xSrc = view.getInt16(base + 6, true)
-          const destBase = noBitmap ? base + 10 : base + 8
-          const dh = view.getInt16(destBase, true)
-          const dw = view.getInt16(destBase + 2, true)
-          const dy = view.getInt16(destBase + 4, true)
-          const dx = view.getInt16(destBase + 6, true)
-          const dibOff = noBitmap ? off + rsize : base + 16
+          let cySrc: number
+          let cxSrc: number
+          let ySrc: number
+          let xSrc: number
+          let dh: number
+          let dw: number
+          let dy: number
+          let dx: number
+          let dibOff: number
+          if (isBitBlt) {
+            ySrc = view.getInt16(base, true)
+            xSrc = view.getInt16(base + 2, true)
+            const destBase = noBitmap ? base + 6 : base + 4
+            dh = view.getInt16(destBase, true)
+            dw = view.getInt16(destBase + 2, true)
+            dy = view.getInt16(destBase + 4, true)
+            dx = view.getInt16(destBase + 6, true)
+            cySrc = dh
+            cxSrc = dw
+            dibOff = noBitmap ? off + rsize : base + 12
+          } else {
+            cySrc = view.getInt16(base, true)
+            cxSrc = view.getInt16(base + 2, true)
+            ySrc = view.getInt16(base + 4, true)
+            xSrc = view.getInt16(base + 6, true)
+            const destBase = noBitmap ? base + 10 : base + 8
+            dh = view.getInt16(destBase, true)
+            dw = view.getInt16(destBase + 2, true)
+            dy = view.getInt16(destBase + 4, true)
+            dx = view.getInt16(destBase + 6, true)
+            dibOff = noBitmap ? off + rsize : base + 16
+          }
           if (dwRop === 0x00000042 || dwRop === 0x00ff0062 || dwRop === 0x00f00021) {
             wmfMap(dx, dy)
             wmfMap(dx + dw, dy + dh)
