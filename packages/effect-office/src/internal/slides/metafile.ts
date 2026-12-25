@@ -2150,11 +2150,25 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         }
                         return cnt
                       }
-                      const scaleNumerators = [85n, 70n, 50n, 30n, 15n]
-                      for (const numPct of scaleNumerators) {
+                      const scaleConfigs: ReadonlyArray<readonly [bigint, bigint]> = [
+                        [85n, 256n],
+                        [70n, 256n],
+                        [50n, 256n],
+                        [85n, 0n],
+                        [70n, 0n],
+                        [50n, 0n],
+                        [30n, 0n],
+                        [15n, 0n]
+                      ]
+                      for (const [numPct, keepThresh] of scaleConfigs) {
                         const curFree: Array<bigint> = []
                         for (const fc of freeCols) {
                           const orig = varTotals[fc]!
+                          const absOrig = orig < 0n ? -orig : orig
+                          if (keepThresh > 0n && absOrig <= keepThresh) {
+                            curFree.push(orig)
+                            continue
+                          }
                           const target = (orig * maxTotalLoops * numPct) / (totalAbsSum * 100n)
                           const k = (orig - target) / stepUnit
                           let val = orig - k * stepUnit
@@ -2256,11 +2270,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   }
                 }
                 nonOverSum = effNonOver
+                const floor = nonOverSum + 2n
                 let pairMaxNeeded = singleNeeded
                 for (const m of manyList) {
-                  if (m.abs >= singleAbs && m.needed > pairMaxNeeded) pairMaxNeeded = m.needed
+                  if (m.abs >= singleAbs && m.needed - (singleAbs - floor) <= maxPerEntry && m.needed > pairMaxNeeded) {
+                    pairMaxNeeded = m.needed
+                  }
                 }
-                const floor = nonOverSum + 2n
                 // Compute required shift modulus (lcm of 2*k for any equal-magnitude group with k*abs === singleAbs)
                 // so equal magnitudes in a cancelling subset receive identical even shifts (e.g. 40002 = 3*13334 -> mod 6).
                 let shiftMod = 4n
@@ -2287,7 +2303,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   shiftByKey.set(singleKey, pairShift)
                   const restMany: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
                   for (const item of manyList) {
-                    if (item.abs === singleAbs || item.abs - pairShift >= floor) {
+                    if (
+                      item.abs === singleAbs ||
+                      (item.abs - pairShift >= floor && item.needed - pairShift <= maxPerEntry)
+                    ) {
                       shiftByKey.set(item.key, pairShift)
                     } else {
                       restMany.push(item)
