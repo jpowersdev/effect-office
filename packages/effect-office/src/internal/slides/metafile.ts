@@ -530,6 +530,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipOffX = 0
       state.clipOffY = 0
       resetMaskBounds()
+      expandMaskBounds(d)
       return
     }
     if (state.maskId === undefined && state.clipId === undefined) {
@@ -538,9 +539,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         // RGN_XOR or RGN_DIFF against unrestricted canvas = Canvas \ P
         const id = `m${clipCount++}`
         resetMaskBounds()
+        const [mx, my, mw, mh] = expandMaskBounds(d)
         defs.push(
-          `${maskOpen(id, vbX, vbY, vbW, vbH)}${
-            maskRect(vbX, vbY, vbW, vbH, "#ffffff")
+          `${maskOpen(id, mx, my, mw, mh)}${
+            maskRect(mx, my, mw, mh, "#ffffff")
           }<path fill="#000000" fill-rule="${rule}" d="${d}"/></mask>`
         )
         state.maskId = id
@@ -557,6 +559,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.clipOffX = 0
       state.clipOffY = 0
       resetMaskBounds()
+      expandMaskBounds(d)
       return
     }
     const tx = state.clipOffX !== 0 || state.clipOffY !== 0
@@ -1360,7 +1363,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const w = Math.max(0, r - l)
             const h = Math.max(0, b - t)
             const id = `c${clipCount++}`
-            if (state.clipId === undefined) state.clipRect = [l, t, r, b]
+            if (state.clipId === undefined) {
+              state.clipRect = [l, t, r, b]
+              state.maskMinX = Math.min(state.maskMinX, l)
+              state.maskMinY = Math.min(state.maskMinY, t)
+              state.maskMaxX = Math.max(state.maskMaxX, r)
+              state.maskMaxY = Math.max(state.maskMaxY, b)
+            }
             defs.push(
               `<clipPath id="${id}"${prevAttr}><rect x="${shown(l)}" y="${shown(t)}" width="${shown(w)}" height="${
                 shown(h)

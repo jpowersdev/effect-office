@@ -350,7 +350,7 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
     if (base >= 16) return base
     const [p0x, p0y] = map(x0, y0)
     const [p1x, p1y] = map(x1, y1)
-    for (const t of [0.25, 0.5, 0.75]) {
+    for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
       const [mx, my] = map(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
       const lx = p0x + (p1x - p0x) * t
       const ly = p0y + (p1y - p0y) * t

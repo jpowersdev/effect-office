@@ -5,6 +5,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Base64 from "effect/encoding/Base64"
+import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import type { Color } from "../colorGlyphs/paint.ts"
 import { tryInspectImage } from "../images.ts"
@@ -55,18 +56,74 @@ const decodeXmlChars = (s: string | undefined): string | undefined => {
   return Arr.join(out, "")
 }
 
+const findAfter = (src: string, needle: string, from: number): number => {
+  const found = Str.indexOf(needle)(Str.slice(from)(src))
+  return Option.isSome(found) ? from + found.value : -1
+}
+
+const findSvgOpenTag = (src: string): string | undefined => {
+  let i = src[0] === "\ufeff" ? 1 : 0
+  const n = src.length
+  while (i < n) {
+    while (i < n && /\s/.test(src[i]!)) i++
+    if (i >= n || src[i] !== "<") return undefined
+    if (Str.startsWith("<!--", i)(src)) {
+      const end = findAfter(src, "-->", i + 4)
+      if (end < 0) return undefined
+      i = end + 3
+    } else if (Str.startsWith("<?", i)(src)) {
+      const end = findAfter(src, "?>", i + 2)
+      if (end < 0) return undefined
+      i = end + 2
+    } else if (/^<!doctype\b/i.test(Str.slice(i, i + 12)(src))) {
+      i += 9
+      let inBracket = false
+      let quote: string | undefined
+      while (i < n) {
+        const ch = src[i]!
+        if (quote !== undefined) {
+          if (ch === quote) quote = undefined
+          i++
+        } else if (ch === "\"" || ch === "'") {
+          quote = ch
+          i++
+        } else if (inBracket && Str.startsWith("<!--", i)(src)) {
+          const end = findAfter(src, "-->", i + 4)
+          if (end < 0) return undefined
+          i = end + 3
+        } else if (inBracket && Str.startsWith("<?", i)(src)) {
+          const end = findAfter(src, "?>", i + 2)
+          if (end < 0) return undefined
+          i = end + 2
+        } else if (ch === "[") {
+          inBracket = true
+          i++
+        } else if (ch === "]") {
+          inBracket = false
+          i++
+        } else if (ch === ">" && !inBracket) {
+          i++
+          break
+        } else {
+          i++
+        }
+      }
+    } else {
+      const m = /^<(?:[a-zA-Z_][\w.-]*:)?svg(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(Str.slice(i)(src))
+      return m?.[1]
+    }
+  }
+  return undefined
+}
+
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const encoding = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe
     ? "utf-16le"
     : bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff
     ? "utf-16be"
     : "utf-8"
-  const head = Str.replace(/<\?[\s\S]*?(?:\?>|$)/g, "")(
-    Str.replace(/<!--[\s\S]*?(?:-->|$)/g, "")(
-      new TextDecoder(encoding, { fatal: false }).decode(bytes.subarray(0, 262144))
-    )
-  )
-  const tag = /<(?:[a-zA-Z_][\w.-]*:)?svg\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(head)?.[1]
+  const head = new TextDecoder(encoding, { fatal: false }).decode(bytes.subarray(0, 262144))
+  const tag = findSvgOpenTag(head)
   if (tag === undefined) return [96, 96]
   let wAttr: string | undefined
   let hAttr: string | undefined

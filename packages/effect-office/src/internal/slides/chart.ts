@@ -645,23 +645,32 @@ const valueBoundsFor = (
 
     if (plot.grouping === "stacked") {
       const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      const signedSplit = plot.kind === "bar"
       for (let i = 0; i < count; i++) {
         let posSum = 0
         let negSum = 0
+        let cum = 0
         for (const s of plot.series) {
           if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
           const sv = v / stackScale
-          if (v >= 0) {
-            posSum = clampFinite(posSum + sv)
-            if (isLogAxis) push(posSum)
+          if (signedSplit) {
+            if (v >= 0) {
+              posSum = clampFinite(posSum + sv)
+              if (isLogAxis) push(posSum)
+            } else {
+              negSum = clampFinite(negSum + sv)
+            }
           } else {
-            negSum = clampFinite(negSum + sv)
+            cum = clampFinite(cum + sv)
+            push(cum)
           }
         }
-        push(posSum)
-        push(negSum)
+        if (signedSplit) {
+          push(posSum)
+          push(negSum)
+        }
       }
       continue
     }
