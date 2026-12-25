@@ -465,10 +465,11 @@ const valueBoundsFor = (
     if (isScatterX) {
       for (const s of plot.series) {
         if (formatCode === undefined && s.xFormatCode !== undefined) formatCode = s.xFormatCode
-        if (s.xValues !== undefined) {
-          for (const x of s.xValues) push(x)
-        } else {
-          for (let i = 0; i < s.values.length; i++) push(i + 1)
+        const len = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+        for (let i = 0; i < len; i++) {
+          const y = s.values[i]
+          if ((y === null || y === undefined) && parsed.dispBlanksAs !== "zero") continue
+          push(s.xValues !== undefined ? s.xValues[i] : i + 1)
         }
       }
       continue
@@ -729,12 +730,11 @@ export const drawChart = (
                   : undefined)
                 : s.marker.symbol
               : undefined
-            const scatterShowsLine = plot.kind === "scatter" &&
+            const hasNoFillLine = child(child(s.spPr, "a:ln"), "a:noFill") !== undefined
+            const scatterShowsLine = plot.kind === "scatter" && !hasNoFillLine &&
               (Str.includes("line")(plot.scatterStyle) || Str.includes("smooth")(plot.scatterStyle) ||
-                (child(s.spPr, "a:ln") !== undefined && child(child(s.spPr, "a:ln"), "a:noFill") === undefined))
-            const showLine = plot.kind === "scatter"
-              ? scatterShowsLine
-              : child(child(s.spPr, "a:ln"), "a:noFill") === undefined
+                child(s.spPr, "a:ln") !== undefined)
+            const showLine = plot.kind === "scatter" ? scatterShowsLine : !hasNoFillLine
             legendEntries.push({
               label: s.name || `Series ${idx + 1}`,
               kind: isLine ? "line" : "box",
@@ -1931,22 +1931,14 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         for (let i = 0; i < count; i++) {
           const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
           const rawY = s.values[i]
-          const missing = xVal === null || xVal === undefined || rawY === null || rawY === undefined
-          if (missing) {
-            if (xVal !== null && xVal !== undefined && parsed.dispBlanksAs === "zero") {
-              const px = mapValX(xVal, xScale)
-              const py = mapValY(0, yScale)
-              pts.push([px, py])
-              current.push([px, py])
-            } else if (parsed.dispBlanksAs !== "span") {
-              if (current.length > 0) {
-                segments.push(current)
-                current = []
-              }
+          const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
+          if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) {
+            if (parsed.dispBlanksAs !== "span" && current.length > 0) {
+              segments.push(current)
+              current = []
             }
             continue
           }
-          const yVal = rawY
           const px = mapValX(xVal, xScale)
           const py = mapValY(yVal, yScale)
           pts.push([px, py])
