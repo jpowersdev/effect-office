@@ -445,13 +445,21 @@ const textElement = (
       const cos = Math.cos(invRad)
       const sin = Math.sin(invRad)
       const bgRects: Array<string> = []
-      for (let i = 0; i < trimmed.length; i++) {
+      for (let i = 0; i < trimmed.length;) {
+        const hi = Option.getOrElse(Str.charCodeAt(i)(trimmed), () => 0)
+        const lo = Option.getOrElse(Str.charCodeAt(i + 1)(trimmed), () => 0)
+        const isPair = i + 1 < trimmed.length &&
+          Num.between(hi, { minimum: 0xd800, maximum: 0xdbff }) &&
+          Num.between(lo, { minimum: 0xdc00, maximum: 0xdfff })
         const [gx, gy] = glyphPositions[i]!
         const rx = gx - px
         const ry = gy - py
         const bx = px + rx * cos - ry * sin
         const by = py + dy + rx * sin + ry * cos - size * 0.85
-        const bw = Math.max(size * 0.6, Math.abs(dxValues?.[i] ?? size * 0.6))
+        const rawDx = isPair
+          ? (dxValues?.[i] ?? 0) + (dxValues?.[i + 1] ?? 0)
+          : (dxValues?.[i] ?? size * 0.6)
+        const bw = Math.max(size * 0.6, Math.abs(rawDx))
         if (bw > 0 && bgH > 0) {
           bgRects.push(
             `<rect x="${shown(bx)}" y="${shown(by)}" width="${shown(bw)}" height="${
@@ -459,6 +467,7 @@ const textElement = (
             }" fill="${s.bkColor}" stroke="none"${rot}/>`
           )
         }
+        i += isPair ? 2 : 1
       }
       bgRect = Arr.join(bgRects, "")
     } else {

@@ -390,8 +390,8 @@ export const lightFilter = (canvas: Canvas, light: number, contrast: number): st
 }
 
 export const blackAndWhiteFilter = (canvas: Canvas, threshold: number): string => {
-  const steps = 20
-  const table = Arr.join(Arr.makeBy(steps, (i) => (i + 0.5) / steps >= threshold ? "1" : "0"), " ")
+  const steps = 256
+  const table = Arr.join(Arr.makeBy(steps, (i) => i / (steps - 1) >= threshold ? "1" : "0"), " ")
   return filter(
     canvas,
     `<feColorMatrix values="${lightRow} ${lightRow} ${lightRow} 0 0 0 1 0"/>${

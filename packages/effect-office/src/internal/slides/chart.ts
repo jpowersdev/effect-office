@@ -858,9 +858,11 @@ const resolveMarkerStyle = (
   const mFill = seriesMarker?.spPr !== undefined ? readSpFill(seriesMarker.spPr, drawing, seriesFill) : seriesFill
   const mLine = seriesMarker?.spPr !== undefined ? readSpLine(seriesMarker.spPr, drawing, fallbackLine) : seriesLine
   if (ptMarker?.spPr === undefined) return [mFill, mLine]
+  const seriesSuppressesLine = seriesMarker?.spPr !== undefined &&
+    child(child(seriesMarker.spPr, "a:ln"), "a:noFill") !== undefined
   return [
     readSpFill(ptMarker.spPr, drawing, mFill),
-    readSpLine(ptMarker.spPr, drawing, mLine ?? fallbackLine)
+    readSpLine(ptMarker.spPr, drawing, seriesSuppressesLine ? undefined : (mLine ?? fallbackLine))
   ]
 }
 
