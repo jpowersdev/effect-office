@@ -356,13 +356,16 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
 }
 
 const decodeXmlChars = (s: string | undefined): string | undefined => {
-  if (s === undefined || !Str.includes("&")(s)) return s
+  if (s === undefined) return undefined
+  // XML 1.0 §3.3.3 Attribute-Value Normalization: literal CR/LF/TAB become space BEFORE entity expansion
+  const norm = Str.replace(/\r\n|[\r\n\t]/g, " ")(s)
+  if (!Str.includes("&")(norm)) return norm
   const re = /&(?:#(?:x([0-9a-f]+)|(\d+))|(quot|apos|amp|lt|gt));/gi
   const out: Array<string> = []
   let last = 0
   let m: RegExpExecArray | null
-  while ((m = re.exec(s)) !== null) {
-    out.push(Str.slice(last, m.index)(s))
+  while ((m = re.exec(norm)) !== null) {
+    out.push(Str.slice(last, m.index)(norm))
     if (m[3] !== undefined) {
       const named = Str.toLowerCase(m[3])
       out.push(
@@ -374,7 +377,7 @@ const decodeXmlChars = (s: string | undefined): string | undefined => {
     }
     last = m.index + m[0].length
   }
-  out.push(Str.slice(last)(s))
+  out.push(Str.slice(last)(norm))
   return Arr.join(out, "")
 }
 
@@ -456,7 +459,18 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       }
       buf.push(ch)
       if (ch === "\\" && i + 1 < n) {
-        if (style[i + 1] === "\r" && i + 2 < n && style[i + 2] === "\n") {
+        const hexMatch = /^[0-9a-fA-F]{1,6}/.exec(Str.slice(i + 1, i + 7)(style))
+        if (hexMatch !== null) {
+          buf.push(hexMatch[0])
+          i += 1 + hexMatch[0].length
+          if (i < n && style[i] === "\r" && i + 1 < n && style[i + 1] === "\n") {
+            buf.push("\r", "\n")
+            i += 2
+          } else if (i < n && isCssWs(style[i]!)) {
+            buf.push(style[i]!)
+            i++
+          }
+        } else if (style[i + 1] === "\r" && i + 2 < n && style[i + 2] === "\n") {
           buf.push(style[i + 1]!, style[i + 2]!)
           i += 3
         } else {

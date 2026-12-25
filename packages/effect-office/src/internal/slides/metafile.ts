@@ -1637,14 +1637,34 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 60: // EMR_ENDPATH
         if (inPath && pathArcTurns.size > 0) {
+          let totalDirectMag = 0n
+          for (const d of pathDirectTurns.values()) {
+            totalDirectMag += d < 0n ? -d : d
+          }
+          const totals = new Map<string, bigint>()
+          const bigMags: Array<bigint> = []
           for (const [key, entry] of pathArcTurns.entries()) {
             const direct = pathDirectTurns.get(key) ?? 0n
             const total = entry.turns + direct
-            const target = total < -1024n
-              ? (total % 2n === 0n ? -1024n : -1023n)
-              : total > 1024n
-              ? (total % 2n === 0n ? 1024n : 1023n)
-              : total
+            totals.set(key, total)
+            const absT = total < 0n ? -total : total
+            if (absT > 1024n && !bigMags.includes(absT)) bigMags.push(absT)
+          }
+          bigMags.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+          const baseCap = totalDirectMag + 2n > 1024n ? totalDirectMag + 2n : 1024n
+          for (const [key, entry] of pathArcTurns.entries()) {
+            const direct = pathDirectTurns.get(key) ?? 0n
+            const total = totals.get(key)!
+            const absT = total < 0n ? -total : total
+            let target: bigint
+            if (absT <= 1024n) {
+              target = total
+            } else {
+              const rank = BigInt(bigMags.indexOf(absT))
+              let cap = baseCap + rank * 2n
+              if ((cap % 2n) !== (absT % 2n)) cap += 1n
+              target = total < 0n ? -cap : cap
+            }
             const needed = target - direct
             if (needed === 0n) {
               if (direct === 0n) pathParts.push(entry.ccwLoop, entry.cwLoop)

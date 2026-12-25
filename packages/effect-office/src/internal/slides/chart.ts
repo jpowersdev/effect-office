@@ -1910,13 +1910,53 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   const mapValY = (v: number, scale: AxisScale): number =>
     plotRect.y + (1 - Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 })) * plotRect.height
 
+  const dateRangeByAxis = new Map<string, { readonly min: number; readonly max: number }>()
+  for (const axis of axesList) {
+    if (axis.kind !== "date") continue
+    let dataMin = Infinity
+    let dataMax = -Infinity
+    const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axis.id))
+    const srcPlots = scopedPlots.length > 0 ? scopedPlots : plots
+    for (const p of srcPlots) {
+      for (const s of p.series) {
+        if (s.categoryNumeric === undefined) continue
+        for (const v of s.categoryNumeric) {
+          if (v !== null && Number.isFinite(v)) {
+            if (v < dataMin) dataMin = v
+            if (v > dataMax) dataMax = v
+          }
+        }
+      }
+    }
+    const dMin = axis.min !== undefined && Number.isFinite(axis.min) ? axis.min : dataMin
+    const dMax = axis.max !== undefined && Number.isFinite(axis.max) ? axis.max : dataMax
+    if (Number.isFinite(dMin) && Number.isFinite(dMax) && dMax > dMin) {
+      dateRangeByAxis.set(axis.id, { min: dMin, max: dMax })
+    }
+  }
+
   // Helper: map category index to pixel coordinate along an axis
   const catPos = (i: number, count: number, axis: ChartAxis | undefined, vertical: boolean): number => {
     const rev = axis?.reversed ?? false
-    const idx = rev ? count - 1 - i : i
     // DrawingML stores `crossBetween` on the crossing value axis
     const crossBetween = (axis === undefined ? undefined : parsed.axes.get(axis.crossAx)?.crossBetween) ??
       axis?.crossBetween
+    if (axis?.kind === "date") {
+      const range = dateRangeByAxis.get(axis.id)
+      const d = catSourceForAxis(axis.id)?.categoryNumeric?.[i]
+      if (range !== undefined && d !== null && d !== undefined && Number.isFinite(d)) {
+        const span = range.max - range.min
+        const rawFrac = crossBetween === "midCat"
+          ? (d - range.min) / span
+          : (d - range.min + 0.5) / (span + 1)
+        const clamped = Num.clamp(rawFrac, { minimum: -1e6, maximum: 1e6 })
+        const frac = rev ? 1 - clamped : clamped
+        return vertical
+          ? plotRect.y + (1 - frac) * plotRect.height
+          : plotRect.x + frac * plotRect.width
+      }
+    }
+    const idx = rev ? count - 1 - i : i
     const frac = crossBetween === "midCat" && count > 1
       ? idx / (count - 1)
       : (idx + 0.5) / Math.max(1, count)
