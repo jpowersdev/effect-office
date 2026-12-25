@@ -1925,17 +1925,17 @@ export interface SlideSvg {
  * **Details**
  *
  * Draws the background, what the slide's master and layout put on it, shapes, text, pictures,
- * tables and SmartArt, with the colors and fonts of the theme. Lines break where PowerPoint breaks
- * them when the text's fonts are registered with `registerFont`, or found by `findFont`.
+ * tables, charts and SmartArt, with the colors and fonts of the theme. Lines break where PowerPoint
+ * breaks them when the text's fonts are registered with `registerFont`, or found by `findFont`.
  *
  * Fails with an `OfficeError` when the slide is not in the presentation, or when a font that is
  * given cannot be read.
  *
  * **Gotchas**
  *
- * What cannot be drawn is left out and listed in `problems`: charts, text bent to a shape, 3-D
- * looks, and pictures in Windows' own formats (EMF and WMF). Animations and transitions do not
- * show, and hidden slides are drawn like any other.
+ * What cannot be drawn is left out and listed in `problems`: unsupported chart kinds, text bent to
+ * a shape, 3-D looks, and pictures in Windows' own formats (EMF and WMF). Animations and
+ * transitions do not show, and hidden slides are drawn like any other.
  *
  * **Example** (Drawing every slide)
  *
