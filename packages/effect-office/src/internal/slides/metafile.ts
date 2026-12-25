@@ -1848,12 +1848,24 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const cos = Math.cos(rad)
               const sin = Math.sin(rad)
               const rawSteps: Array<readonly [number, number]> = []
-              for (let i = 0; i < chars; i++) {
-                const dxi = view.getInt32(off + offDx + i * strideBytes, true)
+              const cs = state.font.charSet
+              const isDbcs = rtype === 83 && !isGlyphIndex && (cs === 128 || cs === 129 || cs === 134 || cs === 136)
+              const isLead = (b: number): boolean =>
+                cs === 128
+                  ? Num.between(b, { minimum: 0x81, maximum: 0x9f }) || Num.between(b, { minimum: 0xe0, maximum: 0xfc })
+                  : Num.between(b, { minimum: 0x81, maximum: 0xfe })
+              for (let i = 0; i < chars;) {
+                const span = isDbcs && i + 1 < maxChars && isLead(bytes[off + offStr + i]!) ? 2 : 1
+                let dxi = 0
+                let dyi = 0
+                for (let k = 0; k < span && i + k < chars; k++) {
+                  dxi += view.getInt32(off + offDx + (i + k) * strideBytes, true)
+                  if (isPdy) dyi += view.getInt32(off + offDx + (i + k) * strideBytes + 4, true)
+                }
+                i += span
                 dxRawSum += dxi
                 dxScaled.push(dxi * scaleX)
                 if (isPdy) {
-                  const dyi = view.getInt32(off + offDx + i * strideBytes + 4, true)
                   dyRawSum += dyi
                   dyScaled!.push(dyi * scaleY)
                   rawSteps.push([dxi * cos - dyi * sin, dxi * sin + dyi * cos])

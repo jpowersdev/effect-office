@@ -846,6 +846,23 @@ const slicePath = (
   return p
 }
 
+const resolveSeriesMarkerSymbol = (plot: PlotGroup, s: ChartSeries, cIdx: number): string | undefined => {
+  if (plot.kind === "radar" && plot.radarStyle !== "marker") return undefined
+  if (s.marker?.symbol === "none") return undefined
+  if (s.marker !== undefined) {
+    return s.marker.symbol === undefined || s.marker.symbol === "auto"
+      ? autoSymbols[cIdx % autoSymbols.length]!
+      : s.marker.symbol
+  }
+  if (plot.kind === "scatter") {
+    const scatterShows = Str.includes("Marker")(plot.scatterStyle) || plot.scatterStyle === "marker"
+    return scatterShows ? autoSymbols[cIdx % autoSymbols.length]! : undefined
+  }
+  if (plot.kind === "radar") return autoSymbols[cIdx % autoSymbols.length]!
+  if (plot.kind === "line") return plot.showMarkers ? autoSymbols[cIdx % autoSymbols.length]! : undefined
+  return undefined
+}
+
 interface LegendEntry {
   readonly label: string
   readonly kind: "box" | "line"
@@ -954,20 +971,7 @@ export const drawChart = (
             const cIdx = seriesColorIndex.get(s) ?? idx
             const isLine = plot.kind === "line" || plot.kind === "scatter" ||
               (plot.kind === "radar" && plot.radarStyle !== "filled")
-            const scatterShowsMarker = plot.kind === "scatter" &&
-              (Str.includes("Marker")(plot.scatterStyle) || plot.scatterStyle === "marker")
-            const radarShowsMarker = plot.kind === "radar" && plot.radarStyle === "marker"
-            const markerSym = isLine && (plot.kind !== "radar" || radarShowsMarker)
-              ? s.marker?.symbol === "none"
-                ? undefined
-                : s.marker?.symbol === "auto"
-                ? autoSymbols[cIdx % autoSymbols.length]
-                : s.marker?.symbol === undefined
-                ? (scatterShowsMarker || radarShowsMarker || (plot.kind === "line" && plot.showMarkers)
-                  ? autoSymbols[cIdx % autoSymbols.length]
-                  : undefined)
-                : s.marker.symbol
-              : undefined
+            const markerSym = isLine ? resolveSeriesMarkerSymbol(plot, s, cIdx) : undefined
             const hasNoFillLine = child(child(s.spPr, "a:ln"), "a:noFill") !== undefined
             const scatterShowsLine = plot.kind === "scatter" && !hasNoFillLine &&
               (Str.includes("line")(plot.scatterStyle) || Str.includes("smooth")(plot.scatterStyle) ||
@@ -2279,13 +2283,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         }
 
         // Markers
-        const sym = s.marker?.symbol === "none"
-          ? "none"
-          : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
-          ? s.marker.symbol
-          : plot.showMarkers
-          ? autoSymbols[cIdx % autoSymbols.length]!
-          : "none"
+        const sym = resolveSeriesMarkerSymbol(plot, s, cIdx) ?? "none"
         const mSize = s.marker?.size ?? 5
         const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
         const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
