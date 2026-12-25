@@ -91,13 +91,6 @@ export const breakRanges = (
         segmentStart = point
       }
       segments.push([segmentStart, paragraphEnd])
-      let hasSoftHyphen = false
-      for (let k = paragraphStart; k < paragraphEnd; k++) {
-        if (chars[k] === softHyphen) {
-          hasSoftHyphen = true
-          break
-        }
-      }
       let pIdx = 0
       while (pIdx < segments.length) {
         const [firstStart, firstEnd] = segments[pIdx]!
@@ -157,34 +150,30 @@ export const breakRanges = (
           if (segments[pIdx]![0] === firstStart) pIdx++
           continue
         }
-        // At least segments[pIdx] fits; find the furthest segment that fits on this line
-        let endIdx = pIdx
-        if (hasSoftHyphen) {
-          while (endIdx + 1 < segments.length && fits(firstStart, segments[endIdx + 1]![1], true)) {
-            endIdx++
+        // At least segments[pIdx] fits; find the furthest segment that fits on this line.
+        // Gallop with `last = false` (monotonically non-increasing even with soft hyphens),
+        // then back off if a trailing soft hyphen pushes the final segment over the width.
+        let lo = pIdx
+        let hi = pIdx
+        let step = 1
+        while (hi + 1 < segments.length) {
+          const next = Math.min(segments.length - 1, hi + step)
+          if (fits(firstStart, segments[next]![1], false)) {
+            lo = next
+            hi = next
+            step *= 2
+          } else {
+            hi = next
+            break
           }
-        } else {
-          let lo = pIdx
-          let hi = pIdx
-          let step = 1
-          while (hi + 1 < segments.length) {
-            const next = Math.min(segments.length - 1, hi + step)
-            if (fits(firstStart, segments[next]![1], true)) {
-              lo = next
-              hi = next
-              step *= 2
-            } else {
-              hi = next
-              break
-            }
-          }
-          while (lo + 1 < hi) {
-            const mid = (lo + hi) >>> 1
-            if (fits(firstStart, segments[mid]![1], true)) lo = mid
-            else hi = mid
-          }
-          endIdx = lo
         }
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >>> 1
+          if (fits(firstStart, segments[mid]![1], false)) lo = mid
+          else hi = mid
+        }
+        while (lo > pIdx && !fits(firstStart, segments[lo]![1], true)) lo--
+        const endIdx = lo
         const isLast = endIdx + 1 === segments.length
         push(firstStart, segments[endIdx]![1], true, isLast)
         pIdx = endIdx + 1

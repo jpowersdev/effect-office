@@ -519,7 +519,17 @@ const valueBoundsFor = (
 
     for (const s of plot.series) {
       if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
-      for (const v of s.values) push(v)
+      for (let i = 0; i < s.values.length; i++) {
+        const v = s.values[i]
+        if (v !== null && v !== undefined) {
+          push(v)
+        } else if (parsed.dispBlanksAs === "zero") {
+          const hasX = plot.kind !== "scatter" && plot.kind !== "bubble"
+            ? true
+            : s.xValues === undefined || (s.xValues[i] !== null && s.xValues[i] !== undefined)
+          if (hasX) push(0)
+        }
+      }
     }
   }
 
@@ -695,11 +705,15 @@ export const drawChart = (
             const cIdx = seriesColorIndex.get(s) ?? idx
             const isLine = plot.kind === "line" || plot.kind === "scatter" ||
               (plot.kind === "radar" && plot.radarStyle !== "filled")
+            const scatterShowsMarker = plot.kind === "scatter" &&
+              (Str.includes("Marker")(plot.scatterStyle) || plot.scatterStyle === "marker")
             const markerSym = isLine
               ? s.marker?.symbol === "none"
                 ? undefined
                 : s.marker?.symbol === "auto" || s.marker?.symbol === undefined
-                ? (plot.kind === "scatter" || plot.showMarkers ? autoSymbols[cIdx % autoSymbols.length] : undefined)
+                ? (scatterShowsMarker || (plot.kind !== "scatter" && plot.showMarkers)
+                  ? autoSymbols[cIdx % autoSymbols.length]
+                  : undefined)
                 : s.marker.symbol
               : undefined
             legendEntries.push({
@@ -1263,6 +1277,17 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     }
     return globalCatSource
   }
+  const catCountForAxis = (axisId: string): number => {
+    const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axisId))
+    const src = catSourceForAxis(axisId)
+    const catLen = src !== undefined ? Math.max(src.categories.length, src.categoryNumeric?.length ?? 0) : 0
+    const valLen = Arr.reduce(
+      scopedPlots.length > 0 ? scopedPlots : plots,
+      0,
+      (m, p) => Arr.reduce(p.series, m, (sm, s) => Math.max(sm, s.values.length))
+    )
+    return Math.max(catLen, valLen, scopedPlots.length === 0 ? categories.length : 0)
+  }
   const formatCategory = (i: number, axis: ChartAxis | undefined, series?: ChartSeries): string => {
     const src = series !== undefined && hasCat(series) ? series : catSourceForAxis(axis?.id)
     if (
@@ -1408,7 +1433,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         }
       }
     } else {
-      const count = categories.length
+      const count = catCountForAxis(axis.id)
       const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
       if (crossBetween === "midCat") {
         for (let i = 0; i < count; i++) {
@@ -1538,7 +1563,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const valScale = (valAxis === undefined ? undefined : scales.get(valAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1, forceZero: true })
       const count = Math.max(
-        categories.length,
+        catAxis === undefined ? categories.length : catCountForAxis(catAxis.id),
         Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       )
       if (count === 0) continue
@@ -1675,7 +1700,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1, forceZero: true })
       const count = Math.max(
-        categories.length,
+        hAxis === undefined ? categories.length : catCountForAxis(hAxis.id),
         Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       )
       if (count === 0) continue
@@ -1740,7 +1765,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1 })
       const count = Math.max(
-        categories.length,
+        hAxis === undefined ? categories.length : catCountForAxis(hAxis.id),
         Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       )
       if (count === 0) continue
@@ -1887,7 +1912,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               const py = mapValY(0, yScale)
               pts.push([px, py])
               current.push([px, py])
-            } else if (parsed.dispBlanksAs === "gap") {
+            } else if (parsed.dispBlanksAs !== "span") {
               if (current.length > 0) {
                 segments.push(current)
                 current = []
@@ -2066,7 +2091,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         }
       }
     } else {
-      const count = categories.length
+      const count = catCountForAxis(axis.id)
       const skip = Math.max(1, Math.round(axis.tickLblSkip ?? 1))
       for (let i = 0; i < count; i += skip) {
         const lbl = tickLabels[i]

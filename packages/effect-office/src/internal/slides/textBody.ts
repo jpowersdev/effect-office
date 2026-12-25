@@ -329,10 +329,11 @@ const drawPiece = Effect.fnUntraced(function*(
         const warped: Matrix = options.warp === undefined
           ? place
           : (() => {
+            const eps = 1e-3
             const [wx0, wy0] = options.warp(place[4], place[5])
-            const [wx1, wy1] = options.warp(place[4] + place[0], place[5] + place[1])
-            const [wx2, wy2] = options.warp(place[4] + place[2], place[5] + place[3])
-            return [wx1 - wx0, wy1 - wy0, wx2 - wx0, wy2 - wy0, wx0, wy0]
+            const [wx1, wy1] = options.warp(place[4] + place[0] * eps, place[5] + place[1] * eps)
+            const [wx2, wy2] = options.warp(place[4] + place[2] * eps, place[5] + place[3] * eps)
+            return [(wx1 - wx0) / eps, (wy1 - wy0) / eps, (wx2 - wx0) / eps, (wy2 - wy0) / eps, wx0, wy0]
           })()
         colored.push(
           canvas.glyphs.moved(markup, [

@@ -553,7 +553,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.cx = nx
           state.cy = ny
           if (inPath) {
-            if (pathParts.length === 0 || pathParts[pathParts.length - 1] === "Z") {
+            if (pathParts.length === 0 || Str.endsWith("Z")(pathParts[pathParts.length - 1]!)) {
               pathParts.push(`M${shown(x1)} ${shown(y1)}`)
             }
             pathParts.push(`L${shown(x2)} ${shown(y2)}`)
@@ -679,11 +679,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const isTo = rtype === 5 || rtype === 6 || rtype === 88 || rtype === 89
           const isPoly = rtype === 3 || rtype === 86
           if (pts.length > 0) {
+            const hasOpenSubpath = inPath && pathParts.length > 0 &&
+              !Str.endsWith("Z")(pathParts[pathParts.length - 1]!)
             const d = isBez
-              ? bezierD(pts, isTo, inPath && pathParts.length > 0)
+              ? bezierD(pts, isTo, hasOpenSubpath)
               : isTo
               ? (() => {
-                const prefix = inPath && pathParts.length > 0
+                const prefix = hasOpenSubpath
                   ? ""
                   : (() => {
                     const [sx, sy] = mapPt(state, state.cx, state.cy)
@@ -761,8 +763,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const d = Arr.join(pathParts, "")
           const rule = state.polyFillMode === 2 ? "nonzero" : "evenodd"
           const shape = `<path clip-rule="${rule}" d="${d}"/>`
-          if (iMode === 5 || state.clipId === undefined) {
-            // RGN_COPY or no previous clip
+          if (iMode === 5 || (state.clipId === undefined && iMode !== 4)) {
+            // RGN_COPY or no previous clip (except RGN_DIFF, which never installs a region as clip)
             const id = `c${clipCount++}`
             defs.push(`<clipPath id="${id}">${shape}</clipPath>`)
             state.clipId = id
@@ -777,7 +779,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.clipId = id
             state.clipRect = undefined
             state.clipContent = merged
-            state.clipD = undefined
+            state.clipD = state.clipD !== undefined ? `${state.clipD}${d}` : undefined
           } else if (iMode === 3 && state.clipD !== undefined) {
             // RGN_XOR: symmetric difference via evenodd winding
             const id = `c${clipCount++}`
@@ -788,13 +790,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.clipRect = undefined
             state.clipContent = xorShape
             state.clipD = xorD
-          } else if (iMode === 1) {
+          } else if (iMode === 1 && state.clipId !== undefined) {
             // RGN_AND: intersect with previous clip
             const id = `c${clipCount++}`
-            defs.push(`<clipPath id="${id}" clip-path="url(#${state.clipId})">${shape}</clipPath>`)
+            const andShape = `<path clip-path="url(#${state.clipId})" clip-rule="${rule}" d="${d}"/>`
+            defs.push(`<clipPath id="${id}">${andShape}</clipPath>`)
             state.clipId = id
             state.clipRect = undefined
-            state.clipContent = undefined
+            state.clipContent = andShape
             state.clipD = undefined
           }
           // RGN_DIFF (4) or unrepresentable nested boolean clip: leave previous clip intact rather than wrongly intersecting

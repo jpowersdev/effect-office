@@ -894,14 +894,17 @@ export const drawOdpSlide = (
           const vbParts = rawVb !== undefined && rawVb.length === 4 && Arr.every(rawVb, Number.isFinite)
             ? rawVb
             : undefined
-          const rawSx = vbParts !== undefined && vbParts[2]! > 0
-            ? Option.getOrElse(Num.divide(targetBox.width, vbParts[2]!), () => 1)
-            : 1
-          const rawSy = vbParts !== undefined && vbParts[3]! > 0
-            ? Option.getOrElse(Num.divide(targetBox.height, vbParts[3]!), () => 1)
-            : 1
-          const sx = Number.isFinite(rawSx) ? rawSx : 1
-          const sy = Number.isFinite(rawSy) ? rawSy : 1
+          const rawSx = vbParts !== undefined && vbParts[2]! > 0 && targetBox.width > 0
+            ? Option.getOrElse(Num.divide(targetBox.width, vbParts[2]!), () => 0)
+            : 0
+          const rawSy = vbParts !== undefined && vbParts[3]! > 0 && targetBox.height > 0
+            ? Option.getOrElse(Num.divide(targetBox.height, vbParts[3]!), () => 0)
+            : 0
+          const validSx = Number.isFinite(rawSx) && rawSx > 0 ? rawSx : 0
+          const validSy = Number.isFinite(rawSy) && rawSy > 0 ? rawSy : 0
+          const fallbackScale = vbParts !== undefined ? 72 / 2540 : 1
+          const sx = validSx > 0 ? validSx : (validSy > 0 ? validSy : fallbackScale)
+          const sy = validSy > 0 ? validSy : (validSx > 0 ? validSx : fallbackScale)
           const vx = vbParts?.[0] ?? 0
           const vy = vbParts?.[1] ?? 0
           const fillBox: Rect = vbParts !== undefined
