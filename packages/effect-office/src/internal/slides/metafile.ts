@@ -66,6 +66,7 @@ interface DcState {
   bkColor: string
   bkMode: number
   polyFillMode: number
+  arcDirection: number
   textAlign: number
   clipId: string | undefined
   maskId: string | undefined
@@ -130,6 +131,7 @@ const makeState = (): DcState => ({
   bkColor: "#ffffff",
   bkMode: 2,
   polyFillMode: 1,
+  arcDirection: 1,
   textAlign: 0,
   clipId: undefined,
   maskId: undefined,
@@ -231,7 +233,7 @@ const textElement = (s: DcState, x: number, y: number, text: string, minStroke: 
   const anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
   const vAlign = s.textAlign & 0x18
   const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
-  const worldDeg = s.m12 !== 0 || s.m21 !== 0 ? Math.atan2(s.m12, s.m11) * 180 / Math.PI : 0
+  const worldDeg = s.m12 !== 0 || s.m21 !== 0 || s.m11 < 0 ? Math.atan2(s.m12, s.m11) * 180 / Math.PI : 0
   const totalDeg = worldDeg - s.font.escapement / 10
   const rot = Math.abs(totalDeg) > 1e-4 ? ` transform="rotate(${shown(totalDeg)} ${shown(px)} ${shown(py)})"` : ""
   const weight = s.font.bold ? ` font-weight="bold"` : ""
@@ -251,7 +253,8 @@ const arcPathD = (
   sy: number,
   ex: number,
   ey: number,
-  mode: "arc" | "pie" | "chord"
+  mode: "arc" | "pie" | "chord",
+  clockwise = false
 ): string => {
   const a1 = Math.atan2((sy - cy) / Math.max(ry, 1e-6), (sx - cx) / Math.max(rx, 1e-6))
   const a2 = Math.atan2((ey - cy) / Math.max(ry, 1e-6), (ex - cx) / Math.max(rx, 1e-6))
@@ -259,21 +262,22 @@ const arcPathD = (
   const y1 = cy + ry * Math.sin(a1)
   const x2 = cx + rx * Math.cos(a2)
   const y2 = cy + ry * Math.sin(a2)
-  let delta = a1 - a2
+  const sweep = clockwise ? 1 : 0
+  let delta = clockwise ? a2 - a1 : a1 - a2
   while (delta <= 0) delta += Math.PI * 2
   const isFull = Math.abs(x1 - x2) < 1e-4 && Math.abs(y1 - y2) < 1e-4
   if (isFull) {
     const mx = cx - (x1 - cx)
     const my = cy - (y1 - cy)
-    const full = `A${shown(rx)} ${shown(ry)} 0 1 0 ${shown(mx)} ${shown(my)}A${shown(rx)} ${shown(ry)} 0 1 0 ${
-      shown(x1)
-    } ${shown(y1)}`
+    const full = `A${shown(rx)} ${shown(ry)} 0 1 ${sweep} ${shown(mx)} ${shown(my)}A${shown(rx)} ${
+      shown(ry)
+    } 0 1 ${sweep} ${shown(x1)} ${shown(y1)}`
     if (mode === "pie") return `M${shown(cx)} ${shown(cy)}L${shown(x1)} ${shown(y1)}${full}Z`
     if (mode === "chord") return `M${shown(x1)} ${shown(y1)}${full}Z`
     return `M${shown(x1)} ${shown(y1)}${full}`
   }
   const large = delta > Math.PI ? 1 : 0
-  const arc = `A${shown(rx)} ${shown(ry)} 0 ${large} 0 ${shown(x2)} ${shown(y2)}`
+  const arc = `A${shown(rx)} ${shown(ry)} 0 ${large} ${sweep} ${shown(x2)} ${shown(y2)}`
   if (mode === "pie") return `M${shown(cx)} ${shown(cy)}L${shown(x1)} ${shown(y1)}${arc}Z`
   if (mode === "chord") return `M${shown(x1)} ${shown(y1)}${arc}Z`
   return `M${shown(x1)} ${shown(y1)}${arc}`
@@ -807,6 +811,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
         }
         break
+      case 57: // EMR_SETARCDIRECTION
+        if (rsize >= 12) state.arcDirection = view.getUint32(off + 8, true)
+        break
       case 45: // EMR_ARC
       case 46: // EMR_CHORD
       case 47: // EMR_PIE
@@ -820,6 +827,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const rawEx = view.getInt32(off + 32, true)
           const rawEy = view.getInt32(off + 36, true)
           const mode = rtype === 47 ? "pie" : rtype === 46 ? "chord" : "arc"
+          const clockwise = state.arcDirection === 2
           let d: string
           if (state.m12 !== 0 || state.m21 !== 0) {
             const cx = (rawL + rawR) / 2
@@ -828,10 +836,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const ry = Math.abs(rawB - rawT) / 2
             const a1 = Math.atan2((rawSy - cy) / Math.max(ry, 1e-6), (rawSx - cx) / Math.max(rx, 1e-6))
             const a2 = Math.atan2((rawEy - cy) / Math.max(ry, 1e-6), (rawEx - cx) / Math.max(rx, 1e-6))
-            let delta = a1 - a2
+            let delta = clockwise ? a2 - a1 : a1 - a2
             while (delta <= 0) delta += Math.PI * 2
             const segs = Math.max(1, Math.ceil(delta / (Math.PI / 2)))
-            const step = -delta / segs
+            const dir = clockwise ? 1 : -1
+            const step = dir * delta / segs
             const k = (4 / 3) * Math.tan(Math.abs(step) / 4)
             const [s0, s1] = mapPt(state, cx + rx * Math.cos(a1), cy + ry * Math.sin(a1))
             const parts: Array<string> = mode === "pie"
@@ -847,9 +856,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const sin0 = Math.sin(t0)
               const cos1 = Math.cos(t1)
               const sin1 = Math.sin(t1)
-              // Tangent along decreasing angle (step < 0): (sin t, -cos t)
-              const [c1x, c1y] = mapPt(state, cx + rx * (cos0 + k * sin0), cy + ry * (sin0 - k * cos0))
-              const [c2x, c2y] = mapPt(state, cx + rx * (cos1 - k * sin1), cy + ry * (sin1 + k * cos1))
+              // Tangent along angle direction `dir`: (-dir * sin t, dir * cos t)
+              const [c1x, c1y] = mapPt(state, cx + rx * (cos0 - dir * k * sin0), cy + ry * (sin0 + dir * k * cos0))
+              const [c2x, c2y] = mapPt(state, cx + rx * (cos1 + dir * k * sin1), cy + ry * (sin1 - dir * k * cos1))
               const [ex, ey] = mapPt(state, cx + rx * cos1, cy + ry * sin1)
               parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
             }
@@ -869,7 +878,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               sy,
               ex,
               ey,
-              mode
+              mode,
+              clockwise
             )
           }
           if (inPath) {
@@ -1100,6 +1110,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 80) {
           const dx = view.getInt32(off + 24, true)
           const dy = view.getInt32(off + 28, true)
+          const xSrc = view.getInt32(off + 32, true)
+          const ySrc = view.getInt32(off + 36, true)
+          const cxSrc = view.getInt32(off + 40, true)
+          const cySrc = view.getInt32(off + 44, true)
           const offBmi = view.getUint32(off + 48, true)
           const cbBmi = view.getUint32(off + 52, true)
           const offBits = view.getUint32(off + 56, true)
@@ -1112,15 +1126,36 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi)
             if (href !== undefined) {
-              if (state.m12 !== 0 || state.m21 !== 0) {
+              const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
+              const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
+              const cropped = biW > 0 && biH > 0 && cxSrc > 0 && cySrc > 0 &&
+                (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
+              const needsMatrix = cropped || state.m12 !== 0 || state.m21 !== 0 || state.m11 < 0 || state.m22 < 0 ||
+                cxDest < 0 || cyDest < 0
+              if (needsMatrix) {
                 const [ox, oy] = mapPt(state, dx, dy)
                 const [ux, uy] = mapPt(state, dx + cxDest, dy)
                 const [vx, vy] = mapPt(state, dx, dy + cyDest)
-                emit(
-                  `<image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${shown(ux - ox)} ${
-                    shown(uy - oy)
-                  } ${shown(vx - ox)} ${shown(vy - oy)} ${shown(ox)} ${shown(oy)})" preserveAspectRatio="none"/>`
-                )
+                const mat = `matrix(${shown(ux - ox)} ${shown(uy - oy)} ${shown(vx - ox)} ${shown(vy - oy)} ${
+                  shown(ox)
+                } ${shown(oy)})`
+                if (cropped) {
+                  const cid = `c${clipCount++}`
+                  defs.push(`<clipPath id="${cid}"><rect x="0" y="0" width="1" height="1"/></clipPath>`)
+                  const ix = -xSrc / cxSrc
+                  const iy = -ySrc / cySrc
+                  const iw = biW / cxSrc
+                  const ih = biH / cySrc
+                  emit(
+                    `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="${shown(ix, 6)}" y="${
+                      shown(iy, 6)
+                    }" width="${shown(iw, 6)}" height="${shown(ih, 6)}" preserveAspectRatio="none"/></g>`
+                  )
+                } else {
+                  emit(
+                    `<image href="${href}" x="0" y="0" width="1" height="1" transform="${mat}" preserveAspectRatio="none"/>`
+                  )
+                }
               } else {
                 const [x1, y1] = mapPt(state, dx, dy)
                 const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
@@ -1146,6 +1181,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const offBits = view.getUint32(off + 92, true)
           const cbBits = view.getUint32(off + 96, true)
           const rotated = state.m12 !== 0 || state.m21 !== 0
+          const needsImgMatrix = rotated || state.m11 < 0 || state.m22 < 0 || cxDest < 0 || cyDest < 0
           const [x1, y1] = mapPt(state, dx, dy)
           const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
           const rx = Math.min(x1, x2)
@@ -1177,7 +1213,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi)
             if (href !== undefined) {
-              if (rotated) {
+              if (needsImgMatrix) {
                 const [ox, oy] = mapPt(state, dx, dy)
                 const [ux, uy] = mapPt(state, dx + cxDest, dy)
                 const [vx, vy] = mapPt(state, dx, dy + cyDest)

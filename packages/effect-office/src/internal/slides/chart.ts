@@ -512,8 +512,12 @@ const valueBoundsFor = (
           if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
-          if (v >= 0) posSum += v
-          else negSum += v
+          if (v >= 0) {
+            posSum += v
+            if (isLogAxis) push(posSum)
+          } else {
+            negSum += v
+          }
         }
         push(posSum)
         push(negSum)
@@ -1913,7 +1917,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
             const rawY = s.values[i]
             const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
-            if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) continue
+            if (
+              xVal === null || xVal === undefined || yVal === null || yVal === undefined ||
+              (xScale.logBase !== undefined && xVal <= 0) ||
+              (yScale.logBase !== undefined && yVal <= 0)
+            ) continue
             const b = s.bubbleSizes?.[i] ?? 1
             if (b > sm) sm = b
           }
@@ -1943,7 +1951,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
           const rawY = s.values[i]
           const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
-          if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) {
+          if (
+            xVal === null || xVal === undefined || yVal === null || yVal === undefined ||
+            (xScale.logBase !== undefined && xVal <= 0) ||
+            (yScale.logBase !== undefined && yVal <= 0)
+          ) {
             if (parsed.dispBlanksAs !== "span" && current.length > 0) {
               segments.push(current)
               current = []
