@@ -1358,11 +1358,13 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     readonly r: number
     readonly b: number
     readonly win: WmfWin | undefined
+    readonly org: readonly [number, number]
   }> = []
   const body: Array<
     {
       readonly el: string
       readonly win: WmfWin | undefined
+      readonly org: readonly [number, number]
       readonly clipId: string | undefined
     }
   > = []
@@ -1381,10 +1383,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   }
 
   const wmfMap = (x: number, y: number): readonly [number, number] => {
-    if (x < minX) minX = x
-    if (y < minY) minY = y
-    if (x > maxX) maxX = x
-    if (y > maxY) maxY = y
+    if (!state.hasWindowExt) {
+      const dx = x - state.wx
+      const dy = y - state.wy
+      if (dx < minX) minX = dx
+      if (dy < minY) minY = dy
+      if (dx > maxX) maxX = dx
+      if (dy > maxY) maxY = dy
+    }
     return [x, y]
   }
 
@@ -1399,7 +1405,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         : undefined
       if (win !== undefined) lastWin = win
       else hasUnwindowedDraw = true
-      body.push({ el, win, clipId: state.clipId })
+      body.push({ el, win, org: [state.wx, state.wy], clipId: state.clipId })
     }
   }
 
@@ -1629,7 +1635,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
             : undefined
           const id = `c${clipCount++}`
-          wmfClips.push({ id, prevId: state.clipId, l, t, r, b, win })
+          wmfClips.push({ id, prevId: state.clipId, l, t, r, b, win, org: [state.wx, state.wy] })
           state.clipId = id
         }
         break
@@ -1817,6 +1823,11 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       cr = Math.max(x1, x2)
       ct = Math.min(y1, y2)
       cb = Math.max(y1, y2)
+    } else if (clip.org[0] !== 0 || clip.org[1] !== 0) {
+      cl -= clip.org[0]
+      cr -= clip.org[0]
+      ct -= clip.org[1]
+      cb -= clip.org[1]
     }
     const prevAttr = clip.prevId === undefined ? "" : ` clip-path="url(#${clip.prevId})"`
     defs.push(
@@ -1827,7 +1838,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   }
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
   const content = Arr.join(
-    Arr.map(body, ({ clipId, el, win: itemWin }) => {
+    Arr.map(body, ({ clipId, el, org, win: itemWin }) => {
       let drawn = el
       if (itemWin !== undefined) {
         const sx = vbW / itemWin.wex
@@ -1839,6 +1850,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             shown(sy, 6)
           })">${drawn}</g>`
         }
+      } else if (org[0] !== 0 || org[1] !== 0) {
+        drawn = `<g transform="translate(${shown(-org[0])} ${shown(-org[1])})">${drawn}</g>`
       }
       return wrapClip(drawn, clipId)
     }),

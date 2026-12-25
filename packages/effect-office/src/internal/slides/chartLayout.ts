@@ -140,17 +140,25 @@ export const computeScale = (options: {
     else max = min + step
   }
 
-  const ticks: Array<number> = []
-  const ulp = Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 4
-  const countEps = Num.clamp(ulp / step, { minimum: 1e-6, maximum: 0.25 })
-  const count = Math.min(50, Math.floor((max - min) / step + countEps) + 1)
-  const maxTol = step * 1e-4
-  for (let i = 0; i < count; i++) {
-    const t = cleanTick(min + i * step, step)
-    if (t <= max + maxTol && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
-  }
   const outMin = axis?.min !== undefined ? min : cleanTick(min, step)
   const outMax = axis?.max !== undefined ? max : cleanTick(max, step)
+  const ticks: Array<number> = []
+  const ulp = Math.max(Math.abs(outMin), Math.abs(outMax)) * Number.EPSILON * 4
+  const countEps = Num.clamp(ulp / step, { minimum: 1e-6, maximum: 0.25 })
+  const totalSteps = Math.max(0, Math.floor((outMax - outMin) / step + countEps))
+  const maxTicks = 500
+  const stride = totalSteps + 1 > maxTicks ? Math.ceil((totalSteps + 1) / maxTicks) : 1
+  const spanTol = Math.max(ulp, Math.abs(outMax - outMin) * 1e-4)
+  const maxTol = Math.min(step * 1e-4, spanTol)
+  for (let i = 0; i <= totalSteps; i += stride) {
+    const raw = i === 0 ? outMin : cleanTick(outMin + i * step, step)
+    if (
+      Num.between(raw, { minimum: outMin - maxTol, maximum: outMax + maxTol }) &&
+      (ticks.length === 0 || raw !== ticks[ticks.length - 1])
+    ) {
+      ticks.push(raw)
+    }
+  }
   return { min: outMin, max: outMax, step: cleanTick(step, step), ticks, reversed }
 }
 
