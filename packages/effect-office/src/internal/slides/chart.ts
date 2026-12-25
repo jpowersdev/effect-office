@@ -960,7 +960,9 @@ export const drawChart = (
             const markerSym = isLine && (plot.kind !== "radar" || radarShowsMarker)
               ? s.marker?.symbol === "none"
                 ? undefined
-                : s.marker?.symbol === "auto" || s.marker?.symbol === undefined
+                : s.marker?.symbol === "auto"
+                ? autoSymbols[cIdx % autoSymbols.length]
+                : s.marker?.symbol === undefined
                 ? (scatterShowsMarker || radarShowsMarker || (plot.kind === "line" && plot.showMarkers)
                   ? autoSymbols[cIdx % autoSymbols.length]
                   : undefined)

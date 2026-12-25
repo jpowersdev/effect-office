@@ -40,6 +40,7 @@ interface GdiFont {
   readonly bold: boolean
   readonly italic: boolean
   readonly escapement: number
+  readonly charSet?: number | undefined
 }
 
 type GdiObject = Pen | Brush | GdiFont | { readonly _tag: "Other" }
@@ -181,6 +182,7 @@ const penDash = (s: DcState, w: number): string => {
     const scaled = Arr.map(s.pen.dash, (d) => shown(s.pen.cosmetic === true ? d : scaleLen(s, d)))
     return ` stroke-dasharray="${Arr.join(scaled, " ")}"`
   }
+  if (ps === 8) return ` stroke-dasharray="${shown(w)} ${shown(w)}"`
   if (ps === 1) return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)}"`
   if (ps === 2) return ` stroke-dasharray="${shown(w)} ${shown(w * 2)}"`
   if (ps === 3) return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)} ${shown(w)} ${shown(w * 2)}"`
@@ -268,12 +270,64 @@ const win1252Extra: Readonly<Record<number, number>> = {
   0x9f: 0x0178
 }
 
-const readNullTerminatedAscii = (bytes: Uint8Array, offset: number, maxLen: number): string => {
+const charsetEncoding = (charSet: number | undefined): string | undefined => {
+  switch (charSet) {
+    case 128:
+      return "shift_jis"
+    case 129:
+      return "euc-kr"
+    case 134:
+      return "gbk"
+    case 136:
+      return "big5"
+    case 161:
+      return "windows-1253"
+    case 162:
+      return "windows-1254"
+    case 163:
+      return "windows-1258"
+    case 177:
+      return "windows-1255"
+    case 178:
+      return "windows-1256"
+    case 186:
+      return "windows-1257"
+    case 204:
+      return "windows-1251"
+    case 222:
+      return "windows-874"
+    case 238:
+      return "windows-1250"
+    default:
+      return undefined
+  }
+}
+
+const readNullTerminatedAscii = (
+  bytes: Uint8Array,
+  offset: number,
+  maxLen: number,
+  charSet?: number
+): string => {
   const end = Math.min(bytes.length, offset + maxLen)
-  let out = ""
+  let nullAt = end
   for (let i = offset; i < end; i++) {
+    if (bytes[i] === 0) {
+      nullAt = i
+      break
+    }
+  }
+  const enc = charsetEncoding(charSet)
+  if (enc !== undefined) {
+    try {
+      return new TextDecoder(enc, { fatal: false }).decode(bytes.subarray(offset, nullAt))
+    } catch {
+      // Fall through to Windows-1252 if runtime lacks the encoding
+    }
+  }
+  let out = ""
+  for (let i = offset; i < nullAt; i++) {
     const c = bytes[i]!
-    if (c === 0) break
     out += String.fromCharCode(win1252Extra[c] ?? c)
   }
   return out
@@ -974,8 +1028,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const escapement = view.getInt32(off + 20, true)
           const weight = view.getInt32(off + 28, true)
           const italic = bytes[off + 32] !== 0
+          const charSet = bytes[off + 35]
           const family = readUtf16Le(bytes, off + 40, Math.min(32, Math.floor(Math.max(0, end - (off + 40)) / 2)))
-          objects.set(ih, { _tag: "Font", height, family, bold: weight >= 600, italic, escapement })
+          objects.set(ih, { _tag: "Font", height, family, bold: weight >= 600, italic, escapement, charSet })
         }
         break
       case 40: // EMR_DELETEOBJECT
@@ -1770,7 +1825,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               ? ""
               : rtype === 84
               ? readUtf16Le(bytes, off + offStr, maxChars)
-              : readNullTerminatedAscii(bytes, off + offStr, maxChars)
+              : readNullTerminatedAscii(bytes, off + offStr, maxChars, state.font.charSet)
             let dxRawSum: number | undefined
             let dyRawSum = 0
             let dxScaled: Array<number> | undefined
@@ -2052,8 +2107,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const escapement = view.getInt16(p + 4, true)
           const weight = view.getInt16(p + 8, true)
           const italic = bytes[p + 10] !== 0
-          const family = readNullTerminatedAscii(bytes, p + 18, Math.min(32, rsize - 24))
-          addObj({ _tag: "Font", height, family, bold: weight >= 600, italic, escapement })
+          const charSet = bytes[p + 13]
+          const family = readNullTerminatedAscii(bytes, p + 18, Math.min(32, rsize - 24), charSet)
+          addObj({ _tag: "Font", height, family, bold: weight >= 600, italic, escapement, charSet })
         }
         break
       case 0x00f7: // META_CREATEPALETTE
@@ -2214,7 +2270,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const len = view.getUint16(p, true)
           const padded = len + (len % 2)
           if (p + 2 + padded + 4 <= off + rsize) {
-            const text = readNullTerminatedAscii(bytes, p + 2, len)
+            const text = readNullTerminatedAscii(bytes, p + 2, len, state.font.charSet)
             const rawY = view.getInt16(p + 2 + padded, true)
             const rawX = view.getInt16(p + 2 + padded + 2, true)
             const useCp = (state.textAlign & 0x01) !== 0
@@ -2288,7 +2344,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
           const strOff = p + 8 + (hasRect ? 8 : 0)
           if (len > 0 && strOff + len <= off + rsize) {
-            const text = readNullTerminatedAscii(bytes, strOff, len)
+            const text = readNullTerminatedAscii(bytes, strOff, len, state.font.charSet)
             const fontSize = Math.abs(state.font.height) || 12
             const dxOff = strOff + len + (len % 2)
             let dxSum: number | undefined
