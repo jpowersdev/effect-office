@@ -1938,9 +1938,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               let allNegCount = 0
               let nonOverSum = 0n
               for (const [key, t] of compTotals.entries()) {
+                const orient = compArc.get(key)!.orient
                 const direct = compDirect.get(key)?.turns ?? 0n
-                const st = t / gcdDiv
-                const neededRaw = st - direct
+                const st = (t / gcdDiv) * orient
+                const neededRaw = t / gcdDiv - direct
                 const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
                 const a = st < 0n ? -st : st
                 totalAbsSum += neededAbs === 0n && direct === 0n ? 2n : neededAbs
@@ -2156,7 +2157,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                           const orig = varTotals[fc]!
                           const target = (orig * maxTotalLoops * numPct) / (totalAbsSum * 100n)
                           const k = (orig - target) / stepUnit
-                          curFree.push(orig - k * stepUnit)
+                          let val = orig - k * stepUnit
+                          if (orig > 0n && val <= 0n) {
+                            const rem = ((orig % stepUnit) + stepUnit) % stepUnit
+                            val = rem > 0n ? rem : stepUnit
+                          } else if (orig < 0n && val >= 0n) {
+                            const rem = ((orig % stepUnit) + stepUnit) % stepUnit
+                            val = rem > 0n ? rem - stepUnit : -stepUnit
+                          }
+                          curFree.push(val)
                         }
                         let curSol = evalCand(curFree)
                         let curCols = curSol !== undefined ? countCollisions(curSol) : 1_000_000
@@ -2217,9 +2226,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 let sameNonOver = 0n
                 const oppEntries: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
                 for (const [key, t] of compTotals.entries()) {
+                  const orient = compArc.get(key)!.orient
                   const direct = compDirect.get(key)?.turns ?? 0n
-                  const st = t / gcdDiv
-                  const neededRaw = st - direct
+                  const st = (t / gcdDiv) * orient
+                  const neededRaw = t / gcdDiv - direct
                   const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
                   const a = st < 0n ? -st : st
                   const isSingle = singleIsPos ? st > 0n : st < 0n
@@ -2513,9 +2523,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 let nonOverPosSum = 0n
                 let nonOverNegSum = 0n
                 for (const [key, t] of compTotals.entries()) {
+                  const orient = compArc.get(key)!.orient
                   const direct = compDirect.get(key)?.turns ?? 0n
-                  const st = t / gcdDiv
-                  const neededRaw = st - direct
+                  const st = (t / gcdDiv) * orient
+                  const neededRaw = t / gcdDiv - direct
                   const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
                   const abs = st < 0n ? -st : st
                   if (neededAbs > maxPerEntry) {
@@ -2528,8 +2539,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
                 for (const [key, dEntry] of compDirect.entries()) {
                   if (compTotals.has(key) || dEntry.turns === 0n) continue
-                  if (dEntry.turns > 0n) nonOverPosSum += dEntry.turns
-                  else nonOverNegSum += -dEntry.turns
+                  const dw = dEntry.turns * dEntry.orient
+                  if (dw > 0n) nonOverPosSum += dw
+                  else nonOverNegSum += -dw
                 }
                 const ceilDivPos = (a: bigint, b: bigint): bigint => a >= 0n ? (a + b - 1n) / b : -((-a) / b)
                 const floorDivPos = (a: bigint, b: bigint): bigint => a >= 0n ? a / b : -((-a + b - 1n) / b)
