@@ -288,6 +288,28 @@ const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number, invert?: boolean)
           }
         }
       }
+    } else if (compression === 3 && width > 0 && height > 0 && dib.length >= 52) {
+      const rgbMask = (view.getUint32(40, true) | view.getUint32(44, true) | view.getUint32(48, true)) >>> 0
+      if (bitCount === 16) {
+        const mask16 = rgbMask & 0xffff
+        const stride = (width * 2 + 3) & ~3
+        for (let y = 0; y < height; y++) {
+          const rowStart = pixelOffset + y * stride
+          const rowEnd = Math.min(out.length, rowStart + width * 2)
+          for (let i = rowStart; i + 1 < rowEnd; i += 2) {
+            outView.setUint16(i, (outView.getUint16(i, true) ^ mask16) & 0xffff, true)
+          }
+        }
+      } else if (bitCount === 32) {
+        const rowBytes = width * 4
+        for (let y = 0; y < height; y++) {
+          const rowStart = pixelOffset + y * rowBytes
+          const rowEnd = Math.min(out.length, rowStart + rowBytes)
+          for (let i = rowStart; i + 3 < rowEnd; i += 4) {
+            outView.setUint32(i, (outView.getUint32(i, true) ^ rgbMask) >>> 0, true)
+          }
+        }
+      }
     }
   }
   return `data:image/bmp;base64,${Base64.encode(out)}`
@@ -4507,8 +4529,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x0f43: // META_STRETCHDIB
       case 0x0b41: // META_DIBSTRETCHBLT
-        if (rsize >= 28) {
+        if (rsize >= (rfunc === 0x0f43 ? 28 : 26)) {
           const isStretchDib = rfunc === 0x0f43
+          const dwRop = view.getUint32(p, true)
           const base = isStretchDib ? p + 6 : p + 4
           const cySrc = view.getInt16(base, true)
           const cxSrc = view.getInt16(base + 2, true)
@@ -4519,8 +4542,21 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const dy = view.getInt16(base + 12, true)
           const dx = view.getInt16(base + 14, true)
           const dibOff = base + 16
-          if (dibOff < off + rsize) {
-            const href = dibToBmpDataUrl(bytes.subarray(dibOff, off + rsize))
+          if (dwRop === 0x00000042 || dwRop === 0x00ff0062 || dwRop === 0x00f00021) {
+            wmfMap(dx, dy)
+            wmfMap(dx + dw, dy + dh)
+            const fillAttr = dwRop === 0x00000042
+              ? ` fill="#000000"`
+              : dwRop === 0x00ff0062
+              ? ` fill="#ffffff"`
+              : fillAttrs(state)
+            emit(
+              `<rect x="${shown(Math.min(dx, dx + dw))}" y="${shown(Math.min(dy, dy + dh))}" width="${
+                shown(Math.abs(dw))
+              }" height="${shown(Math.abs(dh))}"${fillAttr} stroke="none"/>`
+            )
+          } else if (dwRop !== 0x00aa0029 && dibOff < off + rsize) {
+            const href = dibToBmpDataUrl(bytes.subarray(dibOff, off + rsize), undefined, dwRop === 0x00330008)
             if (href !== undefined) {
               wmfMap(dx, dy)
               wmfMap(dx + dw, dy + dh)
