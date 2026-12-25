@@ -1974,12 +1974,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     }
                   }
                   const handledRestKeys = new Set<string>()
+                  const shiftByAbs = new Map<bigint, bigint>()
                   const distributeShift = (
                     subset: ReadonlyArray<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
                   ): boolean => {
                     let rMinSum = 0n
                     let rMaxSum = 0n
-                    const rBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
+                    const rBounds: Array<{ readonly key: string; readonly abs: bigint; minS: bigint; maxS: bigint }> =
+                      []
                     for (const item of subset) {
                       const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
                       const maxRaw = item.abs - floor
@@ -1987,14 +1989,16 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       if (maxS < minS) return false
                       rMinSum += minS
                       rMaxSum += maxS
-                      rBounds.push({ key: item.key, minS, maxS })
+                      rBounds.push({ key: item.key, abs: item.abs, minS, maxS })
                     }
                     if (pairShift < rMinSum || pairShift > rMaxSum) return false
                     let extra = pairShift - rMinSum
                     for (const b of rBounds) {
                       const room = b.maxS - b.minS
                       const add = extra < room ? extra : room
-                      shiftByKey.set(b.key, b.minS + add)
+                      const chosen = b.minS + add
+                      shiftByKey.set(b.key, chosen)
+                      if (!shiftByAbs.has(b.abs)) shiftByAbs.set(b.abs, chosen)
                       handledRestKeys.add(b.key)
                       extra -= add
                     }
@@ -2006,21 +2010,39 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     const fullDiff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
                     if (fullDiff <= nonOverSum) {
                       distributeShift(restMany)
-                    } else {
-                      // Check if any pair in restMany cancels singleAbs
-                      for (let a = 0; a < restMany.length; a++) {
-                        if (handledRestKeys.has(restMany[a]!.key)) continue
-                        for (let b = a + 1; b < restMany.length; b++) {
-                          if (handledRestKeys.has(restMany[b]!.key)) continue
-                          const pairSum = restMany[a]!.abs + restMany[b]!.abs
-                          const pairDiff = singleAbs > pairSum ? singleAbs - pairSum : pairSum - singleAbs
-                          if (pairDiff <= nonOverSum && distributeShift([restMany[a]!, restMany[b]!])) break
+                    } else if (restMany.length <= 16) {
+                      // Search small subsets (size 2..k) in restMany that cancel singleAbs
+                      const chosen: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
+                      const findSubset = (startIdx: number, accSum: bigint, targetLen: number): boolean => {
+                        if (chosen.length === targetLen) {
+                          const d = singleAbs > accSum ? singleAbs - accSum : accSum - singleAbs
+                          return d <= nonOverSum && distributeShift(chosen)
                         }
+                        for (let idx = startIdx; idx < restMany.length; idx++) {
+                          const it = restMany[idx]!
+                          if (handledRestKeys.has(it.key)) continue
+                          if (accSum + it.abs > singleAbs + nonOverSum) continue
+                          chosen.push(it)
+                          if (findSubset(idx + 1, accSum + it.abs, targetLen)) return true
+                          chosen.pop()
+                        }
+                        return false
+                      }
+                      for (let sz = 2; sz <= Math.min(4, restMany.length); sz++) {
+                        while (findSubset(0, 0n, sz)) {
+                          chosen.length = 0
+                        }
+                        chosen.length = 0
                       }
                     }
                   }
                   for (const item of restMany) {
                     if (handledRestKeys.has(item.key)) continue
+                    const sameAbsShift = shiftByAbs.get(item.abs)
+                    if (sameAbsShift !== undefined && item.abs - sameAbsShift >= floor) {
+                      shiftByKey.set(item.key, sameAbsShift)
+                      continue
+                    }
                     let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
                     if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
                     if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
