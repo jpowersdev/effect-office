@@ -1925,6 +1925,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 nonOverSum += a
               }
             }
+            let directOnlySum = 0n
+            for (const [key, dEntry] of pathDirectTurns.entries()) {
+              if (totals.has(key) || dEntry.turns === 0n) continue
+              directOnlySum += dEntry.turns < 0n ? -dEntry.turns : dEntry.turns
+            }
+            nonOverSum += directOnlySum
             // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
             const hasOverflow = totalAbsSum > maxTotalLoops
             // Shifting a 1:k opposite-sign group by per-entry even shifts s_i (with the single
@@ -1959,8 +1965,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   oppEntries.push({ key, needed: neededAbs, abs: a })
                 }
               }
-              const sameFloor = sameNonOver + 2n
-              let effNonOver = sameNonOver
+              const sameFloor = sameNonOver + directOnlySum + 2n
+              let effNonOver = sameNonOver + directOnlySum
               const manyList: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
               for (const item of oppEntries) {
                 if (item.needed > maxPerEntry || item.abs >= sameFloor) {
@@ -2242,6 +2248,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const isOver = neededAbs > maxPerEntry
                   if (isOver) overEntries.push({ key, st })
                   if (st !== 0n) allEntries.push({ st, isOver })
+                }
+                for (const [key, dEntry] of pathDirectTurns.entries()) {
+                  if (totals.has(key) || dEntry.turns === 0n) continue
+                  allEntries.push({ st: dEntry.turns, isOver: false })
                 }
                 const forbidden = new Set<bigint>()
                 if (allEntries.length <= 14) {
