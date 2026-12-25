@@ -70,6 +70,8 @@ export interface ManualLayout {
   readonly layoutTarget?: "inner" | "outer" | undefined
   readonly xMode?: "edge" | "factor" | undefined
   readonly yMode?: "edge" | "factor" | undefined
+  readonly wMode?: "edge" | "factor" | undefined
+  readonly hMode?: "edge" | "factor" | undefined
   readonly x?: number | undefined
   readonly y?: number | undefined
   readonly w?: number | undefined
@@ -82,10 +84,14 @@ const readManualLayout = (layout: Xml.Element | undefined): ManualLayout | undef
   const target = valAttr(tag(manual, "layoutTarget"))
   const xMode = valAttr(tag(manual, "xMode"))
   const yMode = valAttr(tag(manual, "yMode"))
+  const wMode = valAttr(tag(manual, "wMode"))
+  const hMode = valAttr(tag(manual, "hMode"))
   return {
     layoutTarget: target === "inner" || target === "outer" ? target : undefined,
     xMode: xMode === "edge" || xMode === "factor" ? xMode : undefined,
     yMode: yMode === "edge" || yMode === "factor" ? yMode : undefined,
+    wMode: wMode === "edge" || wMode === "factor" ? wMode : undefined,
+    hMode: hMode === "edge" || hMode === "factor" ? hMode : undefined,
     x: numVal(tag(manual, "x")),
     y: numVal(tag(manual, "y")),
     w: numVal(tag(manual, "w")),

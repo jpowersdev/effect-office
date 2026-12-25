@@ -41,15 +41,22 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
 }
 
 const decodeXmlChars = (s: string | undefined): string | undefined => {
-  if (s === undefined || !Str.includes("&#")(s)) return s
-  const re = /&#(?:x([0-9a-f]+)|(\d+));/gi
+  if (s === undefined || !Str.includes("&")(s)) return s
+  const re = /&(?:#(?:x([0-9a-f]+)|(\d+))|(quot|apos|amp|lt|gt));/gi
   const out: Array<string> = []
   let last = 0
   let m: RegExpExecArray | null
   while ((m = re.exec(s)) !== null) {
     out.push(Str.slice(last, m.index)(s))
-    const cp = m[1] !== undefined ? Number.parseInt(m[1], 16) : Number.parseInt(m[2]!, 10)
-    if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) out.push(String.fromCodePoint(cp))
+    if (m[3] !== undefined) {
+      const named = Str.toLowerCase(m[3])
+      out.push(
+        named === "quot" ? "\"" : named === "apos" ? "'" : named === "amp" ? "&" : named === "lt" ? "<" : ">"
+      )
+    } else {
+      const cp = m[1] !== undefined ? Number.parseInt(m[1], 16) : Number.parseInt(m[2]!, 10)
+      if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) out.push(String.fromCodePoint(cp))
+    }
     last = m.index + m[0].length
   }
   out.push(Str.slice(last)(s))
@@ -120,6 +127,7 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
   const decls: Array<string> = []
   let buf: Array<string> = []
   let quote: string | undefined
+  let parenDepth = 0
   let i = 0
   const n = style.length
   while (i < n) {
@@ -133,6 +141,9 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       }
       if (ch === quote) quote = undefined
       i++
+    } else if (ch === "\\" && i + 1 < n) {
+      buf.push(ch, style[i + 1]!)
+      i += 2
     } else if (ch === "\"" || ch === "'") {
       quote = ch
       buf.push(ch)
@@ -142,7 +153,15 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
       buf.push(" ")
       if (end < 0) break
       i = end + 2
-    } else if (ch === ";") {
+    } else if (ch === "(") {
+      parenDepth++
+      buf.push(ch)
+      i++
+    } else if (ch === ")") {
+      if (parenDepth > 0) parenDepth--
+      buf.push(ch)
+      i++
+    } else if (ch === ";" && parenDepth === 0) {
       decls.push(Arr.join(buf, ""))
       buf = []
       i++

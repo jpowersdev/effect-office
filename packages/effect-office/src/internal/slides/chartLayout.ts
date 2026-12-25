@@ -490,8 +490,12 @@ export const manualBox = (
   const y = layout.y !== undefined
     ? (layout.yMode === "factor" ? fallback.y + layout.y * chartHeight : layout.y * chartHeight)
     : fallback.y
-  const width = layout.w !== undefined ? Math.max(1, layout.w * chartWidth) : fallback.width
-  const height = layout.h !== undefined ? Math.max(1, layout.h * chartHeight) : fallback.height
+  const width = layout.w !== undefined
+    ? Math.max(1, layout.wMode === "edge" ? layout.w * chartWidth - x : layout.w * chartWidth)
+    : fallback.width
+  const height = layout.h !== undefined
+    ? Math.max(1, layout.hMode === "edge" ? layout.h * chartHeight - y : layout.h * chartHeight)
+    : fallback.height
   return { x, y, width, height }
 }
 
