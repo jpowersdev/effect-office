@@ -6,6 +6,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import type { OfficeError } from "../../OfficeError.ts"
 import type { Color } from "../colorGlyphs/paint.ts"
@@ -424,8 +425,9 @@ const marksOf = (
     default: {
       const stroke = `fill="none"${paintWith(canvas, "stroke", under, box, turned)} stroke-width="${shown(thick)}"`
       if (look.underline === "wavy") {
-        const step = size * 0.12
-        const count = Math.max(1, Math.round(piece.width / step))
+        if (!(size > 0) || !(piece.width > 0)) break
+        const step = Math.max(0.5, size * 0.12)
+        const count = Num.clamp(Math.round(piece.width / step), { minimum: 1, maximum: 500 })
         const wide = piece.width / count
         if (warp !== undefined) {
           const p = new Path()

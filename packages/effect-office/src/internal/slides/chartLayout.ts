@@ -148,7 +148,10 @@ export const computeScale = (options: {
     }
   }
 
-  const rawMin = axis?.min ?? (axis?.max !== undefined && lo >= axis.max ? (axis.max > 0 ? 0 : axis.max - 1) : lo)
+  const rawMin = axis?.min ??
+    (axis?.max !== undefined && lo >= axis.max
+      ? (axis.max > 0 ? 0 : axis.max - Math.max(1, Math.abs(axis.max) * 0.2))
+      : lo)
   const rawMax = axis?.max ?? hi
   const rawDiff = rawMax - rawMin
   const span = rawMax !== rawMin
@@ -184,8 +187,12 @@ export const computeScale = (options: {
   if (percent && axis?.max === undefined && dataMax <= 1 + 1e-9) max = 1
   if (percent && axis?.min === undefined && dataMin >= -1e-9) min = 0
   if (max <= min) {
-    if (axis?.max !== undefined && axis?.min === undefined && Number.isFinite(max - step)) min = max - step
-    else if (Number.isFinite(min + step)) max = min + step
+    const fallbackSpan = Math.max(step, Math.abs(max) * 0.2, Math.abs(min) * 0.2, 1)
+    if (axis?.max !== undefined && axis?.min === undefined && Number.isFinite(max - fallbackSpan)) {
+      min = max - fallbackSpan
+    } else if (Number.isFinite(min + fallbackSpan)) {
+      max = min + fallbackSpan
+    }
   }
 
   const outMin = axis?.min !== undefined ? min : cleanTick(min, step)

@@ -404,8 +404,10 @@ const textElement = (
   const weight = s.font.bold ? ` font-weight="bold"` : ""
   const style = s.font.italic ? ` font-style="italic"` : ""
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
-  let xAttr = shown(ox)
-  let yAttr = shown(oy + dy)
+  const matNum = (v: number): string => Math.abs(v) < 1e-12 ? "0" : String(Number(v.toPrecision(7)))
+  const coordNum = isIdentity ? shown : matNum
+  let xAttr = coordNum(ox)
+  let yAttr = coordNum(oy + dy)
   const hasDx = scaledDx !== undefined && scaledDx.length >= trimmed.length && trimmed.length >= 1
   const hasDy = scaledDy !== undefined && scaledDy.length >= trimmed.length && trimmed.length >= 1 &&
     Arr.some(scaledDy, (v) => v !== 0)
@@ -423,19 +425,19 @@ const textElement = (
     startU = ox - totalDx * alignFrac
     startV = oy - totalDy * alignFrac
     anchor = "start"
-    const xs: Array<string> = [shown(startU)]
+    const xs: Array<string> = [coordNum(startU)]
     let curU = startU
     for (let i = 0; i < trimmed.length - 1; i++) {
       curU += scaledDx?.[i] ?? 0
-      xs.push(shown(curU))
+      xs.push(coordNum(curU))
     }
     xAttr = Arr.join(xs, " ")
     if (hasDy) {
-      const ys: Array<string> = [shown(startV + dy)]
+      const ys: Array<string> = [coordNum(startV + dy)]
       let curV = startV + dy
       for (let i = 0; i < trimmed.length - 1; i++) {
         curV += scaledDy?.[i] ?? 0
-        ys.push(shown(curV))
+        ys.push(coordNum(curV))
       }
       yAttr = Arr.join(ys, " ")
     }
@@ -466,8 +468,8 @@ const textElement = (
         const bw = Math.max(size * 0.6, Math.abs(stepX))
         if (bw > 0 && bgH > 0) {
           bgRects.push(
-            `<rect x="${shown(curU)}" y="${shown(curV + dy - size * 0.85)}" width="${shown(bw)}" height="${
-              shown(bgH)
+            `<rect x="${coordNum(curU)}" y="${coordNum(curV + dy - size * 0.85)}" width="${coordNum(bw)}" height="${
+              coordNum(bgH)
             }" fill="${s.bkColor}" stroke="none"/>`
           )
         }
@@ -491,8 +493,8 @@ const textElement = (
       const bgW = maxU - minU
       const bgY = oy + dy - size * 0.85
       if (bgW > 0 && bgH > 0) {
-        bgRect = `<rect x="${shown(minU)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
-          shown(bgH)
+        bgRect = `<rect x="${coordNum(minU)}" y="${coordNum(bgY)}" width="${coordNum(bgW)}" height="${
+          coordNum(bgH)
         }" fill="${s.bkColor}" stroke="none"/>`
       }
     } else {
@@ -500,8 +502,8 @@ const textElement = (
       const bgX = ox - bgW * alignFrac
       const bgY = oy + dy - size * 0.85
       if (bgW > 0 && bgH > 0) {
-        bgRect = `<rect x="${shown(bgX)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
-          shown(bgH)
+        bgRect = `<rect x="${coordNum(bgX)}" y="${coordNum(bgY)}" width="${coordNum(bgW)}" height="${
+          coordNum(bgH)
         }" fill="${s.bkColor}" stroke="none"/>`
       }
     }
@@ -510,7 +512,6 @@ const textElement = (
     `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
       shown(size)
     }" text-anchor="${anchor}"${weight}${style}${deco}>${escaped(trimmed)}</text>`
-  const matNum = (v: number): string => Math.abs(v) < 1e-12 ? "0" : String(Number(v.toPrecision(7)))
   return isIdentity
     ? inner
     : `<g transform="matrix(${matNum(nA)} ${matNum(nB)} ${matNum(nC)} ${matNum(nD)} ${shown(px)} ${
