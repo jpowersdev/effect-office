@@ -859,11 +859,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 } ${shown(ry)} 0 1 0 ${shown(cx + rx)} ${shown(cy)}Z`
               )
             } else {
+              const sxAxis = Math.abs(state.m11 * (state.vex / (state.wex || 1)))
+              const syAxis = Math.abs(state.m22 * (state.vey / (state.wey || 1)))
               const rx = rtype === 44 && rsize >= 32
-                ? Math.min(lw / 2, scaleLen(state, view.getInt32(off + 24, true) / 2))
+                ? Math.min(lw / 2, Math.abs(view.getInt32(off + 24, true)) * sxAxis / 2)
                 : 0
               const ry = rtype === 44 && rsize >= 32
-                ? Math.min(lh / 2, scaleLen(state, view.getInt32(off + 28, true) / 2))
+                ? Math.min(lh / 2, Math.abs(view.getInt32(off + 28, true)) * syAxis / 2)
                 : 0
               if (rx > 0 || ry > 0) {
                 pathParts.push(
@@ -892,8 +894,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`
             )
           } else {
-            const rx = rtype === 44 && rsize >= 32 ? scaleLen(state, view.getInt32(off + 24, true) / 2) : 0
-            const ry = rtype === 44 && rsize >= 32 ? scaleLen(state, view.getInt32(off + 28, true) / 2) : 0
+            const sxAxis = Math.abs(state.m11 * (state.vex / (state.wex || 1)))
+            const syAxis = Math.abs(state.m22 * (state.vey / (state.wey || 1)))
+            const rx = rtype === 44 && rsize >= 32
+              ? Math.min(lw / 2, Math.abs(view.getInt32(off + 24, true)) * sxAxis / 2)
+              : 0
+            const ry = rtype === 44 && rsize >= 32
+              ? Math.min(lh / 2, Math.abs(view.getInt32(off + 28, true)) * syAxis / 2)
+              : 0
             const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
             emit(
               `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
@@ -1134,6 +1142,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const rule = state.polyFillMode === 2 ? "nonzero" : "evenodd"
           applyEmfClip(d, rule, iMode)
           pathParts = []
+        }
+        break
+      case 29: // EMR_EXCLUDECLIPRECT
+        if (rsize >= 24) {
+          const rawL = view.getInt32(off + 8, true)
+          const rawT = view.getInt32(off + 12, true)
+          const rawR = view.getInt32(off + 16, true)
+          const rawB = view.getInt32(off + 20, true)
+          const p0 = mapPt(state, rawL, rawT)
+          const p1 = mapPt(state, rawR, rawT)
+          const p2 = mapPt(state, rawR, rawB)
+          const p3 = mapPt(state, rawL, rawB)
+          const d = `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+            shown(p3[0])
+          } ${shown(p3[1])}Z`
+          applyEmfClip(d, "nonzero", 4)
         }
         break
       case 30: // EMR_INTERSECTCLIPRECT

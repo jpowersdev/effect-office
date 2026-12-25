@@ -431,6 +431,20 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
 
 const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE)
 
+/** Exact Dekker two-product `a * b = hi + lo` (106-bit precision in float64). */
+const twoProd = (a: number, b: number): readonly [number, number] => {
+  const hi = a * b
+  const c = 134217729 // 2^27 + 1
+  const ac = c * a
+  const aHi = ac - (ac - a)
+  const aLo = a - aHi
+  const bc = c * b
+  const bHi = bc - (bc - b)
+  const bLo = b - bHi
+  const lo = ((aHi * bHi - hi) + aHi * bLo + aLo * bHi) + aLo * bLo
+  return [hi, lo]
+}
+
 /** Clips a straight line segment to `[0, 1] x [0, 1]` using exact edge intersections (Cohen-Sutherland). */
 const clipUnitSegment = (
   ax: number,
@@ -442,9 +456,9 @@ const clipUnitSegment = (
     return undefined
   }
   const code = (x: number, y: number): number => (x < 0 ? 1 : x > 1 ? 2 : 0) | (y < 0 ? 4 : y > 1 ? 8 : 0)
-  // Scale by max coordinate magnitude to avoid overflow and cross-product cancellation on huge lines
+  // Power-of-2 scaling is bit-exact (no rounding) and avoids overflow in twoProd
   const mag = Math.max(Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by))
-  const scale = mag > 1 ? 1 / mag : 1
+  const scale = mag > 1 ? 2 ** -Math.min(900, Math.floor(Math.log2(mag))) : 1
   const sx0 = ax * scale
   const sy0 = ay * scale
   const sx1 = bx * scale
@@ -452,7 +466,9 @@ const clipUnitSegment = (
   const sdx = sx1 - sx0
   const sdy = sy1 - sy0
   if (!Number.isFinite(sdx) || !Number.isFinite(sdy)) return undefined
-  const cross = (sx0 * sy1 - sx1 * sy0) / scale
+  const [pHi, pLo] = twoProd(sx0, sy1)
+  const [qHi, qLo] = twoProd(sx1, sy0)
+  const cross = ((pHi - qHi) + (pLo - qLo)) / scale
   let x0 = ax
   let y0 = ay
   let x1 = bx

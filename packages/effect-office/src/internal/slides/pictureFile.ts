@@ -25,28 +25,39 @@ const files = new WeakMap<Uint8Array, PictureFile>()
 
 const svgLengthPx = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined
-  const m = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(px|pt|in|cm|mm)?\s*$/i.exec(raw)
+  const m = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(px|pt|pc|in|cm|mm|q)?\s*$/i.exec(raw)
   if (m === null) return undefined
   const v = Number(m[1])
   if (!Number.isFinite(v) || v <= 0) return undefined
   const unit = m[2] === undefined ? "px" : Str.toLowerCase(m[2])
   if (unit === "pt") return v * 96 / 72
+  if (unit === "pc") return v * 16
   if (unit === "in") return v * 96
   if (unit === "cm") return v * 96 / 2.54
   if (unit === "mm") return v * 96 / 25.4
+  if (unit === "q") return v * 96 / 101.6
   return v
 }
 
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096))
-  const tag = /<svg\b([^>]*)>/i.exec(head)?.[1]
+  const tag = /<svg\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i.exec(head)?.[1]
   if (tag === undefined) return [96, 96]
-  const wAttr = /(?:^|\s)width\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
-  const hAttr = /(?:^|\s)height\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  let wAttr: string | undefined
+  let hAttr: string | undefined
+  let vb: string | undefined
+  const attrRe = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  let m: RegExpExecArray | null
+  while ((m = attrRe.exec(tag)) !== null) {
+    const name = Str.toLowerCase(m[1]!)
+    const val = m[2] ?? m[3]
+    if (name === "width") wAttr = val
+    else if (name === "height") hAttr = val
+    else if (name === "viewbox") vb = val
+  }
   const w = svgLengthPx(wAttr)
   const h = svgLengthPx(hAttr)
   if (w !== undefined && h !== undefined) return [w, h]
-  const vb = /(?:^|\s)viewBox\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
   if (vb !== undefined) {
     const parts = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(vb)), Str.isNonEmpty), Number)
     if (
