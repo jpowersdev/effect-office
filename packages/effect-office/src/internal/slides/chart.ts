@@ -1249,21 +1249,33 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   let marginT = 6
   let marginB = 6
 
-  const catSource = Arr.findFirst(
-    Arr.flatMap(plots, (p) => p.series),
-    (s) => s.categories.length > 0 || (s.categoryNumeric !== undefined && s.categoryNumeric.length > 0)
-  )
-  const formatCategory = (i: number, axis: ChartAxis | undefined): string => {
+  const hasCat = (s: ChartSeries): boolean =>
+    s.categories.length > 0 || (s.categoryNumeric !== undefined && s.categoryNumeric.length > 0)
+  const globalCatSource: ChartSeries | undefined = (() => {
+    const found = Arr.findFirst(Arr.flatMap(plots, (p) => p.series), hasCat)
+    return found._tag === "Some" ? found.value : undefined
+  })()
+  const catSourceForAxis = (axisId: string | undefined): ChartSeries | undefined => {
+    if (axisId !== undefined) {
+      const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axisId))
+      const scoped = Arr.findFirst(Arr.flatMap(scopedPlots, (p) => p.series), hasCat)
+      if (scoped._tag === "Some") return scoped.value
+    }
+    return globalCatSource
+  }
+  const formatCategory = (i: number, axis: ChartAxis | undefined, series?: ChartSeries): string => {
+    const src = series !== undefined && hasCat(series) ? series : catSourceForAxis(axis?.id)
     if (
-      catSource._tag === "Some" &&
-      catSource.value.categoryNumeric !== undefined &&
-      (axis?.kind === "date" || axis?.numFmt !== undefined || catSource.value.categoryFormatCode !== undefined)
+      src !== undefined &&
+      src.categoryNumeric !== undefined &&
+      (axis?.kind === "date" || axis?.numFmt !== undefined || src.categoryFormatCode !== undefined)
     ) {
-      const v = catSource.value.categoryNumeric[i]
+      const v = src.categoryNumeric[i]
       if (v !== null && v !== undefined) {
-        return formatAxisNumber(v, axis, catSource.value.categoryFormatCode, parsed.date1904)
+        return formatAxisNumber(v, axis, src.categoryFormatCode, parsed.date1904)
       }
     }
+    if (src !== undefined && src.categories[i] !== undefined) return src.categories[i]!
     return categories[i] ?? String(i + 1)
   }
 
@@ -1284,25 +1296,25 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     if (axis.tickLblPos === "none") continue
     const rot = txPrRotation(axis.txPr)
     const rad = Math.abs(rot) * Math.PI / 180
-    const catSource = Arr.findFirst(
-      Arr.flatMap(plots, (p) => p.series),
-      (s) => s.categories.length > 0 || (s.categoryNumeric !== undefined && s.categoryNumeric.length > 0)
-    )
+    const axisCatSource = catSourceForAxis(axis.id)
+    const axisCategories = axisCatSource !== undefined && axisCatSource.categories.length > 0
+      ? axisCatSource.categories
+      : categories
     const labels: Array<string> = axis.kind === "val"
       ? Arr.map(
         scales.get(axis.id)?.ticks ?? [],
         (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
       )
-      : catSource._tag === "Some" && catSource.value.categoryNumeric !== undefined &&
-          (axis.kind === "date" || axis.numFmt !== undefined || catSource.value.categoryFormatCode !== undefined)
+      : axisCatSource !== undefined && axisCatSource.categoryNumeric !== undefined &&
+          (axis.kind === "date" || axis.numFmt !== undefined || axisCatSource.categoryFormatCode !== undefined)
       ? Arr.map(
-        catSource.value.categoryNumeric,
+        axisCatSource.categoryNumeric,
         (v, i) =>
           v === null
-            ? (categories[i] ?? "")
-            : formatAxisNumber(v, axis, catSource.value.categoryFormatCode, parsed.date1904)
+            ? (axisCategories[i] ?? "")
+            : formatAxisNumber(v, axis, axisCatSource.categoryFormatCode, parsed.date1904)
       )
-      : [...categories]
+      : [...axisCategories]
 
     const measured: Array<{ readonly label: string; readonly body: TextBody; readonly w: number; readonly h: number }> =
       []
@@ -1647,7 +1659,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             }
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: formatCategory(i, catAxis),
+              category: formatCategory(i, catAxis, s),
               value: isPercent ? v : raw,
               cellRange: s.cellRangeLabels?.[i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
@@ -1699,7 +1711,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: formatCategory(i, hAxis),
+              category: formatCategory(i, hAxis, s),
               value: isPercent ? v : raw,
               cellRange: s.cellRangeLabels?.[i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
@@ -1790,7 +1802,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           ? "none"
           : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
           ? s.marker.symbol
-          : plot.showMarkers && s.marker !== undefined
+          : plot.showMarkers
           ? autoSymbols[cIdx % autoSymbols.length]!
           : "none"
         const mSize = s.marker?.size ?? 5
@@ -1822,7 +1834,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: formatCategory(pt.i, hAxis),
+              category: formatCategory(pt.i, hAxis, s),
               value: pt.val,
               cellRange: s.cellRangeLabels?.[pt.i],
               valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
@@ -1862,14 +1874,32 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const line = wantsLine ? resolveSeriesLine(s, undefined, cIdx, drawing, 1.75) : undefined
 
         const pts: Array<readonly [number, number]> = []
+        const segments: Array<Array<readonly [number, number]>> = []
+        let current: Array<readonly [number, number]> = []
         const count = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
         for (let i = 0; i < count; i++) {
           const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
-          const yVal = s.values[i]
-          if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) continue
+          const rawY = s.values[i]
+          const missing = xVal === null || xVal === undefined || rawY === null || rawY === undefined
+          if (missing) {
+            if (xVal !== null && xVal !== undefined && parsed.dispBlanksAs === "zero") {
+              const px = mapValX(xVal, xScale)
+              const py = mapValY(0, yScale)
+              pts.push([px, py])
+              current.push([px, py])
+            } else if (parsed.dispBlanksAs === "gap") {
+              if (current.length > 0) {
+                segments.push(current)
+                current = []
+              }
+            }
+            continue
+          }
+          const yVal = rawY
           const px = mapValX(xVal, xScale)
           const py = mapValY(yVal, yScale)
           pts.push([px, py])
+          current.push([px, py])
 
           const bVal = plot.kind === "bubble" ? (s.bubbleSizes?.[i] ?? 1) : undefined
           if (plot.kind === "bubble") {
@@ -1907,8 +1937,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
         }
 
-        if (line !== undefined && pts.length >= 2) {
-          plotShapes.push(strokeMarkup(canvas, curvePath(pts, smooth), line, plotRect, 0))
+        if (current.length > 0) segments.push(current)
+        if (line !== undefined) {
+          for (const seg of segments) {
+            if (seg.length >= 2) {
+              plotShapes.push(strokeMarkup(canvas, curvePath(seg, smooth), line, plotRect, 0))
+            }
+          }
         }
         if (wantsMarker) {
           const sym = s.marker?.symbol === "none"

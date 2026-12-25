@@ -69,6 +69,8 @@ interface DcState {
   textAlign: number
   clipId: string | undefined
   clipRect: readonly [number, number, number, number] | undefined
+  clipContent: string | undefined
+  clipD: string | undefined
 }
 
 const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000" }
@@ -131,7 +133,9 @@ const makeState = (): DcState => ({
   polyFillMode: 1,
   textAlign: 0,
   clipId: undefined,
-  clipRect: undefined
+  clipRect: undefined,
+  clipContent: undefined,
+  clipD: undefined
 })
 
 const mapPt = (s: DcState, x: number, y: number): readonly [number, number] => {
@@ -259,6 +263,17 @@ const arcPathD = (
   const y2 = cy + ry * Math.sin(a2)
   let delta = a1 - a2
   while (delta <= 0) delta += Math.PI * 2
+  const isFull = Math.abs(x1 - x2) < 1e-4 && Math.abs(y1 - y2) < 1e-4
+  if (isFull) {
+    const mx = cx - (x1 - cx)
+    const my = cy - (y1 - cy)
+    const full = `A${shown(rx)} ${shown(ry)} 0 1 0 ${shown(mx)} ${shown(my)}A${shown(rx)} ${shown(ry)} 0 1 0 ${
+      shown(x1)
+    } ${shown(y1)}`
+    if (mode === "pie") return `M${shown(cx)} ${shown(cy)}L${shown(x1)} ${shown(y1)}${full}Z`
+    if (mode === "chord") return `M${shown(x1)} ${shown(y1)}${full}Z`
+    return `M${shown(x1)} ${shown(y1)}${full}`
+  }
   const large = delta > Math.PI ? 1 : 0
   const arc = `A${shown(rx)} ${shown(ry)} 0 ${large} 0 ${shown(x2)} ${shown(y2)}`
   if (mode === "pie") return `M${shown(cx)} ${shown(cy)}L${shown(x1)} ${shown(y1)}${arc}Z`
@@ -538,6 +553,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.cx = nx
           state.cy = ny
           if (inPath) {
+            if (pathParts.length === 0 || pathParts[pathParts.length - 1] === "Z") {
+              pathParts.push(`M${shown(x1)} ${shown(y1)}`)
+            }
             pathParts.push(`L${shown(x2)} ${shown(y2)}`)
           } else {
             emit(
@@ -740,14 +758,46 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       case 67: // EMR_SELECTCLIPPATH
         if (pathParts.length > 0) {
           const iMode = rsize >= 12 ? view.getUint32(off + 8, true) : 1
-          const id = `c${clipCount++}`
-          const prevAttr = iMode === 5 || state.clipId === undefined ? "" : ` clip-path="url(#${state.clipId})"`
+          const d = Arr.join(pathParts, "")
           const rule = state.polyFillMode === 2 ? "nonzero" : "evenodd"
-          defs.push(
-            `<clipPath id="${id}"${prevAttr}><path clip-rule="${rule}" d="${Arr.join(pathParts, "")}"/></clipPath>`
-          )
-          state.clipId = id
-          state.clipRect = undefined
+          const shape = `<path clip-rule="${rule}" d="${d}"/>`
+          if (iMode === 5 || state.clipId === undefined) {
+            // RGN_COPY or no previous clip
+            const id = `c${clipCount++}`
+            defs.push(`<clipPath id="${id}">${shape}</clipPath>`)
+            state.clipId = id
+            state.clipRect = undefined
+            state.clipContent = shape
+            state.clipD = d
+          } else if (iMode === 2 && state.clipContent !== undefined) {
+            // RGN_OR: union of previous clip content and new path
+            const id = `c${clipCount++}`
+            const merged = `${state.clipContent}${shape}`
+            defs.push(`<clipPath id="${id}">${merged}</clipPath>`)
+            state.clipId = id
+            state.clipRect = undefined
+            state.clipContent = merged
+            state.clipD = undefined
+          } else if (iMode === 3 && state.clipD !== undefined) {
+            // RGN_XOR: symmetric difference via evenodd winding
+            const id = `c${clipCount++}`
+            const xorD = `${state.clipD}${d}`
+            const xorShape = `<path clip-rule="evenodd" d="${xorD}"/>`
+            defs.push(`<clipPath id="${id}">${xorShape}</clipPath>`)
+            state.clipId = id
+            state.clipRect = undefined
+            state.clipContent = xorShape
+            state.clipD = xorD
+          } else if (iMode === 1) {
+            // RGN_AND: intersect with previous clip
+            const id = `c${clipCount++}`
+            defs.push(`<clipPath id="${id}" clip-path="url(#${state.clipId})">${shape}</clipPath>`)
+            state.clipId = id
+            state.clipRect = undefined
+            state.clipContent = undefined
+            state.clipD = undefined
+          }
+          // RGN_DIFF (4) or unrepresentable nested boolean clip: leave previous clip intact rather than wrongly intersecting
           pathParts = []
         }
         break
@@ -766,19 +816,30 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             r = Math.min(r, state.clipRect[2])
             b = Math.min(b, state.clipRect[3])
             state.clipRect = [l, t, r, b]
-            defs.push(
-              `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${
-                shown(Math.max(0, r - l))
-              }" height="${shown(Math.max(0, b - t))}"/></clipPath>`
-            )
+            const w = Math.max(0, r - l)
+            const h = Math.max(0, b - t)
+            const rectShape = `<rect x="${shown(l)}" y="${shown(t)}" width="${shown(w)}" height="${shown(h)}"/>`
+            defs.push(`<clipPath id="${id}">${rectShape}</clipPath>`)
+            state.clipContent = rectShape
+            state.clipD = `M${shown(l)} ${shown(t)}L${shown(l + w)} ${shown(t)}L${shown(l + w)} ${shown(t + h)}L${
+              shown(l)
+            } ${shown(t + h)}Z`
           } else {
             const prevAttr = state.clipId === undefined ? "" : ` clip-path="url(#${state.clipId})"`
-            if (state.clipId === undefined) state.clipRect = [l, t, r, b]
-            defs.push(
-              `<clipPath id="${id}"${prevAttr}><rect x="${shown(l)}" y="${shown(t)}" width="${
-                shown(Math.max(0, r - l))
-              }" height="${shown(Math.max(0, b - t))}"/></clipPath>`
-            )
+            const w = Math.max(0, r - l)
+            const h = Math.max(0, b - t)
+            const rectShape = `<rect x="${shown(l)}" y="${shown(t)}" width="${shown(w)}" height="${shown(h)}"/>`
+            if (state.clipId === undefined) {
+              state.clipRect = [l, t, r, b]
+              state.clipContent = rectShape
+              state.clipD = `M${shown(l)} ${shown(t)}L${shown(l + w)} ${shown(t)}L${shown(l + w)} ${shown(t + h)}L${
+                shown(l)
+              } ${shown(t + h)}Z`
+            } else {
+              state.clipContent = undefined
+              state.clipD = undefined
+            }
+            defs.push(`<clipPath id="${id}"${prevAttr}>${rectShape}</clipPath>`)
           }
           state.clipId = id
         }
@@ -1018,6 +1079,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 10) {
           state.wey = view.getInt16(p, true)
           state.wex = view.getInt16(p + 2, true)
+          state.vey = state.wey
+          state.vex = state.wex
           hasWindowExt = true
         }
         break

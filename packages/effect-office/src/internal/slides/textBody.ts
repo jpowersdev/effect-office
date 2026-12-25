@@ -326,14 +326,22 @@ const drawPiece = Effect.fnUntraced(function*(
       const markup = canvas.glyphs.write(paints)
       const scale = 1 / font.face.unitsPerEm
       if (markup !== "") {
+        const warped: Matrix = options.warp === undefined
+          ? place
+          : (() => {
+            const [wx0, wy0] = options.warp(place[4], place[5])
+            const [wx1, wy1] = options.warp(place[4] + place[0], place[5] + place[1])
+            const [wx2, wy2] = options.warp(place[4] + place[2], place[5] + place[3])
+            return [wx1 - wx0, wy1 - wy0, wx2 - wx0, wy2 - wy0, wx0, wy0]
+          })()
         colored.push(
           canvas.glyphs.moved(markup, [
-            place[0] * scale,
-            place[1] * scale,
-            place[2] * scale,
-            place[3] * scale,
-            place[4],
-            place[5]
+            warped[0] * scale,
+            warped[1] * scale,
+            warped[2] * scale,
+            warped[3] * scale,
+            warped[4],
+            warped[5]
           ])
         )
       }
@@ -418,20 +426,46 @@ const marksOf = (
         const step = size * 0.12
         const count = Math.max(1, Math.round(piece.width / step))
         const wide = piece.width / count
-        const waves = Arr.makeBy(count, (i) => {
-          const start = from + i * wide
-          return `Q${shown(start + wide / 2)} ${shown(underAt + (i % 2 === 0 ? -step : step))} ${shown(start + wide)} ${
-            shown(underAt)
-          }`
-        })
-        out.push(`<path ${stroke} d="M${shown(from)} ${shown(underAt)}${Arr.join(waves, "")}"/>`)
+        if (warp !== undefined) {
+          const p = new Path()
+          p.move(from, underAt)
+          for (let i = 0; i < count; i++) {
+            const x0 = from + i * wide
+            const x1 = x0 + wide
+            const cx = x0 + wide / 2
+            const cy = underAt + (i % 2 === 0 ? -step : step)
+            p.cubic(
+              x0 + (cx - x0) * 2 / 3,
+              underAt + (cy - underAt) * 2 / 3,
+              x1 + (cx - x1) * 2 / 3,
+              underAt + (cy - underAt) * 2 / 3,
+              x1,
+              underAt
+            )
+          }
+          out.push(`<path ${stroke} d="${pathData(warpPath(p, warp))}"/>`)
+        } else {
+          const waves = Arr.makeBy(count, (i) => {
+            const start = from + i * wide
+            return `Q${shown(start + wide / 2)} ${shown(underAt + (i % 2 === 0 ? -step : step))} ${
+              shown(start + wide)
+            } ${shown(underAt)}`
+          })
+          out.push(`<path ${stroke} d="M${shown(from)} ${shown(underAt)}${Arr.join(waves, "")}"/>`)
+        }
       } else {
         const dash = look.underline === "dotted" ? 1 : 4
-        out.push(
-          `<path ${stroke} stroke-dasharray="${shown(thick * dash)} ${shown(thick * (dash === 1 ? 1 : 2))}" d="M${
-            shown(from)
-          } ${shown(underAt)}h${shown(piece.width)}"/>`
-        )
+        const dashAttr = `stroke-dasharray="${shown(thick * dash)} ${shown(thick * (dash === 1 ? 1 : 2))}"`
+        if (warp !== undefined) {
+          const p = new Path()
+          p.move(from, underAt)
+          p.line(from + piece.width, underAt)
+          out.push(`<path ${stroke} ${dashAttr} d="${pathData(warpPath(p, warp))}"/>`)
+        } else {
+          out.push(
+            `<path ${stroke} ${dashAttr} d="M${shown(from)} ${shown(underAt)}h${shown(piece.width)}"/>`
+          )
+        }
       }
     }
   }

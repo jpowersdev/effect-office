@@ -289,16 +289,16 @@ const parseDrawTransform = (raw: string | undefined): string => {
       const ty = toPt(parts[1]) ?? 0
       ops.push(`translate(${shown(tx)} ${shown(ty)})`)
     } else if (fn === "rotate" && parts.length >= 1) {
-      const rad = Number(parts[0])
-      if (Number.isFinite(rad)) ops.push(`rotate(${shown(-rad * 180 / Math.PI)})`)
+      const deg = -Number(parts[0]) * 180 / Math.PI
+      if (Number.isFinite(deg)) ops.push(`rotate(${shown(deg)})`)
     } else if (fn === "scale" && parts.length >= 1) {
       const sx = finiteNum(parts[0], 1) || 1
       const sy = parts[1] !== undefined ? (finiteNum(parts[1], 1) || 1) : sx
       ops.push(`scale(${shown(sx, 6)} ${shown(sy, 6)})`)
     } else if ((fn === "skewx" || fn === "skewy") && parts.length >= 1) {
-      const rad = Number(parts[0])
-      if (Number.isFinite(rad)) {
-        ops.push(`${fn === "skewx" ? "skewX" : "skewY"}(${shown(rad * 180 / Math.PI)})`)
+      const deg = Number(parts[0]) * 180 / Math.PI
+      if (Number.isFinite(deg)) {
+        ops.push(`${fn === "skewx" ? "skewX" : "skewY"}(${shown(deg)})`)
       }
     } else if (fn === "matrix" && parts.length >= 6) {
       const nums = [
@@ -672,7 +672,7 @@ export const drawOdpSlide = (
     const width = rawW !== undefined && rawW > 0 ? rawW : (28 * 72 / 2.54)
     const height = rawH !== undefined && rawH > 0 ? rawH : (21 * 72 / 2.54)
     const pageRect: Rect = { x: 0, y: 0, width, height }
-    const budget: SlideBudget = { cells: 10_000, spaces: 50_000, chars: 100_000 }
+    const budget: SlideBudget = { cells: 10_000, spaces: 50_000, chars: 15_000 }
 
     // Background from slide drawing-page style or master page style
     const slideStyle = styles.resolve(page.attributes["draw:style-name"], "drawing-page", "content")
@@ -919,9 +919,23 @@ export const drawOdpSlide = (
             }" vector-effect="non-scaling-stroke"${
               stroke.dash ? ` stroke-dasharray="${shown(stroke.width * 4)} ${shown(stroke.width * 2)}"` : ""
             }`
-          const scaleTf = `translate(${shown(targetBox.x)} ${shown(targetBox.y)}) scale(${shown(sx, 6)} ${
-            shown(sy, 6)
-          }) translate(${shown(-vx)} ${shown(-vy)})`
+          const connectorStart = el.name === "draw:connector" && el.attributes["svg:d"] !== undefined
+            ? /^\s*M\s*(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)/i.exec(el.attributes["svg:d"])
+            : null
+          const connectorX1 = toPt(el.attributes["svg:x1"]) ?? targetBox.x
+          const connectorY1 = toPt(el.attributes["svg:y1"]) ?? targetBox.y
+          const isAbsoluteConnector = connectorStart !== null && (() => {
+            const mx = Number(connectorStart[1]) * sx
+            const my = Number(connectorStart[2]) * sy
+            return Number.isFinite(mx) && Number.isFinite(my) &&
+              Math.hypot(mx - connectorX1, my - connectorY1) <
+                Math.hypot(mx + targetBox.x - connectorX1, my + targetBox.y - connectorY1)
+          })()
+          const scaleTf = isAbsoluteConnector
+            ? `scale(${shown(sx, 6)} ${shown(sy, 6)})`
+            : `translate(${shown(targetBox.x)} ${shown(targetBox.y)}) scale(${shown(sx, 6)} ${
+              shown(sy, 6)
+            }) translate(${shown(-vx)} ${shown(-vy)})`
           if ((el.name === "draw:path" || el.name === "draw:connector") && el.attributes["svg:d"] !== undefined) {
             const f = el.name === "draw:connector" ? ` fill="none"` : scaledFillAttr
             return wrapTf(
