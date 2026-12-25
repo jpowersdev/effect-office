@@ -93,7 +93,11 @@ export const computeScale = (options: {
     }
     const rawMin = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
     const rawMax = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
-    let min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : posMin
+    let min = Number.isFinite(rawMin) && rawMin > 0
+      ? rawMin
+      : axis?.max !== undefined && axis.max > 0 && axis?.min === undefined
+      ? Math.max(Number.MIN_VALUE, axis.max / logBase)
+      : posMin
     let max = Number.isFinite(rawMax) && rawMax > min
       ? rawMax
       : posMax > min

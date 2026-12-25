@@ -33,68 +33,97 @@ const evalCssCalcPx = (raw: string): number | "auto" | undefined => {
   if (expr === "") return undefined
   // Percentage or font-relative calc() is valid CSS with no fixed px size -> resolves like auto
   if (/%|\b(?:em|rem|ex|ch|vw|vh|vmin|vmax)\b/i.test(expr)) return "auto"
+  type CalcVal = { readonly value: number; readonly isLength: boolean }
   let pos = 0
   const n = expr.length
   const skipWs = () => {
     while (pos < n && /\s/.test(expr[pos]!)) pos++
   }
-  const parseExpr = (): number | undefined => {
-    let left = parseTerm()
+  const parseExpr = (depth: number): CalcVal | undefined => {
+    if (depth > 64) return undefined
+    let left = parseTerm(depth)
     if (left === undefined) return undefined
     while (pos < n) {
       skipWs()
       if (pos >= n || (expr[pos] !== "+" && expr[pos] !== "-")) break
       const op = expr[pos]!
       pos++
-      const right = parseTerm()
-      if (right === undefined) return undefined
-      left = op === "+" ? left + right : left - right
+      const right = parseTerm(depth)
+      if (right === undefined || left.isLength !== right.isLength) return undefined
+      left = { value: op === "+" ? left.value + right.value : left.value - right.value, isLength: left.isLength }
     }
     return left
   }
-  const parseTerm = (): number | undefined => {
-    let left = parseFactor()
+  const parseTerm = (depth: number): CalcVal | undefined => {
+    let left = parseFactor(depth)
     if (left === undefined) return undefined
     while (pos < n) {
       skipWs()
       if (pos >= n || (expr[pos] !== "*" && expr[pos] !== "/")) break
       const op = expr[pos]!
       pos++
-      const right = parseFactor()
-      if (right === undefined || (op === "/" && right === 0)) return undefined
-      left = op === "*" ? left * right : left / right
+      const right = parseFactor(depth)
+      if (right === undefined) return undefined
+      if (op === "*") {
+        if (left.isLength && right.isLength) return undefined
+        left = { value: left.value * right.value, isLength: left.isLength || right.isLength }
+      } else {
+        if (right.isLength || right.value === 0) return undefined
+        left = { value: left.value / right.value, isLength: left.isLength }
+      }
     }
     return left
   }
-  const parseFactor = (): number | undefined => {
+  const parseFactor = (depth: number): CalcVal | undefined => {
+    if (depth > 64) return undefined
     skipWs()
     if (pos >= n) return undefined
-    if (expr[pos] === "(") {
-      pos++
-      const inner = parseExpr()
+    const rest = Str.slice(pos)(expr)
+    const nestedCalc = /^calc\s*\(/i.exec(rest)
+    if (nestedCalc !== null) {
+      pos += nestedCalc[0].length
+      const inner = parseExpr(depth + 1)
       skipWs()
       if (inner === undefined || expr[pos] !== ")") return undefined
       pos++
       return inner
     }
-    const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?/i.exec(Str.slice(pos)(expr))
+    if (expr[pos] === "(") {
+      pos++
+      const inner = parseExpr(depth + 1)
+      skipWs()
+      if (inner === undefined || expr[pos] !== ")") return undefined
+      pos++
+      return inner
+    }
+    const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?/i.exec(rest)
     if (m === null) return undefined
     pos += m[0].length
     const v = Number(m[1])
     if (!Number.isFinite(v)) return undefined
-    const unit = m[2] === undefined ? "px" : Str.toLowerCase(m[2])
-    if (unit === "pt") return v * 96 / 72
-    if (unit === "pc") return v * 16
-    if (unit === "in") return v * 96
-    if (unit === "cm") return v * 96 / 2.54
-    if (unit === "mm") return v * 96 / 25.4
-    if (unit === "q") return v * 96 / 101.6
-    return v
+    if (m[2] === undefined) return { value: v, isLength: false }
+    const unit = Str.toLowerCase(m[2])
+    const px = unit === "pt"
+      ? v * 96 / 72
+      : unit === "pc"
+      ? v * 16
+      : unit === "in"
+      ? v * 96
+      : unit === "cm"
+      ? v * 96 / 2.54
+      : unit === "mm"
+      ? v * 96 / 25.4
+      : unit === "q"
+      ? v * 96 / 101.6
+      : v
+    return { value: px, isLength: true }
   }
-  const result = parseExpr()
+  const result = parseExpr(0)
   skipWs()
-  if (result === undefined || pos !== n || !Number.isFinite(result) || result <= 0) return undefined
-  return result
+  if (result === undefined || !result.isLength || pos !== n || !Number.isFinite(result.value) || result.value <= 0) {
+    return undefined
+  }
+  return result.value
 }
 
 const svgLengthPx = (raw: string | undefined): number | undefined => {
