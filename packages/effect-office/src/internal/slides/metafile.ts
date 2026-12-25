@@ -2312,55 +2312,118 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }
               }
               if (!uniformOk) {
-                // Scales differ across pairs (e.g. [20000,-19996,40000,-40001,-4]): pair sorted
-                // positive and negative overflowing entries and shift each pair by its own safe even S_i.
-                const posOver = Arr.filter(overEntries, (e) => e.st > 0n).sort((a, b) =>
-                  a.abs < b.abs ? -1 : a.abs > b.abs ? 1 : 0
-                )
-                const negOver = Arr.filter(overEntries, (e) => e.st < 0n).sort((a, b) =>
-                  a.abs < b.abs ? -1 : a.abs > b.abs ? 1 : 0
-                )
-                const pairShifts: Array<{ readonly pKey: string; readonly nKey: string; readonly shift: bigint }> = []
+                // Scales differ across pairs (e.g. [20000,-19996,40000,-40001,-4] or [26000,-26000,20000,-32001]):
+                // greedily match closest-magnitude opposite-sign pairs that admit a shared even shift,
+                // then resolve remaining unmatched entries independently while avoiding subset collisions.
+                const posOver = Arr.filter(overEntries, (e) => e.st > 0n)
+                const negOver = Arr.filter(overEntries, (e) => e.st < 0n)
+                const usedPos = new Set<number>()
+                const usedNeg = new Set<number>()
+                type PairCand = {
+                  readonly pi: number
+                  readonly ni: number
+                  readonly diff: bigint
+                  readonly pMin: bigint
+                  readonly pMax: bigint
+                }
+                const cands: Array<PairCand> = []
+                for (let pi = 0; pi < posOver.length; pi++) {
+                  const p = posOver[pi]!
+                  for (let ni = 0; ni < negOver.length; ni++) {
+                    const q = negOver[ni]!
+                    const pairMaxNeeded = p.needed > q.needed ? p.needed : q.needed
+                    const pairMinAbs = p.abs < q.abs ? p.abs : q.abs
+                    const pMin = pairMaxNeeded > maxPerEntry ? ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n : 2n
+                    const pMax = pairMinAbs >= floor ? ((pairMinAbs - floor) / 2n) * 2n : -1n
+                    if (pMin <= pMax) {
+                      const d = p.abs > q.abs ? p.abs - q.abs : q.abs - p.abs
+                      cands.push({ pi, ni, diff: d, pMin, pMax })
+                    }
+                  }
+                }
+                cands.sort((a, b) => (a.diff < b.diff ? -1 : a.diff > b.diff ? 1 : 0))
+                const matchedPairs: Array<PairCand> = []
+                for (const c of cands) {
+                  if (usedPos.has(c.pi) || usedNeg.has(c.ni)) continue
+                  usedPos.add(c.pi)
+                  usedNeg.add(c.ni)
+                  matchedPairs.push(c)
+                }
+                const singles: Array<
+                  { readonly key: string; readonly st: bigint; readonly abs: bigint; readonly needed: bigint }
+                > = []
+                for (let pi = 0; pi < posOver.length; pi++) {
+                  if (!usedPos.has(pi)) singles.push(posOver[pi]!)
+                }
+                for (let ni = 0; ni < negOver.length; ni++) {
+                  if (!usedNeg.has(ni)) singles.push(negOver[ni]!)
+                }
+                const assigned: Array<readonly [string, bigint]> = []
                 const resolvedValues: Array<bigint> = []
-                let allPairsOk = posOver.length === negOver.length && posOver.length >= 2
-                for (let i = 0; i < posOver.length && allPairsOk; i++) {
-                  const p = posOver[i]!
-                  const q = negOver[i]!
-                  const pairMaxNeeded = p.needed > q.needed ? p.needed : q.needed
-                  const pairMinAbs = p.abs < q.abs ? p.abs : q.abs
-                  const pMin = pairMaxNeeded > maxPerEntry ? ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n : 2n
-                  const pMax = pairMinAbs >= floor ? ((pairMinAbs - floor) / 2n) * 2n : -1n
+                let allPairsOk = matchedPairs.length >= 1
+                for (let i = 0; i < matchedPairs.length && allPairsOk; i++) {
+                  const mp = matchedPairs[i]!
+                  const p = posOver[mp.pi]!
+                  const q = negOver[mp.ni]!
+                  // Include both already-resolved values AND invariant future pair sums (p_j + q_j)
+                  // so a shift cannot collide with a subset containing both members of another pair.
+                  const fixedVals: Array<bigint> = [...resolvedValues]
+                  for (let j = i + 1; j < matchedPairs.length; j++) {
+                    const fm = matchedPairs[j]!
+                    const pSum = posOver[fm.pi]!.st + negOver[fm.ni]!.st
+                    if (pSum !== 0n) fixedVals.push(pSum)
+                  }
                   const ranges: Array<readonly [bigint, bigint]> = []
-                  if (resolvedValues.length <= 10) {
+                  if (fixedVals.length <= 12) {
+                    const rCount = 1 << fixedVals.length
+                    for (let rMask = 0; rMask < rCount; rMask++) {
+                      let rSum = 0n
+                      for (let j = 0; j < fixedVals.length; j++) {
+                        if ((rMask & (1 << j)) !== 0) rSum += fixedVals[j]!
+                      }
+                      const loP = p.st + rSum - nonOverNegSum
+                      const hiP = p.st + rSum + nonOverPosSum
+                      if (loP <= hiP && hiP >= mp.pMin && loP <= mp.pMax) ranges.push([loP, hiP])
+                      const loQ = -q.st - rSum - nonOverPosSum
+                      const hiQ = -q.st - rSum + nonOverNegSum
+                      if (loQ <= hiQ && hiQ >= mp.pMin && loQ <= mp.pMax) ranges.push([loQ, hiQ])
+                    }
+                  }
+                  const chosen = pickSafeShift(mp.pMin, mp.pMax, ranges)
+                  if (chosen === undefined) {
+                    allPairsOk = false
+                    break
+                  }
+                  assigned.push([p.key, chosen], [q.key, chosen])
+                  resolvedValues.push(p.abs - chosen, -(q.abs - chosen))
+                }
+                for (let i = 0; i < singles.length && allPairsOk; i++) {
+                  const e = singles[i]!
+                  const eMin = e.needed > maxPerEntry ? ((e.needed - maxPerEntry + 1n) / 2n) * 2n : 2n
+                  const eMax = e.abs >= floor ? ((e.abs - floor) / 2n) * 2n : -1n
+                  const ranges: Array<readonly [bigint, bigint]> = []
+                  if (resolvedValues.length <= 12) {
                     const rCount = 1 << resolvedValues.length
                     for (let rMask = 0; rMask < rCount; rMask++) {
                       let rSum = 0n
                       for (let j = 0; j < resolvedValues.length; j++) {
                         if ((rMask & (1 << j)) !== 0) rSum += resolvedValues[j]!
                       }
-                      // (p.st - S) + rSum + d = 0 => S in [p.st + rSum - nonOverNegSum, p.st + rSum + nonOverPosSum]
-                      const loP = p.st + rSum - nonOverNegSum
-                      const hiP = p.st + rSum + nonOverPosSum
-                      if (loP <= hiP && hiP >= pMin && loP <= pMax) ranges.push([loP, hiP])
-                      // (q.st + S) + rSum + d = 0 => S in [-q.st - rSum - nonOverPosSum, -q.st - rSum + nonOverNegSum]
-                      const loQ = -q.st - rSum - nonOverPosSum
-                      const hiQ = -q.st - rSum + nonOverNegSum
-                      if (loQ <= hiQ && hiQ >= pMin && loQ <= pMax) ranges.push([loQ, hiQ])
+                      const lo = e.st > 0n ? e.st + rSum - nonOverNegSum : -e.st - rSum - nonOverPosSum
+                      const hi = e.st > 0n ? e.st + rSum + nonOverPosSum : -e.st - rSum + nonOverNegSum
+                      if (lo <= hi && hi >= eMin && lo <= eMax) ranges.push([lo, hi])
                     }
                   }
-                  const chosen = pickSafeShift(pMin, pMax, ranges)
+                  const chosen = pickSafeShift(eMin, eMax, ranges)
                   if (chosen === undefined) {
                     allPairsOk = false
                     break
                   }
-                  pairShifts.push({ pKey: p.key, nKey: q.key, shift: chosen })
-                  resolvedValues.push(p.abs - chosen, -(q.abs - chosen))
+                  assigned.push([e.key, chosen])
+                  resolvedValues.push(e.st > 0n ? e.abs - chosen : -(e.abs - chosen))
                 }
                 if (allPairsOk) {
-                  for (const ps of pairShifts) {
-                    shiftByKey.set(ps.pKey, ps.shift)
-                    shiftByKey.set(ps.nKey, ps.shift)
-                  }
+                  for (const [k, s] of assigned) shiftByKey.set(k, s)
                   canUniformShift = true
                 }
               }
