@@ -1391,8 +1391,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               )
             }
           }
-          if (chars > 0 && off + offStr < end && (fOptions & 0x10) === 0) {
-            const text = rtype === 84
+          if (chars > 0 && off + offStr < end) {
+            const isGlyphIndex = (fOptions & 0x10) !== 0
+            const text = isGlyphIndex
+              ? ""
+              : rtype === 84
               ? readUtf16Le(bytes, off + offStr, chars)
               : readNullTerminatedAscii(bytes, off + offStr, chars)
             let dxRawSum: number | undefined
@@ -1448,7 +1451,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             if (useCp) {
               const fontSize = Math.abs(state.font.height) || 12
-              const advX = dxRawSum ?? Math.round(text.length * fontSize * 0.65)
+              const advX = dxRawSum ?? Math.round((isGlyphIndex ? chars : text.length) * fontSize * 0.65)
               const advY = dyRawSum
               const rad = -state.font.escapement * Math.PI / 1800
               const cos = Math.cos(rad)
@@ -1456,6 +1459,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               state.cx += Math.round(advX * cos - advY * sin)
               state.cy += Math.round(advX * sin + advY * cos)
             }
+            if (isGlyphIndex) break
             const el = textElement(state, rx, ry, text, minStroke, dxScaled, dyScaled, glyphPositions)
             if (el !== "") {
               if ((fOptions & 0x04) !== 0) {

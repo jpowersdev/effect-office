@@ -431,6 +431,38 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
 
 const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE)
 
+/** Clips a straight line segment in normalized `[0, 1] x [0, 1]` plot space via Liang-Barsky. */
+const clipUnitSegment = (
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): readonly [number, number, number, number] | undefined => {
+  const dx = x1 - x0
+  const dy = y1 - y0
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return undefined
+  let t0 = 0
+  let t1 = 1
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0
+    const r = q / p
+    if (p < 0) {
+      if (r > t1) return false
+      if (r > t0) t0 = r
+    } else {
+      if (r < t0) return false
+      if (r < t1) t1 = r
+    }
+    return true
+  }
+  const pad = 0.05
+  if (
+    !clip(-dx, x0 + pad) || !clip(dx, 1 + pad - x0) ||
+    !clip(-dy, y0 + pad) || !clip(dy, 1 + pad - y0)
+  ) return undefined
+  return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy]
+}
+
 const scaledShare = (raw: number, total: number, scale: number): number => {
   if (total <= 0) return 0
   return (raw / scale) / total
@@ -2065,9 +2097,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const smooth = s.smooth ?? Str.includes("smooth")(plot.scatterStyle)
         const line = wantsLine ? resolveSeriesLine(s, undefined, cIdx, drawing, 1.75) : undefined
 
+        const xDiv = hAxis === undefined ? 1 : (stackScaleByAxis.get(hAxis.id) ?? 1)
+        const yDiv = vAxis === undefined ? 1 : (stackScaleByAxis.get(vAxis.id) ?? 1)
         const pts: Array<{ readonly i: number; readonly x: number; readonly y: number }> = []
         const segments: Array<Array<readonly [number, number]>> = []
+        const normSegments: Array<Array<readonly [number, number]>> = []
         let current: Array<readonly [number, number]> = []
+        let currentNorm: Array<readonly [number, number]> = []
         const count = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
         for (let i = 0; i < count; i++) {
           const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
@@ -2080,14 +2116,19 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           ) {
             if (parsed.dispBlanksAs !== "span" && current.length > 0) {
               segments.push(current)
+              normSegments.push(currentNorm)
               current = []
+              currentNorm = []
             }
             continue
           }
-          const px = mapValX(xVal, xScale)
-          const py = mapValY(yVal, yScale)
+          const nx = normalizeValue(xVal / xDiv, xScale)
+          const ny = normalizeValue(yVal / yDiv, yScale)
+          const px = mapValX(xVal / xDiv, xScale)
+          const py = mapValY(yVal / yDiv, yScale)
           pts.push({ i, x: px, y: py })
           current.push([px, py])
+          currentNorm.push([nx, ny])
 
           const bVal = plot.kind === "bubble" ? (s.bubbleSizes?.[i] ?? 1) : undefined
           if (plot.kind === "bubble") {
@@ -2129,11 +2170,36 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           }
         }
 
-        if (current.length > 0) segments.push(current)
+        if (current.length > 0) {
+          segments.push(current)
+          normSegments.push(currentNorm)
+        }
         if (line !== undefined) {
-          for (const seg of segments) {
-            if (seg.length >= 2) {
-              plotShapes.push(strokeMarkup(canvas, curvePath(seg, smooth), line, plotRect, 0))
+          if (smooth) {
+            for (const seg of segments) {
+              if (seg.length >= 2) {
+                plotShapes.push(strokeMarkup(canvas, curvePath(seg, true), line, plotRect, 0))
+              }
+            }
+          } else {
+            for (const nSeg of normSegments) {
+              if (nSeg.length < 2) continue
+              const p = new Path()
+              let hasSeg = false
+              for (let k = 0; k < nSeg.length - 1; k++) {
+                const [ax, ay] = nSeg[k]!
+                const [bx, by] = nSeg[k + 1]!
+                const clipped = clipUnitSegment(ax, ay, bx, by)
+                if (clipped === undefined) continue
+                const x0 = plotRect.x + clipped[0] * plotRect.width
+                const y0 = plotRect.y + (1 - clipped[1]) * plotRect.height
+                const x1 = plotRect.x + clipped[2] * plotRect.width
+                const y1 = plotRect.y + (1 - clipped[3]) * plotRect.height
+                p.move(x0, y0)
+                p.line(x1, y1)
+                hasSeg = true
+              }
+              if (hasSeg) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
             }
           }
         }
@@ -2179,10 +2245,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const crossScale = crossAxis?.kind === "val" ? scales.get(crossAxis.id) : undefined
 
     // Where the axis line itself sits (e.g. at zero when crossing a value axis with negative values)
+    const crossDiv = crossAxis === undefined ? 1 : (stackScaleByAxis.get(crossAxis.id) ?? 1)
     let lineCoord: number
     if (isVert) {
       if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
-        lineCoord = mapValX(crossAxis.crossesAt, crossScale)
+        lineCoord = mapValX(crossAxis.crossesAt / crossDiv, crossScale)
       } else if (
         crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
       ) {
@@ -2192,7 +2259,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       }
     } else {
       if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
-        lineCoord = mapValY(crossAxis.crossesAt, crossScale)
+        lineCoord = mapValY(crossAxis.crossesAt / crossDiv, crossScale)
       } else if (
         crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
       ) {
@@ -2277,6 +2344,30 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     } else {
       const count = catCountForAxis(axis.id)
       const skip = Math.max(1, Math.round(axis.tickLblSkip ?? 1))
+      if (tickRange !== undefined && axLine !== undefined && count > 0) {
+        const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+        if (crossBetween === "midCat") {
+          for (let i = 0; i < count; i++) {
+            const pos = catPos(i, count, axis, isVert)
+            if (isVert) {
+              out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
+            } else {
+              out.push(lineSegment(canvas, pos, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], axLine))
+            }
+          }
+        } else {
+          for (let i = 0; i <= count; i++) {
+            const frac = i / count
+            if (isVert) {
+              const y = plotRect.y + frac * plotRect.height
+              out.push(lineSegment(canvas, lineCoord + tickRange[0], y, lineCoord + tickRange[1], y, axLine))
+            } else {
+              const x = plotRect.x + frac * plotRect.width
+              out.push(lineSegment(canvas, x, lineCoord + tickRange[0], x, lineCoord + tickRange[1], axLine))
+            }
+          }
+        }
+      }
       for (let i = 0; i < count; i += skip) {
         const lbl = tickLabels[i]
         if (lbl === undefined || axis.tickLblPos === "none") continue
