@@ -442,11 +442,17 @@ const clipUnitSegment = (
     return undefined
   }
   const code = (x: number, y: number): number => (x < 0 ? 1 : x > 1 ? 2 : 0) | (y < 0 ? 4 : y > 1 ? 8 : 0)
-  // Scaled direction avoids overflow when endpoints are ±1e308
-  const scale = !Number.isFinite(bx - ax) || !Number.isFinite(by - ay) ? 0.5 : 1
-  const dx = bx * scale - ax * scale
-  const dy = by * scale - ay * scale
-  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return undefined
+  // Scale by max coordinate magnitude to avoid overflow and cross-product cancellation on huge lines
+  const mag = Math.max(Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by))
+  const scale = mag > 1 ? 1 / mag : 1
+  const sx0 = ax * scale
+  const sy0 = ay * scale
+  const sx1 = bx * scale
+  const sy1 = by * scale
+  const sdx = sx1 - sx0
+  const sdy = sy1 - sy0
+  if (!Number.isFinite(sdx) || !Number.isFinite(sdy)) return undefined
+  const cross = (sx0 * sy1 - sx1 * sy0) / scale
   let x0 = ax
   let y0 = ay
   let x1 = bx
@@ -457,7 +463,6 @@ const clipUnitSegment = (
     if ((c0 | c1) === 0) return [x0, y0, x1, y1]
     if ((c0 & c1) !== 0) return undefined
     const out = c0 !== 0 ? c0 : c1
-    // Pick the endpoint closer to `[0, 1]` as reference to avoid floating-point cancellation
     const use0 = Math.max(Math.abs(x0), Math.abs(y0)) <= Math.max(Math.abs(x1), Math.abs(y1))
     const rx = use0 ? x0 : x1
     const ry = use0 ? y0 : y1
@@ -465,16 +470,16 @@ const clipUnitSegment = (
     let ny: number
     if ((out & 8) !== 0) {
       ny = 1
-      nx = dy === 0 || dx === 0 ? rx : (rx - ry * (dx / dy)) + (dx / dy)
+      nx = sdy === 0 || sdx === 0 ? rx : (cross + sdx) / sdy
     } else if ((out & 4) !== 0) {
       ny = 0
-      nx = dy === 0 || dx === 0 ? rx : rx - ry * (dx / dy)
+      nx = sdy === 0 || sdx === 0 ? rx : cross / sdy
     } else if ((out & 2) !== 0) {
       nx = 1
-      ny = dx === 0 || dy === 0 ? ry : (ry - rx * (dy / dx)) + (dy / dx)
+      ny = sdx === 0 || sdy === 0 ? ry : (-cross + sdy) / sdx
     } else {
       nx = 0
-      ny = dx === 0 || dy === 0 ? ry : ry - rx * (dy / dx)
+      ny = sdx === 0 || sdy === 0 ? ry : -cross / sdx
     }
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) return undefined
     if (out === c0) {

@@ -1105,6 +1105,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         inPath = false
         pathAtCp = false
         break
+      case 68: // EMR_ABORTPATH
+        inPath = false
+        pathAtCp = false
+        pathParts = []
+        break
       case 61: // EMR_CLOSEFIGURE
         if (inPath) {
           pathParts.push("Z")

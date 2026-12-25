@@ -41,18 +41,20 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096))
   const tag = /<svg\b([^>]*)>/i.exec(head)?.[1]
   if (tag === undefined) return [96, 96]
-  const wAttr = /\bwidth\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
-  const hAttr = /\bheight\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  const wAttr = /(?:^|\s)width\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  const hAttr = /(?:^|\s)height\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
   const w = svgLengthPx(wAttr)
   const h = svgLengthPx(hAttr)
   if (w !== undefined && h !== undefined) return [w, h]
-  const vb = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
+  const vb = /(?:^|\s)viewBox\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1]
   if (vb !== undefined) {
     const parts = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(vb)), Str.isNonEmpty), Number)
     if (
       parts.length === 4 && parts[2]! > 0 && parts[3]! > 0 && Number.isFinite(parts[2]) && Number.isFinite(parts[3])
     ) {
-      return [w ?? parts[2]!, h ?? parts[3]!]
+      if (w !== undefined) return [w, w * (parts[3]! / parts[2]!)]
+      if (h !== undefined) return [h * (parts[2]! / parts[3]!), h]
+      return [parts[2]!, parts[3]!]
     }
   }
   return [w ?? 96, h ?? 96]
