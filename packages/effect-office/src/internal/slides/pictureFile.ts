@@ -269,6 +269,14 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     return out
   }
   const unknownRel: ReadonlyMap<string, Rat> = new Map([["?", [1n, 1n]]])
+  const sameRel = (a: CalcVal, b: CalcVal): boolean => {
+    if (a.rel.has("?") || b.rel.has("?") || a.rel.size !== b.rel.size) return false
+    for (const [unit, [an, ad]] of a.rel.entries()) {
+      const br = b.rel.get(unit)
+      if (br === undefined || an !== br[0] || ad !== br[1]) return false
+    }
+    return true
+  }
   const cmpCalc = (a: CalcVal, b: CalcVal): number => {
     const diff = a.num * b.den - b.num * a.den
     return diff < 0n ? -1 : diff > 0n ? 1 : 0
@@ -334,7 +342,12 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (valArg === undefined) return undefined
       if (minArg !== undefined && minArg.isLength !== valArg.isLength) return undefined
       if (maxArg !== undefined && maxArg.isLength !== valArg.isLength) return undefined
-      if (isRel(valArg) || (minArg !== undefined && isRel(minArg)) || (maxArg !== undefined && isRel(maxArg))) {
+      if (minArg !== undefined && maxArg !== undefined && sameRel(minArg, maxArg) && cmpCalc(minArg, maxArg) >= 0) {
+        return minArg
+      }
+      const allSameRel = (minArg === undefined || sameRel(minArg, valArg)) &&
+        (maxArg === undefined || sameRel(maxArg, valArg))
+      if (!allSameRel) {
         return { num: 0n, den: 1n, rel: unknownRel, isLength: valArg.isLength }
       }
       let clamped = valArg
@@ -344,13 +357,13 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     }
     const first = args[0]
     if (first === undefined) return undefined
-    let hasRel = isRel(first)
+    let allSameRel = !first.rel.has("?")
     for (let i = 1; i < args.length; i++) {
       const a = args[i]
       if (a === undefined || a.isLength !== first.isLength) return undefined
-      if (isRel(a)) hasRel = true
+      if (allSameRel && !sameRel(a, first)) allSameRel = false
     }
-    if (hasRel) return { num: 0n, den: 1n, rel: unknownRel, isLength: first.isLength }
+    if (!allSameRel) return { num: 0n, den: 1n, rel: unknownRel, isLength: first.isLength }
     if (fnName === "min") {
       let best = first
       for (let i = 1; i < args.length; i++) {

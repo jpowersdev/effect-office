@@ -1965,14 +1965,54 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 if (pairShift > 0n && singleAbs - pairShift >= floor) {
                   const pairTarget = singleAbs - pairShift
                   shiftByKey.set(singleKey, pairShift)
+                  const restMany: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
                   for (const item of manyList) {
                     if (item.abs === singleAbs || item.abs - pairShift >= floor) {
                       shiftByKey.set(item.key, pairShift)
-                      continue
+                    } else {
+                      restMany.push(item)
                     }
-                    let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                    if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
-                    if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
+                  }
+                  let restHandled = false
+                  if (restMany.length >= 2) {
+                    let restAbsSum = 0n
+                    for (const item of restMany) restAbsSum += item.abs
+                    const diff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
+                    if (diff <= nonOverSum) {
+                      let rMinSum = 0n
+                      let rMaxSum = 0n
+                      const rBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
+                      let rFeasible = true
+                      for (const item of restMany) {
+                        const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                        const maxRaw = item.abs - floor
+                        const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
+                        if (maxS < minS) {
+                          rFeasible = false
+                          break
+                        }
+                        rMinSum += minS
+                        rMaxSum += maxS
+                        rBounds.push({ key: item.key, minS, maxS })
+                      }
+                      if (rFeasible && pairShift >= rMinSum && pairShift <= rMaxSum) {
+                        let extra = pairShift - rMinSum
+                        for (const b of rBounds) {
+                          const room = b.maxS - b.minS
+                          const add = extra < room ? extra : room
+                          shiftByKey.set(b.key, b.minS + add)
+                          extra -= add
+                        }
+                        restHandled = true
+                      }
+                    }
+                  }
+                  if (!restHandled) {
+                    for (const item of restMany) {
+                      let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                      if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
+                      if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
+                    }
                   }
                   canUniformShift = true
                 }
