@@ -1230,8 +1230,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const k = 0.5522847498
               const cx = (rawL + rawR) / 2
               const cy = (rawT + rawB) / 2
-              const rx = (rawR - rawL) / 2
-              const ry = (rawB - rawT) / 2
+              const rx = Math.abs(rawR - rawL) / 2
+              const ry = (state.arcDirection === 2 ? 1 : -1) * Math.abs(rawB - rawT) / 2
               const m = (x: number, y: number) => mapPt(state, x, y)
               const [a0, a1] = m(cx + rx, cy)
               const [c1x, c1y] = m(cx + rx, cy + ry * k)
@@ -1318,10 +1318,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const cy = ly + lh / 2
               const rx = lw / 2
               const ry = lh / 2
+              const det = (state.m11 * state.m22 - state.m12 * state.m21) *
+                (state.vex / (state.wex || 1)) * (state.vey / (state.wey || 1))
+              const sweep = (state.arcDirection === 2) !== (det < 0) ? 1 : 0
               pathParts.push(
-                `M${shown(cx + rx)} ${shown(cy)}A${shown(rx)} ${shown(ry)} 0 1 0 ${shown(cx - rx)} ${shown(cy)}A${
-                  shown(rx)
-                } ${shown(ry)} 0 1 0 ${shown(cx + rx)} ${shown(cy)}Z`
+                `M${shown(cx + rx)} ${shown(cy)}A${shown(rx)} ${shown(ry)} 0 1 ${sweep} ${shown(cx - rx)} ${
+                  shown(cy)
+                }A${shown(rx)} ${shown(ry)} 0 1 ${sweep} ${shown(cx + rx)} ${shown(cy)}Z`
               )
             } else {
               const sxAxis = Math.abs(state.m11 * (state.vex / (state.wex || 1)))
