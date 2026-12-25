@@ -245,7 +245,11 @@ const textElement = (
   let anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
   const vAlign = s.textAlign & 0x18
   const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
-  const worldDeg = s.m12 !== 0 || s.m21 !== 0 || s.m11 < 0 ? Math.atan2(s.m12, s.m11) * 180 / Math.PI : 0
+  const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
+  const vyScale = Option.getOrElse(Num.divide(s.vey, s.wey), () => 1)
+  const worldDeg = s.m12 !== 0 || s.m21 !== 0 || s.m11 * vxScale < 0
+    ? Math.atan2(s.m12 * vyScale, s.m11 * vxScale) * 180 / Math.PI
+    : 0
   const totalDeg = worldDeg - s.font.escapement / 10
   const rot = Math.abs(totalDeg) > 1e-4 ? ` transform="rotate(${shown(totalDeg)} ${shown(px)} ${shown(py)})"` : ""
   const weight = s.font.bold ? ` font-weight="bold"` : ""
@@ -253,9 +257,9 @@ const textElement = (
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
   let xAttr = shown(px)
   let yAttr = shown(py + dy)
-  if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length > 1) {
+  if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length >= 1) {
     let totalAdv = 0
-    for (let i = 0; i < trimmed.length; i++) totalAdv += dxValues[i]!
+    for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
     const startX = hAlign === 0x06 ? px - totalAdv / 2 : hAlign === 0x02 ? px - totalAdv : px
     anchor = "start"
     const xs: Array<string> = [shown(startX)]
@@ -1378,10 +1382,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const isPdy = (fOptions & 0x2000) !== 0
             const strideBytes = isPdy ? 8 : 4
             if (offDx > 0 && off + offDx + chars * strideBytes <= end) {
-              const scaleX = (Math.hypot(state.m11, state.m12) || 1) *
-                Math.abs(Option.getOrElse(Num.divide(state.vex, state.wex), () => 1))
-              const scaleY = (Math.hypot(state.m21, state.m22) || 1) *
-                Math.abs(Option.getOrElse(Num.divide(state.vey, state.wey), () => 1))
+              const vxScale = Math.abs(Option.getOrElse(Num.divide(state.vex, state.wex), () => 1))
+              const vyScale = Math.abs(Option.getOrElse(Num.divide(state.vey, state.wey), () => 1))
+              const scaleX = Math.hypot(state.m11 * vxScale, state.m12 * vyScale) || 1
+              const scaleY = Math.hypot(state.m21 * vxScale, state.m22 * vyScale) || 1
               dxRawSum = 0
               dxScaled = []
               if (isPdy) dyScaled = []

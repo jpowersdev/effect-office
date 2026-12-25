@@ -49,7 +49,8 @@ const niceNumber = (range: number, round: boolean): number => {
 const cleanTick = (v: number, step: number): number => {
   if (Math.abs(v) < step * 1e-9) return 0
   if (step < Math.abs(v) * 1e-12) return v
-  return Number(v.toPrecision(15))
+  const rounded = Number(v.toPrecision(15))
+  return Number.isFinite(rounded) ? rounded : v
 }
 
 /** Computes a PowerPoint/Excel-like numeric axis scale. */
@@ -92,16 +93,26 @@ export const computeScale = (options: {
     const min = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : posMin
     const max = Number.isFinite(rawMax) && rawMax > min ? rawMax : posMax
     const tol = Math.max(min, max) * 1e-9
-    const cleanLog = (v: number): number => Number(v.toPrecision(15))
+    const cleanLog = (v: number): number => {
+      const rounded = Number(v.toPrecision(15))
+      return Number.isFinite(rounded) ? rounded : v
+    }
     const ticks: Array<number> = []
     const eStart = Math.ceil(lo - 1e-9)
     const eEnd = Math.floor(hi + 1e-9)
     if (Number.isFinite(eStart) && Number.isFinite(eEnd) && eEnd >= eStart) {
       const eCount = eEnd - eStart + 1
       const eStride = Math.max(1, eCount > 50 ? Math.ceil(eCount / 50) : 1)
-      for (let e = eStart; e <= eEnd && ticks.length < 60; e += eStride) {
+      for (let k = 0; k < 60; k++) {
+        const e = eStart + k * eStride
+        if (e > eEnd) break
         const v = cleanLog(logBase ** e)
-        if (Number.isFinite(v) && Num.between(v, { minimum: min - tol, maximum: max + tol })) ticks.push(v)
+        if (
+          Number.isFinite(v) && Num.between(v, { minimum: min - tol, maximum: max + tol }) &&
+          (ticks.length === 0 || v !== ticks[ticks.length - 1])
+        ) {
+          ticks.push(v)
+        }
       }
     }
     if (ticks.length === 0) ticks.push(cleanLog(min), cleanLog(max))

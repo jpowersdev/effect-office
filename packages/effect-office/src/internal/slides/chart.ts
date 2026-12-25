@@ -429,6 +429,33 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
   return Arr.makeBy(maxLen, (i) => String(i + 1))
 }
 
+const scaledShare = (raw: number, total: number, scale: number): number => {
+  if (total <= 0) return 0
+  return (raw / scale) / total
+}
+
+const scaledCatTotals = (
+  series: ReadonlyArray<ChartSeries>,
+  count: number
+): ReadonlyArray<readonly [number, number]> =>
+  Arr.makeBy(count, (i) => {
+    let maxAbs = 0
+    for (const s of series) {
+      const v = s.values[i]
+      if (v !== null && v !== undefined && Number.isFinite(v)) {
+        const a = Math.abs(v)
+        if (a > maxAbs) maxAbs = a
+      }
+    }
+    if (maxAbs === 0) return [0, 1] as const
+    let sum = 0
+    for (const s of series) {
+      const v = s.values[i]
+      if (v !== null && v !== undefined && Number.isFinite(v)) sum += Math.abs(v) / maxAbs
+    }
+    return [sum, maxAbs] as const
+  })
+
 /** Computes `[min, max]` of values for all plots sharing `axisId` on their value axis. */
 const valueBoundsFor = (
   plots: ReadonlyArray<PlotGroup>,
@@ -487,23 +514,21 @@ const valueBoundsFor = (
       percent = true
       push(0)
       const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      const totals = scaledCatTotals(plot.series, count)
       for (let i = 0; i < count; i++) {
-        let total = 0
-        for (const s of plot.series) {
-          const v = s.values[i]
-          if (v !== null && v !== undefined && Number.isFinite(v)) total += Math.abs(v)
-        }
+        const [total, scale] = totals[i]!
         if (total === 0) continue
         let posSum = 0
         let negSum = 0
         for (const s of plot.series) {
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
+          const share = (v / scale) / total
           if (v >= 0) {
-            posSum += v / total
+            posSum += share
             if (isLogAxis) push(posSum)
           } else {
-            negSum += v / total
+            negSum += share
           }
         }
         push(posSum)
@@ -1039,7 +1064,12 @@ const drawPiePlots = Effect.fnUntraced(function*(
     const s = plot.series[sIdx]!
     const innerR = outerR * holeFrac + sIdx * ringThickness
     const ringOuterR = innerR + ringThickness
-    const total = Arr.reduce(s.values, 0, (sum, v) => sum + (v !== null && v > 0 ? v : 0))
+    let maxPos = 0
+    for (const v of s.values) {
+      if (v !== null && v > maxPos) maxPos = v
+    }
+    if (maxPos <= 0) continue
+    const total = Arr.reduce(s.values, 0, (sum, v) => sum + (v !== null && v > 0 ? v / maxPos : 0))
     if (total <= 0) continue
 
     let angle = plot.firstSliceAng
@@ -1048,7 +1078,7 @@ const drawPiePlots = Effect.fnUntraced(function*(
     for (let i = 0; i < s.values.length; i++) {
       const v = s.values[i]
       if (v === null || v === undefined || v <= 0) continue
-      const share = v / total
+      const share = (v / maxPos) / total
       const sweep = share * 360
       const midDeg = angle + sweep / 2
       const midRad = (midDeg - 90) * Math.PI / 180
@@ -1634,11 +1664,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
 
       // Totals for percentStacked
-      const catTotals = Arr.makeBy(count, (i) =>
-        Arr.reduce(plot.series, 0, (sum, s) => {
-          const v = s.values[i]
-          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
-        }))
+      const catTotals = scaledCatTotals(plot.series, count)
       const posStack = Arr.makeBy(count, () => 0)
       const negStack = Arr.makeBy(count, () => 0)
 
@@ -1648,7 +1674,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         for (let i = 0; i < count; i++) {
           const raw = s.values[i]
           if (raw === null || raw === undefined || !Number.isFinite(raw)) continue
-          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+          const [catTotal, catScale] = catTotals[i]!
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
 
           let v0: number
           let v1: number
@@ -1762,11 +1789,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
       const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
-      const catTotals = Arr.makeBy(count, (i) =>
-        Arr.reduce(plot.series, 0, (sum, s) => {
-          const v = s.values[i]
-          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
-        }))
+      const catTotals = scaledCatTotals(plot.series, count)
       const prevTop = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
@@ -1778,7 +1801,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const rawVal = s.values[i]
           if ((rawVal === null || rawVal === undefined) && !isStacked && parsed.dispBlanksAs === "span") continue
           const raw = rawVal ?? 0
-          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+          const [catTotal, catScale] = catTotals[i]!
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
           const y0Val = isStacked ? prevTop[i]! : baseVal
           const y1Val = isStacked ? y0Val + v : v
           if (isStacked) prevTop[i] = y1Val
@@ -1827,11 +1851,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       if (count === 0) continue
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
-      const catTotals = Arr.makeBy(count, (i) =>
-        Arr.reduce(plot.series, 0, (sum, s) => {
-          const v = s.values[i]
-          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
-        }))
+      const catTotals = scaledCatTotals(plot.series, count)
       const stackAcc = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
@@ -1861,7 +1881,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               continue
             }
           }
-          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+          const [catTotal, catScale] = catTotals[i]!
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
           const plotted = isStacked ? (stackAcc[i] = stackAcc[i]! + v) : v
           if (valScale.logBase !== undefined && plotted <= 0) {
             if (parsed.dispBlanksAs !== "span" && current.length > 0) {
