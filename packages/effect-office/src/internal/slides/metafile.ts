@@ -3198,22 +3198,39 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             const nonArcBoxes: Array<NonArcBox> = []
             let unknownNonArcWeight = 0n
-            for (let idx = 0; idx < pathParts.length; idx++) {
-              if (pathArcPartIndices.has(idx)) continue
-              const d = pathParts[idx]!
-              let mCount = 0
-              for (let ci = 0; ci < d.length; ci++) {
-                const ch = d[ci]
-                if (ch === "M" || ch === "m") mCount++
+            // Group pathParts into complete connected figures (splitting on new M/m moveto or after Z)
+            // so multi-record figures built with MoveTo + LineTo + CloseFigure get their full enclosing AABB.
+            let figParts: Array<string> = []
+            let figHasNonArc = false
+            const flushFig = (): void => {
+              if (figParts.length === 0) return
+              if (figHasNonArc) {
+                const full = Arr.join(figParts, "")
+                let mCount = 0
+                for (let ci = 0; ci < full.length; ci++) {
+                  const ch = full[ci]
+                  if (ch === "M" || ch === "m") mCount++
+                }
+                const weight = BigInt(Math.max(1, mCount))
+                const pb = pathBounds(full)
+                if (pb === undefined) {
+                  unknownNonArcWeight += weight
+                } else {
+                  nonArcBoxes.push({ minX: pb[0], minY: pb[1], maxX: pb[2], maxY: pb[3], weight })
+                }
               }
-              const weight = BigInt(Math.max(1, mCount))
-              const pb = pathBounds(d)
-              if (pb === undefined) {
-                unknownNonArcWeight += weight
-              } else {
-                nonArcBoxes.push({ minX: pb[0], minY: pb[1], maxX: pb[2], maxY: pb[3], weight })
-              }
+              figParts = []
+              figHasNonArc = false
             }
+            for (let idx = 0; idx < pathParts.length; idx++) {
+              const d = pathParts[idx]!
+              const startsMove = d.length > 0 && (d[0] === "M" || d[0] === "m")
+              if (startsMove && figParts.length > 0) flushFig()
+              figParts.push(d)
+              if (!pathArcPartIndices.has(idx)) figHasNonArc = true
+              if (d === "Z" || d === "z") flushFig()
+            }
+            flushFig()
             if (unknownNonArcWeight === 0n && pathArcTurns.size >= 1) {
               // Partition ellipses into geometrically overlapping connected components by exact
               // device-space AABB so disjoint components (and disjoint non-arc shapes) never interfere.
