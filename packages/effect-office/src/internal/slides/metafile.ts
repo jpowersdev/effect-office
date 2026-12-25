@@ -1349,6 +1349,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const body: Array<string> = []
   let clipCount = 0
   let hasWindowExt = false
+  let lastWin: { wx: number; wy: number; wex: number; wey: number } | undefined
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -1418,6 +1419,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 10) {
           state.wy = view.getInt16(p, true)
           state.wx = view.getInt16(p + 2, true)
+          if (hasWindowExt && state.wex !== 0 && state.wey !== 0) {
+            lastWin = { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
+          }
         }
         break
       case 0x020c: // META_SETWINDOWEXT
@@ -1427,6 +1431,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.vey = state.wey
           state.vex = state.wex
           hasWindowExt = true
+          if (state.wex !== 0 && state.wey !== 0) {
+            lastWin = { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
+          }
         }
         break
       case 0x012d: // META_SELECTOBJECT
@@ -1692,6 +1699,10 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 28) {
           const isStretchDib = rfunc === 0x0f43
           const base = isStretchDib ? p + 6 : p + 4
+          const cySrc = view.getInt16(base, true)
+          const cxSrc = view.getInt16(base + 2, true)
+          const ySrc = view.getInt16(base + 4, true)
+          const xSrc = view.getInt16(base + 6, true)
           const dh = view.getInt16(base + 8, true)
           const dw = view.getInt16(base + 10, true)
           const dy = view.getInt16(base + 12, true)
@@ -1702,11 +1713,38 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             if (href !== undefined) {
               wmfMap(dx, dy)
               wmfMap(dx + dw, dy + dh)
-              emit(
-                `<image href="${href}" x="${shown(Math.min(dx, dx + dw))}" y="${shown(Math.min(dy, dy + dh))}" width="${
-                  shown(Math.abs(dw))
-                }" height="${shown(Math.abs(dh))}" preserveAspectRatio="none"/>`
-              )
+              const biW = dibOff + 12 <= off + rsize ? Math.abs(view.getInt32(dibOff + 4, true)) : 0
+              const biH = dibOff + 12 <= off + rsize ? Math.abs(view.getInt32(dibOff + 8, true)) : 0
+              const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
+                (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
+              if (cropped || dw < 0 || dh < 0) {
+                const mat = `matrix(${shown(dw)} 0 0 ${shown(dh)} ${shown(dx)} ${shown(dy)})`
+                if (cropped) {
+                  const cid = `c${clipCount++}`
+                  defs.push(`<clipPath id="${cid}"><rect x="0" y="0" width="1" height="1"/></clipPath>`)
+                  const wSrc = Math.abs(cxSrc)
+                  const hSrc = Math.abs(cySrc)
+                  const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
+                  const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
+                  const tx = cxSrc > 0 ? -xSrc / wSrc : 1 + xSrc / wSrc
+                  const ty = cySrc > 0 ? -ySrc / hSrc : 1 + ySrc / hSrc
+                  emit(
+                    `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
+                      shown(sx, 6)
+                    } 0 0 ${shown(sy, 6)} ${shown(tx, 6)} ${shown(ty, 6)})" preserveAspectRatio="none"/></g>`
+                  )
+                } else {
+                  emit(
+                    `<image href="${href}" x="0" y="0" width="1" height="1" transform="${mat}" preserveAspectRatio="none"/>`
+                  )
+                }
+              } else {
+                emit(
+                  `<image href="${href}" x="${shown(dx)}" y="${shown(dy)}" width="${shown(dw)}" height="${
+                    shown(dh)
+                  }" preserveAspectRatio="none"/>`
+                )
+              }
             }
           }
         }
@@ -1720,11 +1758,12 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let vbY = 0
   let vbW = 100
   let vbH = 100
-  if (hasWindowExt && state.wex !== 0 && state.wey !== 0) {
-    vbX = state.wex > 0 ? state.wx : state.wx + state.wex
-    vbY = state.wey > 0 ? state.wy : state.wy + state.wey
-    vbW = Math.abs(state.wex)
-    vbH = Math.abs(state.wey)
+  const win = lastWin
+  if (win !== undefined) {
+    vbX = win.wex > 0 ? win.wx : win.wx + win.wex
+    vbY = win.wey > 0 ? win.wy : win.wy + win.wey
+    vbW = Math.abs(win.wex)
+    vbH = Math.abs(win.wey)
   } else if (placeableBox !== undefined) {
     vbX = Math.min(placeableBox[0], placeableBox[2])
     vbY = Math.min(placeableBox[1], placeableBox[3])
@@ -1749,8 +1788,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   if (body.length === 0) return undefined
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
-  const flipX = hasWindowExt && state.wex < 0
-  const flipY = hasWindowExt && state.wey < 0
+  const flipX = win !== undefined && win.wex < 0
+  const flipY = win !== undefined && win.wey < 0
   const inner = Arr.join(body, "")
   const content = flipX || flipY
     ? `<g transform="translate(${shown(flipX ? 2 * vbX + vbW : 0)} ${shown(flipY ? 2 * vbY + vbH : 0)}) scale(${

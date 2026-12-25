@@ -73,8 +73,11 @@ export const computeScale = (options: {
     const maxExp = axis?.max !== undefined && axis.max > 0
       ? Math.log(axis.max) / Math.log(logBase)
       : Math.ceil(Math.log(posMax) / Math.log(logBase) - 1e-9)
-    const lo = Math.min(minExp, maxExp)
-    const hi = axis?.max !== undefined && axis.max > 0 ? Math.max(lo, maxExp) : Math.max(lo + 1, maxExp)
+    let lo = Math.min(minExp, maxExp)
+    const hi = axis?.max !== undefined && axis.max > 0 ? maxExp : Math.max(lo + 1, maxExp)
+    if (axis?.max !== undefined && axis.max > 0 && axis?.min === undefined && lo >= hi - 1e-9) {
+      lo = Math.floor(hi - 1e-9) - 1
+    }
     const min = axis?.min !== undefined && axis.min > 0 ? axis.min : logBase ** lo
     const max = axis?.max !== undefined && axis.max > 0 ? axis.max : logBase ** hi
     const tol = Math.max(min, max) * 1e-9
@@ -108,7 +111,7 @@ export const computeScale = (options: {
     }
   }
 
-  const rawMin = axis?.min ?? lo
+  const rawMin = axis?.min ?? (axis?.max !== undefined && lo >= axis.max ? (axis.max > 0 ? 0 : axis.max - 1) : lo)
   const rawMax = axis?.max ?? hi
   const span = rawMax !== rawMin ? Math.abs(rawMax - rawMin) : 1
   const step = axis?.majorUnit !== undefined && axis.majorUnit > 0
@@ -124,12 +127,16 @@ export const computeScale = (options: {
   if (axis?.min === undefined && !percent && min === rawMin && rawMin < 0) min -= step
   if (percent && axis?.max === undefined && dataMax <= 1 + 1e-9) max = 1
   if (percent && axis?.min === undefined && dataMin >= -1e-9) min = 0
-  if (max <= min) max = min + step
+  if (max <= min) {
+    if (axis?.max !== undefined && axis?.min === undefined) min = max - step
+    else max = min + step
+  }
 
   const ticks: Array<number> = []
   const ulp = Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 4
-  const count = Math.min(50, Math.floor((max - min) / step + Math.max(1e-6, ulp / step)) + 1)
-  const maxTol = Math.max(step * 1e-4, ulp)
+  const countEps = Num.clamp(ulp / step, { minimum: 1e-6, maximum: 0.25 })
+  const count = Math.min(50, Math.floor((max - min) / step + countEps) + 1)
+  const maxTol = Num.clamp(ulp, { minimum: step * 1e-4, maximum: step * 0.25 })
   for (let i = 0; i < count; i++) {
     const t = cleanTick(min + i * step, step)
     if (t <= max + maxTol && (ticks.length === 0 || t !== ticks[ticks.length - 1])) ticks.push(t)
