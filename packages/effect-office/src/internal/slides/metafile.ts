@@ -68,6 +68,7 @@ interface DcState {
   polyFillMode: number
   textAlign: number
   clipId: string | undefined
+  clipRect: readonly [number, number, number, number] | undefined
 }
 
 const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000" }
@@ -129,7 +130,8 @@ const makeState = (): DcState => ({
   bkMode: 2,
   polyFillMode: 1,
   textAlign: 0,
-  clipId: undefined
+  clipId: undefined,
+  clipRect: undefined
 })
 
 const mapPt = (s: DcState, x: number, y: number): readonly [number, number] => {
@@ -703,11 +705,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 24) {
           const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
           const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
+          let l = Math.min(x1, x2)
+          let t = Math.min(y1, y2)
+          let r = Math.max(x1, x2)
+          let b = Math.max(y1, y2)
+          if (state.clipRect !== undefined) {
+            l = Math.max(l, state.clipRect[0])
+            t = Math.max(t, state.clipRect[1])
+            r = Math.min(r, state.clipRect[2])
+            b = Math.min(b, state.clipRect[3])
+          }
+          state.clipRect = [l, t, r, b]
           const id = `c${clipCount++}`
           defs.push(
-            `<clipPath id="${id}"><rect x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
-              shown(Math.abs(x2 - x1))
-            }" height="${shown(Math.abs(y2 - y1))}"/></clipPath>`
+            `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${shown(Math.max(0, r - l))}" height="${
+              shown(Math.max(0, b - t))
+            }"/></clipPath>`
           )
           state.clipId = id
         }
@@ -718,14 +731,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const iMode = view.getUint32(off + 12, true)
           if (iMode === 5 && cbRgnData === 0) {
             state.clipId = undefined
+            state.clipRect = undefined
           } else if (cbRgnData >= 32 && off + 16 + 32 <= end) {
             const [x1, y1] = mapPt(state, view.getInt32(off + 32, true), view.getInt32(off + 36, true))
             const [x2, y2] = mapPt(state, view.getInt32(off + 40, true), view.getInt32(off + 44, true))
+            const l = Math.min(x1, x2)
+            const t = Math.min(y1, y2)
+            const r = Math.max(x1, x2)
+            const b = Math.max(y1, y2)
+            state.clipRect = [l, t, r, b]
             const id = `c${clipCount++}`
             defs.push(
-              `<clipPath id="${id}"><rect x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
-                shown(Math.abs(x2 - x1))
-              }" height="${shown(Math.abs(y2 - y1))}"/></clipPath>`
+              `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${shown(r - l)}" height="${
+                shown(b - t)
+              }"/></clipPath>`
             )
             state.clipId = id
           }
@@ -828,6 +847,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     off += rsize
   }
 
+  if (body.length === 0) return undefined
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
     shown(vbH)
@@ -1247,6 +1267,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     ? Num.clamp(Math.abs(placeableBox[3] - placeableBox[1]) * 72 / unitsPerInch, { minimum: 1, maximum: 10_000 })
     : Math.max(1, vbH * 0.75)
 
+  if (body.length === 0) return undefined
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
     shown(vbH)

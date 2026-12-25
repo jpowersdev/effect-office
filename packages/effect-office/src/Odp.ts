@@ -34,6 +34,7 @@ import { drawOdpSlide, type OdpSlideDrawing } from "./internal/odpSvg.ts"
 import * as Fit from "./internal/pptxFit.ts"
 import type { FindFont } from "./internal/render/glyphs.ts"
 import type { RegisteredFace } from "./internal/slides/textFont.ts"
+import { readFontOrThrow } from "./internal/ttf.ts"
 import { child, childrenNamed, descendants, el, withChildren } from "./internal/xml.ts"
 import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
@@ -619,6 +620,7 @@ export const registerFont: {
       })
     }
     const bytes = sourceBytes(font)
+    readFontOrThrow(bytes)
     const face: RegisteredFace = { typeface, bold: options?.bold ?? false, italic: options?.italic ?? false, bytes }
     const key = Fit.faceKey(face.typeface, face.bold, face.italic)
     const others = Arr.filter(self.fonts ?? [], (one) => Fit.faceKey(one.typeface, one.bold, one.italic) !== key)
@@ -641,6 +643,12 @@ export interface SvgOptions<E = never, R = never> {
 
 /**
  * An `.odp` slide drawn as SVG.
+ *
+ * **Details**
+ *
+ * `svg` is a whole SVG document, `width` and `height` pixels large as browsers count them, 96 to
+ * the inch. `problems` says what could not be drawn as LibreOffice Impress shows it, such as a font
+ * there is no file of or an unsupported shape or fill. It is empty for a slide drawn in full.
  *
  * @stability experimental
  * @category models
@@ -701,9 +709,14 @@ export const svg: {
   Effect.fnUntraced(function*<E, R>(self: Presentation, slide: SlideNode, options?: SvgOptions<E, R>) {
     const body = getBody(self.pkg, "office:presentation")
     const pages = childrenNamed(body, "draw:page")
-    const found = Arr.findFirst(
-      pages,
-      (p) => p === slide.element || p.attributes["draw:name"] === slide.name
+    const found = Arr.findFirst(pages, (p) => p === slide.element).pipe(
+      (direct) =>
+        direct._tag === "Some"
+          ? direct
+          : Arr.findFirst(
+            pages,
+            (p) => p.attributes["draw:name"] !== undefined && p.attributes["draw:name"] === slide.name
+          )
     )
     if (found._tag === "None") {
       return yield* OfficeError.make({

@@ -20,7 +20,7 @@ import { pictureFile, pictureKind } from "./slides/pictureFile.ts"
 import { type Canvas, escaped, makeCanvas, type Rect, rectAttributes, shown } from "./slides/svgCanvas.ts"
 import { drawText, type TextBody, type TextLook, type TextParagraph, type TextPiece } from "./slides/textBody.ts"
 import { makeTextFonts, type RegisteredFace, type TextFont, type TextFonts } from "./slides/textFont.ts"
-import { child, childrenNamed, elements, ownText } from "./xml.ts"
+import { child, childrenNamed, elements } from "./xml.ts"
 
 export interface OdpSlideDrawing {
   readonly svg: string
@@ -128,35 +128,68 @@ const readStyleProps = (el: Xml.Element): StyleProps => {
   return props
 }
 
+type StyleScope = "master" | "content"
+
+interface StyleEntry {
+  readonly parent?: string | undefined
+  readonly family?: string | undefined
+  readonly props: StyleProps
+}
+
+interface GradientEntry {
+  readonly fill: Fill
+  readonly nonLinear: boolean
+}
+
 interface StyleSheet {
-  readonly resolve: (name: string | undefined, family?: string) => StyleProps
-  readonly gradient: (name: string | undefined) => Fill | undefined
+  readonly resolve: (name: string | undefined, family?: string, scope?: StyleScope) => StyleProps
+  readonly gradient: (name: string | undefined) => GradientEntry | undefined
   readonly fillImage: (name: string | undefined) => string | undefined
+}
+
+const parseOdfAngle = (raw: string | undefined): number => {
+  if (raw === undefined) return 0
+  const trimmed = Str.trim(raw)
+  if (Str.endsWith("deg")(Str.toLowerCase(trimmed))) {
+    const n = Number(Str.slice(0, -3)(trimmed))
+    return Number.isFinite(n) ? n : 0
+  }
+  if (Str.endsWith("rad")(Str.toLowerCase(trimmed))) {
+    const n = Number(Str.slice(0, -3)(trimmed))
+    return Number.isFinite(n) ? n * 180 / Math.PI : 0
+  }
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? n / 10 : 0
 }
 
 const buildStyleSheet = (pkg: OdfPackage): StyleSheet => {
   const stylesXml = pkg.parts.get("styles.xml")?.xml
   const contentXml = pkg.parts.get("content.xml")?.xml
 
-  const rawStyles = new Map<
-    string,
-    { readonly parent?: string | undefined; readonly family?: string | undefined; readonly props: StyleProps }
-  >()
+  const commonStyles = new Map<string, StyleEntry>()
+  const masterAutoStyles = new Map<string, StyleEntry>()
+  const contentAutoStyles = new Map<string, StyleEntry>()
   const defaults = new Map<string, StyleProps>()
-  const gradients = new Map<string, Fill>()
+  const gradients = new Map<string, GradientEntry>()
   const fillImages = new Map<string, string>()
 
-  const collectContainer = (container: Xml.Element | undefined) => {
+  const styleKey = (family: string | undefined, name: string): string => `${family ?? ""}:${name}`
+
+  const collectContainer = (container: Xml.Element | undefined, target: Map<string, StyleEntry>) => {
     if (container === undefined) return
     for (const el of elements(container)) {
       if (el.name === "style:style") {
         const name = el.attributes["style:name"]
+        const family = el.attributes["style:family"]
         if (name !== undefined) {
-          rawStyles.set(name, {
+          const entry: StyleEntry = {
             parent: el.attributes["style:parent-style-name"],
-            family: el.attributes["style:family"],
+            family,
             props: readStyleProps(el)
-          })
+          }
+          target.set(styleKey(family, name), entry)
+          // Fallback by bare name when family is omitted at lookup
+          if (!target.has(styleKey(undefined, name))) target.set(styleKey(undefined, name), entry)
         }
       } else if (el.name === "style:default-style") {
         const family = el.attributes["style:family"]
@@ -166,14 +199,18 @@ const buildStyleSheet = (pkg: OdfPackage): StyleSheet => {
         const start = parseColor(el.attributes["draw:start-color"])
         const end = parseColor(el.attributes["draw:end-color"])
         if (name !== undefined && start !== undefined && end !== undefined) {
-          const rawAngle = Number(el.attributes["draw:angle"] ?? "0")
-          const angle = Number.isFinite(rawAngle) ? (90 + rawAngle / 10 + 360) % 360 : 90
+          const deg = parseOdfAngle(el.attributes["draw:angle"])
+          const angle = (90 + deg + 360) % 360
+          const gradStyle = el.attributes["draw:style"] ?? "linear"
           gradients.set(name, {
-            _tag: "Linear",
-            stops: [{ offset: 0, color: start }, { offset: 1, color: end }],
-            angle,
-            scaled: true,
-            turnsWithShape: false
+            fill: {
+              _tag: "Linear",
+              stops: [{ offset: 0, color: start }, { offset: 1, color: end }],
+              angle,
+              scaled: true,
+              turnsWithShape: false
+            },
+            nonLinear: gradStyle !== "linear"
           })
         }
       } else if (el.name === "draw:fill-image") {
@@ -184,22 +221,35 @@ const buildStyleSheet = (pkg: OdfPackage): StyleSheet => {
     }
   }
 
-  collectContainer(child(stylesXml, "office:styles"))
-  collectContainer(child(stylesXml, "office:automatic-styles"))
-  collectContainer(child(contentXml, "office:automatic-styles"))
+  collectContainer(child(stylesXml, "office:styles"), commonStyles)
+  collectContainer(child(stylesXml, "office:automatic-styles"), masterAutoStyles)
+  collectContainer(child(contentXml, "office:automatic-styles"), contentAutoStyles)
+
+  const lookup = (name: string, family: string | undefined, scope: StyleScope): StyleEntry | undefined => {
+    const auto = scope === "master" ? masterAutoStyles : contentAutoStyles
+    return auto.get(styleKey(family, name)) ??
+      commonStyles.get(styleKey(family, name)) ??
+      auto.get(styleKey(undefined, name)) ??
+      commonStyles.get(styleKey(undefined, name))
+  }
 
   const resolved = new Map<string, StyleProps>()
-  const resolveOne = (name: string | undefined, family: string | undefined, depth: number): StyleProps => {
+  const resolveOne = (
+    name: string | undefined,
+    family: string | undefined,
+    scope: StyleScope,
+    depth: number
+  ): StyleProps => {
     if (depth > 20) return emptyProps()
-    const key = `${family ?? ""}:${name ?? ""}`
+    const key = `${scope}:${family ?? ""}:${name ?? ""}`
     const cached = resolved.get(key)
     if (cached !== undefined) return cached
     const base = family !== undefined ? (defaults.get(family) ?? emptyProps()) : emptyProps()
     if (name === undefined) return base
-    const entry = rawStyles.get(name)
+    const entry = lookup(name, family, scope)
     if (entry === undefined) return base
     const parentProps = entry.parent !== undefined
-      ? resolveOne(entry.parent, entry.family ?? family, depth + 1)
+      ? resolveOne(entry.parent, entry.family ?? family, scope, depth + 1)
       : entry.family !== undefined
       ? (defaults.get(entry.family) ?? emptyProps())
       : base
@@ -209,13 +259,13 @@ const buildStyleSheet = (pkg: OdfPackage): StyleSheet => {
   }
 
   return {
-    resolve: (name, family) => resolveOne(name, family, 0),
+    resolve: (name, family, scope = "content") => resolveOne(name, family, scope, 0),
     gradient: (name) => name === undefined ? undefined : gradients.get(name),
     fillImage: (name) => name === undefined ? undefined : fillImages.get(name)
   }
 }
 
-/** Parses ODF `draw:transform` (e.g., `rotate (0.5) translate (1cm 2cm)`) into SVG transform string. */
+/** Parses ODF `draw:transform` (applied left-to-right in ODF -> reversed for SVG right-to-left). */
 const parseDrawTransform = (raw: string | undefined): string => {
   if (raw === undefined || Str.trim(raw) === "") return ""
   const ops: Array<string> = []
@@ -246,14 +296,44 @@ const parseDrawTransform = (raw: string | undefined): string => {
     }
     match = re.exec(raw)
   }
-  return Arr.join(ops, " ")
+  return Arr.join(Arr.reverse(ops), " ")
 }
 
-const fillFromGraphic = (props: Readonly<Record<string, string>>, styles: StyleSheet): Fill | undefined => {
+const fillFromGraphic = (
+  props: Readonly<Record<string, string>>,
+  styles: StyleSheet,
+  pkg: OdfPackage,
+  canvas: Canvas
+): Fill | undefined => {
   const kind = props["draw:fill"]
   if (kind === "none") return none
-  if (kind === "gradient") return styles.gradient(props["draw:fill-gradient-name"])
-  if (kind === "solid" || props["draw:fill-color"] !== undefined) {
+  if (kind === "gradient") {
+    const entry = styles.gradient(props["draw:fill-gradient-name"])
+    if (entry === undefined) {
+      canvas.problem("a gradient fill that could not be resolved")
+      return undefined
+    }
+    if (entry.nonLinear) canvas.problem("a non-linear gradient fill")
+    return entry.fill
+  }
+  if (kind === "bitmap") {
+    const href = styles.fillImage(props["draw:fill-image-name"])
+    const pic = resolveImageHref(pkg, href, canvas)
+    if (pic === undefined) return undefined
+    return {
+      _tag: "Picture",
+      href: pic.href,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      inside: { left: 0, top: 0, right: 0, bottom: 0 },
+      opacity: percentVal(props["draw:opacity"]) ?? 1,
+      turnsWithShape: false
+    }
+  }
+  if (kind === "hatch") {
+    canvas.problem("a hatch fill")
+    return undefined
+  }
+  if (kind === "solid" || (kind === undefined && props["draw:fill-color"] !== undefined)) {
     const opacity = percentVal(props["draw:opacity"]) ?? 1
     const color = parseColor(props["draw:fill-color"], opacity)
     return color === undefined ? undefined : solid(color)
@@ -277,7 +357,10 @@ const resolveImageHref = (
   href: string | undefined,
   canvas: Canvas
 ): { readonly href: string; readonly width: number; readonly height: number } | undefined => {
-  if (href === undefined) return undefined
+  if (href === undefined) {
+    canvas.problem("a picture that cannot be drawn")
+    return undefined
+  }
   const normalized = Str.startsWith("./")(href) ? Str.slice(2)(href) : href
   const bytes = pkg.parts.get(normalized)?.bytes
   if (bytes === undefined) {
@@ -315,13 +398,21 @@ const fontForText = Effect.fnUntraced(function*(
   return { font, bold, italic, size, look } as const
 })
 
+interface SlideBudget {
+  cells: number
+  spaces: number
+}
+
 const buildOdfTextBody = Effect.fnUntraced(function*(
   container: Xml.Element,
   baseTextProps: Readonly<Record<string, string>>,
   baseParaProps: Readonly<Record<string, string>>,
   baseGraphicProps: Readonly<Record<string, string>>,
   styles: StyleSheet,
-  fonts: TextFonts
+  fonts: TextFonts,
+  scope: StyleScope,
+  budget: SlideBudget,
+  canvas: Canvas
 ) {
   const paragraphs: Array<TextParagraph> = []
 
@@ -334,8 +425,10 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
       if (ch.name === "text:p" || ch.name === "text:h") {
         out.push({ p: ch, level: listLevel })
       } else if (ch.name === "text:list") {
-        for (const item of childrenNamed(ch, "text:list-item")) {
-          for (const sub of collectParagraphs(item, listLevel + 1)) out.push(sub)
+        for (const item of elements(ch)) {
+          if (item.name === "text:list-item" || item.name === "text:list-header") {
+            for (const sub of collectParagraphs(item, listLevel + 1)) out.push(sub)
+          }
         }
       }
     }
@@ -344,10 +437,11 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
 
   const items = collectParagraphs(container, 0)
   for (const { level, p } of items) {
-    const pStyle = styles.resolve(p.attributes["text:style-name"], "paragraph")
+    const pStyle = styles.resolve(p.attributes["text:style-name"], "paragraph", scope)
     const paraProps = { ...baseParaProps, ...pStyle.paragraph }
     const pTextProps = { ...baseTextProps, ...pStyle.text }
     const pieces: Array<TextPiece> = []
+    let atStart = true
 
     const walkInline = (
       node: Xml.Element,
@@ -357,10 +451,13 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
       Effect.gen(function*() {
         for (const ch of node.children) {
           if (typeof ch === "string") {
-            if (ch === "") continue
+            const collapsed = Str.replace(/[\t\r\n ]+/g, " ")(ch)
+            const text = atStart ? Str.trimStart(collapsed) : collapsed
+            if (text === "") continue
+            atStart = false
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
-              text: ch,
+              text,
               fonts: [resolved.font, ...fonts.fallbacks(resolved.bold, resolved.italic)],
               size: resolved.size,
               raised: 0,
@@ -369,14 +466,19 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
               look: link === undefined ? resolved.look : { ...resolved.look, link }
             })
           } else if (ch.name === "text:span") {
-            const spanStyle = styles.resolve(ch.attributes["text:style-name"], "text")
+            const spanStyle = styles.resolve(ch.attributes["text:style-name"], "text", scope)
             yield* walkInline(ch, { ...inheritedText, ...spanStyle.text }, link)
           } else if (ch.name === "text:a") {
             const href = ch.attributes["xlink:href"]
             const safeHref = href !== undefined && /^(https?:|mailto:)/i.test(href) ? href : undefined
             yield* walkInline(ch, inheritedText, safeHref ?? link)
           } else if (ch.name === "text:s") {
-            const cnt = Math.max(1, Number(ch.attributes["text:c"] ?? "1") || 1)
+            const rawCnt = Math.max(1, Math.floor(Number(ch.attributes["text:c"] ?? "1") || 1))
+            const cnt = Math.min(rawCnt, budget.spaces)
+            budget.spaces -= cnt
+            if (cnt < rawCnt) canvas.problem("a slide with too many repeated spaces")
+            if (cnt <= 0) continue
+            atStart = false
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
               text: Str.repeat(cnt)(" "),
@@ -388,6 +490,7 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
               look: resolved.look
             })
           } else if (ch.name === "text:tab") {
+            atStart = false
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
               text: "\t",
@@ -399,6 +502,7 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
               look: resolved.look
             })
           } else if (ch.name === "text:line-break") {
+            atStart = true
             const resolved = yield* fontForText(fonts, inheritedText)
             pieces.push({
               text: "\n",
@@ -410,19 +514,7 @@ const buildOdfTextBody = Effect.fnUntraced(function*(
               look: resolved.look
             })
           } else {
-            const fallback = ownText(ch)
-            if (fallback !== "") {
-              const resolved = yield* fontForText(fonts, inheritedText)
-              pieces.push({
-                text: fallback,
-                fonts: [resolved.font, ...fonts.fallbacks(resolved.bold, resolved.italic)],
-                size: resolved.size,
-                raised: 0,
-                spacing: 0,
-                kerned: true,
-                look: resolved.look
-              })
-            }
+            yield* walkInline(ch, inheritedText, link)
           }
         }
       })
@@ -531,16 +623,21 @@ export const drawOdpSlide = (
       pageLayouts[0]
     const layoutProps = child(pageLayout, "style:page-layout-properties")?.attributes
 
-    // Default Impress 4:3 page size (28cm x 21cm) if styles.xml does not specify one
-    const width = toPt(layoutProps?.["fo:page-width"]) ?? (28 * 72 / 2.54)
-    const height = toPt(layoutProps?.["fo:page-height"]) ?? (21 * 72 / 2.54)
+    // Default Impress 4:3 page size (28cm x 21cm) if styles.xml does not specify a positive one
+    const rawW = toPt(layoutProps?.["fo:page-width"])
+    const rawH = toPt(layoutProps?.["fo:page-height"])
+    const width = rawW !== undefined && rawW > 0 ? rawW : (28 * 72 / 2.54)
+    const height = rawH !== undefined && rawH > 0 ? rawH : (21 * 72 / 2.54)
     const pageRect: Rect = { x: 0, y: 0, width, height }
+    const budget: SlideBudget = { cells: 10_000, spaces: 50_000 }
 
     // Background from slide drawing-page style or master page style
-    const slideStyle = styles.resolve(page.attributes["draw:style-name"], "drawing-page")
-    const masterStyle = styles.resolve(master?.attributes["draw:style-name"], "drawing-page")
-    const bgProps = { ...masterStyle.drawingPage, ...slideStyle.drawingPage }
-    const bgFill = fillFromGraphic(bgProps, styles)
+    const slideStyle = styles.resolve(page.attributes["draw:style-name"], "drawing-page", "content")
+    const masterStyle = styles.resolve(master?.attributes["draw:style-name"], "drawing-page", "master")
+    const showBg = slideStyle.drawingPage["presentation:background-visible"] !== "false"
+    const showMasterObjects = slideStyle.drawingPage["presentation:background-objects-visible"] !== "false"
+    const bgProps = showBg ? { ...masterStyle.drawingPage, ...slideStyle.drawingPage } : {}
+    const bgFill = showBg ? fillFromGraphic(bgProps, styles, pkg, canvas) : none
 
     const drawShape = (
       el: Xml.Element,
@@ -567,14 +664,15 @@ export const drawOdpSlide = (
           return tf === "" ? inner : `<g transform="${tf}">${inner}</g>`
         }
 
-        const presStyle = styles.resolve(el.attributes["presentation:style-name"], "presentation")
-        const drawStyle = styles.resolve(el.attributes["draw:style-name"], "graphic")
-        const textStyle = styles.resolve(el.attributes["draw:text-style-name"], "paragraph")
+        const scope: StyleScope = isMaster ? "master" : "content"
+        const presStyle = styles.resolve(el.attributes["presentation:style-name"], "presentation", scope)
+        const drawStyle = styles.resolve(el.attributes["draw:style-name"], "graphic", scope)
+        const textStyle = styles.resolve(el.attributes["draw:text-style-name"], "paragraph", scope)
         const merged = mergeProps(mergeProps(presStyle, drawStyle), textStyle)
         const presClass = el.attributes["presentation:class"]
         const defaultSize = presClass === "title" || presClass === "subtitle" ? "32pt" : "18pt"
         const textProps = { "fo:font-size": defaultSize, ...merged.text }
-        const fill = fillFromGraphic(merged.graphic, styles)
+        const fill = fillFromGraphic(merged.graphic, styles, pkg, canvas)
         const stroke = strokeFromGraphic(merged.graphic)
         const tf = parseDrawTransform(el.attributes["draw:transform"])
         const wrapTf = (markup: string) => markup === "" || tf === "" ? markup : `<g transform="${tf}">${markup}</g>`
@@ -617,13 +715,23 @@ export const drawOdpSlide = (
           }
           const textBox = child(el, "draw:text-box")
           if (textBox !== undefined) {
-            const body = yield* buildOdfTextBody(textBox, textProps, merged.paragraph, merged.graphic, styles, fonts)
+            const body = yield* buildOdfTextBody(
+              textBox,
+              textProps,
+              merged.paragraph,
+              merged.graphic,
+              styles,
+              fonts,
+              scope,
+              budget,
+              canvas
+            )
             const drawn = yield* drawText(canvas, body, box, 0)
             out.push(drawn)
           }
           const table = child(el, "table:table")
           if (table !== undefined) {
-            const drawnTable = yield* drawOdpTable(table, box, textProps, styles, fonts, canvas)
+            const drawnTable = yield* drawOdpTable(table, box, textProps, styles, fonts, scope, budget, canvas)
             out.push(drawnTable)
           }
           if (hasObject && !drewReplacement) {
@@ -635,7 +743,19 @@ export const drawOdpSlide = (
         if (el.name === "draw:rect" || el.name === "draw:custom-shape") {
           const out: Array<string> = []
           const geom = el.name === "draw:custom-shape" ? child(el, "draw:enhanced-geometry") : undefined
+          const geomType = geom?.attributes["draw:type"]
           const isFontwork = geom?.attributes["draw:text-path"] === "true"
+          if (isFontwork) {
+            canvas.problem("text that is bent to a shape")
+          } else if (
+            el.name === "draw:custom-shape" &&
+            geomType !== undefined &&
+            geomType !== "rectangle" &&
+            geomType !== "round-rectangle" &&
+            geomType !== "non-primitive"
+          ) {
+            canvas.problem("a custom shape drawn as a rectangle")
+          }
           if (!isFontwork) {
             const rx = toPt(el.attributes["draw:corner-radius"]) ?? 0
             const round = rx > 0 ? ` rx="${shown(rx)}" ry="${shown(rx)}"` : ""
@@ -644,7 +764,17 @@ export const drawOdpSlide = (
           const shapeTextProps = isFontwork && merged.graphic["draw:fill-color"] !== undefined
             ? { ...textProps, "fo:color": merged.graphic["draw:fill-color"] }
             : textProps
-          const body = yield* buildOdfTextBody(el, shapeTextProps, merged.paragraph, merged.graphic, styles, fonts)
+          const body = yield* buildOdfTextBody(
+            el,
+            shapeTextProps,
+            merged.paragraph,
+            merged.graphic,
+            styles,
+            fonts,
+            scope,
+            budget,
+            canvas
+          )
           if (body.paragraphs.length > 0) {
             const drawn = yield* drawText(canvas, body, box, 0)
             out.push(drawn)
@@ -653,14 +783,24 @@ export const drawOdpSlide = (
         }
 
         if (el.name === "draw:ellipse" || el.name === "draw:circle") {
-          const cx = x + w / 2
-          const cy = y + h / 2
+          const cx = box.x + box.width / 2
+          const cy = box.y + box.height / 2
           const out = [
-            `<ellipse cx="${shown(cx)}" cy="${shown(cy)}" rx="${shown(w / 2)}" ry="${
-              shown(h / 2)
+            `<ellipse cx="${shown(cx)}" cy="${shown(cy)}" rx="${shown(box.width / 2)}" ry="${
+              shown(box.height / 2)
             }"${fillAttr}${strokeAttr}/>`
           ]
-          const body = yield* buildOdfTextBody(el, textProps, merged.paragraph, merged.graphic, styles, fonts)
+          const body = yield* buildOdfTextBody(
+            el,
+            textProps,
+            merged.paragraph,
+            merged.graphic,
+            styles,
+            fonts,
+            scope,
+            budget,
+            canvas
+          )
           if (body.paragraphs.length > 0) {
             const drawn = yield* drawText(canvas, body, box, 0)
             out.push(drawn)
@@ -679,16 +819,19 @@ export const drawOdpSlide = (
 
         if (el.name === "draw:polyline" || el.name === "draw:polygon" || el.name === "draw:path") {
           const vb = el.attributes["svg:viewBox"]
-          const vbParts = vb === undefined ? undefined : Arr.map(Str.split(/[\s,]+/)(Str.trim(vb)), Number)
-          const sx = vbParts !== undefined && vbParts.length === 4 && vbParts[2]! > 0
-            ? Option.getOrElse(Num.divide(w, vbParts[2]!), () => 1)
+          const rawVb = vb === undefined ? undefined : Arr.map(Str.split(/[\s,]+/)(Str.trim(vb)), Number)
+          const vbParts = rawVb !== undefined && rawVb.length === 4 && Arr.every(rawVb, Number.isFinite)
+            ? rawVb
+            : undefined
+          const sx = vbParts !== undefined && vbParts[2]! > 0
+            ? Option.getOrElse(Num.divide(box.width, vbParts[2]!), () => 1)
             : 1
-          const sy = vbParts !== undefined && vbParts.length === 4 && vbParts[3]! > 0
-            ? Option.getOrElse(Num.divide(h, vbParts[3]!), () => 1)
+          const sy = vbParts !== undefined && vbParts[3]! > 0
+            ? Option.getOrElse(Num.divide(box.height, vbParts[3]!), () => 1)
             : 1
           const vx = vbParts?.[0] ?? 0
           const vy = vbParts?.[1] ?? 0
-          const scaleTf = `translate(${shown(x)} ${shown(y)}) scale(${shown(sx)} ${shown(sy)}) translate(${
+          const scaleTf = `translate(${shown(box.x)} ${shown(box.y)}) scale(${shown(sx)} ${shown(sy)}) translate(${
             shown(-vx)
           } ${shown(-vy)})`
           if (el.name === "draw:path" && el.attributes["svg:d"] !== undefined) {
@@ -704,11 +847,14 @@ export const drawOdpSlide = (
           }
         }
 
+        if (Str.startsWith("draw:")(el.name) || Str.startsWith("dr3d:")(el.name)) {
+          canvas.problem(`a shape of kind ${el.name} that cannot be drawn`)
+        }
         return ""
       })
 
     const parts: Array<string> = []
-    if (master !== undefined) {
+    if (master !== undefined && showMasterObjects) {
       for (const ch of elements(master)) {
         const drawn = yield* drawShape(ch, true)
         parts.push(drawn)
@@ -739,12 +885,14 @@ const drawOdpTable = Effect.fnUntraced(function*(
   baseTextProps: Readonly<Record<string, string>>,
   styles: StyleSheet,
   fonts: TextFonts,
+  scope: StyleScope,
+  budget: SlideBudget,
   canvas: Canvas
 ) {
   const colWidths: Array<number | undefined> = []
   for (const col of childrenNamed(table, "table:table-column")) {
     const rep = Math.max(1, Number(col.attributes["table:number-columns-repeated"] ?? "1") || 1)
-    const st = styles.resolve(col.attributes["table:style-name"], "table-column")
+    const st = styles.resolve(col.attributes["table:style-name"], "table-column", scope)
     const cw = toPt(st.tableColumn["style:column-width"])
     for (let i = 0; i < rep && colWidths.length < 200; i++) colWidths.push(cw)
   }
@@ -752,7 +900,7 @@ const drawOdpTable = Effect.fnUntraced(function*(
   const rows: Array<{ readonly el: Xml.Element; readonly h: number | undefined }> = []
   for (const row of childrenNamed(table, "table:table-row")) {
     const rep = Math.max(1, Number(row.attributes["table:number-rows-repeated"] ?? "1") || 1)
-    const st = styles.resolve(row.attributes["table:style-name"], "table-row")
+    const st = styles.resolve(row.attributes["table:style-name"], "table-row", scope)
     const rh = toPt(st.tableRow["style:row-height"])
     for (let i = 0; i < rep && rows.length < 500; i++) rows.push({ el: row, h: rh })
   }
@@ -772,12 +920,14 @@ const drawOdpTable = Effect.fnUntraced(function*(
 
   const out: Array<string> = []
   let cy = box.y
-  for (let r = 0; r < rows.length; r++) {
+  let hitLimit = false
+  for (let r = 0; r < rows.length && !hitLimit; r++) {
     const rowEl = rows[r]!.el
     const rh = finalRows[r]!
     let cx = box.x
     let cIdx = 0
     for (const cell of elements(rowEl)) {
+      if (hitLimit) break
       if (cell.name === "table:covered-table-cell") {
         const rep = Math.max(1, Number(cell.attributes["table:number-columns-repeated"] ?? "1") || 1)
         for (let k = 0; k < rep && cIdx < finalCols.length; k++) cx += finalCols[cIdx++]!
@@ -787,9 +937,15 @@ const drawOdpTable = Effect.fnUntraced(function*(
       const rep = Math.max(1, Number(cell.attributes["table:number-columns-repeated"] ?? "1") || 1)
       const colSpan = Math.max(1, Number(cell.attributes["table:number-columns-spanned"] ?? "1") || 1)
       const rowSpan = Math.max(1, Number(cell.attributes["table:number-rows-spanned"] ?? "1") || 1)
-      const cellStyle = styles.resolve(cell.attributes["table:style-name"], "table-cell")
+      const cellStyle = styles.resolve(cell.attributes["table:style-name"], "table-cell", scope)
       const cellFill = parseColor(cellStyle.tableCell["fo:background-color"])
       for (let k = 0; k < rep && cIdx < finalCols.length; k++) {
+        if (budget.cells <= 0) {
+          hitLimit = true
+          canvas.problem("a slide with too many table cells")
+          break
+        }
+        budget.cells--
         let cw = 0
         for (let s = 0; s < colSpan && cIdx + s < finalCols.length; s++) cw += finalCols[cIdx + s]!
         let ch = 0
@@ -803,7 +959,10 @@ const drawOdpTable = Effect.fnUntraced(function*(
           cellStyle.paragraph,
           cellStyle.graphic,
           styles,
-          fonts
+          fonts,
+          scope,
+          budget,
+          canvas
         )
         if (body.paragraphs.length > 0) {
           const drawn = yield* drawText(canvas, body, cellRect, 0)

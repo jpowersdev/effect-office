@@ -465,7 +465,11 @@ const valueBoundsFor = (
     if (isScatterX) {
       for (const s of plot.series) {
         if (formatCode === undefined && s.xFormatCode !== undefined) formatCode = s.xFormatCode
-        for (const x of s.xValues ?? []) push(x)
+        if (s.xValues !== undefined) {
+          for (const x of s.xValues) push(x)
+        } else {
+          for (let i = 0; i < s.values.length; i++) push(i + 1)
+        }
       }
       continue
     }
@@ -473,7 +477,25 @@ const valueBoundsFor = (
     if (plot.grouping === "percentStacked") {
       percent = true
       push(0)
-      push(1)
+      const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      for (let i = 0; i < count; i++) {
+        let total = 0
+        for (const s of plot.series) {
+          const v = s.values[i]
+          if (v !== null && v !== undefined && Number.isFinite(v)) total += Math.abs(v)
+        }
+        if (total === 0) continue
+        let posSum = 0
+        let negSum = 0
+        for (const s of plot.series) {
+          const v = s.values[i]
+          if (v === null || v === undefined || !Number.isFinite(v)) continue
+          if (v >= 0) posSum += v / total
+          else negSum += v / total
+        }
+        push(posSum)
+        push(negSum)
+      }
       continue
     }
 
@@ -1244,10 +1266,23 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     if (axis.tickLblPos === "none") continue
     const rot = txPrRotation(axis.txPr)
     const rad = Math.abs(rot) * Math.PI / 180
+    const catSource = Arr.findFirst(
+      Arr.flatMap(plots, (p) => p.series),
+      (s) => s.categories.length > 0 || (s.categoryNumeric !== undefined && s.categoryNumeric.length > 0)
+    )
     const labels: Array<string> = axis.kind === "val"
       ? Arr.map(
         scales.get(axis.id)?.ticks ?? [],
         (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
+      )
+      : catSource._tag === "Some" && catSource.value.categoryNumeric !== undefined &&
+          (axis.kind === "date" || axis.numFmt !== undefined || catSource.value.categoryFormatCode !== undefined)
+      ? Arr.map(
+        catSource.value.categoryNumeric,
+        (v, i) =>
+          v === null
+            ? (categories[i] ?? "")
+            : formatAxisNumber(v, axis, catSource.value.categoryFormatCode, parsed.date1904)
       )
       : [...categories]
 
@@ -1313,7 +1348,10 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   const catPos = (i: number, count: number, axis: ChartAxis | undefined, vertical: boolean): number => {
     const rev = axis?.reversed ?? false
     const idx = rev ? count - 1 - i : i
-    const frac = axis?.crossBetween === "midCat" && count > 1
+    // DrawingML stores `crossBetween` on the crossing value axis
+    const crossBetween = (axis === undefined ? undefined : parsed.axes.get(axis.crossAx)?.crossBetween) ??
+      axis?.crossBetween
+    const frac = crossBetween === "midCat" && count > 1
       ? idx / (count - 1)
       : (idx + 0.5) / Math.max(1, count)
     return vertical
@@ -1608,7 +1646,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const v = s.values[i]
           return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
         }))
-      const prevTop = Arr.makeBy(count, () => baseVal)
+      const prevTop = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
         const s = plot.series[sIdx]!
@@ -1622,8 +1660,25 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const y1Val = isStacked ? y0Val + v : v
           if (isStacked) prevTop[i] = y1Val
           const x = catPos(i, count, hAxis, false)
-          upper.push([x, mapValY(y1Val, valScale)])
-          lower.push([x, mapValY(y0Val, valScale)])
+          const yUpper = mapValY(y1Val, valScale)
+          const yLower = mapValY(sIdx === 0 && isStacked ? Math.max(y0Val, baseVal) : y0Val, valScale)
+          upper.push([x, yUpper])
+          lower.push([x, yLower])
+
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            enqueueLabel(lblSpec, {
+              seriesName: s.name,
+              category: categories[i] ?? String(i + 1),
+              value: isPercent ? v : raw,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              x,
+              y: (yUpper + yLower) / 2,
+              anchorX: "center",
+              anchorY: "middle"
+            })
+          }
         }
         if (upper.length >= 2) {
           const p = new Path()
@@ -1786,9 +1841,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const py = mapValY(yVal, yScale)
           pts.push([px, py])
 
+          const bVal = plot.kind === "bubble" ? (s.bubbleSizes?.[i] ?? 1) : undefined
           if (plot.kind === "bubble") {
-            const bVal = s.bubbleSizes?.[i] ?? 1
-            const ratio = maxBubble > 0 ? Math.max(0, bVal) / maxBubble : 0.5
+            const ratio = maxBubble > 0 ? Math.max(0, bVal!) / maxBubble : 0.5
             const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
             const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
             const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
@@ -1800,6 +1855,25 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
                   : `${paintWith(canvas, "stroke", ptLine.fill, bBox)} stroke-width="${shown(ptLine.width)}"`
               }/>`
             )
+          }
+
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            const pos = lblSpec.position ?? (plot.kind === "bubble" ? "ctr" : "r")
+            const dy = pos === "b" ? 6 : pos === "t" ? -6 : 0
+            const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
+            enqueueLabel(lblSpec, {
+              seriesName: s.name,
+              category: String(xVal),
+              value: yVal,
+              bubbleSize: bVal,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: s.valueFormatCode,
+              x: px + dx,
+              y: py + dy,
+              anchorX: pos === "l" ? "right" : pos === "r" ? "left" : "center",
+              anchorY: pos === "b" ? "top" : pos === "t" ? "bottom" : "middle"
+            })
           }
         }
 

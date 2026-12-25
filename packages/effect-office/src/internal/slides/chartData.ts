@@ -102,6 +102,8 @@ export interface ChartTitle {
   readonly layout?: ManualLayout | undefined
 }
 
+const maxCachePoints = 50_000
+
 const readStringCache = (cache: Xml.Element | undefined): ReadonlyArray<string> => {
   if (cache === undefined) return []
   const pts = tags(cache, "pt")
@@ -110,14 +112,17 @@ const readStringCache = (cache: Xml.Element | undefined): ReadonlyArray<string> 
   const entries: Array<readonly [number, string]> = []
   for (const pt of pts) {
     const idx = Number(pt.attributes.idx)
-    if (!Number.isInteger(idx) || idx < 0) continue
+    if (!Number.isInteger(idx) || idx < 0 || idx >= maxCachePoints) continue
     if (idx > maxIdx) maxIdx = idx
     entries.push([idx, ownText(tag(pt, "v"))])
   }
   const declared = numVal(tag(cache, "ptCount"))
-  const count = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
+  const rawCount = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
+  const count = Math.min(rawCount, maxCachePoints)
   const out = Arr.makeBy(count, () => "")
-  for (const [idx, text] of entries) out[idx] = text
+  for (const [idx, text] of entries) {
+    if (idx < count) out[idx] = text
+  }
   return out
 }
 
@@ -132,16 +137,19 @@ const readNumCache = (
   const entries: Array<readonly [number, number | null]> = []
   for (const pt of pts) {
     const idx = Number(pt.attributes.idx)
-    if (!Number.isInteger(idx) || idx < 0) continue
+    if (!Number.isInteger(idx) || idx < 0 || idx >= maxCachePoints) continue
     if (idx > maxIdx) maxIdx = idx
     const raw = Str.trim(ownText(tag(pt, "v")))
     const n = raw === "" ? Number.NaN : Number(raw)
     entries.push([idx, Number.isFinite(n) ? n : null])
   }
   const declared = numVal(tag(cache, "ptCount"))
-  const count = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
+  const rawCount = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
+  const count = Math.min(rawCount, maxCachePoints)
   const values: Array<number | null> = Arr.makeBy(count, () => null)
-  for (const [idx, v] of entries) values[idx] = v
+  for (const [idx, v] of entries) {
+    if (idx < count) values[idx] = v
+  }
   return { values, formatCode }
 }
 
@@ -432,7 +440,6 @@ const plotTagToKind: Readonly<Record<string, readonly [PlotKind, boolean]>> = {
   area3DChart: ["area", true],
   pieChart: ["pie", false],
   pie3DChart: ["pie", true],
-  ofPieChart: ["pie", false],
   doughnutChart: ["doughnut", false],
   scatterChart: ["scatter", false],
   bubbleChart: ["bubble", false],
