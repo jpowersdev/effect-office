@@ -366,7 +366,10 @@ const textElement = (
   dyValues?: ReadonlyArray<number>,
   glyphPositions?: ReadonlyArray<readonly [number, number]>
 ): string => {
-  if (text === "" || (Str.trim(text) === "" && s.font.underline !== true && s.font.strikeout !== true)) return ""
+  if (
+    text === "" ||
+    (Str.trim(text) === "" && s.font.underline !== true && s.font.strikeout !== true && s.bkMode !== 2)
+  ) return ""
   const trimmed = text
   const [px, py] = mapPt(s, x, y)
   const vxScale = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
@@ -434,7 +437,25 @@ const textElement = (
   if (s.font.underline === true) decoParts.push("underline")
   if (s.font.strikeout === true) decoParts.push("line-through")
   const deco = decoParts.length > 0 ? ` text-decoration="${Arr.join(decoParts, " ")}"` : ""
-  return `<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
+  let bgRect = ""
+  if (s.bkMode === 2) {
+    let totalAdv = 0
+    if (dxValues !== undefined && dxValues.length > 0) {
+      for (let i = 0; i < dxValues.length; i++) totalAdv += dxValues[i]!
+    } else {
+      totalAdv = trimmed.length * size * 0.6
+    }
+    const bgW = Math.max(0, totalAdv)
+    const bgX = hAlign === 0x06 ? px - bgW / 2 : hAlign === 0x02 ? px - bgW : px
+    const bgY = py + dy - size * 0.85
+    const bgH = size * 1.15
+    if (bgW > 0 && bgH > 0) {
+      bgRect = `<rect x="${shown(bgX)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
+        shown(bgH)
+      }" fill="${s.bkColor}" stroke="none"${rot}/>`
+    }
+  }
+  return `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
     shown(size)
   }" text-anchor="${anchor}"${weight}${style}${deco}${rot}>${escaped(trimmed)}</text>`
 }

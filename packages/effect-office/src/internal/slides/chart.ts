@@ -979,8 +979,9 @@ export const drawChart = (
             const showLine = plot.kind === "scatter" ? scatterShowsLine : !hasNoFillLine
             const sFill = resolveSeriesFill(s, undefined, cIdx, drawing)
             const sLine = resolveSeriesLine(s, undefined, cIdx, drawing, isLine && showLine ? 2 : undefined)
+            const defaultMLine = sLine ?? defaultLine(mainColor(sFill) ?? seriesColor(cIdx, drawing.scheme), 1.5)
             const mFill = s.marker?.spPr !== undefined ? readSpFill(s.marker.spPr, drawing, sFill) : sFill
-            const mLine = s.marker?.spPr !== undefined ? readSpLine(s.marker.spPr, drawing, sLine) : sLine
+            const mLine = s.marker?.spPr !== undefined ? readSpLine(s.marker.spPr, drawing, defaultMLine) : sLine
             const mSize = s.marker?.size !== undefined ? Math.min(8, s.marker.size) : 5
             legendEntries.push({
               label: s.name || `Series ${idx + 1}`,
@@ -1500,7 +1501,33 @@ const drawRadarPlots = Effect.fnUntraced(function*(
     }
   }
 
+  // Value-axis tick labels along the 12 o'clock spoke
+  const radarValueLabels: Array<string> = []
+  if (valAxis?.deleted !== true && valAxis?.tickLblPos !== "none") {
+    for (const tick of scale.ticks) {
+      const r = normalizeValue(tick, scale) * radius
+      const label = formatAxisNumber(tick, valAxis, bounds.formatCode, parsed.date1904)
+      if (label === "") continue
+      const body = yield* buildPlainText(
+        label,
+        { size: 8, align: "r", txPr: valAxis?.txPr, chartTxPr: parsed.txPr },
+        textCtx
+      )
+      const m = measureText(body)
+      const drawnTick = yield* drawAnchoredText(canvas, body, {
+        x: cx - 4,
+        y: cy - r,
+        width: m.width + 4,
+        height: m.height + 2,
+        anchorX: "right",
+        anchorY: "middle"
+      })
+      radarValueLabels.push(drawnTick)
+    }
+  }
+
   // Series polygons
+  const radarDataLabels: Array<string> = []
   for (const plot of plots) {
     for (const s of plot.series) {
       const cIdx = seriesColorIndex.get(s) ?? 0
@@ -1631,11 +1658,13 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           anchorX: "center",
           anchorY: "bottom"
         })
-        out.push(drawnLbl)
+        radarDataLabels.push(drawnLbl)
       }
     }
   }
 
+  for (const vl of radarValueLabels) out.push(vl)
+  for (const dl of radarDataLabels) out.push(dl)
   return Arr.join(out, "")
 })
 
@@ -2544,8 +2573,9 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             ? s.marker.symbol
             : autoSymbols[cIdx % autoSymbols.length]!
           const mSize = s.marker?.size ?? 5
+          const defaultMLine = line ?? defaultLine(mainColor(fill) ?? seriesColor(cIdx, drawing.scheme), 1.5)
           const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-          const mLine = s.marker?.spPr === undefined ? line : readSpLine(s.marker.spPr, drawing, line)
+          const mLine = s.marker?.spPr === undefined ? line : readSpLine(s.marker.spPr, drawing, defaultMLine)
           for (const pt of pts) {
             const dPt = s.points.get(pt.i)
             const ptSym = dPt?.marker?.symbol ?? sym
