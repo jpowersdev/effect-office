@@ -1904,6 +1904,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             let minOverAbs = -1n
             let overPosCount = 0
             let overNegCount = 0
+            let allPosCount = 0
+            let allNegCount = 0
             let nonOverSum = 0n
             for (const [key, t] of totals.entries()) {
               const direct = pathDirectTurns.get(key)?.turns ?? 0n
@@ -1912,6 +1914,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
               const a = st < 0n ? -st : st
               totalAbsSum += neededAbs === 0n && direct === 0n ? 2n : neededAbs
+              if (st > 0n) allPosCount++
+              else if (st < 0n) allNegCount++
               if (neededAbs > maxPerEntry) {
                 if (neededAbs > maxOverNeeded) maxOverNeeded = neededAbs
                 if (minOverAbs < 0n || a < minOverAbs) minOverAbs = a
@@ -1923,34 +1927,49 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
             const hasOverflow = totalAbsSum > maxTotalLoops
-            // Shifting a 1:k overflowing opposite-sign group by per-entry even shifts s_i (with the single
+            // Shifting a 1:k opposite-sign group by per-entry even shifts s_i (with the single
             // side shifted by sum(s_i)) preserves the exact full-intersection winding sum AND all parities
             // even for unequal magnitudes (e.g. +40001, -28000, -12001 -> +10921, -2, -10919).
-            const isOneToMany = (overPosCount === 1 && overNegCount >= 1) || (overNegCount === 1 && overPosCount >= 1)
-            const singleIsPos = overPosCount === 1 && overNegCount >= 1
+            const isOneToMany = (overPosCount === 1 && allNegCount >= 1) || (overNegCount === 1 && allPosCount >= 1)
+            const singleIsPos = overPosCount === 1 && allNegCount >= 1
             const shiftByKey = new Map<string, bigint>()
             let canUniformShift = false
             if (hasOverflow && isOneToMany) {
               let singleKey = ""
               let singleNeeded = 0n
               let singleAbs = 0n
-              const manyList: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
+              let sameNonOver = 0n
+              const oppEntries: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
               for (const [key, t] of totals.entries()) {
                 const direct = pathDirectTurns.get(key)?.turns ?? 0n
                 const st = t / gcdDiv
                 const neededRaw = st - direct
                 const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
-                if (neededAbs <= maxPerEntry) continue
                 const a = st < 0n ? -st : st
                 const isSingle = singleIsPos ? st > 0n : st < 0n
                 if (isSingle) {
-                  singleKey = key
-                  singleNeeded = neededAbs
-                  singleAbs = a
-                } else {
-                  manyList.push({ key, needed: neededAbs, abs: a })
+                  if (neededAbs > maxPerEntry) {
+                    singleKey = key
+                    singleNeeded = neededAbs
+                    singleAbs = a
+                  } else {
+                    sameNonOver += a
+                  }
+                } else if (st !== 0n) {
+                  oppEntries.push({ key, needed: neededAbs, abs: a })
                 }
               }
+              const sameFloor = sameNonOver + 2n
+              let effNonOver = sameNonOver
+              const manyList: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
+              for (const item of oppEntries) {
+                if (item.needed > maxPerEntry || item.abs >= sameFloor) {
+                  manyList.push(item)
+                } else {
+                  effNonOver += item.abs
+                }
+              }
+              nonOverSum = effNonOver
               let pairMaxNeeded = singleNeeded
               for (const m of manyList) {
                 if (m.abs >= singleAbs && m.needed > pairMaxNeeded) pairMaxNeeded = m.needed

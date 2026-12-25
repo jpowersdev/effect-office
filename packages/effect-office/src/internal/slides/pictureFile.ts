@@ -206,7 +206,6 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     }
   type ParsedNode = { readonly ast: MathAst; readonly isLength: boolean }
   const relUnits = new Set<string>()
-  const absConstants: Array<Rat> = []
   const gcdBig = (a: bigint, b: bigint): bigint => {
     let x = a < 0n ? -a : a
     let y = b < 0n ? -b : b
@@ -421,48 +420,45 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (uRat === undefined) return undefined
     const r = reduceRat(rat[0] * uRat[0], rat[1] * uRat[1])
     if (r === undefined) return undefined
-    if (r[0] > 0n) absConstants.push(r)
-    else if (r[0] < 0n) absConstants.push([-r[0], r[1]])
     return { ast: { _tag: "len", rat: r, unit: undefined }, isLength: true }
   }
-  const evalAst = (node: MathAst, env: ReadonlyMap<string, Rat>): Rat | undefined => {
+  const addRat = (a: Rat, b: Rat): Rat | undefined => reduceRat(a[0] * b[1] + b[0] * a[1], a[1] * b[1])
+  const subRat = (a: Rat, b: Rat): Rat | undefined => reduceRat(a[0] * b[1] - b[0] * a[1], a[1] * b[1])
+  const mulRat = (a: Rat, b: Rat): Rat | undefined => reduceRat(a[0] * b[0], a[1] * b[1])
+  const divRat = (a: Rat, b: Rat): Rat | undefined => (b[0] === 0n ? undefined : reduceRat(a[0] * b[1], a[1] * b[0]))
+  const evalConst = (node: MathAst): Rat | undefined => {
     if (node._tag === "num") return node.rat
-    if (node._tag === "len") {
-      if (node.unit === undefined) return node.rat
-      const uVal = env.get(node.unit) ?? [0n, 1n]
-      return reduceRat(node.rat[0] * uVal[0], node.rat[1] * uVal[1])
-    }
+    if (node._tag === "len") return node.unit === undefined ? node.rat : [0n, 1n]
     if (node._tag === "bin") {
-      const l = evalAst(node.left, env)
-      const r = evalAst(node.right, env)
+      const l = evalConst(node.left)
+      const r = evalConst(node.right)
       if (l === undefined || r === undefined) return undefined
-      if (node.op === "+") return reduceRat(l[0] * r[1] + r[0] * l[1], l[1] * r[1])
-      if (node.op === "-") return reduceRat(l[0] * r[1] - r[0] * l[1], l[1] * r[1])
-      if (node.op === "*") return reduceRat(l[0] * r[0], l[1] * r[1])
-      if (r[0] === 0n) return undefined
-      return reduceRat(l[0] * r[1], l[1] * r[0])
+      if (node.op === "+") return addRat(l, r)
+      if (node.op === "-") return subRat(l, r)
+      if (node.op === "*") return mulRat(l, r)
+      return divRat(l, r)
     }
     if (node._tag === "fn") {
-      let best = evalAst(node.args[0]!, env)
+      let best = evalConst(node.args[0]!)
       if (best === undefined) return undefined
       for (let i = 1; i < node.args.length; i++) {
-        const cur = evalAst(node.args[i]!, env)
+        const cur = evalConst(node.args[i]!)
         if (cur === undefined) return undefined
         const c = cmpRat(cur, best)
         if (node.name === "min" ? c < 0 : c > 0) best = cur
       }
       return best
     }
-    const v = evalAst(node.val, env)
+    const v = evalConst(node.val)
     if (v === undefined) return undefined
     let res = v
     if (node.max !== undefined) {
-      const hi = evalAst(node.max, env)
+      const hi = evalConst(node.max)
       if (hi === undefined) return undefined
       if (cmpRat(hi, res) < 0) res = hi
     }
     if (node.min !== undefined) {
-      const lo = evalAst(node.min, env)
+      const lo = evalConst(node.min)
       if (lo === undefined) return undefined
       if (cmpRat(lo, res) > 0) res = lo
     }
@@ -471,55 +467,334 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const parsed = parseMathFn(0)
   skipSep()
   if (parsed === undefined || !parsed.isLength || pos !== n) return undefined
-  const zeroEnv = new Map<string, Rat>()
-  const baseVal = evalAst(parsed.ast, zeroEnv)
+  // Validate arithmetic (including division by zero) and compute value at u_i = 0.
+  const baseVal = evalConst(parsed.ast)
   if (baseVal === undefined) return undefined
-  if (relUnits.size > 0) {
-    // A continuous piecewise-linear CSS math expression over non-negative relative units is an
-    // absolute constant iff it evaluates to baseVal across all breakpoints and extreme probes.
-    let minPos: Rat | undefined
-    let maxPos: Rat | undefined
-    for (const c of absConstants) {
-      if (minPos === undefined || cmpRat(c, minPos) < 0) minPos = c
-      if (maxPos === undefined || cmpRat(c, maxPos) > 0) maxPos = c
+  if (relUnits.size === 1) {
+    // Exact 1D piecewise-linear evaluation over u >= 0: zero false positives, zero false negatives.
+    type PwlSeg = { readonly start: Rat; readonly slope: Rat; readonly intercept: Rat }
+    type PwlRes = ReadonlyArray<PwlSeg> | "auto" | undefined
+    const zeroRat: Rat = [0n, 1n]
+    const pushSeg = (out: Array<PwlSeg>, start: Rat, slope: Rat, intercept: Rat): void => {
+      const prev = out[out.length - 1]
+      if (prev !== undefined && cmpRat(prev.slope, slope) === 0 && cmpRat(prev.intercept, intercept) === 0) return
+      out.push({ start, slope, intercept })
     }
-    const probes: Array<Rat> = [[1n, 1n], [17n, 1n]]
-    if (minPos !== undefined) {
-      const halfMin = reduceRat(minPos[0], minPos[1] * 2n)
-      if (halfMin !== undefined) probes.push(halfMin)
+    const evalSegAt = (s: PwlSeg, x: Rat): Rat | undefined => {
+      const mx = mulRat(s.slope, x)
+      return mx === undefined ? undefined : addRat(mx, s.intercept)
     }
-    if (maxPos !== undefined) {
-      const big = reduceRat(maxPos[0] * 1024n + maxPos[1], maxPos[1])
-      if (big !== undefined) probes.push(big)
-    } else {
-      probes.push([1000000n, 1n])
-    }
-    for (let i = 0; i < Math.min(absConstants.length, 8); i++) {
-      probes.push(absConstants[i]!)
-      if (i + 1 < Math.min(absConstants.length, 8)) {
-        const a = absConstants[i]!
-        const b = absConstants[i + 1]!
-        const mid = reduceRat(a[0] * b[1] + b[0] * a[1], a[1] * b[1] * 2n)
-        if (mid !== undefined) probes.push(mid)
-      }
-    }
-    const units = Array.from(relUnits)
-    for (const u of units) {
-      for (const p of probes) {
-        const env = new Map<string, Rat>([[u, p]])
-        const v = evalAst(parsed.ast, env)
-        if (v === undefined || cmpRat(v, baseVal) !== 0) return "auto"
-      }
-    }
-    if (units.length > 1) {
-      for (let pi = 0; pi < probes.length; pi++) {
-        const env = new Map<string, Rat>()
-        for (let ui = 0; ui < units.length; ui++) {
-          env.set(units[ui]!, probes[(pi + ui) % probes.length]!)
+    const combinePwl = (
+      a: ReadonlyArray<PwlSeg>,
+      b: ReadonlyArray<PwlSeg>,
+      op: "+" | "-" | "min" | "max"
+    ): PwlRes => {
+      const out: Array<PwlSeg> = []
+      let ia = 0
+      let ib = 0
+      let curX: Rat = zeroRat
+      while (ia < a.length && ib < b.length) {
+        if (out.length > 512) return "auto"
+        const sa = a[ia]!
+        const sb = b[ib]!
+        const nextA = ia + 1 < a.length ? a[ia + 1]!.start : undefined
+        const nextB = ib + 1 < b.length ? b[ib + 1]!.start : undefined
+        let nextX: Rat | undefined
+        if (nextA !== undefined && nextB !== undefined) {
+          nextX = cmpRat(nextA, nextB) <= 0 ? nextA : nextB
+        } else {
+          nextX = nextA ?? nextB
         }
-        const v = evalAst(parsed.ast, env)
-        if (v === undefined || cmpRat(v, baseVal) !== 0) return "auto"
+        if (op === "+" || op === "-") {
+          const sl = op === "+" ? addRat(sa.slope, sb.slope) : subRat(sa.slope, sb.slope)
+          const ic = op === "+" ? addRat(sa.intercept, sb.intercept) : subRat(sa.intercept, sb.intercept)
+          if (sl === undefined || ic === undefined) return "auto"
+          pushSeg(out, curX, sl, ic)
+        } else {
+          const dm = subRat(sa.slope, sb.slope)
+          const db = subRat(sb.intercept, sa.intercept)
+          if (dm === undefined || db === undefined) return "auto"
+          if (dm[0] === 0n) {
+            const c = cmpRat(sa.intercept, sb.intercept)
+            const win = (op === "min" ? c <= 0 : c >= 0) ? sa : sb
+            pushSeg(out, curX, win.slope, win.intercept)
+          } else {
+            const uStar = divRat(db, dm)
+            if (uStar === undefined) return "auto"
+            const cmpStart = cmpRat(uStar, curX)
+            const inside = cmpStart > 0 && (nextX === undefined || cmpRat(uStar, nextX) < 0)
+            if (inside) {
+              const va = evalSegAt(sa, curX)
+              const vb = evalSegAt(sb, curX)
+              if (va === undefined || vb === undefined) return "auto"
+              const c = cmpRat(va, vb)
+              const firstWin = (op === "min" ? c <= 0 : c >= 0) ? sa : sb
+              const secondWin = firstWin === sa ? sb : sa
+              pushSeg(out, curX, firstWin.slope, firstWin.intercept)
+              pushSeg(out, uStar, secondWin.slope, secondWin.intercept)
+            } else if (cmpStart === 0) {
+              const c = cmpRat(sa.slope, sb.slope)
+              const win = (op === "min" ? c <= 0 : c >= 0) ? sa : sb
+              pushSeg(out, curX, win.slope, win.intercept)
+            } else {
+              const va = evalSegAt(sa, curX)
+              const vb = evalSegAt(sb, curX)
+              if (va === undefined || vb === undefined) return "auto"
+              const c = cmpRat(va, vb)
+              const win = (op === "min" ? c <= 0 : c >= 0) ? sa : sb
+              pushSeg(out, curX, win.slope, win.intercept)
+            }
+          }
+        }
+        if (nextX === undefined) break
+        curX = nextX
+        if (nextA !== undefined && cmpRat(nextA, nextX) === 0) ia++
+        if (nextB !== undefined && cmpRat(nextB, nextX) === 0) ib++
       }
+      return out
+    }
+    const scalePwl = (segs: ReadonlyArray<PwlSeg>, factor: Rat): PwlRes => {
+      const out: Array<PwlSeg> = []
+      for (const s of segs) {
+        const sl = mulRat(s.slope, factor)
+        const ic = mulRat(s.intercept, factor)
+        if (sl === undefined || ic === undefined) return "auto"
+        pushSeg(out, s.start, sl, ic)
+      }
+      return out
+    }
+    const evalPwl = (node: MathAst): PwlRes => {
+      if (node._tag === "num") return [{ start: zeroRat, slope: zeroRat, intercept: node.rat }]
+      if (node._tag === "len") {
+        return node.unit === undefined
+          ? [{ start: zeroRat, slope: zeroRat, intercept: node.rat }]
+          : [{ start: zeroRat, slope: node.rat, intercept: zeroRat }]
+      }
+      if (node._tag === "bin") {
+        if (node.op === "+" || node.op === "-") {
+          const l = evalPwl(node.left)
+          if (l === undefined || l === "auto") return l
+          const r = evalPwl(node.right)
+          if (r === undefined || r === "auto") return r
+          return combinePwl(l, r, node.op)
+        }
+        if (node.op === "*") {
+          const l = evalPwl(node.left)
+          if (l === undefined || l === "auto") return l
+          const r = evalPwl(node.right)
+          if (r === undefined || r === "auto") return r
+          if (l.length === 1 && l[0]!.slope[0] === 0n) return scalePwl(r, l[0]!.intercept)
+          if (r.length === 1 && r[0]!.slope[0] === 0n) return scalePwl(l, r[0]!.intercept)
+          return "auto"
+        }
+        const l = evalPwl(node.left)
+        if (l === undefined || l === "auto") return l
+        const r = evalConst(node.right)
+        if (r === undefined || r[0] === 0n) return undefined
+        const inv = divRat([1n, 1n], r)
+        if (inv === undefined) return "auto"
+        return scalePwl(l, inv)
+      }
+      if (node._tag === "fn") {
+        let acc = evalPwl(node.args[0]!)
+        if (acc === undefined || acc === "auto") return acc
+        for (let i = 1; i < node.args.length; i++) {
+          const cur = evalPwl(node.args[i]!)
+          if (cur === undefined || cur === "auto") return cur
+          acc = combinePwl(acc, cur, node.name)
+          if (acc === undefined || acc === "auto") return acc
+        }
+        return acc
+      }
+      let res = evalPwl(node.val)
+      if (res === undefined || res === "auto") return res
+      if (node.max !== undefined) {
+        const hi = evalPwl(node.max)
+        if (hi === undefined || hi === "auto") return hi
+        res = combinePwl(res, hi, "min")
+        if (res === undefined || res === "auto") return res
+      }
+      if (node.min !== undefined) {
+        const lo = evalPwl(node.min)
+        if (lo === undefined || lo === "auto") return lo
+        res = combinePwl(res, lo, "max")
+        if (res === undefined || res === "auto") return res
+      }
+      return res
+    }
+    const pwl = evalPwl(parsed.ast)
+    if (pwl === undefined) return undefined
+    if (pwl === "auto") return "auto"
+    if (pwl.length !== 1 || pwl[0]!.slope[0] !== 0n || cmpRat(pwl[0]!.intercept, baseVal) !== 0) return "auto"
+  } else if (relUnits.size > 1) {
+    // Multi-variable exact linear-form decision tree: only accepts constant if every reachable
+    // sign-assignment branch simplifies to the exact same constant (zero false positives).
+    type LinForm = { readonly c: Rat; readonly coeffs: ReadonlyMap<string, Rat> }
+    type Branch = { readonly form: LinForm; readonly constraints: ReadonlyArray<string> }
+    type MultiRes = ReadonlyArray<Branch> | "auto" | undefined
+    const zeroRat: Rat = [0n, 1n]
+    const combineLin = (a: LinForm, b: LinForm, sign: 1 | -1): LinForm | undefined => {
+      const c = sign === 1 ? addRat(a.c, b.c) : subRat(a.c, b.c)
+      if (c === undefined) return undefined
+      const coeffs = new Map<string, Rat>()
+      for (const [k, v] of a.coeffs.entries()) coeffs.set(k, v)
+      for (const [k, v] of b.coeffs.entries()) {
+        const prev = coeffs.get(k)
+        const next = prev === undefined
+          ? (sign === 1 ? v : [-v[0], v[1]] as const)
+          : (sign === 1 ? addRat(prev, v) : subRat(prev, v))
+        if (next === undefined) return undefined
+        if (next[0] === 0n) coeffs.delete(k)
+        else coeffs.set(k, next)
+      }
+      return { c, coeffs }
+    }
+    const scaleLin = (a: LinForm, f: Rat): LinForm | undefined => {
+      const c = mulRat(a.c, f)
+      if (c === undefined) return undefined
+      const coeffs = new Map<string, Rat>()
+      if (f[0] !== 0n) {
+        for (const [k, v] of a.coeffs.entries()) {
+          const nv = mulRat(v, f)
+          if (nv === undefined) return undefined
+          if (nv[0] !== 0n) coeffs.set(k, nv)
+        }
+      }
+      return { c, coeffs }
+    }
+    const constraintKeys = (diff: LinForm): readonly [string, string] | undefined => {
+      const keys = Array.from(diff.coeffs.keys()).sort()
+      const lead = diff.coeffs.get(keys[0]!)!
+      const absLead: Rat = [lead[0] < 0n ? -lead[0] : lead[0], lead[1]]
+      const nc = divRat(diff.c, absLead)
+      if (nc === undefined) return undefined
+      const leParts: Array<string> = [`${nc[0]}/${nc[1]}`]
+      const geParts: Array<string> = [`${-nc[0]}/${nc[1]}`]
+      for (const k of keys) {
+        const nv = divRat(diff.coeffs.get(k)!, absLead)
+        if (nv === undefined) return undefined
+        leParts.push(`${k}:${nv[0]}/${nv[1]}`)
+        geParts.push(`${k}:${-nv[0]}/${nv[1]}`)
+      }
+      return [Arr.join(leParts, ","), Arr.join(geParts, ",")]
+    }
+    const evalMulti = (node: MathAst, constraints: ReadonlyArray<string>): MultiRes => {
+      if (node._tag === "num") return [{ form: { c: node.rat, coeffs: new Map() }, constraints }]
+      if (node._tag === "len") {
+        if (node.unit === undefined) return [{ form: { c: node.rat, coeffs: new Map() }, constraints }]
+        return [{ form: { c: zeroRat, coeffs: new Map([[node.unit, node.rat]]) }, constraints }]
+      }
+      if (node._tag === "bin") {
+        if (node.op === "+" || node.op === "-") {
+          const leftB = evalMulti(node.left, constraints)
+          if (leftB === undefined || leftB === "auto") return leftB
+          const out: Array<Branch> = []
+          const sign: 1 | -1 = node.op === "+" ? 1 : -1
+          for (const lb of leftB) {
+            const rightB = evalMulti(node.right, lb.constraints)
+            if (rightB === undefined || rightB === "auto") return rightB
+            for (const rb of rightB) {
+              const f = combineLin(lb.form, rb.form, sign)
+              if (f === undefined) return "auto"
+              out.push({ form: f, constraints: rb.constraints })
+              if (out.length > 64) return "auto"
+            }
+          }
+          return out
+        }
+        if (node.op === "*") {
+          const leftB = evalMulti(node.left, constraints)
+          if (leftB === undefined || leftB === "auto") return leftB
+          const out: Array<Branch> = []
+          for (const lb of leftB) {
+            const rightB = evalMulti(node.right, lb.constraints)
+            if (rightB === undefined || rightB === "auto") return rightB
+            for (const rb of rightB) {
+              const f = lb.form.coeffs.size === 0
+                ? scaleLin(rb.form, lb.form.c)
+                : rb.form.coeffs.size === 0
+                ? scaleLin(lb.form, rb.form.c)
+                : undefined
+              if (f === undefined) return "auto"
+              out.push({ form: f, constraints: rb.constraints })
+              if (out.length > 64) return "auto"
+            }
+          }
+          return out
+        }
+        const r = evalConst(node.right)
+        if (r === undefined || r[0] === 0n) return undefined
+        const inv = divRat([1n, 1n], r)
+        if (inv === undefined) return "auto"
+        const leftB = evalMulti(node.left, constraints)
+        if (leftB === undefined || leftB === "auto") return leftB
+        const out: Array<Branch> = []
+        for (const lb of leftB) {
+          const f = scaleLin(lb.form, inv)
+          if (f === undefined) return "auto"
+          out.push({ form: f, constraints: lb.constraints })
+        }
+        return out
+      }
+      const combineMinMax = (
+        leftB: ReadonlyArray<Branch>,
+        rightNode: MathAst,
+        op: "min" | "max"
+      ): MultiRes => {
+        const out: Array<Branch> = []
+        for (const lb of leftB) {
+          const rightB = evalMulti(rightNode, lb.constraints)
+          if (rightB === undefined || rightB === "auto") return rightB
+          for (const rb of rightB) {
+            const diff = combineLin(lb.form, rb.form, -1)
+            if (diff === undefined) return "auto"
+            if (diff.coeffs.size === 0) {
+              const win = (op === "min" ? diff.c[0] <= 0n : diff.c[0] >= 0n) ? lb.form : rb.form
+              out.push({ form: win, constraints: rb.constraints })
+            } else {
+              const keys = constraintKeys(diff)
+              if (keys === undefined) return "auto"
+              const [leKey, geKey] = keys
+              if (rb.constraints.includes(leKey)) {
+                out.push({ form: op === "min" ? lb.form : rb.form, constraints: rb.constraints })
+              } else if (rb.constraints.includes(geKey)) {
+                out.push({ form: op === "min" ? rb.form : lb.form, constraints: rb.constraints })
+              } else {
+                out.push({ form: op === "min" ? lb.form : rb.form, constraints: [...rb.constraints, leKey] })
+                out.push({ form: op === "min" ? rb.form : lb.form, constraints: [...rb.constraints, geKey] })
+              }
+            }
+            if (out.length > 64) return "auto"
+          }
+        }
+        return out
+      }
+      if (node._tag === "fn") {
+        let acc = evalMulti(node.args[0]!, constraints)
+        if (acc === undefined || acc === "auto") return acc
+        for (let i = 1; i < node.args.length; i++) {
+          acc = combineMinMax(acc, node.args[i]!, node.name)
+          if (acc === undefined || acc === "auto") return acc
+        }
+        return acc
+      }
+      let res = evalMulti(node.val, constraints)
+      if (res === undefined || res === "auto") return res
+      if (node.max !== undefined) {
+        res = combineMinMax(res, node.max, "min")
+        if (res === undefined || res === "auto") return res
+      }
+      if (node.min !== undefined) {
+        res = combineMinMax(res, node.min, "max")
+        if (res === undefined || res === "auto") return res
+      }
+      return res
+    }
+    const branches = evalMulti(parsed.ast, [])
+    if (branches === undefined) return undefined
+    if (branches === "auto") return "auto"
+    for (const b of branches) {
+      if (b.form.coeffs.size > 0 || cmpRat(b.form.c, baseVal) !== 0) return "auto"
     }
   }
   if (baseVal[0] <= 0n) return undefined
