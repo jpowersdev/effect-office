@@ -234,14 +234,15 @@ const textElement = (
   y: number,
   text: string,
   minStroke: number,
-  dxValues?: ReadonlyArray<number>
+  dxValues?: ReadonlyArray<number>,
+  dyValues?: ReadonlyArray<number>
 ): string => {
   const trimmed = Str.trimEnd(text)
   if (trimmed === "") return ""
   const [px, py] = mapPt(s, x, y)
   const size = Math.max(minStroke * 4, scaleLen(s, Math.abs(s.font.height) || 12))
   const hAlign = s.textAlign & 0x06
-  const anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
+  let anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
   const vAlign = s.textAlign & 0x18
   const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
   const worldDeg = s.m12 !== 0 || s.m21 !== 0 || s.m11 < 0 ? Math.atan2(s.m12, s.m11) * 180 / Math.PI : 0
@@ -251,16 +252,33 @@ const textElement = (
   const style = s.font.italic ? ` font-style="italic"` : ""
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
   let xAttr = shown(px)
+  let yAttr = shown(py + dy)
   if (dxValues !== undefined && dxValues.length >= trimmed.length && trimmed.length > 1) {
-    const xs: Array<string> = [shown(px)]
-    let cur = px
+    let totalAdv = 0
+    for (let i = 0; i < trimmed.length; i++) totalAdv += dxValues[i]!
+    const startX = hAlign === 0x06 ? px - totalAdv / 2 : hAlign === 0x02 ? px - totalAdv : px
+    anchor = "start"
+    const xs: Array<string> = [shown(startX)]
+    let cur = startX
     for (let i = 0; i < trimmed.length - 1; i++) {
       cur += dxValues[i]!
       xs.push(shown(cur))
     }
     xAttr = Arr.join(xs, " ")
   }
-  return `<text x="${xAttr}" y="${shown(py + dy)}" fill="${s.textColor}" font-family="${family}" font-size="${
+  if (
+    dyValues !== undefined && dyValues.length >= trimmed.length && trimmed.length > 1 &&
+    Arr.some(dyValues, (v) => v !== 0)
+  ) {
+    const ys: Array<string> = [shown(py + dy)]
+    let curY = py + dy
+    for (let i = 0; i < trimmed.length - 1; i++) {
+      curY += dyValues[i]!
+      ys.push(shown(curY))
+    }
+    yAttr = Arr.join(ys, " ")
+  }
+  return `<text x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
     shown(size)
   }" text-anchor="${anchor}"${weight}${style}${rot}>${escaped(trimmed)}</text>`
 }
@@ -1354,24 +1372,41 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               ? readUtf16Le(bytes, off + offStr, chars)
               : readNullTerminatedAscii(bytes, off + offStr, chars)
             let dxRawSum: number | undefined
+            let dyRawSum = 0
             let dxScaled: Array<number> | undefined
-            if (offDx > 0 && off + offDx + chars * 4 <= end) {
+            let dyScaled: Array<number> | undefined
+            const isPdy = (fOptions & 0x2000) !== 0
+            const strideBytes = isPdy ? 8 : 4
+            if (offDx > 0 && off + offDx + chars * strideBytes <= end) {
+              const scaleX = (Math.hypot(state.m11, state.m12) || 1) *
+                Math.abs(Option.getOrElse(Num.divide(state.vex, state.wex), () => 1))
+              const scaleY = (Math.hypot(state.m21, state.m22) || 1) *
+                Math.abs(Option.getOrElse(Num.divide(state.vey, state.wey), () => 1))
               dxRawSum = 0
               dxScaled = []
+              if (isPdy) dyScaled = []
               for (let i = 0; i < chars; i++) {
-                const dxi = view.getInt32(off + offDx + i * 4, true)
+                const dxi = view.getInt32(off + offDx + i * strideBytes, true)
                 dxRawSum += dxi
-                dxScaled.push(scaleLen(state, dxi) * (dxi < 0 ? -1 : 1))
+                dxScaled.push(dxi * scaleX)
+                if (isPdy) {
+                  const dyi = view.getInt32(off + offDx + i * strideBytes + 4, true)
+                  dyRawSum += dyi
+                  dyScaled!.push(dyi * scaleY)
+                }
               }
             }
             if (useCp) {
               const fontSize = Math.abs(state.font.height) || 12
-              const adv = dxRawSum ?? Math.round(text.length * fontSize * 0.65)
+              const advX = dxRawSum ?? Math.round(text.length * fontSize * 0.65)
+              const advY = dyRawSum
               const rad = -state.font.escapement * Math.PI / 1800
-              state.cx += Math.round(adv * Math.cos(rad))
-              state.cy += Math.round(adv * Math.sin(rad))
+              const cos = Math.cos(rad)
+              const sin = Math.sin(rad)
+              state.cx += Math.round(advX * cos - advY * sin)
+              state.cy += Math.round(advX * sin + advY * cos)
             }
-            const el = textElement(state, rx, ry, text, minStroke, dxScaled)
+            const el = textElement(state, rx, ry, text, minStroke, dxScaled, dyScaled)
             if (el !== "") {
               if ((fOptions & 0x04) !== 0) {
                 const cid = `c${clipCount++}`

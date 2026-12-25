@@ -66,7 +66,8 @@ export const computeScale = (options: {
 
   if (logBase !== undefined) {
     const posMin = dataMin > 0 ? dataMin : 1
-    const posMax = dataMax > posMin ? dataMax : posMin * logBase
+    const scaledMax = posMin * logBase
+    const posMax = dataMax > posMin ? dataMax : Number.isFinite(scaledMax) ? scaledMax : posMin
     const minExp = axis?.min !== undefined && axis.min > 0
       ? Math.log(axis.min) / Math.log(logBase)
       : Math.floor(Math.log(posMin) / Math.log(logBase) + 1e-9)
@@ -95,11 +96,13 @@ export const computeScale = (options: {
     const ticks: Array<number> = []
     const eStart = Math.ceil(lo - 1e-9)
     const eEnd = Math.floor(hi + 1e-9)
-    const eCount = eEnd >= eStart ? eEnd - eStart + 1 : 0
-    const eStride = eCount > 50 ? Math.ceil(eCount / 50) : 1
-    for (let e = eStart; e <= eEnd && ticks.length < 60; e += eStride) {
-      const v = cleanLog(logBase ** e)
-      if (Number.isFinite(v) && Num.between(v, { minimum: min - tol, maximum: max + tol })) ticks.push(v)
+    if (Number.isFinite(eStart) && Number.isFinite(eEnd) && eEnd >= eStart) {
+      const eCount = eEnd - eStart + 1
+      const eStride = Math.max(1, eCount > 50 ? Math.ceil(eCount / 50) : 1)
+      for (let e = eStart; e <= eEnd && ticks.length < 60; e += eStride) {
+        const v = cleanLog(logBase ** e)
+        if (Number.isFinite(v) && Num.between(v, { minimum: min - tol, maximum: max + tol })) ticks.push(v)
+      }
     }
     if (ticks.length === 0) ticks.push(cleanLog(min), cleanLog(max))
     return { min, max, step: logBase, logBase, ticks, reversed }
@@ -127,12 +130,15 @@ export const computeScale = (options: {
 
   const rawMin = axis?.min ?? (axis?.max !== undefined && lo >= axis.max ? (axis.max > 0 ? 0 : axis.max - 1) : lo)
   const rawMax = axis?.max ?? hi
-  const span = rawMax !== rawMin ? Math.abs(rawMax - rawMin) : 1
+  const rawDiff = rawMax - rawMin
+  const span = rawMax !== rawMin
+    ? Number.isFinite(rawDiff) ? Math.abs(rawDiff) : Math.abs(rawMax * 0.5 - rawMin * 0.5)
+    : 1
   const step = axis?.majorUnit !== undefined && axis.majorUnit > 0
     ? axis.majorUnit
     : percent
     ? 0.2
-    : niceNumber(span / 5, true)
+    : niceNumber(Number.isFinite(rawDiff) ? span / 5 : span / 2.5, true)
 
   const rawMinStep = rawMin / step
   const rawMaxStep = rawMax / step
@@ -149,13 +155,13 @@ export const computeScale = (options: {
   if (!Number.isFinite(min)) min = rawMin
   if (!Number.isFinite(max)) max = rawMax
   // Give a bit of headroom when max lands right on the highest data point (unless percent or explicit)
-  if (axis?.max === undefined && !percent && max === rawMax && rawMax > 0) max += step
-  if (axis?.min === undefined && !percent && min === rawMin && rawMin < 0) min -= step
+  if (axis?.max === undefined && !percent && max === rawMax && rawMax > 0 && Number.isFinite(max + step)) max += step
+  if (axis?.min === undefined && !percent && min === rawMin && rawMin < 0 && Number.isFinite(min - step)) min -= step
   if (percent && axis?.max === undefined && dataMax <= 1 + 1e-9) max = 1
   if (percent && axis?.min === undefined && dataMin >= -1e-9) min = 0
   if (max <= min) {
-    if (axis?.max !== undefined && axis?.min === undefined) min = max - step
-    else max = min + step
+    if (axis?.max !== undefined && axis?.min === undefined && Number.isFinite(max - step)) min = max - step
+    else if (Number.isFinite(min + step)) max = min + step
   }
 
   const outMin = axis?.min !== undefined ? min : cleanTick(min, step)
@@ -169,9 +175,9 @@ export const computeScale = (options: {
   const maxTol = Math.min(step * 1e-4, spanTol)
   if (!Number.isFinite(rawSteps)) {
     const fallbackCount = 6
-    const effStep = (outMax - outMin) / (fallbackCount - 1)
+    const halfStep = (outMax * 0.5 - outMin * 0.5) / (fallbackCount - 1)
     for (let i = 0; i < fallbackCount; i++) {
-      const raw = i === 0 ? outMin : i === fallbackCount - 1 ? outMax : outMin + i * effStep
+      const raw = i === 0 ? outMin : i === fallbackCount - 1 ? outMax : (outMin * 0.5 + i * halfStep) * 2
       if (Number.isFinite(raw) && (ticks.length === 0 || raw !== ticks[ticks.length - 1])) ticks.push(raw)
     }
   } else {
@@ -201,7 +207,12 @@ export const normalizeValue = (value: number, scale: AxisScale): number => {
     }
   } else {
     const denom = scale.max - scale.min
-    t = Option.getOrElse(Num.divide(value - scale.min, denom), () => 0)
+    const num = value - scale.min
+    if (Number.isFinite(denom) && Number.isFinite(num)) {
+      t = Option.getOrElse(Num.divide(num, denom), () => 0)
+    } else {
+      t = Option.getOrElse(Num.divide(value * 0.5 - scale.min * 0.5, scale.max * 0.5 - scale.min * 0.5), () => 0)
+    }
   }
   return scale.reversed ? 1 - t : t
 }
