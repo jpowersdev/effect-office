@@ -2231,50 +2231,136 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             } else if (hasOverflow && overPosCount >= 2 && overPosCount === overNegCount) {
               // Balanced k:k overflowing opposite-sign group: subtracting the same even shift S
-              // from every overflowing entry preserves ALL balanced subset sums (every 1:1, 2:2, ..., k:k
-              // linear combination) and all parities exactly. Avoid any shift S that would cause an
-              // unbalanced non-zero subset (p != q) to falsely cancel to 0.
+              // from every overflowing entry (or per-pair even shift S_i when scales differ)
+              // preserves balanced subset sums and all parities. Avoid any shift S that falls in
+              // a forbidden interval where an unbalanced non-zero subset could cancel with non-over entries.
               const floor = nonOverSum + 2n
+              const overEntries: Array<
+                { readonly key: string; readonly st: bigint; readonly abs: bigint; readonly needed: bigint }
+              > = []
+              let nonOverPosSum = 0n
+              let nonOverNegSum = 0n
+              for (const [key, t] of totals.entries()) {
+                const direct = pathDirectTurns.get(key)?.turns ?? 0n
+                const st = t / gcdDiv
+                const neededRaw = st - direct
+                const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
+                const abs = st < 0n ? -st : st
+                if (neededAbs > maxPerEntry) {
+                  overEntries.push({ key, st, abs, needed: neededAbs })
+                } else if (st > 0n) {
+                  nonOverPosSum += st
+                } else if (st < 0n) {
+                  nonOverNegSum += -st
+                }
+              }
+              for (const [key, dEntry] of pathDirectTurns.entries()) {
+                if (totals.has(key) || dEntry.turns === 0n) continue
+                if (dEntry.turns > 0n) nonOverPosSum += dEntry.turns
+                else nonOverNegSum += -dEntry.turns
+              }
+              const ceilDivPos = (a: bigint, b: bigint): bigint => a >= 0n ? (a + b - 1n) / b : -((-a) / b)
+              const floorDivPos = (a: bigint, b: bigint): bigint => a >= 0n ? a / b : -((-a + b - 1n) / b)
+              const pickSafeShift = (
+                minS: bigint,
+                maxS: bigint,
+                ranges: Array<readonly [bigint, bigint]>
+              ): bigint | undefined => {
+                if (minS > maxS) return undefined
+                ranges.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+                let s = minS
+                for (const [lo, hi] of ranges) {
+                  if (hi < s) continue
+                  if (lo > s) break
+                  s = ((hi + 2n) / 2n) * 2n
+                  if (s > maxS) return undefined
+                }
+                return s <= maxS ? s : undefined
+              }
               const minShift = maxOverNeeded > maxPerEntry ? ((maxOverNeeded - maxPerEntry + 1n) / 2n) * 2n : 0n
               const maxShift = minOverAbs >= floor ? ((minOverAbs - floor) / 2n) * 2n : -1n
+              let uniformOk = false
               if (minShift > 0n && minShift <= maxShift) {
-                const overEntries: Array<{ readonly key: string; readonly st: bigint }> = []
-                const allEntries: Array<{ readonly st: bigint; readonly isOver: boolean }> = []
-                for (const [key, t] of totals.entries()) {
-                  const direct = pathDirectTurns.get(key)?.turns ?? 0n
-                  const st = t / gcdDiv
-                  const neededRaw = st - direct
-                  const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
-                  const isOver = neededAbs > maxPerEntry
-                  if (isOver) overEntries.push({ key, st })
-                  if (st !== 0n) allEntries.push({ st, isOver })
-                }
-                for (const [key, dEntry] of pathDirectTurns.entries()) {
-                  if (totals.has(key) || dEntry.turns === 0n) continue
-                  allEntries.push({ st: dEntry.turns, isOver: false })
-                }
-                const forbidden = new Set<bigint>()
-                if (allEntries.length <= 14) {
-                  const subsetCount = 1 << allEntries.length
+                const ranges: Array<readonly [bigint, bigint]> = []
+                if (overEntries.length <= 12) {
+                  const subsetCount = 1 << overEntries.length
                   for (let mask = 1; mask < subsetCount; mask++) {
                     let sum = 0n
                     let signBal = 0n
-                    for (let i = 0; i < allEntries.length; i++) {
+                    for (let i = 0; i < overEntries.length; i++) {
                       if ((mask & (1 << i)) === 0) continue
-                      const entry = allEntries[i]!
+                      const entry = overEntries[i]!
                       sum += entry.st
-                      if (entry.isOver) signBal += entry.st > 0n ? 1n : -1n
+                      signBal += entry.st > 0n ? 1n : -1n
                     }
-                    if (signBal !== 0n && sum !== 0n && sum % signBal === 0n) {
-                      const bad = sum / signBal
-                      if (bad >= minShift && bad <= maxShift && bad % 2n === 0n) forbidden.add(bad)
-                    }
+                    if (signBal === 0n) continue
+                    // sum + d - signBal * shift = 0 for d in [-nonOverNegSum, +nonOverPosSum]
+                    const lo = signBal > 0n
+                      ? ceilDivPos(sum - nonOverNegSum, signBal)
+                      : ceilDivPos(-sum - nonOverPosSum, -signBal)
+                    const hi = signBal > 0n
+                      ? floorDivPos(sum + nonOverPosSum, signBal)
+                      : floorDivPos(-sum + nonOverNegSum, -signBal)
+                    if (lo <= hi && hi >= minShift && lo <= maxShift) ranges.push([lo, hi])
                   }
                 }
-                let shift = minShift
-                while (shift <= maxShift && forbidden.has(shift)) shift += 2n
-                if (shift <= maxShift) {
-                  for (const item of overEntries) shiftByKey.set(item.key, shift)
+                const chosen = pickSafeShift(minShift, maxShift, ranges)
+                if (chosen !== undefined) {
+                  for (const item of overEntries) shiftByKey.set(item.key, chosen)
+                  canUniformShift = true
+                  uniformOk = true
+                }
+              }
+              if (!uniformOk) {
+                // Scales differ across pairs (e.g. [20000,-19996,40000,-40001,-4]): pair sorted
+                // positive and negative overflowing entries and shift each pair by its own safe even S_i.
+                const posOver = Arr.filter(overEntries, (e) => e.st > 0n).sort((a, b) =>
+                  a.abs < b.abs ? -1 : a.abs > b.abs ? 1 : 0
+                )
+                const negOver = Arr.filter(overEntries, (e) => e.st < 0n).sort((a, b) =>
+                  a.abs < b.abs ? -1 : a.abs > b.abs ? 1 : 0
+                )
+                const pairShifts: Array<{ readonly pKey: string; readonly nKey: string; readonly shift: bigint }> = []
+                const resolvedValues: Array<bigint> = []
+                let allPairsOk = posOver.length === negOver.length && posOver.length >= 2
+                for (let i = 0; i < posOver.length && allPairsOk; i++) {
+                  const p = posOver[i]!
+                  const q = negOver[i]!
+                  const pairMaxNeeded = p.needed > q.needed ? p.needed : q.needed
+                  const pairMinAbs = p.abs < q.abs ? p.abs : q.abs
+                  const pMin = pairMaxNeeded > maxPerEntry ? ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n : 2n
+                  const pMax = pairMinAbs >= floor ? ((pairMinAbs - floor) / 2n) * 2n : -1n
+                  const ranges: Array<readonly [bigint, bigint]> = []
+                  if (resolvedValues.length <= 10) {
+                    const rCount = 1 << resolvedValues.length
+                    for (let rMask = 0; rMask < rCount; rMask++) {
+                      let rSum = 0n
+                      for (let j = 0; j < resolvedValues.length; j++) {
+                        if ((rMask & (1 << j)) !== 0) rSum += resolvedValues[j]!
+                      }
+                      // (p.st - S) + rSum + d = 0 => S in [p.st + rSum - nonOverNegSum, p.st + rSum + nonOverPosSum]
+                      const loP = p.st + rSum - nonOverNegSum
+                      const hiP = p.st + rSum + nonOverPosSum
+                      if (loP <= hiP && hiP >= pMin && loP <= pMax) ranges.push([loP, hiP])
+                      // (q.st + S) + rSum + d = 0 => S in [-q.st - rSum - nonOverPosSum, -q.st - rSum + nonOverNegSum]
+                      const loQ = -q.st - rSum - nonOverPosSum
+                      const hiQ = -q.st - rSum + nonOverNegSum
+                      if (loQ <= hiQ && hiQ >= pMin && loQ <= pMax) ranges.push([loQ, hiQ])
+                    }
+                  }
+                  const chosen = pickSafeShift(pMin, pMax, ranges)
+                  if (chosen === undefined) {
+                    allPairsOk = false
+                    break
+                  }
+                  pairShifts.push({ pKey: p.key, nKey: q.key, shift: chosen })
+                  resolvedValues.push(p.abs - chosen, -(q.abs - chosen))
+                }
+                if (allPairsOk) {
+                  for (const ps of pairShifts) {
+                    shiftByKey.set(ps.pKey, ps.shift)
+                    shiftByKey.set(ps.nKey, ps.shift)
+                  }
                   canUniformShift = true
                 }
               }
