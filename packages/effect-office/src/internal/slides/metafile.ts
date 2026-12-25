@@ -848,7 +848,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const escapement = view.getInt32(off + 20, true)
           const weight = view.getInt32(off + 28, true)
           const italic = bytes[off + 32] !== 0
-          const family = readUtf16Le(bytes, off + 40, 32)
+          const family = readUtf16Le(bytes, off + 40, Math.min(32, Math.floor(Math.max(0, end - (off + 40)) / 2)))
           objects.set(ih, { _tag: "Font", height, family, bold: weight >= 600, italic, escapement })
         }
         break
@@ -1629,11 +1629,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
           if (chars > 0 && off + offStr < end) {
             const isGlyphIndex = (fOptions & 0x10) !== 0
+            const maxChars = rtype === 84
+              ? Math.min(chars, Math.floor((end - (off + offStr)) / 2))
+              : Math.min(chars, end - (off + offStr))
             const text = isGlyphIndex
               ? ""
               : rtype === 84
-              ? readUtf16Le(bytes, off + offStr, chars)
-              : readNullTerminatedAscii(bytes, off + offStr, chars)
+              ? readUtf16Le(bytes, off + offStr, maxChars)
+              : readNullTerminatedAscii(bytes, off + offStr, maxChars)
             let dxRawSum: number | undefined
             let dyRawSum = 0
             let dxScaled: Array<number> | undefined

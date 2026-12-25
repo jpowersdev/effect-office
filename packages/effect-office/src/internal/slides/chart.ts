@@ -320,6 +320,13 @@ const mergeDataLabel = (
   if (plot === undefined && series === undefined && point === undefined && plotPoint === undefined) return undefined
   const pick = <K extends keyof DataLabelSpec>(key: K): DataLabelSpec[K] =>
     point?.[key] ?? series?.[key] ?? plotPoint?.[key] ?? plot?.[key]
+  const txSource = point?.rich !== undefined || point?.text !== undefined
+    ? point
+    : series?.rich !== undefined || series?.text !== undefined
+    ? series
+    : plotPoint?.rich !== undefined || plotPoint?.text !== undefined
+    ? plotPoint
+    : plot
   return {
     deleted: pick("deleted"),
     showVal: pick("showVal"),
@@ -334,8 +341,8 @@ const mergeDataLabel = (
     numFmt: pick("numFmt"),
     spPr: pick("spPr"),
     txPr: pick("txPr"),
-    rich: point?.rich ?? series?.rich ?? plotPoint?.rich ?? plot?.rich,
-    text: point?.text ?? series?.text ?? plotPoint?.text ?? plot?.text
+    rich: txSource?.rich,
+    text: txSource?.text
   }
 }
 

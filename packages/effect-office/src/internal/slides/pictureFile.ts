@@ -116,6 +116,45 @@ const findSvgOpenTag = (src: string): string | undefined => {
   return undefined
 }
 
+const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
+  const decls: Array<string> = []
+  let buf: Array<string> = []
+  let quote: string | undefined
+  let i = 0
+  const n = style.length
+  while (i < n) {
+    const ch = style[i]!
+    if (quote !== undefined) {
+      buf.push(ch)
+      if (ch === "\\" && i + 1 < n) {
+        buf.push(style[i + 1]!)
+        i += 2
+        continue
+      }
+      if (ch === quote) quote = undefined
+      i++
+    } else if (ch === "\"" || ch === "'") {
+      quote = ch
+      buf.push(ch)
+      i++
+    } else if (ch === "/" && i + 1 < n && style[i + 1] === "*") {
+      const end = findAfter(style, "*/", i + 2)
+      buf.push(" ")
+      if (end < 0) break
+      i = end + 2
+    } else if (ch === ";") {
+      decls.push(Arr.join(buf, ""))
+      buf = []
+      i++
+    } else {
+      buf.push(ch)
+      i++
+    }
+  }
+  if (buf.length > 0) decls.push(Arr.join(buf, ""))
+  return decls
+}
+
 const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const encoding = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe
     ? "utf-16le"
@@ -145,8 +184,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let styleHImp = false
   const styleDecoded = decodeXmlChars(styleAttr)
   if (styleDecoded !== undefined) {
-    const cleaned = Str.replace(/\/\*[\s\S]*?\*\//g, "")(styleDecoded)
-    for (const decl of Str.split(";")(cleaned)) {
+    for (const decl of splitCssDeclarations(styleDecoded)) {
       const colon = Str.indexOf(":")(decl)
       if (Option.isNone(colon)) continue
       const prop = Str.toLowerCase(Str.trim(Str.slice(0, colon.value)(decl)))
