@@ -1416,10 +1416,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const rad = -state.font.escapement * Math.PI / 1800
               const cos = Math.cos(rad)
               const sin = Math.sin(rad)
-              let logX = rx
-              let logY = ry
+              const rawSteps: Array<readonly [number, number]> = []
               for (let i = 0; i < chars; i++) {
-                if (isPdy) glyphPositions!.push(mapPt(state, logX, logY))
                 const dxi = view.getInt32(off + offDx + i * strideBytes, true)
                 dxRawSum += dxi
                 dxScaled.push(dxi * scaleX)
@@ -1427,8 +1425,24 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const dyi = view.getInt32(off + offDx + i * strideBytes + 4, true)
                   dyRawSum += dyi
                   dyScaled!.push(dyi * scaleY)
-                  logX += dxi * cos - dyi * sin
-                  logY += dxi * sin + dyi * cos
+                  rawSteps.push([dxi * cos - dyi * sin, dxi * sin + dyi * cos])
+                }
+              }
+              if (isPdy) {
+                let totLx = 0
+                let totLy = 0
+                for (const [lx, ly] of rawSteps) {
+                  totLx += lx
+                  totLy += ly
+                }
+                const hAlign = state.textAlign & 0x06
+                const alignFrac = hAlign === 0x06 ? 0.5 : hAlign === 0x02 ? 1 : 0
+                let logX = rx - totLx * alignFrac
+                let logY = ry - totLy * alignFrac
+                for (const [lx, ly] of rawSteps) {
+                  glyphPositions!.push(mapPt(state, logX, logY))
+                  logX += lx
+                  logY += ly
                 }
               }
             }

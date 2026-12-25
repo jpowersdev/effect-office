@@ -468,12 +468,14 @@ const valueBoundsFor = (
   readonly max: number
   readonly forceZero: boolean
   readonly percent: boolean
+  readonly stackScale: number
   readonly formatCode?: string | undefined
 } => {
   let min = Number.POSITIVE_INFINITY
   let max = Number.NEGATIVE_INFINITY
   let forceZero = false
   let percent = false
+  let stackScale = 1
   let formatCode: string | undefined
 
   const axis = parsed.axes.get(axisId)
@@ -541,6 +543,24 @@ const valueBoundsFor = (
 
     if (plot.grouping === "stacked") {
       const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      // Check if any category sum would overflow IEEE 754 MAX_VALUE; if so, stack in scaled units
+      let needsScale = false
+      let maxValAbs = 0
+      for (let i = 0; i < count; i++) {
+        let pos = 0
+        let neg = 0
+        for (const s of plot.series) {
+          const v = s.values[i]
+          if (v === null || v === undefined || !Number.isFinite(v)) continue
+          const a = Math.abs(v)
+          if (a > maxValAbs) maxValAbs = a
+          if (v >= 0) pos += v
+          else neg += v
+        }
+        if (!Number.isFinite(pos) || !Number.isFinite(neg)) needsScale = true
+      }
+      const div = needsScale && maxValAbs > 0 ? maxValAbs : 1
+      if (div > stackScale) stackScale = div
       for (let i = 0; i < count; i++) {
         let posSum = 0
         let negSum = 0
@@ -548,11 +568,12 @@ const valueBoundsFor = (
           if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
+          const sv = v / div
           if (v >= 0) {
-            posSum = clampFinite(posSum + v)
+            posSum = clampFinite(posSum + sv)
             if (isLogAxis) push(posSum)
           } else {
-            negSum = clampFinite(negSum + v)
+            negSum = clampFinite(negSum + sv)
           }
         }
         push(posSum)
@@ -591,9 +612,9 @@ const valueBoundsFor = (
   }
 
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    return { min: 0, max: 1, forceZero: true, percent, formatCode }
+    return { min: 0, max: 1, forceZero: true, percent, stackScale: 1, formatCode }
   }
-  return { min, max, forceZero, percent, formatCode }
+  return { min, max, forceZero, percent, stackScale, formatCode }
 }
 
 /** Polar slice SVG path (pie wedge or doughnut ring sector). */
@@ -1305,15 +1326,24 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   // Compute numeric scales for all value axes
   const scales = new Map<string, AxisScale>()
   const formatByAxis = new Map<string, string | undefined>()
+  const stackScaleByAxis = new Map<string, number>()
   for (const [id, axis] of parsed.axes) {
     if (axis.kind !== "val") continue
     const bounds = valueBoundsFor(plots, id, parsed)
+    stackScaleByAxis.set(id, bounds.stackScale)
     scales.set(
       id,
       computeScale({
         dataMin: bounds.min,
         dataMax: bounds.max,
-        axis,
+        axis: bounds.stackScale > 1
+          ? {
+            ...axis,
+            min: axis.min === undefined ? undefined : axis.min / bounds.stackScale,
+            max: axis.max === undefined ? undefined : axis.max / bounds.stackScale,
+            majorUnit: axis.majorUnit === undefined ? undefined : axis.majorUnit / bounds.stackScale
+          }
+          : axis,
         forceZero: bounds.forceZero,
         percent: bounds.percent
       })
@@ -1480,9 +1510,11 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   const defaultGrid = defaultLine(gridColor, 0.75)
   const defaultAxisLine = defaultLine(gridColor, 0.75)
 
-  // Helper: map value on an axis to pixel X or Y inside plotRect
-  const mapValX = (v: number, scale: AxisScale): number => plotRect.x + normalizeValue(v, scale) * plotRect.width
-  const mapValY = (v: number, scale: AxisScale): number => plotRect.y + (1 - normalizeValue(v, scale)) * plotRect.height
+  // Helper: map value on an axis to pixel X or Y inside plotRect (clamped finite so clipped geometry stays valid)
+  const mapValX = (v: number, scale: AxisScale): number =>
+    plotRect.x + Num.clamp(normalizeValue(v, scale), { minimum: -10, maximum: 10 }) * plotRect.width
+  const mapValY = (v: number, scale: AxisScale): number =>
+    plotRect.y + (1 - Num.clamp(normalizeValue(v, scale), { minimum: -10, maximum: 10 })) * plotRect.height
 
   // Helper: map category index to pixel coordinate along an axis
   const catPos = (i: number, count: number, axis: ChartAxis | undefined, vertical: boolean): number => {
@@ -1667,6 +1699,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
       // Totals for percentStacked
       const catTotals = scaledCatTotals(plot.series, count)
+      const valDiv = valAxis === undefined ? 1 : (stackScaleByAxis.get(valAxis.id) ?? 1)
       const posStack = Arr.makeBy(count, () => 0)
       const negStack = Arr.makeBy(count, () => 0)
 
@@ -1677,7 +1710,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const raw = s.values[i]
           if (raw === null || raw === undefined || !Number.isFinite(raw)) continue
           const [catTotal, catScale] = catTotals[i]!
-          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / valDiv
 
           let v0: number
           let v1: number
@@ -1792,6 +1825,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const isPercent = plot.grouping === "percentStacked"
       const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
       const catTotals = scaledCatTotals(plot.series, count)
+      const areaDiv = vAxis === undefined ? 1 : (stackScaleByAxis.get(vAxis.id) ?? 1)
       const prevTop = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
@@ -1804,7 +1838,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           if ((rawVal === null || rawVal === undefined) && !isStacked && parsed.dispBlanksAs === "span") continue
           const raw = rawVal ?? 0
           const [catTotal, catScale] = catTotals[i]!
-          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / areaDiv
           const y0Val = isStacked ? prevTop[i]! : baseVal
           const y1Val = isStacked ? clampFinite(y0Val + v) : v
           if (isStacked) prevTop[i] = y1Val
@@ -1854,6 +1888,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
       const catTotals = scaledCatTotals(plot.series, count)
+      const lineDiv = vAxis === undefined ? 1 : (stackScaleByAxis.get(vAxis.id) ?? 1)
       const stackAcc = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
@@ -1884,7 +1919,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             }
           }
           const [catTotal, catScale] = catTotals[i]!
-          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / lineDiv
           const plotted = isStacked ? (stackAcc[i] = clampFinite(stackAcc[i]! + v)) : v
           if (valScale.logBase !== undefined && plotted <= 0) {
             if (parsed.dispBlanksAs !== "span" && current.length > 0) {

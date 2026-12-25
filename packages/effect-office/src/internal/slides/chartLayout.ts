@@ -32,7 +32,9 @@ export interface AxisScale {
 const niceNumber = (range: number, round: boolean): number => {
   if (range <= 0 || !Number.isFinite(range)) return 1
   const exp = Math.floor(Math.log10(range))
-  const frac = range / 10 ** exp
+  const pow10 = 10 ** exp
+  if (pow10 === 0 || !Number.isFinite(pow10)) return range
+  const frac = range / pow10
   const nice = round
     ? frac < 1.5 ? 1 : frac < 3 ? 2 : frac < 7 ? 5 : 10
     : frac <= 1
@@ -42,7 +44,7 @@ const niceNumber = (range: number, round: boolean): number => {
     : frac <= 5
     ? 5
     : 10
-  const out = nice * 10 ** exp
+  const out = nice * pow10
   return out > 0 && Number.isFinite(out) ? out : range
 }
 
@@ -146,11 +148,14 @@ export const computeScale = (options: {
   const span = rawMax !== rawMin
     ? Number.isFinite(rawDiff) ? Math.abs(rawDiff) : Math.abs(rawMax * 0.5 - rawMin * 0.5)
     : 1
+  const targetStep = Number.isFinite(rawDiff)
+    ? (span / 5 > 0 ? span / 5 : span)
+    : (span / 2.5 > 0 ? span / 2.5 : span)
   const rawStep = axis?.majorUnit !== undefined && axis.majorUnit > 0
     ? axis.majorUnit
     : percent
     ? 0.2
-    : niceNumber(Number.isFinite(rawDiff) ? span / 5 : span / 2.5, true)
+    : niceNumber(targetStep, true)
   const step = rawStep > 0 && Number.isFinite(rawStep) ? rawStep : span
 
   const rawMinStep = rawMin / step
