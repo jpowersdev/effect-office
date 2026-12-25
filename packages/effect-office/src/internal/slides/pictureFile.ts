@@ -266,7 +266,21 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const maxOptRat = (a: Rat | undefined, b: Rat | undefined): Rat | undefined =>
     a === undefined ? b : b === undefined ? a : cmpRat(a, b) >= 0 ? a : b
   const cmpPair = (a: CalcVal, b: CalcVal): number | undefined => {
-    if (sameRel(a, b)) return cmpCalc(a, b)
+    if (!a.rel.has("?") && !b.rel.has("?")) {
+      const ptDiff = cmpCalc(a, b)
+      const dRel = combineRel(a.rel, b.rel, -1n)
+      if (dRel !== undefined) {
+        let allNonNeg = ptDiff >= 0
+        let allNonPos = ptDiff <= 0
+        for (const [, [rn]] of dRel.entries()) {
+          if (rn < 0n) allNonNeg = false
+          if (rn > 0n) allNonPos = false
+        }
+        if (allNonNeg && allNonPos) return 0
+        if (allNonNeg) return 1
+        if (allNonPos) return -1
+      }
+    }
     if (a.hi !== undefined && b.lo !== undefined && cmpRat(a.hi, b.lo) <= 0) return -1
     if (a.lo !== undefined && b.hi !== undefined && cmpRat(a.lo, b.hi) >= 0) return 1
     return undefined
@@ -365,14 +379,6 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     return out
   }
   const unknownRel: ReadonlyMap<string, Rat> = new Map([["?", [1n, 1n]]])
-  const sameRel = (a: CalcVal, b: CalcVal): boolean => {
-    if (a.rel.has("?") || b.rel.has("?") || a.rel.size !== b.rel.size) return false
-    for (const [unit, [an, ad]] of a.rel.entries()) {
-      const br = b.rel.get(unit)
-      if (br === undefined || an !== br[0] || ad !== br[1]) return false
-    }
-    return true
-  }
   const cmpCalc = (a: CalcVal, b: CalcVal): number => {
     const diff = a.num * b.den - b.num * a.den
     return diff < 0n ? -1 : diff > 0n ? 1 : 0
@@ -438,6 +444,10 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (valArg === undefined) return undefined
       if (minArg !== undefined && minArg.isLength !== valArg.isLength) return undefined
       if (maxArg !== undefined && maxArg.isLength !== valArg.isLength) return undefined
+      if (minArg !== undefined && maxArg !== undefined) {
+        const c = cmpPair(minArg, maxArg)
+        if (c !== undefined && c >= 0) return minArg
+      }
       const upper = maxArg !== undefined ? evalMin([valArg, maxArg]) : valArg
       return minArg !== undefined ? evalMax([minArg, upper]) : upper
     }

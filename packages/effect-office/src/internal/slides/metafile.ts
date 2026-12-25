@@ -1992,15 +1992,39 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       rBounds.push({ key: item.key, abs: item.abs, minS, maxS })
                     }
                     if (pairShift < rMinSum || pairShift > rMaxSum) return false
+                    const chosenShifts = Arr.map(rBounds, (b) => b.minS)
                     let extra = pairShift - rMinSum
-                    for (const b of rBounds) {
-                      const room = b.maxS - b.minS
-                      const add = extra < room ? extra : room
-                      const chosen = b.minS + add
+                    // Distribute extra evenly across entries so equal magnitudes receive equal shifts
+                    while (extra > 0n) {
+                      let activeCount = 0n
+                      for (let i = 0; i < rBounds.length; i++) {
+                        if (chosenShifts[i]! + 2n <= rBounds[i]!.maxS) activeCount++
+                      }
+                      if (activeCount === 0n) break
+                      const step = ((extra / activeCount) / 2n) * 2n
+                      const unit = step >= 2n ? step : 2n
+                      let progressed = false
+                      for (let i = 0; i < rBounds.length && extra > 0n; i++) {
+                        const room = rBounds[i]!.maxS - chosenShifts[i]!
+                        if (room < 2n) continue
+                        let add = unit < room ? unit : room
+                        if (add > extra) add = extra
+                        add = (add / 2n) * 2n
+                        if (add >= 2n) {
+                          chosenShifts[i] = chosenShifts[i]! + add
+                          extra -= add
+                          progressed = true
+                        }
+                      }
+                      if (!progressed) break
+                    }
+                    if (extra !== 0n) return false
+                    for (let i = 0; i < rBounds.length; i++) {
+                      const b = rBounds[i]!
+                      const chosen = chosenShifts[i]!
                       shiftByKey.set(b.key, chosen)
                       if (!shiftByAbs.has(b.abs)) shiftByAbs.set(b.abs, chosen)
                       handledRestKeys.add(b.key)
-                      extra -= add
                     }
                     return true
                   }
@@ -2011,9 +2035,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     if (fullDiff <= nonOverSum) {
                       distributeShift(restMany)
                     } else if (restMany.length <= 16) {
-                      // Search small subsets (size 2..k) in restMany that cancel singleAbs
+                      // Search cancelling subsets of any size 2..restMany.length in restMany
                       const chosen: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
+                      let visits = 0
                       const findSubset = (startIdx: number, accSum: bigint, targetLen: number): boolean => {
+                        if (++visits > 20000) return false
                         if (chosen.length === targetLen) {
                           const d = singleAbs > accSum ? singleAbs - accSum : accSum - singleAbs
                           return d <= nonOverSum && distributeShift(chosen)
@@ -2028,7 +2054,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         }
                         return false
                       }
-                      for (let sz = 2; sz <= Math.min(4, restMany.length); sz++) {
+                      for (let sz = 2; sz <= restMany.length && visits <= 20000; sz++) {
                         while (findSubset(0, 0n, sz)) {
                           chosen.length = 0
                         }
