@@ -1423,7 +1423,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             }
             const fullTurnsNum = Math.trunc(absSweep / 360)
-            if (absSweep <= 360 * 64 && (!inPath || pathDirectLoopCount + fullTurnsNum <= 2048)) {
+            if (absSweep <= 360 * 64 && (!inPath || fullTurnsNum <= 1 || pathDirectLoopCount + fullTurnsNum <= 2048)) {
               for (let t = 0; t < fullTurnsNum; t++) {
                 buildArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI, parts)
               }
@@ -2000,6 +2000,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       case 61: // EMR_CLOSEFIGURE
         if (inPath) {
           pathParts.push("Z")
+          if (pathConnCollinear) pathArcPartsCount++
           pathAtCp = false
         }
         break
