@@ -3632,6 +3632,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
         }
         break
+      case 15: // EMR_SETPIXELV
+        if (rsize >= 20) {
+          const px = view.getInt32(off + 8, true)
+          const py = view.getInt32(off + 12, true)
+          const color = colorRef(view.getUint32(off + 16, true))
+          const [dx, dy] = mapPt(state, px, py)
+          emit(`<rect x="${shown(dx)}" y="${shown(dy)}" width="1" height="1" fill="${color}" stroke="none"/>`)
+        }
+        break
       case 81: // EMR_STRETCHDIBITS
         if (rsize >= 80) {
           const dx = view.getInt32(off + 24, true)
@@ -3644,9 +3653,39 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const cbBmi = view.getUint32(off + 52, true)
           const offBits = view.getUint32(off + 56, true)
           const cbBits = view.getUint32(off + 60, true)
+          const dwRop = view.getUint32(off + 68, true)
           const cxDest = view.getInt32(off + 72, true)
           const cyDest = view.getInt32(off + 76, true)
-          if (cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end) {
+          const rotated = state.m12 !== 0 || state.m21 !== 0
+          const [ox, oy] = mapPt(state, dx, dy)
+          const [ux, uy] = mapPt(state, dx + cxDest, dy)
+          const [vx, vy] = mapPt(state, dx, dy + cyDest)
+          const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
+          const emitStretchFill = (fillAttr: string) => {
+            if (rotated) {
+              emit(
+                `<path${fillAttr} stroke="none" d="M${shown(ox)} ${shown(oy)}L${shown(ux)} ${shown(uy)}L${shown(x2)} ${
+                  shown(y2)
+                }L${shown(vx)} ${shown(vy)}Z"/>`
+              )
+            } else {
+              emit(
+                `<rect x="${shown(Math.min(ox, x2))}" y="${shown(Math.min(oy, y2))}" width="${
+                  shown(Math.abs(x2 - ox))
+                }" height="${shown(Math.abs(y2 - oy))}"${fillAttr} stroke="none"/>`
+              )
+            }
+          }
+          if (dwRop === 0x00000042) {
+            emitStretchFill(` fill="#000000"`)
+          } else if (dwRop === 0x00ff0062) {
+            emitStretchFill(` fill="#ffffff"`)
+          } else if (dwRop === 0x00f00021) {
+            emitStretchFill(fillAttrs(state))
+          } else if (
+            dwRop !== 0x00aa0029 &&
+            cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end
+          ) {
             const dib = new Uint8Array(cbBmi + cbBits)
             dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
@@ -3654,12 +3693,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             if (href !== undefined) {
               const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
               const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
-              const [ox, oy] = mapPt(state, dx, dy)
-              const [ux, uy] = mapPt(state, dx + cxDest, dy)
-              const [vx, vy] = mapPt(state, dx, dy + cyDest)
               const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
                 (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
-              const needsMatrix = cropped || state.m12 !== 0 || state.m21 !== 0 || ux - ox < 0 || vy - oy < 0
+              const needsMatrix = cropped || rotated || ux - ox < 0 || vy - oy < 0
               if (needsMatrix) {
                 const mat = `matrix(${shown(ux - ox)} ${shown(uy - oy)} ${shown(vx - ox)} ${shown(vy - oy)} ${
                   shown(ox)
@@ -3731,7 +3767,16 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               )
             }
           }
-          if (cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end) {
+          if (dwRop === 0x00000042) {
+            emitBlitFill(` fill="#000000"`)
+          } else if (dwRop === 0x00ff0062) {
+            emitBlitFill(` fill="#ffffff"`)
+          } else if (dwRop === 0x00f00021) {
+            emitBlitFill(fillAttrs(state))
+          } else if (
+            dwRop !== 0x00aa0029 &&
+            cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end
+          ) {
             const dib = new Uint8Array(cbBmi + cbBits)
             dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
@@ -3775,12 +3820,6 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 )
               }
             }
-          } else if (dwRop === 0x00f00021) {
-            emitBlitFill(fillAttrs(state))
-          } else if (dwRop === 0x00ff0062) {
-            emitBlitFill(` fill="#ffffff"`)
-          } else if (dwRop === 0x00000042) {
-            emitBlitFill(` fill="#000000"`)
           }
         }
         break
