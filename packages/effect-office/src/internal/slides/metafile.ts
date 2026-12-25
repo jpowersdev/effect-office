@@ -1670,7 +1670,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             if (g > 1n) gcdDiv = g % 2n === 0n ? (g > 2n ? g / 2n : 1n) : g
           }
-          const maxTotalLoops = 16384n
+          const maxTotalLoops = 32768n
           const entryCount = BigInt(Math.max(1, pathArcTurns.size))
           const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
           let totalAbsSum = 0n
@@ -1678,10 +1678,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           let minAbs = -1n
           let posCount = 0
           let negCount = 0
-          for (const t of totals.values()) {
+          for (const [key, t] of totals.entries()) {
+            const direct = pathDirectTurns.get(key) ?? 0n
             const st = t / gcdDiv
             const a = st < 0n ? -st : st
-            totalAbsSum += a
+            totalAbsSum += a === 0n && direct === 0n ? 2n : a
             if (a > maxAbs) maxAbs = a
             if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
             if (st > 0n) posCount++
@@ -1689,9 +1690,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
           // Only clamp/shift when the SUM of all entries actually exceeds maxTotalLoops.
           const hasOverflow = totalAbsSum > maxTotalLoops
-          // Shifting by a single even constant preserves linear combinations ONLY when posCount === negCount.
+          // Shifting by a single even constant preserves all subset winding sums ONLY for a single opposite-sign pair.
           const evenShift = hasOverflow ? ((maxAbs - maxPerEntry + 1n) / 2n) * 2n : 0n
-          const canUniformShift = hasOverflow && posCount === negCount && posCount > 0 && minAbs >= 0n &&
+          const canUniformShift = hasOverflow && posCount === 1 && negCount === 1 && minAbs >= 0n &&
             minAbs - evenShift >= 2n
           const bigMags: Array<bigint> = []
           const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n

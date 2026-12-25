@@ -115,6 +115,12 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     readonly isRelative: boolean
   }
   const toPt = (c: CalcVal): number => c.value * c.scale
+  const cmpCalc = (a: CalcVal, b: CalcVal): number => {
+    const maxS = Math.max(a.scale, b.scale)
+    const av = a.scale === maxS ? a.value : a.value * (a.scale / maxS)
+    const bv = b.scale === maxS ? b.value : b.value * (b.scale / maxS)
+    return av < bv ? -1 : av > bv ? 1 : 0
+  }
   let pos = 0
   const n = expr.length
   const skipSep = (): boolean => {
@@ -180,8 +186,8 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
         return { value: valArg.value, scale: valArg.scale, isLength: valArg.isLength, isRelative: true }
       }
       let clamped = valArg
-      if (maxArg !== undefined && toPt(maxArg) < toPt(clamped)) clamped = maxArg
-      if (minArg !== undefined && toPt(minArg) > toPt(clamped)) clamped = minArg
+      if (maxArg !== undefined && cmpCalc(maxArg, clamped) < 0) clamped = maxArg
+      if (minArg !== undefined && cmpCalc(minArg, clamped) > 0) clamped = minArg
       return clamped
     }
     const first = args[0]
@@ -196,13 +202,13 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (fnName === "min") {
       let best = first
       for (let i = 1; i < args.length; i++) {
-        if (toPt(args[i]!) < toPt(best)) best = args[i]!
+        if (cmpCalc(args[i]!, best) < 0) best = args[i]!
       }
       return best
     }
     let best = first
     for (let i = 1; i < args.length; i++) {
-      if (toPt(args[i]!) > toPt(best)) best = args[i]!
+      if (cmpCalc(args[i]!, best) > 0) best = args[i]!
     }
     return best
   }
@@ -225,11 +231,12 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (!sawWsAfter) return undefined
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
-      const lv = toPt(left)
-      const rv = toPt(right)
+      const maxS: number = Math.max(left.scale, right.scale)
+      const lv: number = left.scale === maxS ? left.value : left.value * (left.scale / maxS)
+      const rv: number = right.scale === maxS ? right.value : right.value * (right.scale / maxS)
       left = {
         value: op === "+" ? lv + rv : lv - rv,
-        scale: 1,
+        scale: maxS,
         isLength: left.isLength,
         isRelative: left.isRelative || right.isRelative
       }
