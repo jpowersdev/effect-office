@@ -308,6 +308,45 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     }
     return undefined
   }
+  const boundsOf = (c: CalcVal, kind: "upper" | "lower"): ReadonlyArray<LinExpr> =>
+    kind === "upper"
+      ? (c.upperBounds ?? (c.rel.has("?") ? [] : [c]))
+      : (c.lowerBounds ?? (c.rel.has("?") ? [] : [c]))
+  const combineLinBounds = (
+    as: ReadonlyArray<LinExpr>,
+    bs: ReadonlyArray<LinExpr>,
+    sign: 1n | -1n
+  ): ReadonlyArray<LinExpr> | undefined => {
+    if (as.length === 0 || bs.length === 0) return undefined
+    const out: Array<LinExpr> = []
+    for (const a of as) {
+      for (const b of bs) {
+        if (out.length >= 16) return out
+        const rRel = combineRel(a.rel, b.rel, sign)
+        const rNum = reduceRat(a.num * b.den + sign * b.num * a.den, a.den * b.den)
+        if (rRel !== undefined && rNum !== undefined) {
+          out.push({ num: rNum[0], den: rNum[1], rel: rRel })
+        }
+      }
+    }
+    return out.length > 0 ? out : undefined
+  }
+  const scaleLinBounds = (
+    bs: ReadonlyArray<LinExpr>,
+    fn: bigint,
+    fd: bigint
+  ): ReadonlyArray<LinExpr> | undefined => {
+    if (bs.length === 0) return undefined
+    const out: Array<LinExpr> = []
+    for (const b of bs) {
+      const rRel = scaleRel(b.rel, fn, fd)
+      const rNum = reduceRat(b.num * fn, b.den * fd)
+      if (rRel !== undefined && rNum !== undefined) {
+        out.push({ num: rNum[0], den: rNum[1], rel: rRel })
+      }
+    }
+    return out.length > 0 ? out : undefined
+  }
   const collectBounds = (list: ReadonlyArray<CalcVal>, kind: "upper" | "lower"): ReadonlyArray<LinExpr> => {
     const out: Array<LinExpr> = []
     for (const item of list) {
@@ -538,12 +577,23 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       const right = parseTerm(depth)
       if (right === undefined || left.isLength !== right.isLength) return undefined
       if (left.rel.has("?") || right.rel.has("?")) {
+        const sign: 1n | -1n = op === "+" ? 1n : -1n
         left = {
           num: 0n,
           den: 1n,
           rel: unknownRel,
           lo: op === "+" ? addOptRat(left.lo, right.lo) : subOptRat(left.lo, right.hi),
           hi: op === "+" ? addOptRat(left.hi, right.hi) : subOptRat(left.hi, right.lo),
+          upperBounds: combineLinBounds(
+            boundsOf(left, "upper"),
+            boundsOf(right, op === "+" ? "upper" : "lower"),
+            sign
+          ),
+          lowerBounds: combineLinBounds(
+            boundsOf(left, "lower"),
+            boundsOf(right, op === "+" ? "lower" : "upper"),
+            sign
+          ),
           isLength: left.isLength
         }
       } else {
@@ -593,6 +643,8 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
             rel: unknownRel,
             lo: mulOptRat(isNeg ? lenFactor.hi : lenFactor.lo, numFactor.num, numFactor.den),
             hi: mulOptRat(isNeg ? lenFactor.lo : lenFactor.hi, numFactor.num, numFactor.den),
+            upperBounds: scaleLinBounds(boundsOf(lenFactor, isNeg ? "lower" : "upper"), numFactor.num, numFactor.den),
+            lowerBounds: scaleLinBounds(boundsOf(lenFactor, isNeg ? "upper" : "lower"), numFactor.num, numFactor.den),
             isLength: left.isLength || right.isLength
           }
         } else {
@@ -616,6 +668,8 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
             rel: unknownRel,
             lo: mulOptRat(isNeg ? left.hi : left.lo, right.den, right.num),
             hi: mulOptRat(isNeg ? left.lo : left.hi, right.den, right.num),
+            upperBounds: scaleLinBounds(boundsOf(left, isNeg ? "lower" : "upper"), right.den, right.num),
+            lowerBounds: scaleLinBounds(boundsOf(left, isNeg ? "upper" : "lower"), right.den, right.num),
             isLength: left.isLength
           }
         } else {

@@ -1993,10 +1993,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const distributeShift = (
                   subset: ReadonlyArray<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
                 ): boolean => {
+                  let fixedShift = 0n
                   let rMinSum = 0n
                   let rMaxSum = 0n
                   const rBounds: Array<{ readonly key: string; readonly abs: bigint; minS: bigint; maxS: bigint }> = []
                   for (const item of subset) {
+                    if (handledRestKeys.has(item.key)) {
+                      fixedShift += shiftByKey.get(item.key) ?? 0n
+                      continue
+                    }
                     const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
                     const maxRaw = item.abs - floor
                     const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
@@ -2005,9 +2010,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     rMaxSum += maxS
                     rBounds.push({ key: item.key, abs: item.abs, minS, maxS })
                   }
-                  if (pairShift < rMinSum || pairShift > rMaxSum) return false
+                  if (rBounds.length === 0) return false
+                  const remShift = pairShift - fixedShift
+                  if (remShift < rMinSum || remShift > rMaxSum) return false
                   const chosenShifts = Arr.map(rBounds, (b) => b.minS)
-                  let extra = pairShift - rMinSum
+                  let extra = remShift - rMinSum
                   // Distribute extra evenly across entries so equal magnitudes receive equal shifts
                   while (extra > 0n) {
                     let activeCount = 0n
@@ -2063,26 +2070,34 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                     if (groups.length <= 16) {
                       const picked: Array<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }> = []
                       let visits = 0
-                      const searchGroups = (gIdx: number, accSum: bigint): boolean => {
+                      const searchGroups = (gIdx: number, accSum: bigint, hasUnhandled: boolean): boolean => {
                         if (++visits > 20000) return false
-                        if (picked.length >= 2) {
+                        if (picked.length >= 2 && hasUnhandled) {
                           const d = singleAbs > accSum ? singleAbs - accSum : accSum - singleAbs
                           if (d <= nonOverSum && distributeShift(picked)) return true
                         }
                         if (gIdx >= groups.length) return false
                         const [absVal, items] = groups[gIdx]!
-                        const avail = Arr.filter(items, (it) => !handledRestKeys.has(it.key))
-                        // Try taking cnt items from this group (from avail.length down to 0)
-                        for (let cnt = avail.length; cnt >= 0; cnt--) {
+                        // Prefer unhandled items first within each group so overlapping subsets still find unhandled members
+                        const ordered = [
+                          ...Arr.filter(items, (it) => !handledRestKeys.has(it.key)),
+                          ...Arr.filter(items, (it) => handledRestKeys.has(it.key))
+                        ]
+                        for (let cnt = ordered.length; cnt >= 0; cnt--) {
                           const nextSum = accSum + absVal * BigInt(cnt)
                           if (nextSum > singleAbs + nonOverSum) continue
-                          for (let c = 0; c < cnt; c++) picked.push(avail[c]!)
-                          if (searchGroups(gIdx + 1, nextSum)) return true
+                          let nextUnhandled = hasUnhandled
+                          for (let c = 0; c < cnt; c++) {
+                            const it = ordered[c]!
+                            picked.push(it)
+                            if (!handledRestKeys.has(it.key)) nextUnhandled = true
+                          }
+                          if (searchGroups(gIdx + 1, nextSum, nextUnhandled)) return true
                           picked.length -= cnt
                         }
                         return false
                       }
-                      while (searchGroups(0, 0n)) {
+                      while (searchGroups(0, 0n, false)) {
                         picked.length = 0
                       }
                     }
