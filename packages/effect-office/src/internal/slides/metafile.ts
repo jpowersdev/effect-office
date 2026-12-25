@@ -626,6 +626,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let inPath = false
   let pathAtCp = false
   let pathParts: Array<string> = []
+  const pathArcTurns = new Map<string, { readonly ccwLoop: string; readonly cwLoop: string; turns: bigint }>()
 
   const emit = (el: string) => {
     if (el === "") return
@@ -1364,7 +1365,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 ? `L${shown(spx)} ${shown(spy)}`
                 : `M${shown(cpx)} ${shown(cpy)}L${shown(spx)} ${shown(spy)}`
             ]
-            const drawArcSegs = (startRad: number, deltaRad: number) => {
+            const buildArcSegs = (startRad: number, deltaRad: number, target: Array<string>) => {
               if (deltaRad === 0) return
               const segs = Math.max(1, Math.ceil(Math.abs(deltaRad) / (Math.PI / 2)))
               const step = deltaRad / segs
@@ -1379,20 +1380,41 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 const [c1x, c1y] = mapPt(state, acx + radius * (cos0 - k * sin0), acy + radius * (sin0 + k * cos0))
                 const [c2x, c2y] = mapPt(state, acx + radius * (cos1 + k * sin1), acy + radius * (sin1 - k * cos1))
                 const [ex, ey] = mapPt(state, acx + radius * cos1, acy + radius * sin1)
-                parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
+                target.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
               }
             }
-            if (absSweep >= 360) {
-              const turnsToDraw = absSweep < 360 * 64
-                ? Math.trunc(absSweep / 360)
-                : (absSweep % 720) >= 360
-                ? 63
-                : 64
-              for (let t = 0; t < turnsToDraw; t++) {
-                drawArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI)
+            if (inPath) {
+              if (absSweep >= 360) {
+                const fullTurns = BigInt(Math.trunc(absSweep)) / 360n
+                const signedTurns = sweepDeg > 0 ? fullTurns : -fullTurns
+                const [scx, scy] = mapPt(state, acx, acy)
+                const [srx, sry] = mapPt(state, acx + radius, acy)
+                const [sux, suy] = mapPt(state, acx, acy + radius)
+                const key = `${shown(scx)},${shown(scy)},${shown(srx)},${shown(sry)},${shown(sux)},${shown(suy)}`
+                const existing = pathArcTurns.get(key)
+                if (existing !== undefined) {
+                  existing.turns += signedTurns
+                } else {
+                  const ccwParts: Array<string> = [`M${shown(srx)} ${shown(sry)}`]
+                  buildArcSegs(0, -2 * Math.PI, ccwParts)
+                  ccwParts.push("Z")
+                  const cwParts: Array<string> = [`M${shown(srx)} ${shown(sry)}`]
+                  buildArcSegs(0, 2 * Math.PI, cwParts)
+                  cwParts.push("Z")
+                  pathArcTurns.set(key, {
+                    ccwLoop: Arr.join(ccwParts, ""),
+                    cwLoop: Arr.join(cwParts, ""),
+                    turns: signedTurns
+                  })
+                }
               }
+              buildArcSegs(a1, remDelta, parts)
+            } else {
+              if (absSweep >= 360) {
+                buildArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI, parts)
+              }
+              buildArcSegs(a1, remDelta, parts)
             }
-            drawArcSegs(a1, remDelta)
             const d = Arr.join(parts, "")
             state.cx = endLogX
             state.cy = endLogY
@@ -1599,8 +1621,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         inPath = true
         pathAtCp = false
         pathParts = []
+        pathArcTurns.clear()
         break
       case 60: // EMR_ENDPATH
+        if (inPath && pathArcTurns.size > 0) {
+          for (const entry of pathArcTurns.values()) {
+            if (entry.turns === 0n) {
+              pathParts.push(entry.ccwLoop, entry.cwLoop)
+            } else {
+              const absT = entry.turns < 0n ? -entry.turns : entry.turns
+              const loop = entry.turns > 0n ? entry.ccwLoop : entry.cwLoop
+              const count = absT <= 64n ? Number(absT) : absT % 2n === 0n ? 2 : 1
+              for (let t = 0; t < count; t++) pathParts.push(loop)
+            }
+          }
+          pathArcTurns.clear()
+        }
         inPath = false
         pathAtCp = false
         break
@@ -1608,6 +1644,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         inPath = false
         pathAtCp = false
         pathParts = []
+        pathArcTurns.clear()
         break
       case 61: // EMR_CLOSEFIGURE
         if (inPath) {

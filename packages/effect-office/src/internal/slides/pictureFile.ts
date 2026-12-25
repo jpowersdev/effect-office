@@ -5,6 +5,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Base64 from "effect/encoding/Base64"
+import * as Num from "effect/Number"
 import * as Option from "effect/Option"
 import * as Str from "effect/String"
 import type { Color } from "../colorGlyphs/paint.ts"
@@ -34,6 +35,76 @@ const trimCssSep = (s: string): string => {
   return Str.slice(start, end)(s)
 }
 
+const unescapeCssIdent = (s: string): string | undefined => {
+  if (!Str.includes("\\")(s)) return s
+  const out: Array<string> = []
+  let i = 0
+  const n = s.length
+  while (i < n) {
+    const ch = s[i]!
+    if (ch === "\\") {
+      if (i + 1 >= n) return undefined
+      const next = s[i + 1]!
+      if (next === "\n" || next === "\r" || next === "\f") return undefined
+      const hexMatch = /^[0-9a-fA-F]{1,6}/.exec(Str.slice(i + 1, i + 7)(s))
+      if (hexMatch !== null) {
+        const cp = Number.parseInt(hexMatch[0], 16)
+        out.push(
+          cp > 0 && cp <= 0x10ffff && !Num.between(cp, { minimum: 0xd800, maximum: 0xdfff })
+            ? String.fromCodePoint(cp)
+            : "\ufffd"
+        )
+        i += 1 + hexMatch[0].length
+        if (i < n && s[i] === "\r" && i + 1 < n && s[i + 1] === "\n") i += 2
+        else if (i < n && isCssWs(s[i]!)) i++
+      } else {
+        out.push(next)
+        i += 2
+      }
+    } else {
+      out.push(ch)
+      i++
+    }
+  }
+  return Arr.join(out, "")
+}
+
+const readCssIdent = (src: string, start: number): { readonly ident: string; readonly end: number } | undefined => {
+  const out: Array<string> = []
+  let i = start
+  const n = src.length
+  while (i < n) {
+    const ch = src[i]!
+    if (ch === "\\") {
+      if (i + 1 >= n) return undefined
+      const next = src[i + 1]!
+      if (next === "\n" || next === "\r" || next === "\f") return undefined
+      const hexMatch = /^[0-9a-fA-F]{1,6}/.exec(Str.slice(i + 1, i + 7)(src))
+      if (hexMatch !== null) {
+        const cp = Number.parseInt(hexMatch[0], 16)
+        out.push(
+          cp > 0 && cp <= 0x10ffff && !Num.between(cp, { minimum: 0xd800, maximum: 0xdfff })
+            ? String.fromCodePoint(cp)
+            : "\ufffd"
+        )
+        i += 1 + hexMatch[0].length
+        if (i < n && src[i] === "\r" && i + 1 < n && src[i + 1] === "\n") i += 2
+        else if (i < n && isCssWs(src[i]!)) i++
+      } else {
+        out.push(next)
+        i += 2
+      }
+    } else if (/[a-zA-Z0-9_-]/.test(ch)) {
+      out.push(ch)
+      i++
+    } else {
+      break
+    }
+  }
+  if (out.length === 0) return undefined
+  return { ident: Arr.join(out, ""), end: i }
+}
+
 const evalCssMathPx = (raw: string): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
@@ -59,19 +130,19 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (depth > 64) return undefined
     skipSep()
     if (pos >= n) return undefined
-    const rest = Str.slice(pos)(expr)
-    const fnMatch = /^(calc|min|max|clamp)\(/i.exec(rest)
-    if (fnMatch === null) return undefined
-    const fnName = Str.toLowerCase(fnMatch[1]!)
-    pos += fnMatch[0].length
+    const id = readCssIdent(expr, pos)
+    if (id === undefined || id.end >= n || expr[id.end] !== "(") return undefined
+    const fnName = Str.toLowerCase(id.ident)
+    if (fnName !== "calc" && fnName !== "min" && fnName !== "max" && fnName !== "clamp") return undefined
+    pos = id.end + 1
     const args: Array<CalcVal | undefined> = []
     while (true) {
       skipSep()
       let arg: CalcVal | undefined
       const allowNone = fnName === "clamp" && (args.length === 0 || args.length === 2)
-      const noneMatch = allowNone ? /^none(?![a-zA-Z0-9_-])/i.exec(Str.slice(pos)(expr)) : null
-      if (noneMatch !== null) {
-        pos += noneMatch[0].length
+      const noneId = allowNone ? readCssIdent(expr, pos) : undefined
+      if (noneId !== undefined && Str.toLowerCase(noneId.ident) === "none") {
+        pos = noneId.end
         arg = undefined
       } else {
         arg = parseExpr(depth + 1)
@@ -192,9 +263,13 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (depth > 64) return undefined
     skipSep()
     if (pos >= n) return undefined
-    const rest = Str.slice(pos)(expr)
-    if (/^(?:calc|min|max|clamp)\(/i.test(rest)) {
-      return parseMathFn(depth)
+    const fnPeek = readCssIdent(expr, pos)
+    if (fnPeek !== undefined && fnPeek.end < n && expr[fnPeek.end] === "(") {
+      const fnLower = Str.toLowerCase(fnPeek.ident)
+      if (fnLower === "calc" || fnLower === "min" || fnLower === "max" || fnLower === "clamp") {
+        return parseMathFn(depth)
+      }
+      return undefined
     }
     if (expr[pos] === "(") {
       pos++
@@ -204,20 +279,35 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       pos++
       return inner
     }
-    const m =
-      /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(%|px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh|vmin|vmax)?(?![a-zA-Z0-9_%-])/i
-        .exec(rest)
-    if (m === null) return undefined
-    pos += m[0].length
-    const v = Number(m[1])
+    const rest = Str.slice(pos)(expr)
+    const numMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(rest)
+    if (numMatch === null) return undefined
+    pos += numMatch[0].length
+    const v = Number(numMatch[1])
     if (!Number.isFinite(v)) return undefined
-    if (m[2] === undefined) return { value: v, isLength: false, isRelative: false }
-    const unit = Str.toLowerCase(m[2])
+    let rawUnit: string | undefined
+    if (pos < n && expr[pos] === "%") {
+      rawUnit = "%"
+      pos++
+    } else if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
+      const unitId = readCssIdent(expr, pos)
+      if (unitId === undefined) return undefined
+      rawUnit = unitId.ident
+      pos = unitId.end
+    }
+    if (rawUnit === undefined) return { value: v, isLength: false, isRelative: false }
+    const unit = Str.toLowerCase(rawUnit)
     if (
       unit === "%" || unit === "em" || unit === "rem" || unit === "ex" || unit === "ch" ||
       unit === "vw" || unit === "vh" || unit === "vmin" || unit === "vmax"
     ) {
       return { value: v, isLength: true, isRelative: true }
+    }
+    if (
+      unit !== "px" && unit !== "pt" && unit !== "pc" && unit !== "in" &&
+      unit !== "cm" && unit !== "mm" && unit !== "q"
+    ) {
+      return undefined
     }
     const px = unit === "pt"
       ? v * 96 / 72
@@ -244,18 +334,24 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
 
 const svgLengthPx = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined
-  const m = /^[ \t\n\r\f]*\+?((\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?[ \t\n\r\f]*$/i.exec(raw)
-  if (m === null) return undefined
-  const v = Number(m[1])
+  const trimmed = trimCssSep(raw)
+  const numMatch = /^\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(trimmed)
+  if (numMatch === null) return undefined
+  const v = Number(numMatch[1])
   if (!Number.isFinite(v) || v <= 0) return undefined
-  const unit = m[3] === undefined ? "px" : Str.toLowerCase(m[3])
+  const rest = Str.slice(numMatch[0].length)(trimmed)
+  if (rest === "") return v
+  const unitId = readCssIdent(rest, 0)
+  if (unitId === undefined || unitId.end !== rest.length) return undefined
+  const unit = Str.toLowerCase(unitId.ident)
+  if (unit === "px") return v
   if (unit === "pt") return v * 96 / 72
   if (unit === "pc") return v * 16
   if (unit === "in") return v * 96
   if (unit === "cm") return v * 96 / 2.54
   if (unit === "mm") return v * 96 / 25.4
   if (unit === "q") return v * 96 / 101.6
-  return v
+  return undefined
 }
 
 const decodeXmlChars = (s: string | undefined): string | undefined => {
@@ -431,7 +527,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let hAttr: string | undefined
   let vb: string | undefined
   let styleAttr: string | undefined
-  const attrRe = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  const attrRe = /(?:^|\s)([^\s=/>"'<]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
   let m: RegExpExecArray | null
   while ((m = attrRe.exec(tag)) !== null) {
     const name = m[1]!
@@ -450,22 +546,40 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     for (const decl of splitCssDeclarations(styleDecoded)) {
       const colon = Str.indexOf(":")(decl)
       if (Option.isNone(colon)) continue
-      const prop = Str.toLowerCase(trimCssSep(Str.slice(0, colon.value)(decl)))
+      const propRaw = unescapeCssIdent(trimCssSep(Str.slice(0, colon.value)(decl)))
+      if (propRaw === undefined) continue
+      const prop = Str.toLowerCase(propRaw)
       if (prop !== "width" && prop !== "height") continue
       const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
       const bang = Str.indexOf("!")(rawVal)
       let imp = false
       let valStr = rawVal
       if (Option.isSome(bang)) {
-        if (Str.toLowerCase(trimCssSep(Str.slice(bang.value + 1)(rawVal))) !== "important") continue
+        const impRaw = unescapeCssIdent(trimCssSep(Str.slice(bang.value + 1)(rawVal)))
+        if (impRaw === undefined || Str.toLowerCase(impRaw) !== "important") continue
         imp = true
         valStr = trimCssSep(Str.slice(0, bang.value)(rawVal))
       }
-      const lowerVal = Str.toLowerCase(valStr)
-      const isRelative = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:%|em|rem|ex|ch|vw|vh|vmin|vmax)$/i.test(lowerVal)
+      const kwId = readCssIdent(valStr, 0)
+      const kw = kwId !== undefined && kwId.end === valStr.length ? Str.toLowerCase(kwId.ident) : ""
+      let isRelative = false
+      const relNum = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(valStr)
+      if (relNum !== null) {
+        const unitRest = Str.slice(relNum[0].length)(valStr)
+        if (unitRest === "%") {
+          isRelative = true
+        } else {
+          const uId = readCssIdent(unitRest, 0)
+          if (uId !== undefined && uId.end === unitRest.length) {
+            const u = Str.toLowerCase(uId.ident)
+            isRelative = u === "em" || u === "rem" || u === "ex" || u === "ch" || u === "vw" || u === "vh" ||
+              u === "vmin" || u === "vmax"
+          }
+        }
+      }
       const parsedVal: number | "auto" | undefined =
-        isRelative || lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
-          lowerVal === "revert" || lowerVal === "revert-layer"
+        isRelative || kw === "auto" || kw === "initial" || kw === "unset" || kw === "inherit" ||
+          kw === "revert" || kw === "revert-layer"
           ? "auto"
           : svgLengthPx(valStr) ?? evalCssMathPx(valStr)
       if (parsedVal === undefined) continue
