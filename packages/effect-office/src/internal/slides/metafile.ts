@@ -24,6 +24,7 @@ interface Pen {
   readonly width: number
   readonly color: string
   readonly cosmetic?: boolean | undefined
+  readonly dash?: ReadonlyArray<number> | undefined
 }
 
 interface Brush {
@@ -174,8 +175,12 @@ const scaleLen = (s: DcState, len: number): number => {
   return Math.abs(len) * world * (sx + sy) / 2
 }
 
-const penDash = (style: number, w: number): string => {
-  const ps = style & 0x0f
+const penDash = (s: DcState, w: number): string => {
+  const ps = s.pen.style & 0x0f
+  if (ps === 7 && s.pen.dash !== undefined && s.pen.dash.length > 0) {
+    const scaled = Arr.map(s.pen.dash, (d) => shown(s.pen.cosmetic === true ? d : scaleLen(s, d)))
+    return ` stroke-dasharray="${Arr.join(scaled, " ")}"`
+  }
   if (ps === 1) return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)}"`
   if (ps === 2) return ` stroke-dasharray="${shown(w)} ${shown(w * 2)}"`
   if (ps === 3) return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)} ${shown(w)} ${shown(w * 2)}"`
@@ -200,7 +205,7 @@ const strokeAttrs = (s: DcState, minWidth: number): string => {
   const miter = join === "miter" ? ` stroke-miterlimit="${shown(s.miterLimit)}"` : ""
   return ` stroke="${s.pen.color}" stroke-width="${
     shown(w)
-  }" stroke-linecap="${cap}" stroke-linejoin="${join}"${miter}${penDash(s.pen.style, w)}`
+  }" stroke-linecap="${cap}" stroke-linejoin="${join}"${miter}${penDash(s, w)}`
 }
 
 const fillAttrs = (s: DcState): string => {
@@ -935,7 +940,23 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const style = view.getUint32(off + 28, true)
           const width = view.getUint32(off + 32, true)
           const color = colorRef(view.getUint32(off + 40, true))
-          objects.set(ih, { _tag: "Pen", style, width, color, cosmetic: (style & 0x000f0000) === 0 || width === 0 })
+          const numEntries = view.getUint32(off + 48, true)
+          let dash: Array<number> | undefined
+          if ((style & 0x0f) === 7 && numEntries > 0) {
+            const avail = Math.min(numEntries, Math.floor(Math.max(0, end - (off + 52)) / 4))
+            if (avail > 0) {
+              dash = []
+              for (let i = 0; i < avail; i++) dash.push(view.getUint32(off + 52 + i * 4, true))
+            }
+          }
+          objects.set(ih, {
+            _tag: "Pen",
+            style,
+            width,
+            color,
+            cosmetic: (style & 0x000f0000) === 0 || width === 0,
+            dash
+          })
         }
         break
       case 39: // EMR_CREATEBRUSHINDIRECT

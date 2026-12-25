@@ -201,6 +201,7 @@ const markerMarkup = (
   const r = Math.max(0.5, sizePt / 2)
   const box: Rect = { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }
   const strokeOnly = (p: Path): string => {
+    if (line === undefined && fill._tag === "None") return ""
     const stroke = line ?? defaultLine(mainColor(fill) ?? { red: 68, green: 114, blue: 196, alpha: 1 }, 1.5)
     return strokeMarkup(canvas, p, stroke, box, 0)
   }
@@ -955,11 +956,12 @@ export const drawChart = (
               (plot.kind === "radar" && plot.radarStyle !== "filled")
             const scatterShowsMarker = plot.kind === "scatter" &&
               (Str.includes("Marker")(plot.scatterStyle) || plot.scatterStyle === "marker")
-            const markerSym = isLine
+            const radarShowsMarker = plot.kind === "radar" && plot.radarStyle === "marker"
+            const markerSym = isLine && (plot.kind !== "radar" || radarShowsMarker)
               ? s.marker?.symbol === "none"
                 ? undefined
                 : s.marker?.symbol === "auto" || s.marker?.symbol === undefined
-                ? (scatterShowsMarker || (plot.kind !== "scatter" && plot.showMarkers)
+                ? (scatterShowsMarker || radarShowsMarker || (plot.kind === "line" && plot.showMarkers)
                   ? autoSymbols[cIdx % autoSymbols.length]
                   : undefined)
                 : s.marker.symbol
