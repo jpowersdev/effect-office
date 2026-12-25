@@ -621,24 +621,33 @@ const valueBoundsFor = (
       push(0)
       const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       const totals = scaledCatTotals(plot.series, count)
+      const signedSplit = plot.kind === "bar"
       for (let i = 0; i < count; i++) {
         const [total, scale] = totals[i]!
         if (total === 0) continue
         let posSum = 0
         let negSum = 0
+        let cum = 0
         for (const s of plot.series) {
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
           const share = (v / scale) / total
-          if (v >= 0) {
-            posSum += share
-            if (isLogAxis) push(posSum)
+          if (signedSplit) {
+            if (v >= 0) {
+              posSum += share
+              if (isLogAxis) push(posSum)
+            } else {
+              negSum += share
+            }
           } else {
-            negSum += share
+            cum += share
+            push(cum)
           }
         }
-        push(posSum)
-        push(negSum)
+        if (signedSplit) {
+          push(posSum)
+          push(negSum)
+        }
       }
       continue
     }

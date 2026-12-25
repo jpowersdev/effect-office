@@ -385,10 +385,34 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
       const y2 = points[at++]!
       const x3 = points[at++]!
       const y3 = points[at++]!
+      const [nx0, ny0] = map(curX, curY)
       const [nx1, ny1] = map(x1, y1)
       const [nx2, ny2] = map(x2, y2)
       const [nx3, ny3] = map(x3, y3)
-      out.cubic(nx1, ny1, nx2, ny2, nx3, ny3)
+      const evalCubic = (p0: number, p1: number, p2: number, p3: number, t: number): number => {
+        const u = 1 - t
+        return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
+      }
+      let needsSubdiv = false
+      for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
+        const [wx, wy] = map(evalCubic(curX, x1, x2, x3, t), evalCubic(curY, y1, y2, y3, t))
+        const cx = evalCubic(nx0, nx1, nx2, nx3, t)
+        const cy = evalCubic(ny0, ny1, ny2, ny3, t)
+        if (Math.hypot(wx - cx, wy - cy) > 0.25) {
+          needsSubdiv = true
+          break
+        }
+      }
+      if (needsSubdiv) {
+        const steps = 24
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps
+          const [wx, wy] = map(evalCubic(curX, x1, x2, x3, t), evalCubic(curY, y1, y2, y3, t))
+          out.line(wx, wy)
+        }
+      } else {
+        out.cubic(nx1, ny1, nx2, ny2, nx3, ny3)
+      }
       curX = x3
       curY = y3
     } else {

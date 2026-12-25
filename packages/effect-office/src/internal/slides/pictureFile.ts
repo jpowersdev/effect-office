@@ -128,6 +128,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let wAttr: string | undefined
   let hAttr: string | undefined
   let vb: string | undefined
+  let styleAttr: string | undefined
   const attrRe = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
   let m: RegExpExecArray | null
   while ((m = attrRe.exec(tag)) !== null) {
@@ -136,9 +137,22 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (name === "width") wAttr = val
     else if (name === "height") hAttr = val
     else if (name === "viewbox") vb = val
+    else if (name === "style") styleAttr = val
   }
-  const w = svgLengthPx(decodeXmlChars(wAttr))
-  const h = svgLengthPx(decodeXmlChars(hAttr))
+  let styleW: string | undefined
+  let styleH: string | undefined
+  const styleDecoded = decodeXmlChars(styleAttr)
+  if (styleDecoded !== undefined) {
+    for (const decl of Str.split(";")(styleDecoded)) {
+      const sm = /^\s*(width|height)\s*:\s*([^!]+?)(?:\s*!important)?\s*$/i.exec(decl)
+      if (sm !== null) {
+        if (Str.toLowerCase(sm[1]!) === "width") styleW = sm[2]
+        else styleH = sm[2]
+      }
+    }
+  }
+  const w = svgLengthPx(styleW) ?? svgLengthPx(decodeXmlChars(wAttr))
+  const h = svgLengthPx(styleH) ?? svgLengthPx(decodeXmlChars(hAttr))
   if (w !== undefined && h !== undefined) return [w, h]
   const vbDecoded = decodeXmlChars(vb)
   if (vbDecoded !== undefined) {

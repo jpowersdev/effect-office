@@ -1285,6 +1285,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const r = state.clipRect[2] + dx
               const b = state.clipRect[3] + dy
               state.clipRect = [l, t, r, b]
+              state.maskMinX = Math.min(state.maskMinX, l)
+              state.maskMinY = Math.min(state.maskMinY, t)
+              state.maskMaxX = Math.max(state.maskMaxX, r)
+              state.maskMaxY = Math.max(state.maskMaxY, b)
               const id = `c${clipCount++}`
               defs.push(
                 `<clipPath id="${id}"><rect x="${shown(l)}" y="${shown(t)}" width="${
