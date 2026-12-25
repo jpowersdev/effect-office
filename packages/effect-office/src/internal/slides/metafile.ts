@@ -86,6 +86,12 @@ interface DcState {
   maskMinY: number
   maskMaxX: number
   maskMaxY: number
+  metaClips: ReadonlyArray<{
+    readonly clipId: string | undefined
+    readonly maskId: string | undefined
+    readonly offX: number
+    readonly offY: number
+  }>
 }
 
 const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000", cosmetic: true }
@@ -160,7 +166,8 @@ const makeState = (): DcState => ({
   maskMinX: 0,
   maskMinY: 0,
   maskMaxX: 0,
-  maskMaxY: 0
+  maskMaxY: 0,
+  metaClips: []
 })
 
 const mapPt = (s: DcState, x: number, y: number): readonly [number, number] => {
@@ -667,18 +674,29 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   let pathConnDy = 0
   let pathConnCollinear = true
 
+  const applyClipLayer = (
+    el: string,
+    clipId: string | undefined,
+    maskId: string | undefined,
+    offX: number,
+    offY: number
+  ): string => {
+    if (clipId === undefined && maskId === undefined) return el
+    if (offX !== 0 || offY !== 0) {
+      const inner = `<g transform="translate(${shown(-offX)} ${shown(-offY)})">${el}</g>`
+      return `<g transform="translate(${shown(offX)} ${shown(offY)})">${wrapClip(inner, clipId, maskId)}</g>`
+    }
+    return wrapClip(el, clipId, maskId)
+  }
+
   const emit = (el: string) => {
     if (el === "") return
-    if ((state.clipOffX !== 0 || state.clipOffY !== 0) && (state.clipId !== undefined || state.maskId !== undefined)) {
-      const dx = state.clipOffX
-      const dy = state.clipOffY
-      const inner = `<g transform="translate(${shown(-dx)} ${shown(-dy)})">${el}</g>`
-      body.push(
-        `<g transform="translate(${shown(dx)} ${shown(dy)})">${wrapClip(inner, state.clipId, state.maskId)}</g>`
-      )
-    } else {
-      body.push(wrapClip(el, state.clipId, state.maskId))
+    let out = applyClipLayer(el, state.clipId, state.maskId, state.clipOffX, state.clipOffY)
+    for (let i = state.metaClips.length - 1; i >= 0; i--) {
+      const mc = state.metaClips[i]!
+      out = applyClipLayer(out, mc.clipId, mc.maskId, mc.offX, mc.offY)
     }
+    body.push(out)
   }
 
   const resetMaskBounds = () => {
@@ -3436,6 +3454,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const rule = state.polyFillMode === 2 ? "nonzero" : "evenodd"
           applyEmfClip(d, rule, iMode)
           pathParts = []
+        }
+        break
+      case 28: // EMR_SETMETARGN
+        if (state.clipId !== undefined || state.maskId !== undefined) {
+          state.metaClips = [
+            ...state.metaClips,
+            { clipId: state.clipId, maskId: state.maskId, offX: state.clipOffX, offY: state.clipOffY }
+          ]
+          state.clipId = undefined
+          state.maskId = undefined
+          state.clipRect = undefined
+          state.clipOffX = 0
+          state.clipOffY = 0
+          resetMaskBounds()
         }
         break
       case 26: // EMR_OFFSETCLIPRGN
