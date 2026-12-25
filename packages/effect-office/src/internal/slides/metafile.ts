@@ -1973,46 +1973,57 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       restMany.push(item)
                     }
                   }
-                  let restHandled = false
+                  const handledRestKeys = new Set<string>()
+                  const distributeShift = (
+                    subset: ReadonlyArray<{ readonly key: string; readonly needed: bigint; readonly abs: bigint }>
+                  ): boolean => {
+                    let rMinSum = 0n
+                    let rMaxSum = 0n
+                    const rBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
+                    for (const item of subset) {
+                      const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                      const maxRaw = item.abs - floor
+                      const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
+                      if (maxS < minS) return false
+                      rMinSum += minS
+                      rMaxSum += maxS
+                      rBounds.push({ key: item.key, minS, maxS })
+                    }
+                    if (pairShift < rMinSum || pairShift > rMaxSum) return false
+                    let extra = pairShift - rMinSum
+                    for (const b of rBounds) {
+                      const room = b.maxS - b.minS
+                      const add = extra < room ? extra : room
+                      shiftByKey.set(b.key, b.minS + add)
+                      handledRestKeys.add(b.key)
+                      extra -= add
+                    }
+                    return true
+                  }
                   if (restMany.length >= 2) {
                     let restAbsSum = 0n
                     for (const item of restMany) restAbsSum += item.abs
-                    const diff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
-                    if (diff <= nonOverSum) {
-                      let rMinSum = 0n
-                      let rMaxSum = 0n
-                      const rBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
-                      let rFeasible = true
-                      for (const item of restMany) {
-                        const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                        const maxRaw = item.abs - floor
-                        const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
-                        if (maxS < minS) {
-                          rFeasible = false
-                          break
+                    const fullDiff = singleAbs > restAbsSum ? singleAbs - restAbsSum : restAbsSum - singleAbs
+                    if (fullDiff <= nonOverSum) {
+                      distributeShift(restMany)
+                    } else {
+                      // Check if any pair in restMany cancels singleAbs
+                      for (let a = 0; a < restMany.length; a++) {
+                        if (handledRestKeys.has(restMany[a]!.key)) continue
+                        for (let b = a + 1; b < restMany.length; b++) {
+                          if (handledRestKeys.has(restMany[b]!.key)) continue
+                          const pairSum = restMany[a]!.abs + restMany[b]!.abs
+                          const pairDiff = singleAbs > pairSum ? singleAbs - pairSum : pairSum - singleAbs
+                          if (pairDiff <= nonOverSum && distributeShift([restMany[a]!, restMany[b]!])) break
                         }
-                        rMinSum += minS
-                        rMaxSum += maxS
-                        rBounds.push({ key: item.key, minS, maxS })
-                      }
-                      if (rFeasible && pairShift >= rMinSum && pairShift <= rMaxSum) {
-                        let extra = pairShift - rMinSum
-                        for (const b of rBounds) {
-                          const room = b.maxS - b.minS
-                          const add = extra < room ? extra : room
-                          shiftByKey.set(b.key, b.minS + add)
-                          extra -= add
-                        }
-                        restHandled = true
                       }
                     }
                   }
-                  if (!restHandled) {
-                    for (const item of restMany) {
-                      let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                      if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
-                      if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
-                    }
+                  for (const item of restMany) {
+                    if (handledRestKeys.has(item.key)) continue
+                    let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                    if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
+                    if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
                   canUniformShift = true
                 }

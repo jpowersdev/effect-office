@@ -345,6 +345,9 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (minArg !== undefined && maxArg !== undefined && sameRel(minArg, maxArg) && cmpCalc(minArg, maxArg) >= 0) {
         return minArg
       }
+      if (minArg !== undefined && sameRel(minArg, valArg) && cmpCalc(minArg, valArg) >= 0) {
+        return minArg
+      }
       const allSameRel = (minArg === undefined || sameRel(minArg, valArg)) &&
         (maxArg === undefined || sameRel(maxArg, valArg))
       if (!allSameRel) {
