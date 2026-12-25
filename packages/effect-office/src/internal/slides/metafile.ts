@@ -2521,7 +2521,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   }
                   let unshiftedRestSum = 0n
                   for (const item of restMany) {
-                    if (!handledRestKeys.has(item.key) && item.needed <= maxPerEntry) {
+                    if (!handledRestKeys.has(item.key) && item.needed <= maxPerEntry && item.abs * 2n < pairTarget) {
                       unshiftedRestSum += item.abs
                     }
                   }
@@ -2534,22 +2534,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       continue
                     }
                     let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                    if (s > 0n) {
-                      const res = item.abs - s
-                      const dist = res > pairTarget ? res - pairTarget : pairTarget - res
-                      if (dist <= collideMargin) {
-                        // Move residual strictly below pairTarget - collideMargin to avoid cancelling
-                        // with pairTarget + any combination of non-overflowing arcs, unshifted rest, or non-arc polygons.
-                        const desired = pairTarget - collideMargin - 2n
-                        if (desired >= 2n && item.abs > desired) {
-                          const bumped = ((item.abs - desired + 1n) / 2n) * 2n
-                          if (item.abs - bumped >= 2n) s = bumped
-                        } else if (item.abs - (s + 2n) >= 2n) {
-                          s += 2n
-                        }
+                    const res = item.abs - s
+                    const dist = res > pairTarget ? res - pairTarget : pairTarget - res
+                    if (dist <= collideMargin) {
+                      // Move residual strictly below pairTarget - collideMargin to avoid cancelling
+                      // with pairTarget + any combination of non-overflowing arcs, unshifted rest, or non-arc polygons.
+                      const desired = pairTarget - collideMargin - 2n
+                      if (desired >= 2n && item.abs > desired) {
+                        const bumped = ((item.abs - desired + 1n) / 2n) * 2n
+                        if (item.abs - bumped >= 2n) s = bumped
+                      } else if (item.abs - (s + 2n) >= 2n) {
+                        s += 2n
                       }
-                      if (item.abs - s >= 2n) shiftByKey.set(item.key, s)
                     }
+                    if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
                   canUniformShift = true
                 }
