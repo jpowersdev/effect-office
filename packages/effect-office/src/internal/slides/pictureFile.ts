@@ -244,8 +244,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         valStr = Str.trim(Str.slice(0, bang.value)(rawVal))
       }
       const lowerVal = Str.toLowerCase(valStr)
+      const isPercent = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%$/i.test(lowerVal)
       const parsedVal: number | "auto" | undefined =
-        lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
+        isPercent || lowerVal === "auto" || lowerVal === "initial" || lowerVal === "unset" || lowerVal === "inherit" ||
           lowerVal === "revert" || lowerVal === "revert-layer"
           ? "auto"
           : svgLengthPx(valStr)

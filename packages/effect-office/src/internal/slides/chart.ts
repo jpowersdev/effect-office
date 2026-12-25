@@ -852,6 +852,9 @@ interface LegendEntry {
   readonly line: Line | undefined
   readonly showLine?: boolean | undefined
   readonly markerSymbol?: string | undefined
+  readonly markerSize?: number | undefined
+  readonly markerFill?: Fill | undefined
+  readonly markerLine?: Line | undefined
 }
 
 export const drawChart = (
@@ -966,13 +969,21 @@ export const drawChart = (
               (Str.includes("line")(plot.scatterStyle) || Str.includes("smooth")(plot.scatterStyle) ||
                 child(s.spPr, "a:ln") !== undefined)
             const showLine = plot.kind === "scatter" ? scatterShowsLine : !hasNoFillLine
+            const sFill = resolveSeriesFill(s, undefined, cIdx, drawing)
+            const sLine = resolveSeriesLine(s, undefined, cIdx, drawing, isLine && showLine ? 2 : undefined)
+            const mFill = s.marker?.spPr !== undefined ? readSpFill(s.marker.spPr, drawing, sFill) : sFill
+            const mLine = s.marker?.spPr !== undefined ? readSpLine(s.marker.spPr, drawing, sLine) : sLine
+            const mSize = s.marker?.size !== undefined ? Math.min(8, s.marker.size) : 5
             legendEntries.push({
               label: s.name || `Series ${idx + 1}`,
               kind: isLine ? "line" : "box",
-              fill: resolveSeriesFill(s, undefined, cIdx, drawing),
-              line: resolveSeriesLine(s, undefined, cIdx, drawing, isLine && showLine ? 2 : undefined),
+              fill: sFill,
+              line: sLine,
               showLine,
-              markerSymbol: markerSym
+              markerSymbol: markerSym,
+              markerSize: mSize,
+              markerFill: mFill,
+              markerLine: mLine
             })
           }
         }
@@ -1181,9 +1192,9 @@ export const drawChart = (
                   cx + swatchW / 2,
                   midY,
                   item.entry.markerSymbol,
-                  5,
-                  item.entry.fill,
-                  item.entry.line
+                  item.entry.markerSize ?? 5,
+                  item.entry.markerFill ?? item.entry.fill,
+                  item.entry.markerLine
                 )
               )
             }
@@ -1422,22 +1433,30 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   const radius = Math.max(12, Math.min(plotRect.width, plotRect.height) / 2 - labelPad)
   const dir = catAxis?.reversed === true ? -1 : 1
   const angleOf = (i: number) => dir * (i / n) * Math.PI * 2 - Math.PI / 2
-  const gridLine = defaultLine(chartGridColor(drawing.scheme), 0.75)
+  const defaultGrid = defaultLine(chartGridColor(drawing.scheme), 0.75)
+  const valGridLine = valAxis?.majorGridlines !== undefined
+    ? readSpLine(valAxis.majorGridlines.spPr, drawing, defaultGrid)
+    : defaultGrid
+  const catGridLine = catAxis?.majorGridlines !== undefined
+    ? readSpLine(catAxis.majorGridlines.spPr, drawing, defaultGrid)
+    : defaultGrid
 
   // Web gridlines
-  for (const tick of scale.ticks) {
-    const r = normalizeValue(tick, scale) * radius
-    if (r <= 0.5) continue
-    const p = new Path()
-    for (let i = 0; i < n; i++) {
-      const a = angleOf(i)
-      const px = cx + Math.cos(a) * r
-      const py = cy + Math.sin(a) * r
-      if (i === 0) p.move(px, py)
-      else p.line(px, py)
+  if (valGridLine !== undefined) {
+    for (const tick of scale.ticks) {
+      const r = normalizeValue(tick, scale) * radius
+      if (r <= 0.5) continue
+      const p = new Path()
+      for (let i = 0; i < n; i++) {
+        const a = angleOf(i)
+        const px = cx + Math.cos(a) * r
+        const py = cy + Math.sin(a) * r
+        if (i === 0) p.move(px, py)
+        else p.line(px, py)
+      }
+      p.close()
+      out.push(strokeMarkup(canvas, p, valGridLine, plotRect, 0))
     }
-    p.close()
-    out.push(strokeMarkup(canvas, p, gridLine, plotRect, 0))
   }
 
   // Spokes + category labels
@@ -1448,7 +1467,9 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   const showCatLabels = catAxis?.deleted !== true && catAxis?.tickLblPos !== "none"
   for (let i = 0; i < n; i++) {
     const a = angleOf(i)
-    out.push(lineSegment(canvas, cx, cy, cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, gridLine))
+    if (catGridLine !== undefined) {
+      out.push(lineSegment(canvas, cx, cy, cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, catGridLine))
+    }
     if (!showCatLabels) continue
     const numCat = catSeries?.categoryNumeric?.[i]
     const cat = numCat !== undefined && numCat !== null && Number.isFinite(numCat)

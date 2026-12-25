@@ -71,6 +71,7 @@ interface DcState {
   bkMode: number
   polyFillMode: number
   arcDirection: number
+  miterLimit: number
   textAlign: number
   clipId: string | undefined
   maskId: string | undefined
@@ -145,6 +146,7 @@ const makeState = (): DcState => ({
   bkMode: 2,
   polyFillMode: 1,
   arcDirection: 1,
+  miterLimit: 10,
   textAlign: 0,
   clipId: undefined,
   maskId: undefined,
@@ -195,9 +197,10 @@ const strokeAttrs = (s: DcState, minWidth: number): string => {
   const cap = capBits === 0x00000200 ? "butt" : capBits === 0x00000100 ? "square" : "round"
   const joinBits = s.pen.style & 0x0000f000
   const join = joinBits === 0x00002000 ? "miter" : joinBits === 0x00001000 ? "bevel" : "round"
-  return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="${cap}" stroke-linejoin="${join}"${
-    penDash(s.pen.style, w)
-  }`
+  const miter = join === "miter" ? ` stroke-miterlimit="${shown(s.miterLimit)}"` : ""
+  return ` stroke="${s.pen.color}" stroke-width="${
+    shown(w)
+  }" stroke-linecap="${cap}" stroke-linejoin="${join}"${miter}${penDash(s.pen.style, w)}`
 }
 
 const fillAttrs = (s: DcState): string => {
@@ -1145,6 +1148,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 57: // EMR_SETARCDIRECTION
         if (rsize >= 12) state.arcDirection = view.getUint32(off + 8, true)
+        break
+      case 58: // EMR_SETMITERLIMIT
+        if (rsize >= 12) {
+          const rawU32 = view.getUint32(off + 8, true)
+          const rawF32 = view.getFloat32(off + 8, true)
+          const ml = rawU32 > 0 && rawU32 < 0x3f800000 ? rawU32 : rawF32
+          if (Number.isFinite(ml) && ml >= 1) state.miterLimit = ml
+        }
         break
       case 45: // EMR_ARC
       case 46: // EMR_CHORD
