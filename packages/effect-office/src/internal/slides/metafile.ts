@@ -384,10 +384,16 @@ const textElement = (
   const mB = b * cos + d * sin
   const mC = -a * sin + c * cos
   const mD = -b * sin + d * cos
-  const isIdentity = Math.abs(mA - 1) < 1e-6 && Math.abs(mB) < 1e-6 && Math.abs(mC) < 1e-6 && Math.abs(mD - 1) < 1e-6
-  const scaleY = Math.hypot(mC, mD) || 1
+  const normScale = Math.hypot(mC, mD) || Math.hypot(mA, mB) || 1
+  const nA = mA / normScale
+  const nB = mB / normScale
+  const nC = mC / normScale
+  const nD = mD / normScale
+  const isIdentity = Math.abs(nA - 1) < 1e-6 && Math.abs(nB) < 1e-6 && Math.abs(nC) < 1e-6 && Math.abs(nD - 1) < 1e-6
   const rawLogSize = Math.abs(s.font.height) || 12
-  const size = Math.max(minStroke * 4 / scaleY, rawLogSize)
+  const size = Math.max(minStroke * 4, rawLogSize * normScale)
+  const scaledDx = dxLog === undefined ? undefined : Arr.map(dxLog, (v) => v * normScale)
+  const scaledDy = dyLog === undefined ? undefined : Arr.map(dyLog, (v) => v * normScale)
   const hAlign = s.textAlign & 0x06
   const alignFrac = hAlign === 0x06 ? 0.5 : hAlign === 0x02 ? 1 : 0
   let anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
@@ -400,19 +406,19 @@ const textElement = (
   const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
   let xAttr = shown(ox)
   let yAttr = shown(oy + dy)
-  const hasDx = dxLog !== undefined && dxLog.length >= trimmed.length && trimmed.length >= 1
-  const hasDy = dyLog !== undefined && dyLog.length >= trimmed.length && trimmed.length >= 1 &&
-    Arr.some(dyLog, (v) => v !== 0)
+  const hasDx = scaledDx !== undefined && scaledDx.length >= trimmed.length && trimmed.length >= 1
+  const hasDy = scaledDy !== undefined && scaledDy.length >= trimmed.length && trimmed.length >= 1 &&
+    Arr.some(scaledDy, (v) => v !== 0)
   let startU = ox
   let startV = oy
   if (hasDx || hasDy) {
     let totalDx = 0
     let totalDy = 0
-    if (dxLog !== undefined) {
-      for (let i = 0; i < dxLog.length; i++) totalDx += dxLog[i]!
+    if (scaledDx !== undefined) {
+      for (let i = 0; i < scaledDx.length; i++) totalDx += scaledDx[i]!
     }
-    if (dyLog !== undefined) {
-      for (let i = 0; i < dyLog.length; i++) totalDy += dyLog[i]!
+    if (scaledDy !== undefined) {
+      for (let i = 0; i < scaledDy.length; i++) totalDy += scaledDy[i]!
     }
     startU = ox - totalDx * alignFrac
     startV = oy - totalDy * alignFrac
@@ -420,7 +426,7 @@ const textElement = (
     const xs: Array<string> = [shown(startU)]
     let curU = startU
     for (let i = 0; i < trimmed.length - 1; i++) {
-      curU += dxLog?.[i] ?? 0
+      curU += scaledDx?.[i] ?? 0
       xs.push(shown(curU))
     }
     xAttr = Arr.join(xs, " ")
@@ -428,7 +434,7 @@ const textElement = (
       const ys: Array<string> = [shown(startV + dy)]
       let curV = startV + dy
       for (let i = 0; i < trimmed.length - 1; i++) {
-        curV += dyLog?.[i] ?? 0
+        curV += scaledDy?.[i] ?? 0
         ys.push(shown(curV))
       }
       yAttr = Arr.join(ys, " ")
@@ -452,11 +458,11 @@ const textElement = (
           Num.between(hi, { minimum: 0xd800, maximum: 0xdbff }) &&
           Num.between(lo, { minimum: 0xdc00, maximum: 0xdfff })
         const stepX = isPair
-          ? (dxLog?.[i] ?? 0) + (dxLog?.[i + 1] ?? 0)
-          : (dxLog?.[i] ?? size * 0.6)
+          ? (scaledDx?.[i] ?? 0) + (scaledDx?.[i + 1] ?? 0)
+          : (scaledDx?.[i] ?? size * 0.6)
         const stepY = isPair
-          ? (dyLog?.[i] ?? 0) + (dyLog?.[i + 1] ?? 0)
-          : (dyLog?.[i] ?? 0)
+          ? (scaledDy?.[i] ?? 0) + (scaledDy?.[i + 1] ?? 0)
+          : (scaledDy?.[i] ?? 0)
         const bw = Math.max(size * 0.6, Math.abs(stepX))
         if (bw > 0 && bgH > 0) {
           bgRects.push(
@@ -470,14 +476,27 @@ const textElement = (
         i += isPair ? 2 : 1
       }
       bgRect = Arr.join(bgRects, "")
-    } else {
-      let totalAdv = 0
-      if (dxLog !== undefined && dxLog.length > 0) {
-        for (let i = 0; i < dxLog.length; i++) totalAdv += dxLog[i]!
-      } else {
-        totalAdv = trimmed.length * size * 0.6
+    } else if (scaledDx !== undefined && scaledDx.length > 0) {
+      let curU = startU
+      let minU = curU
+      let maxU = curU
+      for (let i = 0; i < trimmed.length; i++) {
+        const step = scaledDx[i] ?? size * 0.6
+        const gEnd = curU + Math.max(size * 0.6, step)
+        if (curU < minU) minU = curU
+        if (curU + step < minU) minU = curU + step
+        if (gEnd > maxU) maxU = gEnd
+        curU += step
       }
-      const bgW = Math.max(0, totalAdv)
+      const bgW = maxU - minU
+      const bgY = oy + dy - size * 0.85
+      if (bgW > 0 && bgH > 0) {
+        bgRect = `<rect x="${shown(minU)}" y="${shown(bgY)}" width="${shown(bgW)}" height="${
+          shown(bgH)
+        }" fill="${s.bkColor}" stroke="none"/>`
+      }
+    } else {
+      const bgW = Math.max(0, trimmed.length * size * 0.6)
       const bgX = ox - bgW * alignFrac
       const bgY = oy + dy - size * 0.85
       if (bgW > 0 && bgH > 0) {
@@ -491,9 +510,10 @@ const textElement = (
     `${bgRect}<text xml:space="preserve" x="${xAttr}" y="${yAttr}" fill="${s.textColor}" font-family="${family}" font-size="${
       shown(size)
     }" text-anchor="${anchor}"${weight}${style}${deco}>${escaped(trimmed)}</text>`
+  const matNum = (v: number): string => Math.abs(v) < 1e-12 ? "0" : String(Number(v.toPrecision(7)))
   return isIdentity
     ? inner
-    : `<g transform="matrix(${shown(mA, 6)} ${shown(mB, 6)} ${shown(mC, 6)} ${shown(mD, 6)} ${shown(px)} ${
+    : `<g transform="matrix(${matNum(nA)} ${matNum(nB)} ${matNum(nC)} ${matNum(nD)} ${shown(px)} ${
       shown(py)
     })">${inner}</g>`
 }
