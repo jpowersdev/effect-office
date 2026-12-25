@@ -1,0 +1,375 @@
+/**
+ * OOXML preset WordArt text warps (`a:prstTxWarp`), transforming glyph outline paths into curved,
+ * arched, waved, inflated, slanted or circular envelopes.
+ *
+ * @internal
+ */
+import type * as Xml from "effect/encoding/Xml"
+import * as Num from "effect/Number"
+import { cubicTo, lineTo, moveTo, Path } from "../render/geometry.ts"
+import { child, childrenNamed } from "../xml.ts"
+import type { Rect } from "./svgCanvas.ts"
+
+export interface TextWarp {
+  readonly preset: string
+  readonly adjustments: Readonly<Record<string, number>>
+}
+
+const knownPresets = new Set([
+  "textNoShape",
+  "textPlain",
+  "textStop",
+  "textTriangle",
+  "textTriangleInverted",
+  "textChevron",
+  "textChevronInverted",
+  "textRingInside",
+  "textRingOutside",
+  "textArchUp",
+  "textArchDown",
+  "textCircle",
+  "textButton",
+  "textArchUpPour",
+  "textArchDownPour",
+  "textCirclePour",
+  "textButtonPour",
+  "textCurveUp",
+  "textCurveDown",
+  "textCanUp",
+  "textCanDown",
+  "textWave1",
+  "textWave2",
+  "textDoubleWave1",
+  "textWave4",
+  "textInflate",
+  "textDeflate",
+  "textInflateBottom",
+  "textDeflateBottom",
+  "textInflateTop",
+  "textDeflateTop",
+  "textDeflateInflate",
+  "textDeflateInflateDeflate",
+  "textFadeRight",
+  "textFadeLeft",
+  "textFadeUp",
+  "textFadeDown",
+  "textSlantUp",
+  "textSlantDown",
+  "textCascadeUp",
+  "textCascadeDown"
+])
+
+export const isKnownWarp = (preset: string): boolean => knownPresets.has(preset)
+
+/** Reads a `TextWarp` from an `<a:prstTxWarp>` element, if it actually bends the text. */
+export const readTextWarp = (element: Xml.Element | undefined): TextWarp | undefined => {
+  if (element === undefined) return undefined
+  const preset = element.attributes.prst ?? "textNoShape"
+  if (preset === "textNoShape" || preset === "textPlain") return undefined
+  const adjustments: Record<string, number> = {}
+  const list = child(element, "a:avLst")
+  if (list !== undefined) {
+    for (const gd of childrenNamed(list, "a:gd")) {
+      const name = gd.attributes.name
+      const fmla = gd.attributes.fmla
+      if (name === undefined || fmla === undefined) continue
+      const match = /^val\s+(-?\d+(?:\.\d+)?)$/.exec(fmla)
+      if (match !== null) {
+        const val = Number(match[1])
+        if (Number.isFinite(val)) adjustments[name] = val
+      }
+    }
+  }
+  return { preset, adjustments }
+}
+
+type Point = readonly [number, number]
+export type WarpMap = (x: number, y: number) => Point
+
+const adjShare = (warp: TextWarp, name: string, fallback: number, min = 0, max = 1): number => {
+  const raw = warp.adjustments[name]
+  if (raw === undefined) return fallback
+  return Num.clamp(raw / 100_000, { minimum: min, maximum: max })
+}
+
+const adjDeg = (warp: TextWarp, name: string, fallbackDeg: number): number => {
+  const raw = warp.adjustments[name]
+  return raw === undefined ? fallbackDeg : raw / 60_000
+}
+
+/**
+ * Evaluates a preset text warp mapping normalized `(u, v) in [0, 1] x [0, 1]` to normalized
+ * `(x, y) in [0, 1] x [0, 1]` inside the shape's text room.
+ */
+const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
+  const { preset } = warp
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+  const envelope = (yTop: number, yBot: number, xOut = u): Point => [xOut, lerp(yTop, yBot, v)]
+
+  switch (preset) {
+    case "textStop": {
+      const a = adjShare(warp, "adj", 0.25, 0, 0.5)
+      const edge = u < a ? (a - u) / Math.max(a, 1e-6) * a : u > 1 - a ? (u - (1 - a)) / Math.max(a, 1e-6) * a : 0
+      return envelope(edge, 1 - edge)
+    }
+    case "textTriangle": {
+      const a = adjShare(warp, "adj", 0.5, 0.05, 0.95)
+      const top = u <= a ? 1 - u / a : (u - a) / (1 - a)
+      return envelope(top * 0.85, 1)
+    }
+    case "textTriangleInverted": {
+      const a = adjShare(warp, "adj", 0.5, 0.05, 0.95)
+      const bot = u <= a ? u / a : 1 - (u - a) / (1 - a)
+      return envelope(0, 0.15 + bot * 0.85)
+    }
+    case "textChevron": {
+      const a = adjShare(warp, "adj", 0.25, 0, 0.5)
+      const shift = a * Math.abs(2 * u - 1)
+      return envelope(shift, 1 - a + shift)
+    }
+    case "textChevronInverted": {
+      const a = adjShare(warp, "adj", 0.25, 0, 0.5)
+      const shift = a * (1 - Math.abs(2 * u - 1))
+      return envelope(shift, 1 - a + shift)
+    }
+    case "textRingInside": {
+      const a = adjShare(warp, "adj", 0.5, 0.1, 0.9)
+      const s = Math.sin(Math.PI * u)
+      return envelope(a * 0.4 * s, 1 - a * 0.4 * (1 - s))
+    }
+    case "textRingOutside": {
+      const a = adjShare(warp, "adj", 0.5, 0.1, 0.9)
+      const s = Math.sin(Math.PI * u)
+      return envelope(a * 0.4 * (1 - s), 1 - a * 0.4 * s)
+    }
+    case "textFadeRight": {
+      const a = adjShare(warp, "adj", 0.33, 0, 0.5)
+      return envelope(a * u, 1 - a * u)
+    }
+    case "textFadeLeft": {
+      const a = adjShare(warp, "adj", 0.33, 0, 0.5)
+      return envelope(a * (1 - u), 1 - a * (1 - u))
+    }
+    case "textFadeUp": {
+      const a = adjShare(warp, "adj", 0.33, 0, 0.5)
+      const x = lerp(a * (1 - v), 1 - a * (1 - v), u)
+      return [x, v]
+    }
+    case "textFadeDown": {
+      const a = adjShare(warp, "adj", 0.33, 0, 0.5)
+      const x = lerp(a * v, 1 - a * v, u)
+      return [x, v]
+    }
+    case "textSlantUp": {
+      const a = adjShare(warp, "adj", 0.55, 0, 1)
+      const dy = (1 - a) * (1 - u)
+      return envelope(dy, dy + a)
+    }
+    case "textSlantDown": {
+      const a = adjShare(warp, "adj", 0.55, 0, 1)
+      const dy = (1 - a) * u
+      return envelope(dy, dy + a)
+    }
+    case "textCascadeUp": {
+      const a = adjShare(warp, "adj", 0.44, 0, 0.9)
+      return envelope((1 - a) * (1 - u), 1 - (1 - a) * u * 0.4)
+    }
+    case "textCascadeDown": {
+      const a = adjShare(warp, "adj", 0.44, 0, 0.9)
+      return envelope((1 - a) * u, 1 - (1 - a) * (1 - u) * 0.4)
+    }
+    case "textCurveUp": {
+      const a = adjShare(warp, "adj", 0.46, 0, 0.9)
+      const curve = (1 - u) * (1 - u)
+      return envelope(a * curve, 1 - (1 - a) * 0.35 * (1 - curve))
+    }
+    case "textCurveDown": {
+      const a = adjShare(warp, "adj", 0.46, 0, 0.9)
+      const curve = u * u
+      return envelope(a * curve, 1 - (1 - a) * 0.35 * (1 - curve))
+    }
+    case "textCanUp": {
+      const a = adjShare(warp, "adj", 0.25, 0, 0.5)
+      const dip = a * Math.sin(Math.PI * u)
+      return envelope(a - dip, 1 - dip)
+    }
+    case "textCanDown": {
+      const a = adjShare(warp, "adj", 0.25, 0, 0.5)
+      const dip = a * Math.sin(Math.PI * u)
+      return envelope(dip, 1 - a + dip)
+    }
+    case "textInflate": {
+      const a = adjShare(warp, "adj", 0.1875, 0, 0.45)
+      const pinch = a * (1 - Math.sin(Math.PI * u))
+      return envelope(pinch, 1 - pinch)
+    }
+    case "textDeflate": {
+      const a = adjShare(warp, "adj", 0.1875, 0, 0.45)
+      const pinch = a * Math.sin(Math.PI * u)
+      return envelope(pinch, 1 - pinch)
+    }
+    case "textInflateBottom": {
+      const a = adjShare(warp, "adj", 0.375, 0, 0.8)
+      return envelope(0, 1 - a * (1 - Math.sin(Math.PI * u)))
+    }
+    case "textDeflateBottom": {
+      const a = adjShare(warp, "adj", 0.375, 0, 0.8)
+      return envelope(0, 1 - a * Math.sin(Math.PI * u))
+    }
+    case "textInflateTop": {
+      const a = adjShare(warp, "adj", 0.375, 0, 0.8)
+      return envelope(a * (1 - Math.sin(Math.PI * u)), 1)
+    }
+    case "textDeflateTop": {
+      const a = adjShare(warp, "adj", 0.375, 0, 0.8)
+      return envelope(a * Math.sin(Math.PI * u), 1)
+    }
+    case "textDeflateInflate": {
+      const a = adjShare(warp, "adj", 0.3, 0, 0.45)
+      const s = Math.sin(Math.PI * u)
+      return envelope(a * s, 1 - a * (1 - s))
+    }
+    case "textDeflateInflateDeflate": {
+      const a = adjShare(warp, "adj", 0.25, 0, 0.4)
+      const s = Math.sin(Math.PI * u)
+      return envelope(a * s, 1 - a * s)
+    }
+    case "textWave1": {
+      const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const shift = adjShare(warp, "adj2", 0, -0.4, 0.4)
+      const wave = a * Math.sin(2 * Math.PI * u)
+      return envelope(a + wave, 1 - a + wave, Num.clamp(u + shift * (v - 0.5), { minimum: 0, maximum: 1 }))
+    }
+    case "textWave2": {
+      const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const shift = adjShare(warp, "adj2", 0, -0.4, 0.4)
+      const wave = -a * Math.sin(2 * Math.PI * u)
+      return envelope(a + wave, 1 - a + wave, Num.clamp(u + shift * (v - 0.5), { minimum: 0, maximum: 1 }))
+    }
+    case "textDoubleWave1": {
+      const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const wave = a * Math.sin(4 * Math.PI * u)
+      return envelope(a + wave, 1 - a + wave)
+    }
+    case "textWave4": {
+      const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const wave = -a * Math.sin(4 * Math.PI * u)
+      return envelope(a + wave, 1 - a + wave)
+    }
+    case "textArchUp":
+    case "textArchUpPour": {
+      const startDeg = adjDeg(warp, "adj1", 180)
+      const endDeg = adjDeg(warp, "adj2", 0)
+      const sweep = endDeg >= startDeg ? endDeg - startDeg : 360 - (startDeg - endDeg)
+      const deg = startDeg + (sweep === 0 ? 180 : sweep) * u
+      const rad = deg * Math.PI / 180
+      const thick = preset === "textArchUpPour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.42
+      const r = lerp(0.5, 0.5 * (1 - thick), v)
+      return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
+    }
+    case "textArchDown":
+    case "textArchDownPour": {
+      const startDeg = adjDeg(warp, "adj1", 180)
+      const endDeg = adjDeg(warp, "adj2", 0)
+      const sweep = startDeg >= endDeg ? startDeg - endDeg : 360 - (endDeg - startDeg)
+      const deg = startDeg - (sweep === 0 ? 180 : sweep) * u
+      const rad = deg * Math.PI / 180
+      const thick = preset === "textArchDownPour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.42
+      const r = lerp(0.5 * (1 - thick), 0.5, v)
+      return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
+    }
+    case "textCircle":
+    case "textCirclePour": {
+      const startDeg = adjDeg(warp, "adj1", -180)
+      const deg = startDeg + 360 * u
+      const rad = deg * Math.PI / 180
+      const thick = preset === "textCirclePour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.38
+      const r = lerp(0.5, 0.5 * (1 - thick), v)
+      return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
+    }
+    case "textButton":
+    case "textButtonPour": {
+      const deg = 180 + 180 * u
+      const rad = deg * Math.PI / 180
+      const thick = preset === "textButtonPour" ? adjShare(warp, "adj2", 0.45, 0.15, 0.85) : 0.35
+      const r = lerp(0.5, 0.5 * (1 - thick), v)
+      return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
+    }
+    default:
+      return [u, v]
+  }
+}
+
+/** Builds a point-warping function from laid-out text bounds into `room`. */
+export const makeWarpMap = (warp: TextWarp, source: Rect, room: Rect): WarpMap => {
+  const sw = Math.max(1, source.width)
+  const sh = Math.max(1, source.height)
+  const rw = Math.max(1, room.width)
+  const rh = Math.max(1, room.height)
+  return (x, y) => {
+    const u = (x - source.x) / sw
+    const v = (y - source.y) / sh
+    const [nu, nv] = evaluateUnit(warp, u, v)
+    return [nu * rw, nv * rh]
+  }
+}
+
+/** Warps every command of a `Path` through `map`, subdividing long lines so curves bend smoothly. */
+export const warpPath = (path: Path, map: WarpMap): Path => {
+  const out = new Path()
+  const { commands, points } = path
+  let at = 0
+  let curX = 0
+  let curY = 0
+  let startX = 0
+  let startY = 0
+  const maxSeg = 4
+
+  for (const cmd of commands) {
+    if (cmd === moveTo) {
+      curX = points[at++]!
+      curY = points[at++]!
+      startX = curX
+      startY = curY
+      const [nx, ny] = map(curX, curY)
+      out.move(nx, ny)
+    } else if (cmd === lineTo) {
+      const tx = points[at++]!
+      const ty = points[at++]!
+      const steps = Num.clamp(Math.ceil(Math.hypot(tx - curX, ty - curY) / maxSeg), { minimum: 1, maximum: 16 })
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps
+        const [nx, ny] = map(curX + (tx - curX) * t, curY + (ty - curY) * t)
+        out.line(nx, ny)
+      }
+      curX = tx
+      curY = ty
+    } else if (cmd === cubicTo) {
+      const x1 = points[at++]!
+      const y1 = points[at++]!
+      const x2 = points[at++]!
+      const y2 = points[at++]!
+      const x3 = points[at++]!
+      const y3 = points[at++]!
+      const [nx1, ny1] = map(x1, y1)
+      const [nx2, ny2] = map(x2, y2)
+      const [nx3, ny3] = map(x3, y3)
+      out.cubic(nx1, ny1, nx2, ny2, nx3, ny3)
+      curX = x3
+      curY = y3
+    } else {
+      if (Math.hypot(startX - curX, startY - curY) > maxSeg) {
+        const steps = Math.min(16, Math.ceil(Math.hypot(startX - curX, startY - curY) / maxSeg))
+        for (let i = 1; i < steps; i++) {
+          const t = i / steps
+          const [nx, ny] = map(curX + (startX - curX) * t, curY + (startY - curY) * t)
+          out.line(nx, ny)
+        }
+      }
+      out.close()
+      curX = startX
+      curY = startY
+    }
+  }
+  return out
+}

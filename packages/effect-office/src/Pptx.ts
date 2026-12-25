@@ -1933,9 +1933,9 @@ export interface SlideSvg {
  *
  * **Gotchas**
  *
- * What cannot be drawn is left out and listed in `problems`: unsupported chart kinds, text bent to
- * a shape, 3-D looks, and pictures in Windows' own formats (EMF and WMF). Animations and
- * transitions do not show, and hidden slides are drawn like any other.
+ * What cannot be drawn is left out and listed in `problems`: unsupported chart kinds, unknown text
+ * warp shapes, and 3-D looks. Animations and transitions do not show, and hidden slides are drawn
+ * like any other.
  *
  * **Example** (Drawing every slide)
  *

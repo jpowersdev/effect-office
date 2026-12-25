@@ -1,0 +1,1197 @@
+/**
+ * Decodes Windows Enhanced Metafiles (EMF) and Windows Metafiles (WMF) into self-contained SVG
+ * documents so slides with legacy vector clipart and OLE previews render without native tools.
+ *
+ * @internal
+ */
+import * as Arr from "effect/Array"
+import * as Base64 from "effect/encoding/Base64"
+import * as Num from "effect/Number"
+import * as Option from "effect/Option"
+import * as Str from "effect/String"
+import { escaped, shown } from "./svgCanvas.ts"
+
+export interface DecodedMetafile {
+  readonly svg: string
+  /** Natural width and height in points. */
+  readonly width: number
+  readonly height: number
+}
+
+interface Pen {
+  readonly _tag: "Pen"
+  readonly style: number
+  readonly width: number
+  readonly color: string
+}
+
+interface Brush {
+  readonly _tag: "Brush"
+  readonly style: number
+  readonly color: string
+}
+
+interface GdiFont {
+  readonly _tag: "Font"
+  readonly height: number
+  readonly family: string
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly escapement: number
+}
+
+type GdiObject = Pen | Brush | GdiFont | { readonly _tag: "Other" }
+
+interface DcState {
+  wx: number
+  wy: number
+  wex: number
+  wey: number
+  vx: number
+  vy: number
+  vex: number
+  vey: number
+  m11: number
+  m12: number
+  m21: number
+  m22: number
+  dx: number
+  dy: number
+  cx: number
+  cy: number
+  pen: Pen
+  brush: Brush
+  font: GdiFont
+  textColor: string
+  bkColor: string
+  bkMode: number
+  polyFillMode: number
+  textAlign: number
+  clipId: string | undefined
+}
+
+const defaultPen: Pen = { _tag: "Pen", style: 0, width: 1, color: "#000000" }
+const nullPen: Pen = { _tag: "Pen", style: 5, width: 0, color: "none" }
+const defaultBrush: Brush = { _tag: "Brush", style: 0, color: "#ffffff" }
+const nullBrush: Brush = { _tag: "Brush", style: 1, color: "none" }
+const defaultFont: GdiFont = {
+  _tag: "Font",
+  height: 12,
+  family: "sans-serif",
+  bold: false,
+  italic: false,
+  escapement: 0
+}
+
+const stockObjects: Readonly<Record<number, GdiObject>> = {
+  0: { _tag: "Brush", style: 0, color: "#ffffff" }, // WHITE_BRUSH
+  1: { _tag: "Brush", style: 0, color: "#c0c0c0" }, // LTGRAY_BRUSH
+  2: { _tag: "Brush", style: 0, color: "#808080" }, // GRAY_BRUSH
+  3: { _tag: "Brush", style: 0, color: "#404040" }, // DKGRAY_BRUSH
+  4: { _tag: "Brush", style: 0, color: "#000000" }, // BLACK_BRUSH
+  5: nullBrush, // NULL_BRUSH
+  6: { _tag: "Pen", style: 0, width: 1, color: "#ffffff" }, // WHITE_PEN
+  7: defaultPen, // BLACK_PEN
+  8: nullPen // NULL_PEN
+}
+
+const colorRef = (v: number): string => {
+  const r = Str.padStart(2, "0")((v & 0xff).toString(16))
+  const g = Str.padStart(2, "0")(((v >>> 8) & 0xff).toString(16))
+  const b = Str.padStart(2, "0")(((v >>> 16) & 0xff).toString(16))
+  return `#${r}${g}${b}`
+}
+
+const cloneState = (s: DcState): DcState => ({ ...s })
+
+const makeState = (): DcState => ({
+  wx: 0,
+  wy: 0,
+  wex: 1,
+  wey: 1,
+  vx: 0,
+  vy: 0,
+  vex: 1,
+  vey: 1,
+  m11: 1,
+  m12: 0,
+  m21: 0,
+  m22: 1,
+  dx: 0,
+  dy: 0,
+  cx: 0,
+  cy: 0,
+  pen: defaultPen,
+  brush: defaultBrush,
+  font: defaultFont,
+  textColor: "#000000",
+  bkColor: "#ffffff",
+  bkMode: 2,
+  polyFillMode: 1,
+  textAlign: 0,
+  clipId: undefined
+})
+
+const mapPt = (s: DcState, x: number, y: number): readonly [number, number] => {
+  const tx = s.m11 * x + s.m21 * y + s.dx
+  const ty = s.m12 * x + s.m22 * y + s.dy
+  const sx = Option.getOrElse(Num.divide(s.vex, s.wex), () => 1)
+  const sy = Option.getOrElse(Num.divide(s.vey, s.wey), () => 1)
+  return [(tx - s.wx) * sx + s.vx, (ty - s.wy) * sy + s.vy]
+}
+
+const scaleLen = (s: DcState, len: number): number => {
+  const sx = Math.abs(Option.getOrElse(Num.divide(s.vex, s.wex), () => 1))
+  const sy = Math.abs(Option.getOrElse(Num.divide(s.vey, s.wey), () => 1))
+  const world = Math.hypot(s.m11, s.m12) || 1
+  return Math.abs(len) * world * (sx + sy) / 2
+}
+
+const penDash = (style: number, w: number): string => {
+  const ps = style & 0x0f
+  if (ps === 1) return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)}"`
+  if (ps === 2) return ` stroke-dasharray="${shown(w)} ${shown(w * 2)}"`
+  if (ps === 3) return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)} ${shown(w)} ${shown(w * 2)}"`
+  if (ps === 4) {
+    return ` stroke-dasharray="${shown(w * 4)} ${shown(w * 2)} ${shown(w)} ${shown(w * 2)} ${shown(w)} ${shown(w * 2)}"`
+  }
+  return ""
+}
+
+const strokeAttrs = (s: DcState, minWidth: number): string => {
+  if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return ` stroke="none"`
+  const w = Math.max(minWidth, scaleLen(s, s.pen.width || 1))
+  return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="round" stroke-linejoin="round"${
+    penDash(s.pen.style, w)
+  }`
+}
+
+const fillAttrs = (s: DcState): string => {
+  if (s.brush.style === 1 || s.brush.color === "none") return ` fill="none"`
+  const rule = s.polyFillMode === 2 ? "nonzero" : "evenodd"
+  return ` fill="${s.brush.color}" fill-rule="${rule}"`
+}
+
+/** Wraps a raw Windows DIB (`BITMAPINFOHEADER` + palette + bits) in a 14-byte BMP file header. */
+const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number): string | undefined => {
+  if (dib.length < 40) return undefined
+  const view = new DataView(dib.buffer, dib.byteOffset, dib.byteLength)
+  const headerSize = view.getUint32(0, true)
+  if (!Num.between(headerSize, { minimum: 40, maximum: dib.length })) return undefined
+  const bitCount = view.getUint16(14, true)
+  const compression = view.getUint32(16, true)
+  const clrUsed = view.getUint32(32, true)
+  let paletteBytes = 0
+  if (clrUsed > 0) paletteBytes = clrUsed * 4
+  else if (bitCount <= 8) paletteBytes = (1 << bitCount) * 4
+  else if (compression === 3 && headerSize === 40) paletteBytes = 12
+  const pixelOffset = 14 + (bitsOffset !== undefined ? bitsOffset : headerSize + paletteBytes)
+  const out = new Uint8Array(14 + dib.length)
+  const outView = new DataView(out.buffer)
+  out[0] = 0x42 // 'B'
+  out[1] = 0x4d // 'M'
+  outView.setUint32(2, out.length, true)
+  outView.setUint32(10, pixelOffset, true)
+  out.set(dib, 14)
+  return `data:image/bmp;base64,${Base64.encode(out)}`
+}
+
+const readNullTerminatedAscii = (bytes: Uint8Array, offset: number, maxLen: number): string => {
+  const end = Math.min(bytes.length, offset + maxLen)
+  let out = ""
+  for (let i = offset; i < end; i++) {
+    const c = bytes[i]!
+    if (c === 0) break
+    out += String.fromCharCode(c)
+  }
+  return out
+}
+
+const readUtf16Le = (bytes: Uint8Array, offset: number, chars: number): string => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let out = ""
+  for (let i = 0; i < chars && offset + i * 2 + 2 <= bytes.length; i++) {
+    const code = view.getUint16(offset + i * 2, true)
+    if (code === 0) break
+    out += String.fromCharCode(code)
+  }
+  return out
+}
+
+const textElement = (s: DcState, x: number, y: number, text: string, minStroke: number): string => {
+  const trimmed = Str.trimEnd(text)
+  if (trimmed === "") return ""
+  const [px, py] = mapPt(s, x, y)
+  const size = Math.max(minStroke * 4, scaleLen(s, Math.abs(s.font.height) || 12))
+  const hAlign = s.textAlign & 0x06
+  const anchor = hAlign === 0x06 ? "middle" : hAlign === 0x02 ? "end" : "start"
+  const vAlign = s.textAlign & 0x18
+  const dy = vAlign === 0x18 ? 0 : vAlign === 0x08 ? -size * 0.2 : size * 0.85
+  const rot = s.font.escapement !== 0
+    ? ` transform="rotate(${shown(-s.font.escapement / 10)} ${shown(px)} ${shown(py)})"`
+    : ""
+  const weight = s.font.bold ? ` font-weight="bold"` : ""
+  const style = s.font.italic ? ` font-style="italic"` : ""
+  const family = s.font.family !== "" ? `${escaped(s.font.family)}, sans-serif` : "sans-serif"
+  return `<text x="${shown(px)}" y="${shown(py + dy)}" fill="${s.textColor}" font-family="${family}" font-size="${
+    shown(size)
+  }" text-anchor="${anchor}"${weight}${style}${rot}>${escaped(trimmed)}</text>`
+}
+
+const arcPathD = (
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  sx: number,
+  sy: number,
+  ex: number,
+  ey: number,
+  mode: "arc" | "pie" | "chord"
+): string => {
+  const a1 = Math.atan2((sy - cy) / Math.max(ry, 1e-6), (sx - cx) / Math.max(rx, 1e-6))
+  const a2 = Math.atan2((ey - cy) / Math.max(ry, 1e-6), (ex - cx) / Math.max(rx, 1e-6))
+  const x1 = cx + rx * Math.cos(a1)
+  const y1 = cy + ry * Math.sin(a1)
+  const x2 = cx + rx * Math.cos(a2)
+  const y2 = cy + ry * Math.sin(a2)
+  let delta = a1 - a2
+  while (delta <= 0) delta += Math.PI * 2
+  const large = delta > Math.PI ? 1 : 0
+  const arc = `A${shown(rx)} ${shown(ry)} 0 ${large} 0 ${shown(x2)} ${shown(y2)}`
+  if (mode === "pie") return `M${shown(cx)} ${shown(cy)}L${shown(x1)} ${shown(y1)}${arc}Z`
+  if (mode === "chord") return `M${shown(x1)} ${shown(y1)}${arc}Z`
+  return `M${shown(x1)} ${shown(y1)}${arc}`
+}
+
+const wrapClip = (markup: string, clipId: string | undefined): string =>
+  clipId === undefined || markup === "" ? markup : `<g clip-path="url(#${clipId})">${markup}</g>`
+
+/** Decodes an Enhanced Metafile (EMF) into SVG. */
+const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
+  if (bytes.length < 88) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (view.getUint32(0, true) !== 1 || view.getUint32(40, true) !== 0x464d4520) return undefined
+
+  const bL = view.getInt32(8, true)
+  const bT = view.getInt32(12, true)
+  const bR = view.getInt32(16, true)
+  const bB = view.getInt32(20, true)
+  const fL = view.getInt32(24, true)
+  const fT = view.getInt32(28, true)
+  const fR = view.getInt32(32, true)
+  const fB = view.getInt32(36, true)
+
+  const vbX = bL
+  const vbY = bT
+  const vbW = Math.max(1, bR - bL)
+  const vbH = Math.max(1, bB - bT)
+  const widthPt = fR > fL ? (fR - fL) * 72 / 2540 : vbW * 0.75
+  const heightPt = fB > fT ? (fB - fT) * 72 / 2540 : vbH * 0.75
+  const minStroke = Math.max(vbW, vbH) / 1000
+
+  let state = makeState()
+  const stack: Array<DcState> = []
+  const objects = new Map<number, GdiObject>()
+  const defs: Array<string> = []
+  const body: Array<string> = []
+  let clipCount = 0
+  let inPath = false
+  let pathParts: Array<string> = []
+
+  const emit = (el: string) => {
+    if (el !== "") body.push(wrapClip(el, state.clipId))
+  }
+
+  const readPts = (off: number, count: number, is16: boolean): ReadonlyArray<readonly [number, number]> => {
+    const pts: Array<readonly [number, number]> = []
+    const step = is16 ? 4 : 8
+    for (let i = 0; i < count && off + (i + 1) * step <= bytes.length; i++) {
+      const x = is16 ? view.getInt16(off + i * 4, true) : view.getInt32(off + i * 8, true)
+      const y = is16 ? view.getInt16(off + i * 4 + 2, true) : view.getInt32(off + i * 8 + 4, true)
+      pts.push(mapPt(state, x, y))
+    }
+    return pts
+  }
+
+  const polyD = (pts: ReadonlyArray<readonly [number, number]>, close: boolean): string => {
+    if (pts.length === 0) return ""
+    const segs = [`M${shown(pts[0]![0])} ${shown(pts[0]![1])}`]
+    for (let i = 1; i < pts.length; i++) segs.push(`L${shown(pts[i]![0])} ${shown(pts[i]![1])}`)
+    if (close) segs.push("Z")
+    return Arr.join(segs, "")
+  }
+
+  const bezierD = (pts: ReadonlyArray<readonly [number, number]>, fromCurrent: boolean): string => {
+    if (pts.length === 0) return ""
+    const segs: Array<string> = []
+    let i = 0
+    if (fromCurrent) {
+      const [sx, sy] = mapPt(state, state.cx, state.cy)
+      segs.push(`M${shown(sx)} ${shown(sy)}`)
+    } else {
+      segs.push(`M${shown(pts[0]![0])} ${shown(pts[0]![1])}`)
+      i = 1
+    }
+    for (; i + 2 < pts.length; i += 3) {
+      segs.push(
+        `C${shown(pts[i]![0])} ${shown(pts[i]![1])} ${shown(pts[i + 1]![0])} ${shown(pts[i + 1]![1])} ${
+          shown(pts[i + 2]![0])
+        } ${shown(pts[i + 2]![1])}`
+      )
+    }
+    return Arr.join(segs, "")
+  }
+
+  let off = 0
+  let safety = 0
+  while (off + 8 <= bytes.length && safety++ < 200_000) {
+    const rtype = view.getUint32(off, true)
+    const rsize = view.getUint32(off + 4, true)
+    if (rsize < 8 || off + rsize > bytes.length) break
+    const end = off + rsize
+
+    switch (rtype) {
+      case 14: // EMR_EOF
+        off = bytes.length
+        continue
+      case 9: // EMR_SETWINDOWEXTEX
+        if (rsize >= 16) {
+          state.wex = view.getInt32(off + 8, true)
+          state.wey = view.getInt32(off + 12, true)
+        }
+        break
+      case 10: // EMR_SETWINDOWORGEX
+        if (rsize >= 16) {
+          state.wx = view.getInt32(off + 8, true)
+          state.wy = view.getInt32(off + 12, true)
+        }
+        break
+      case 11: // EMR_SETVIEWPORTEXTEX
+        if (rsize >= 16) {
+          state.vex = view.getInt32(off + 8, true)
+          state.vey = view.getInt32(off + 12, true)
+        }
+        break
+      case 12: // EMR_SETVIEWPORTORGEX
+        if (rsize >= 16) {
+          state.vx = view.getInt32(off + 8, true)
+          state.vy = view.getInt32(off + 12, true)
+        }
+        break
+      case 18: // EMR_SETBKMODE
+        if (rsize >= 12) state.bkMode = view.getUint32(off + 8, true)
+        break
+      case 19: // EMR_SETPOLYFILLMODE
+        if (rsize >= 12) state.polyFillMode = view.getUint32(off + 8, true)
+        break
+      case 22: // EMR_SETTEXTALIGN
+        if (rsize >= 12) state.textAlign = view.getUint32(off + 8, true)
+        break
+      case 24: // EMR_SETTEXTCOLOR
+        if (rsize >= 12) state.textColor = colorRef(view.getUint32(off + 8, true))
+        break
+      case 25: // EMR_SETBKCOLOR
+        if (rsize >= 12) state.bkColor = colorRef(view.getUint32(off + 8, true))
+        break
+      case 27: // EMR_MOVETOEX
+        if (rsize >= 16) {
+          state.cx = view.getInt32(off + 8, true)
+          state.cy = view.getInt32(off + 12, true)
+          if (inPath) {
+            const [px, py] = mapPt(state, state.cx, state.cy)
+            pathParts.push(`M${shown(px)} ${shown(py)}`)
+          }
+        }
+        break
+      case 33: // EMR_SAVEDC
+        stack.push(cloneState(state))
+        break
+      case 34: // EMR_RESTOREDC
+        if (rsize >= 12) {
+          const saved = view.getInt32(off + 8, true)
+          const idx = saved < 0 ? stack.length + saved : saved - 1
+          if (idx >= 0 && idx < stack.length) {
+            state = cloneState(stack[idx]!)
+            stack.length = idx
+          }
+        }
+        break
+      case 35: // EMR_SETWORLDTRANSFORM
+        if (rsize >= 32) {
+          state.m11 = view.getFloat32(off + 8, true)
+          state.m12 = view.getFloat32(off + 12, true)
+          state.m21 = view.getFloat32(off + 16, true)
+          state.m22 = view.getFloat32(off + 20, true)
+          state.dx = view.getFloat32(off + 24, true)
+          state.dy = view.getFloat32(off + 28, true)
+        }
+        break
+      case 36: // EMR_MODIFYWORLDTRANSFORM
+        if (rsize >= 36) {
+          const m11 = view.getFloat32(off + 8, true)
+          const m12 = view.getFloat32(off + 12, true)
+          const m21 = view.getFloat32(off + 16, true)
+          const m22 = view.getFloat32(off + 20, true)
+          const dx = view.getFloat32(off + 24, true)
+          const dy = view.getFloat32(off + 28, true)
+          const mode = view.getUint32(off + 32, true)
+          if (mode === 1) {
+            state.m11 = 1
+            state.m12 = 0
+            state.m21 = 0
+            state.m22 = 1
+            state.dx = 0
+            state.dy = 0
+          } else if (mode === 2) {
+            const [a, b, c, d, e, f] = [state.m11, state.m12, state.m21, state.m22, state.dx, state.dy]
+            state.m11 = m11 * a + m12 * c
+            state.m12 = m11 * b + m12 * d
+            state.m21 = m21 * a + m22 * c
+            state.m22 = m21 * b + m22 * d
+            state.dx = dx * a + dy * c + e
+            state.dy = dx * b + dy * d + f
+          } else if (mode === 3) {
+            const [a, b, c, d, e, f] = [state.m11, state.m12, state.m21, state.m22, state.dx, state.dy]
+            state.m11 = a * m11 + b * m21
+            state.m12 = a * m12 + b * m22
+            state.m21 = c * m11 + d * m21
+            state.m22 = c * m12 + d * m22
+            state.dx = e * m11 + f * m21 + dx
+            state.dy = e * m12 + f * m22 + dy
+          }
+        }
+        break
+      case 37: // EMR_SELECTOBJECT
+        if (rsize >= 12) {
+          const h = view.getUint32(off + 8, true)
+          const obj = (h & 0x80000000) !== 0 ? stockObjects[h & 0x7fffffff] : objects.get(h)
+          if (obj?._tag === "Pen") state.pen = obj
+          else if (obj?._tag === "Brush") state.brush = obj
+          else if (obj?._tag === "Font") state.font = obj
+        }
+        break
+      case 38: // EMR_CREATEPEN
+        if (rsize >= 28) {
+          const ih = view.getUint32(off + 8, true)
+          const style = view.getUint32(off + 12, true)
+          const width = view.getInt32(off + 16, true)
+          const color = colorRef(view.getUint32(off + 24, true))
+          objects.set(ih, { _tag: "Pen", style, width, color })
+        }
+        break
+      case 95: // EMR_EXTCREATEPEN
+        if (rsize >= 52) {
+          const ih = view.getUint32(off + 8, true)
+          const style = view.getUint32(off + 28, true)
+          const width = view.getUint32(off + 32, true)
+          const color = colorRef(view.getUint32(off + 40, true))
+          objects.set(ih, { _tag: "Pen", style, width, color })
+        }
+        break
+      case 39: // EMR_CREATEBRUSHINDIRECT
+        if (rsize >= 24) {
+          const ih = view.getUint32(off + 8, true)
+          const style = view.getUint32(off + 12, true)
+          const color = colorRef(view.getUint32(off + 16, true))
+          objects.set(ih, { _tag: "Brush", style, color })
+        }
+        break
+      case 82: // EMR_EXTCREATEFONTINDIRECTW
+        if (rsize >= 104) {
+          const ih = view.getUint32(off + 8, true)
+          const height = view.getInt32(off + 12, true)
+          const escapement = view.getInt32(off + 20, true)
+          const weight = view.getInt32(off + 28, true)
+          const italic = bytes[off + 32] !== 0
+          const family = readUtf16Le(bytes, off + 40, 32)
+          objects.set(ih, { _tag: "Font", height, family, bold: weight >= 600, italic, escapement })
+        }
+        break
+      case 40: // EMR_DELETEOBJECT
+        if (rsize >= 12) objects.delete(view.getUint32(off + 8, true))
+        break
+      case 54: // EMR_LINETO
+        if (rsize >= 16) {
+          const nx = view.getInt32(off + 8, true)
+          const ny = view.getInt32(off + 12, true)
+          const [x1, y1] = mapPt(state, state.cx, state.cy)
+          const [x2, y2] = mapPt(state, nx, ny)
+          state.cx = nx
+          state.cy = ny
+          if (inPath) {
+            pathParts.push(`L${shown(x2)} ${shown(y2)}`)
+          } else {
+            emit(
+              `<path fill="none"${strokeAttrs(state, minStroke)} d="M${shown(x1)} ${shown(y1)}L${shown(x2)} ${
+                shown(y2)
+              }"/>`
+            )
+          }
+        }
+        break
+      case 42: // EMR_ELLIPSE
+      case 43: // EMR_RECTANGLE
+      case 44: // EMR_ROUNDRECT
+        if (rsize >= 24) {
+          const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
+          const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
+          const lx = Math.min(x1, x2)
+          const ly = Math.min(y1, y2)
+          const lw = Math.abs(x2 - x1)
+          const lh = Math.abs(y2 - y1)
+          if (rtype === 42) {
+            emit(
+              `<ellipse cx="${shown(lx + lw / 2)}" cy="${shown(ly + lh / 2)}" rx="${shown(lw / 2)}" ry="${
+                shown(lh / 2)
+              }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`
+            )
+          } else {
+            const rx = rtype === 44 && rsize >= 32 ? scaleLen(state, view.getInt32(off + 24, true) / 2) : 0
+            const ry = rtype === 44 && rsize >= 32 ? scaleLen(state, view.getInt32(off + 28, true) / 2) : 0
+            const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
+            emit(
+              `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
+                fillAttrs(state)
+              }${strokeAttrs(state, minStroke)}/>`
+            )
+          }
+        }
+        break
+      case 45: // EMR_ARC
+      case 46: // EMR_CHORD
+      case 47: // EMR_PIE
+        if (rsize >= 40) {
+          const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
+          const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
+          const [sx, sy] = mapPt(state, view.getInt32(off + 24, true), view.getInt32(off + 28, true))
+          const [ex, ey] = mapPt(state, view.getInt32(off + 32, true), view.getInt32(off + 36, true))
+          const mode = rtype === 47 ? "pie" : rtype === 46 ? "chord" : "arc"
+          const d = arcPathD(
+            (x1 + x2) / 2,
+            (y1 + y2) / 2,
+            Math.abs(x2 - x1) / 2,
+            Math.abs(y2 - y1) / 2,
+            sx,
+            sy,
+            ex,
+            ey,
+            mode
+          )
+          emit(`<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+        }
+        break
+      case 2: // POLYBEZIER
+      case 3: // POLYGON
+      case 4: // POLYLINE
+      case 5: // POLYBEZIERTO
+      case 6: // POLYLINETO
+      case 85: // POLYBEZIER16
+      case 86: // POLYGON16
+      case 87: // POLYLINE16
+      case 88: // POLYBEZIERTO16
+      case 89: // POLYLINETO16
+        if (rsize >= 28) {
+          const is16 = rtype >= 85
+          const count = view.getUint32(off + 24, true)
+          const pts = readPts(off + 28, count, is16)
+          const isBez = rtype === 2 || rtype === 5 || rtype === 85 || rtype === 88
+          const isTo = rtype === 5 || rtype === 6 || rtype === 88 || rtype === 89
+          const isPoly = rtype === 3 || rtype === 86
+          if (pts.length > 0) {
+            const d = isBez
+              ? bezierD(pts, isTo)
+              : isTo
+              ? (() => {
+                const [sx, sy] = mapPt(state, state.cx, state.cy)
+                return `M${shown(sx)} ${shown(sy)}${
+                  Arr.join(Arr.map(pts, ([px, py]) => `L${shown(px)} ${shown(py)}`), "")
+                }`
+              })()
+              : polyD(pts, isPoly)
+            if (isTo && count > 0) {
+              const lastOff = off + 28 + (count - 1) * (is16 ? 4 : 8)
+              if (lastOff + (is16 ? 4 : 8) <= end) {
+                state.cx = is16 ? view.getInt16(lastOff, true) : view.getInt32(lastOff, true)
+                state.cy = is16 ? view.getInt16(lastOff + 2, true) : view.getInt32(lastOff + 4, true)
+              }
+            }
+            if (inPath) {
+              pathParts.push(d)
+            } else {
+              emit(`<path${isPoly ? fillAttrs(state) : ` fill="none"`}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+            }
+          }
+        }
+        break
+      case 7: // POLYPOLYLINE
+      case 8: // POLYPOLYGON
+      case 90: // POLYPOLYLINE16
+      case 91: // POLYPOLYGON16
+        if (rsize >= 32) {
+          const is16 = rtype >= 90
+          const isPoly = rtype === 8 || rtype === 91
+          const numPolys = view.getUint32(off + 24, true)
+          const countsOff = off + 32
+          const ptsOff = countsOff + numPolys * 4
+          if (ptsOff <= end) {
+            const segs: Array<string> = []
+            let cursor = ptsOff
+            for (let p = 0; p < numPolys; p++) {
+              const cnt = view.getUint32(countsOff + p * 4, true)
+              const pts = readPts(cursor, cnt, is16)
+              cursor += cnt * (is16 ? 4 : 8)
+              if (pts.length > 0) segs.push(polyD(pts, isPoly))
+            }
+            const d = Arr.join(segs, "")
+            if (d !== "") {
+              if (inPath) pathParts.push(d)
+              else emit(`<path${isPoly ? fillAttrs(state) : ` fill="none"`}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+            }
+          }
+        }
+        break
+      case 59: // EMR_BEGINPATH
+        inPath = true
+        pathParts = []
+        break
+      case 60: // EMR_ENDPATH
+        inPath = false
+        break
+      case 61: // EMR_CLOSEFIGURE
+        if (inPath) pathParts.push("Z")
+        break
+      case 62: // EMR_FILLPATH
+      case 63: // EMR_STROKEANDFILLPATH
+      case 64: // EMR_STROKEPATH
+        if (pathParts.length > 0) {
+          const d = Arr.join(pathParts, "")
+          const f = rtype === 64 ? ` fill="none"` : fillAttrs(state)
+          const st = rtype === 62 ? ` stroke="none"` : strokeAttrs(state, minStroke)
+          emit(`<path${f}${st} d="${d}"/>`)
+          pathParts = []
+        }
+        break
+      case 67: // EMR_SELECTCLIPPATH
+        if (pathParts.length > 0) {
+          const id = `c${clipCount++}`
+          defs.push(`<clipPath id="${id}"><path d="${Arr.join(pathParts, "")}"/></clipPath>`)
+          state.clipId = id
+          pathParts = []
+        }
+        break
+      case 75: // EMR_INTERSECTCLIPRECT
+        if (rsize >= 24) {
+          const [x1, y1] = mapPt(state, view.getInt32(off + 8, true), view.getInt32(off + 12, true))
+          const [x2, y2] = mapPt(state, view.getInt32(off + 16, true), view.getInt32(off + 20, true))
+          const id = `c${clipCount++}`
+          defs.push(
+            `<clipPath id="${id}"><rect x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
+              shown(Math.abs(x2 - x1))
+            }" height="${shown(Math.abs(y2 - y1))}"/></clipPath>`
+          )
+          state.clipId = id
+        }
+        break
+      case 81: // EMR_STRETCHDIBITS
+        if (rsize >= 80) {
+          const dx = view.getInt32(off + 24, true)
+          const dy = view.getInt32(off + 28, true)
+          const offBmi = view.getUint32(off + 48, true)
+          const cbBmi = view.getUint32(off + 52, true)
+          const offBits = view.getUint32(off + 56, true)
+          const cbBits = view.getUint32(off + 60, true)
+          const cxDest = view.getInt32(off + 72, true)
+          const cyDest = view.getInt32(off + 76, true)
+          if (cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end) {
+            const dib = new Uint8Array(cbBmi + cbBits)
+            dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
+            dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
+            const href = dibToBmpDataUrl(dib, cbBmi)
+            if (href !== undefined) {
+              const [x1, y1] = mapPt(state, dx, dy)
+              const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
+              emit(
+                `<image href="${href}" x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
+                  shown(Math.abs(x2 - x1))
+                }" height="${shown(Math.abs(y2 - y1))}" preserveAspectRatio="none"/>`
+              )
+            }
+          }
+        }
+        break
+      case 76: // EMR_BITBLT
+        if (rsize >= 100) {
+          const dx = view.getInt32(off + 24, true)
+          const dy = view.getInt32(off + 28, true)
+          const cxDest = view.getInt32(off + 32, true)
+          const cyDest = view.getInt32(off + 36, true)
+          const offBmi = view.getUint32(off + 84, true)
+          const cbBmi = view.getUint32(off + 88, true)
+          const offBits = view.getUint32(off + 92, true)
+          const cbBits = view.getUint32(off + 96, true)
+          if (cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end) {
+            const dib = new Uint8Array(cbBmi + cbBits)
+            dib.set(bytes.subarray(off + offBmi, off + offBmi + cbBmi), 0)
+            dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
+            const href = dibToBmpDataUrl(dib, cbBmi)
+            if (href !== undefined) {
+              const [x1, y1] = mapPt(state, dx, dy)
+              const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
+              emit(
+                `<image href="${href}" x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
+                  shown(Math.abs(x2 - x1))
+                }" height="${shown(Math.abs(y2 - y1))}" preserveAspectRatio="none"/>`
+              )
+            }
+          }
+        }
+        break
+      case 83: // EMR_EXTTEXTOUTA
+      case 84: // EMR_EXTTEXTOUTW
+        if (rsize >= 76) {
+          const rx = view.getInt32(off + 36, true)
+          const ry = view.getInt32(off + 40, true)
+          const chars = view.getUint32(off + 44, true)
+          const offStr = view.getUint32(off + 48, true)
+          if (chars > 0 && off + offStr < end) {
+            const text = rtype === 84
+              ? readUtf16Le(bytes, off + offStr, chars)
+              : readNullTerminatedAscii(bytes, off + offStr, chars)
+            emit(textElement(state, rx, ry, text, minStroke))
+          }
+        }
+        break
+    }
+
+    off += rsize
+  }
+
+  const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
+    shown(vbH)
+  }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${Arr.join(body, "")}</svg>`
+  return { svg, width: Math.max(1, widthPt), height: Math.max(1, heightPt) }
+}
+
+/** Decodes a Windows Metafile (WMF, both Aldus Placeable and standard) into SVG. */
+const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
+  if (bytes.length < 18) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+  let off = 0
+  let placeableBox: readonly [number, number, number, number] | undefined
+  let unitsPerInch = 1440
+  if (bytes.length >= 22 && view.getUint32(0, true) === 0x9ac6cdd7) {
+    const left = view.getInt16(6, true)
+    const top = view.getInt16(8, true)
+    const right = view.getInt16(10, true)
+    const bottom = view.getInt16(12, true)
+    unitsPerInch = view.getUint16(14, true) || 1440
+    placeableBox = [left, top, right, bottom]
+    off = 22
+  }
+  if (off + 18 > bytes.length) return undefined
+  const fileType = view.getUint16(off, true)
+  const headerSize = view.getUint16(off + 2, true)
+  if ((fileType !== 1 && fileType !== 2) || headerSize !== 9) return undefined
+  off += 18
+
+  let state = makeState()
+  const stack: Array<DcState> = []
+  const objects: Array<GdiObject | undefined> = []
+  const defs: Array<string> = []
+  const body: Array<string> = []
+  let clipCount = 0
+  let hasWindowExt = false
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+
+  const addObj = (obj: GdiObject) => {
+    const idx = Arr.findFirstIndex(objects, (o) => o === undefined)
+    if (Option.isSome(idx)) objects[idx.value] = obj
+    else objects.push(obj)
+  }
+
+  const wmfMap = (x: number, y: number): readonly [number, number] => {
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+    return [x, y]
+  }
+
+  const initW = placeableBox !== undefined ? Math.max(1, Math.abs(placeableBox[2] - placeableBox[0])) : 1000
+  const initH = placeableBox !== undefined ? Math.max(1, Math.abs(placeableBox[3] - placeableBox[1])) : 1000
+  const minStroke = Math.max(initW, initH) / 1000
+
+  const emit = (el: string) => {
+    if (el !== "") body.push(wrapClip(el, state.clipId))
+  }
+
+  let safety = 0
+  while (off + 6 <= bytes.length && safety++ < 200_000) {
+    const rsizeWords = view.getUint32(off, true)
+    const rfunc = view.getUint16(off + 4, true)
+    const rsize = rsizeWords * 2
+    if (rfunc === 0) break
+    if (rsize < 6 || off + rsize > bytes.length) break
+    const p = off + 6
+
+    switch (rfunc) {
+      case 0x001e: // META_SAVEDC
+        stack.push(cloneState(state))
+        break
+      case 0x0127: // META_RESTOREDC
+        if (rsize >= 8) {
+          const n = view.getInt16(p, true)
+          const idx = n < 0 ? stack.length + n : n - 1
+          if (idx >= 0 && idx < stack.length) {
+            state = cloneState(stack[idx]!)
+            stack.length = idx
+          }
+        }
+        break
+      case 0x0102: // META_SETBKMODE
+        if (rsize >= 8) state.bkMode = view.getUint16(p, true)
+        break
+      case 0x0106: // META_SETPOLYFILLMODE
+        if (rsize >= 8) state.polyFillMode = view.getUint16(p, true)
+        break
+      case 0x012e: // META_SETTEXTALIGN
+        if (rsize >= 8) state.textAlign = view.getUint16(p, true)
+        break
+      case 0x0201: // META_SETBKCOLOR
+        if (rsize >= 10) state.bkColor = colorRef(view.getUint32(p, true))
+        break
+      case 0x0209: // META_SETTEXTCOLOR
+        if (rsize >= 10) state.textColor = colorRef(view.getUint32(p, true))
+        break
+      case 0x020b: // META_SETWINDOWORG
+        if (rsize >= 10) {
+          state.wy = view.getInt16(p, true)
+          state.wx = view.getInt16(p + 2, true)
+        }
+        break
+      case 0x020c: // META_SETWINDOWEXT
+        if (rsize >= 10) {
+          state.wey = view.getInt16(p, true)
+          state.wex = view.getInt16(p + 2, true)
+          hasWindowExt = true
+        }
+        break
+      case 0x012d: // META_SELECTOBJECT
+        if (rsize >= 8) {
+          const obj = objects[view.getUint16(p, true)]
+          if (obj?._tag === "Pen") state.pen = obj
+          else if (obj?._tag === "Brush") state.brush = obj
+          else if (obj?._tag === "Font") state.font = obj
+        }
+        break
+      case 0x01f0: // META_DELETEOBJECT
+        if (rsize >= 8) {
+          const idx = view.getUint16(p, true)
+          if (idx < objects.length) objects[idx] = undefined
+        }
+        break
+      case 0x02fa: // META_CREATEPENINDIRECT
+        if (rsize >= 16) {
+          const style = view.getUint16(p, true)
+          const width = view.getInt16(p + 2, true)
+          const color = colorRef(view.getUint32(p + 6, true))
+          addObj({ _tag: "Pen", style, width, color })
+        }
+        break
+      case 0x02fc: // META_CREATEBRUSHINDIRECT
+        if (rsize >= 14) {
+          const style = view.getUint16(p, true)
+          const color = colorRef(view.getUint32(p + 2, true))
+          addObj({ _tag: "Brush", style, color })
+        }
+        break
+      case 0x02fb: // META_CREATEFONTINDIRECT
+        if (rsize >= 24) {
+          const height = view.getInt16(p, true)
+          const escapement = view.getInt16(p + 4, true)
+          const weight = view.getInt16(p + 8, true)
+          const italic = bytes[p + 10] !== 0
+          const family = readNullTerminatedAscii(bytes, p + 18, Math.min(32, rsize - 24))
+          addObj({ _tag: "Font", height, family, bold: weight >= 600, italic, escapement })
+        }
+        break
+      case 0x00f7: // META_CREATEPALETTE
+      case 0x01f9: // META_CREATEPATTERNBRUSH
+      case 0x06ff: // META_CREATEREGION
+      case 0x0142: // META_DIBCREATEPATTERNBRUSH
+        addObj({ _tag: "Other" })
+        break
+      case 0x0214: // META_MOVETO
+        if (rsize >= 10) {
+          state.cy = view.getInt16(p, true)
+          state.cx = view.getInt16(p + 2, true)
+        }
+        break
+      case 0x0213: // META_LINETO
+        if (rsize >= 10) {
+          const ny = view.getInt16(p, true)
+          const nx = view.getInt16(p + 2, true)
+          const [x1, y1] = wmfMap(state.cx, state.cy)
+          const [x2, y2] = wmfMap(nx, ny)
+          state.cx = nx
+          state.cy = ny
+          emit(
+            `<path fill="none"${strokeAttrs(state, minStroke)} d="M${shown(x1)} ${shown(y1)}L${shown(x2)} ${
+              shown(y2)
+            }"/>`
+          )
+        }
+        break
+      case 0x0324: // META_POLYGON
+      case 0x0325: // META_POLYLINE
+        if (rsize >= 8) {
+          const count = view.getUint16(p, true)
+          const isPoly = rfunc === 0x0324
+          const segs: Array<string> = []
+          for (let i = 0; i < count && p + 2 + (i + 1) * 4 <= off + rsize; i++) {
+            const [px, py] = wmfMap(view.getInt16(p + 2 + i * 4, true), view.getInt16(p + 2 + i * 4 + 2, true))
+            segs.push(`${i === 0 ? "M" : "L"}${shown(px)} ${shown(py)}`)
+          }
+          if (segs.length > 0) {
+            if (isPoly) segs.push("Z")
+            emit(
+              `<path${isPoly ? fillAttrs(state) : ` fill="none"`}${strokeAttrs(state, minStroke)} d="${
+                Arr.join(segs, "")
+              }"/>`
+            )
+          }
+        }
+        break
+      case 0x0538: // META_POLYPOLYGON
+        if (rsize >= 8) {
+          const numPolys = view.getUint16(p, true)
+          const countsOff = p + 2
+          let cursor = countsOff + numPolys * 2
+          const segs: Array<string> = []
+          for (let k = 0; k < numPolys && countsOff + (k + 1) * 2 <= off + rsize; k++) {
+            const cnt = view.getUint16(countsOff + k * 2, true)
+            for (let i = 0; i < cnt && cursor + 4 <= off + rsize; i++) {
+              const [px, py] = wmfMap(view.getInt16(cursor, true), view.getInt16(cursor + 2, true))
+              cursor += 4
+              segs.push(`${i === 0 ? "M" : "L"}${shown(px)} ${shown(py)}`)
+            }
+            if (cnt > 0) segs.push("Z")
+          }
+          if (segs.length > 0) {
+            emit(`<path${fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${Arr.join(segs, "")}"/>`)
+          }
+        }
+        break
+      case 0x0418: // META_ELLIPSE
+      case 0x041b: // META_RECTANGLE
+      case 0x061c: // META_ROUNDRECT
+        if (rsize >= 14) {
+          const isRound = rfunc === 0x061c && rsize >= 18
+          const base = isRound ? p + 4 : p
+          const ry = isRound ? Math.abs(view.getInt16(p, true)) / 2 : 0
+          const rx = isRound ? Math.abs(view.getInt16(p + 2, true)) / 2 : 0
+          const b = view.getInt16(base, true)
+          const r = view.getInt16(base + 2, true)
+          const t = view.getInt16(base + 4, true)
+          const l = view.getInt16(base + 6, true)
+          const [x1, y1] = wmfMap(l, t)
+          const [x2, y2] = wmfMap(r, b)
+          const lx = Math.min(x1, x2)
+          const ly = Math.min(y1, y2)
+          const lw = Math.abs(x2 - x1)
+          const lh = Math.abs(y2 - y1)
+          if (rfunc === 0x0418) {
+            emit(
+              `<ellipse cx="${shown(lx + lw / 2)}" cy="${shown(ly + lh / 2)}" rx="${shown(lw / 2)}" ry="${
+                shown(lh / 2)
+              }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`
+            )
+          } else {
+            const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
+            emit(
+              `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
+                fillAttrs(state)
+              }${strokeAttrs(state, minStroke)}/>`
+            )
+          }
+        }
+        break
+      case 0x0817: // META_ARC
+      case 0x081a: // META_PIE
+      case 0x0830: // META_CHORD
+        if (rsize >= 22) {
+          const ey = view.getInt16(p, true)
+          const ex = view.getInt16(p + 2, true)
+          const sy = view.getInt16(p + 4, true)
+          const sx = view.getInt16(p + 6, true)
+          const b = view.getInt16(p + 8, true)
+          const r = view.getInt16(p + 10, true)
+          const t = view.getInt16(p + 12, true)
+          const l = view.getInt16(p + 14, true)
+          wmfMap(l, t)
+          wmfMap(r, b)
+          const mode = rfunc === 0x081a ? "pie" : rfunc === 0x0830 ? "chord" : "arc"
+          const d = arcPathD((l + r) / 2, (t + b) / 2, Math.abs(r - l) / 2, Math.abs(b - t) / 2, sx, sy, ex, ey, mode)
+          emit(`<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`)
+        }
+        break
+      case 0x0416: // META_INTERSECTCLIPRECT
+        if (rsize >= 14) {
+          const b = view.getInt16(p, true)
+          const r = view.getInt16(p + 2, true)
+          const t = view.getInt16(p + 4, true)
+          const l = view.getInt16(p + 6, true)
+          const id = `c${clipCount++}`
+          defs.push(
+            `<clipPath id="${id}"><rect x="${shown(Math.min(l, r))}" y="${shown(Math.min(t, b))}" width="${
+              shown(Math.abs(r - l))
+            }" height="${shown(Math.abs(b - t))}"/></clipPath>`
+          )
+          state.clipId = id
+        }
+        break
+      case 0x061d: // META_PATBLT
+        if (rsize >= 18) {
+          const h = view.getInt16(p + 4, true)
+          const w = view.getInt16(p + 6, true)
+          const y = view.getInt16(p + 8, true)
+          const x = view.getInt16(p + 10, true)
+          wmfMap(x, y)
+          wmfMap(x + w, y + h)
+          emit(
+            `<rect x="${shown(Math.min(x, x + w))}" y="${shown(Math.min(y, y + h))}" width="${
+              shown(Math.abs(w))
+            }" height="${shown(Math.abs(h))}"${fillAttrs(state)} stroke="none"/>`
+          )
+        }
+        break
+      case 0x0521: // META_TEXTOUT
+        if (rsize >= 12) {
+          const len = view.getUint16(p, true)
+          const padded = len + (len % 2)
+          if (p + 2 + padded + 4 <= off + rsize) {
+            const text = readNullTerminatedAscii(bytes, p + 2, len)
+            const y = view.getInt16(p + 2 + padded, true)
+            const x = view.getInt16(p + 2 + padded + 2, true)
+            wmfMap(x, y)
+            emit(
+              textElement(
+                { ...state, wx: 0, wy: 0, wex: 1, wey: 1, vx: 0, vy: 0, vex: 1, vey: 1 },
+                x,
+                y,
+                text,
+                minStroke
+              )
+            )
+          }
+        }
+        break
+      case 0x0a32: // META_EXTTEXTOUT
+        if (rsize >= 14) {
+          const y = view.getInt16(p, true)
+          const x = view.getInt16(p + 2, true)
+          const len = view.getUint16(p + 4, true)
+          const fwOpts = view.getUint16(p + 6, true)
+          const hasRect = (fwOpts & 0x06) !== 0
+          const strOff = p + 8 + (hasRect ? 8 : 0)
+          if (len > 0 && strOff + len <= off + rsize) {
+            const text = readNullTerminatedAscii(bytes, strOff, len)
+            wmfMap(x, y)
+            emit(
+              textElement(
+                { ...state, wx: 0, wy: 0, wex: 1, wey: 1, vx: 0, vy: 0, vex: 1, vey: 1 },
+                x,
+                y,
+                text,
+                minStroke
+              )
+            )
+          }
+        }
+        break
+      case 0x0f43: // META_STRETCHDIB
+      case 0x0b41: // META_DIBSTRETCHBLT
+        if (rsize >= 28) {
+          const isStretchDib = rfunc === 0x0f43
+          const base = isStretchDib ? p + 6 : p + 4
+          const dh = view.getInt16(base + 8, true)
+          const dw = view.getInt16(base + 10, true)
+          const dy = view.getInt16(base + 12, true)
+          const dx = view.getInt16(base + 14, true)
+          const dibOff = base + 16
+          if (dibOff < off + rsize) {
+            const href = dibToBmpDataUrl(bytes.subarray(dibOff, off + rsize))
+            if (href !== undefined) {
+              wmfMap(dx, dy)
+              wmfMap(dx + dw, dy + dh)
+              emit(
+                `<image href="${href}" x="${shown(Math.min(dx, dx + dw))}" y="${shown(Math.min(dy, dy + dh))}" width="${
+                  shown(Math.abs(dw))
+                }" height="${shown(Math.abs(dh))}" preserveAspectRatio="none"/>`
+              )
+            }
+          }
+        }
+        break
+    }
+
+    off += rsize
+  }
+
+  let vbX = 0
+  let vbY = 0
+  let vbW = 100
+  let vbH = 100
+  if (hasWindowExt && state.wex !== 0 && state.wey !== 0) {
+    vbX = state.wex > 0 ? state.wx : state.wx + state.wex
+    vbY = state.wey > 0 ? state.wy : state.wy + state.wey
+    vbW = Math.abs(state.wex)
+    vbH = Math.abs(state.wey)
+  } else if (placeableBox !== undefined) {
+    vbX = Math.min(placeableBox[0], placeableBox[2])
+    vbY = Math.min(placeableBox[1], placeableBox[3])
+    vbW = Math.max(1, Math.abs(placeableBox[2] - placeableBox[0]))
+    vbH = Math.max(1, Math.abs(placeableBox[3] - placeableBox[1]))
+  } else if (Number.isFinite(minX) && Number.isFinite(maxX) && maxX > minX && maxY > minY) {
+    vbX = minX
+    vbY = minY
+    vbW = maxX - minX
+    vbH = maxY - minY
+  }
+
+  const widthPt = placeableBox !== undefined
+    ? Num.clamp(Math.abs(placeableBox[2] - placeableBox[0]) * 72 / unitsPerInch, { minimum: 1, maximum: 10_000 })
+    : Math.max(1, vbW * 0.75)
+  const heightPt = placeableBox !== undefined
+    ? Num.clamp(Math.abs(placeableBox[3] - placeableBox[1]) * 72 / unitsPerInch, { minimum: 1, maximum: 10_000 })
+    : Math.max(1, vbH * 0.75)
+
+  const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
+    shown(vbH)
+  }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${Arr.join(body, "")}</svg>`
+  return { svg, width: widthPt, height: heightPt }
+}
+
+/** Decodes an EMF or WMF metafile buffer into an SVG document, or `undefined` if not a metafile. */
+export const decodeMetafile = (bytes: Uint8Array, path: string): DecodedMetafile | undefined => {
+  if (
+    /\.emf$/i.test(path) ||
+    (bytes.length >= 44 && bytes[40] === 0x20 && bytes[41] === 0x45 && bytes[42] === 0x4d && bytes[43] === 0x46)
+  ) {
+    return decodeEmf(bytes)
+  }
+  if (
+    /\.wmf$/i.test(path) ||
+    (bytes.length >= 4 && bytes[0] === 0xd7 && bytes[1] === 0xcd && bytes[2] === 0xc6 && bytes[3] === 0x9a)
+  ) {
+    return decodeWmf(bytes)
+  }
+  return undefined
+}

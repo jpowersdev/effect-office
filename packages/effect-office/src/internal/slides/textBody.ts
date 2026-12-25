@@ -28,6 +28,7 @@ import { type Fill, mainColor, paintWith, type PictureFill, pictureMarkup } from
 import { type Line, strokeMarkup } from "./line.ts"
 import { type Canvas, escaped, matrixText, pathData, type Rect, rectAttributes, shown } from "./svgCanvas.ts"
 import type { TextFont } from "./textFont.ts"
+import { makeWarpMap, type TextWarp, type WarpMap, warpPath } from "./textWarp.ts"
 
 export type UnderlineStyle = "single" | "double" | "heavy" | "dotted" | "dashed" | "wavy"
 
@@ -114,6 +115,7 @@ export interface TextBody {
   /** How much of its size and line spacing the text keeps, when it is shrunk to fit. */
   readonly scale: number
   readonly spacingCut: number
+  readonly warp?: TextWarp | undefined
 }
 
 interface Styled {
@@ -289,6 +291,7 @@ const drawPiece = Effect.fnUntraced(function*(
     readonly wordSpacing: number
     readonly box: Rect
     readonly turned: number
+    readonly warp?: WarpMap | undefined
   }
 ) {
   const { run, style, text } = piece
@@ -348,13 +351,14 @@ const drawPiece = Effect.fnUntraced(function*(
   }
   const out: Array<string> = []
   if (!plain.isEmpty) {
-    const data = pathData(plain)
+    const shaped = options.warp === undefined ? plain : warpPath(plain, options.warp)
+    const data = pathData(shaped)
     const paint = paintWith(canvas, "fill", look.fill, box, turned)
     const bold = font.embolden && look.line === undefined && look.fill._tag !== "None"
       ? `${paintWith(canvas, "stroke", look.fill, box, turned)} stroke-width="${shown(size * 0.035)}"`
       : ""
     if (look.fill._tag !== "None") out.push(`<path${paint}${bold} d="${data}"/>`)
-    if (look.line !== undefined) out.push(strokeMarkup(canvas, plain, look.line, box, turned))
+    if (look.line !== undefined) out.push(strokeMarkup(canvas, shaped, look.line, box, turned))
   }
   return `${Arr.join(out, "")}${Arr.join(colored, "")}`
 })
@@ -432,7 +436,8 @@ const drawLine = Effect.fnUntraced(function*(
   line: LaidLine<Styled>,
   place: { readonly x: number; readonly top: number; readonly height: number; readonly baseline: number },
   box: Rect,
-  turned: number
+  turned: number,
+  warp?: WarpMap
 ) {
   const out: Array<string> = []
   const { baseline, height, top, x } = place
@@ -444,7 +449,7 @@ const drawLine = Effect.fnUntraced(function*(
   }
   for (const piece of line.pieces) {
     const { effects, link } = piece.style.font.look
-    const drawn = yield* drawPiece(canvas, piece, { x, baseline, wordSpacing: line.wordSpacing, box, turned })
+    const drawn = yield* drawPiece(canvas, piece, { x, baseline, wordSpacing: line.wordSpacing, box, turned, warp })
     const marked = `${drawn}${marksOf(canvas, piece, x, baseline, box, turned)}`
     if (marked === "") continue
     const area = { x: x + piece.x, y: top, width: piece.width, height }
@@ -487,6 +492,18 @@ export const drawText = (
       : 0
     const fromLeft = direction === "downFromLeft" || direction === "stacked"
     const area = { x: 0, y: 0, width: Math.max(0, room.width), height: Math.max(0, room.height) }
+    const warp = body.warp === undefined
+      ? undefined
+      : makeWarpMap(
+        body.warp,
+        {
+          x: Arr.reduce(laid.lines, Number.POSITIVE_INFINITY, (min, one) => Math.min(min, one.x + along)),
+          y: down,
+          width: Math.max(1, laid.width),
+          height: Math.max(1, laid.height)
+        },
+        area
+      )
     const out: Array<string> = []
     for (const { baseline, bullet, height, line, top, x } of laid.lines) {
       // Lines that run down and start on the left stack the other way
@@ -501,11 +518,11 @@ export const drawText = (
         out.push(drawn)
       } else if (bullet !== undefined) {
         const place = { x: bullet.x + along, top: lineTop, height, baseline: lineBase }
-        const drawn = yield* drawLine(canvas, bullet.line, place, area, turned)
+        const drawn = yield* drawLine(canvas, bullet.line, place, area, turned, warp)
         out.push(drawn)
       }
       const place = { x: x + along, top: lineTop, height, baseline: lineBase }
-      const drawn = yield* drawLine(canvas, line, place, area, turned)
+      const drawn = yield* drawLine(canvas, line, place, area, turned, warp)
       out.push(drawn)
     }
     const markup = Arr.join(out, "")

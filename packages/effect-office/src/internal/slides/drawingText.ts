@@ -36,6 +36,7 @@ import type {
   UnderlineStyle
 } from "./textBody.ts"
 import type { TextFont, TextFonts } from "./textFont.ts"
+import { readTextWarp } from "./textWarp.ts"
 
 export interface TextContext {
   readonly drawing: DrawingContext
@@ -487,6 +488,10 @@ export const readText = (
 
     const attribute = (name: string): string | undefined =>
       Arr.flatMap(bodies, ({ attributes }) => attributes[name] === undefined ? [] : [attributes[name]])[0]
+    const warp = Arr.flatMap(bodies, (one) => {
+      const found = readTextWarp(child(one, "a:prstTxWarp"))
+      return found === undefined ? [] : [found]
+    })[0]
     const shrunk = descend(body, "a:bodyPr", "a:normAutofit")?.attributes
     const anchor = attribute("anchor")
     return {
@@ -504,6 +509,7 @@ export const readText = (
       gap: points(attribute("spcCol")) ?? 0,
       direction: directions[attribute("vert") ?? "horz"] ?? "across",
       scale: share(shrunk?.fontScale) ?? 1,
-      spacingCut: share(shrunk?.lnSpcReduction) ?? 0
+      spacingCut: share(shrunk?.lnSpcReduction) ?? 0,
+      warp
     }
   })
