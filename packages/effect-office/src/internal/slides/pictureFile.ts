@@ -24,11 +24,13 @@ const startsWith = (bytes: Uint8Array, text: string): boolean =>
 
 const files = new WeakMap<Uint8Array, PictureFile>()
 
+const isCssWs = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f"
+
 const trimCssSep = (s: string): string => {
   let start = 0
   let end = s.length
-  while (start < end && (s[start] === "\u0000" || /\s/.test(s[start]!))) start++
-  while (end > start && (s[end - 1] === "\u0000" || /\s/.test(s[end - 1]!))) end--
+  while (start < end && (s[start] === "\u0000" || isCssWs(s[start]!))) start++
+  while (end > start && (s[end - 1] === "\u0000" || isCssWs(s[end - 1]!))) end--
   return Str.slice(start, end)(s)
 }
 
@@ -44,7 +46,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       const ch = expr[pos]!
       if (ch === "\u0000") {
         pos++
-      } else if (/\s/.test(ch)) {
+      } else if (isCssWs(ch)) {
         sawWs = true
         pos++
       } else {
@@ -62,10 +64,19 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     if (fnMatch === null) return undefined
     const fnName = Str.toLowerCase(fnMatch[1]!)
     pos += fnMatch[0].length
-    const args: Array<CalcVal> = []
+    const args: Array<CalcVal | undefined> = []
     while (true) {
-      const arg = parseExpr(depth + 1)
-      if (arg === undefined) return undefined
+      skipSep()
+      let arg: CalcVal | undefined
+      const allowNone = fnName === "clamp" && (args.length === 0 || args.length === 2)
+      const noneMatch = allowNone ? /^none(?![a-zA-Z0-9_-])/i.exec(Str.slice(pos)(expr)) : null
+      if (noneMatch !== null) {
+        pos += noneMatch[0].length
+        arg = undefined
+      } else {
+        arg = parseExpr(depth + 1)
+        if (arg === undefined) return undefined
+      }
       args.push(arg)
       skipSep()
       if (pos >= n) return undefined
@@ -80,12 +91,29 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       return undefined
     }
     if (fnName === "calc") return args[0]
-    if (fnName === "clamp" && args.length !== 3) return undefined
-    const first = args[0]!
+    if (fnName === "clamp") {
+      if (args.length !== 3) return undefined
+      const minArg = args[0]
+      const valArg = args[1]
+      const maxArg = args[2]
+      if (valArg === undefined) return undefined
+      if (minArg !== undefined && minArg.isLength !== valArg.isLength) return undefined
+      if (maxArg !== undefined && maxArg.isLength !== valArg.isLength) return undefined
+      if (valArg.isRelative || minArg?.isRelative === true || maxArg?.isRelative === true) {
+        return { value: valArg.value, isLength: valArg.isLength, isRelative: true }
+      }
+      let clamped = valArg.value
+      if (maxArg !== undefined && maxArg.value < clamped) clamped = maxArg.value
+      if (minArg !== undefined && minArg.value > clamped) clamped = minArg.value
+      return { value: clamped, isLength: valArg.isLength, isRelative: false }
+    }
+    const first = args[0]
+    if (first === undefined) return undefined
     let isRelative = first.isRelative
     for (let i = 1; i < args.length; i++) {
-      if (args[i]!.isLength !== first.isLength) return undefined
-      if (args[i]!.isRelative) isRelative = true
+      const a = args[i]
+      if (a === undefined || a.isLength !== first.isLength) return undefined
+      if (a.isRelative) isRelative = true
     }
     if (isRelative) return { value: first.value, isLength: first.isLength, isRelative: true }
     if (fnName === "min") {
@@ -95,17 +123,11 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       }
       return { value: best, isLength: first.isLength, isRelative: false }
     }
-    if (fnName === "max") {
-      let best = first.value
-      for (let i = 1; i < args.length; i++) {
-        if (args[i]!.value > best) best = args[i]!.value
-      }
-      return { value: best, isLength: first.isLength, isRelative: false }
+    let best = first.value
+    for (let i = 1; i < args.length; i++) {
+      if (args[i]!.value > best) best = args[i]!.value
     }
-    // clamp(MIN, VAL, MAX) = max(MIN, min(VAL, MAX))
-    const upper = Math.min(args[1]!.value, args[2]!.value)
-    const clamped = Math.max(args[0]!.value, upper)
-    return { value: clamped, isLength: first.isLength, isRelative: false }
+    return { value: best, isLength: first.isLength, isRelative: false }
   }
   const parseExpr = (depth: number): CalcVal | undefined => {
     if (depth > 64) return undefined
@@ -222,11 +244,11 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
 
 const svgLengthPx = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined
-  const m = /^\s*\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?\s*$/i.exec(raw)
+  const m = /^[ \t\n\r\f]*\+?((\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?[ \t\n\r\f]*$/i.exec(raw)
   if (m === null) return undefined
   const v = Number(m[1])
   if (!Number.isFinite(v) || v <= 0) return undefined
-  const unit = m[2] === undefined ? "px" : Str.toLowerCase(m[2])
+  const unit = m[3] === undefined ? "px" : Str.toLowerCase(m[3])
   if (unit === "pt") return v * 96 / 72
   if (unit === "pc") return v * 16
   if (unit === "in") return v * 96
@@ -356,7 +378,7 @@ const splitCssDeclarations = (style: string): ReadonlyArray<string> => {
     ) {
       buf.push(Str.slice(i, i + 4)(style))
       i += 4
-      while (i < n && /\s/.test(style[i]!)) {
+      while (i < n && isCssWs(style[i]!)) {
         buf.push(style[i]!)
         i++
       }

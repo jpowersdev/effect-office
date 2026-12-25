@@ -1381,10 +1381,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
               }
             }
-            if (Math.abs(sweepDeg) > 360) {
-              drawArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI)
+            if (Math.abs(sweepDeg) >= 360) {
+              const fullTurns = Math.trunc(Math.abs(sweepDeg) / 360)
+              const parityTurns = fullTurns % 2 === 0 ? 2 : 1
+              for (let t = 0; t < parityTurns; t++) {
+                drawArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI)
+              }
             }
-            drawArcSegs(a1, remDelta)
+            const remDeltaFinal = Math.abs(sweepDeg) >= 360 ? -(sweepDeg % 360) * Math.PI / 180 : remDelta
+            drawArcSegs(a1, remDeltaFinal)
             const d = Arr.join(parts, "")
             state.cx = endLogX
             state.cy = endLogY
