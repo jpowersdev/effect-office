@@ -434,11 +434,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const attrRe = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
   let m: RegExpExecArray | null
   while ((m = attrRe.exec(tag)) !== null) {
-    const name = Str.toLowerCase(m[1]!)
+    const name = m[1]!
     const val = m[2] ?? m[3]
     if (name === "width") wAttr = val
     else if (name === "height") hAttr = val
-    else if (name === "viewbox") vb = val
+    else if (name === "viewBox") vb = val
     else if (name === "style") styleAttr = val
   }
   let styleW: number | "auto" | undefined
@@ -480,8 +480,33 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
   }
-  const w = styleW === "auto" ? undefined : styleW ?? svgLengthPx(decodeXmlChars(wAttr))
-  const h = styleH === "auto" ? undefined : styleH ?? svgLengthPx(decodeXmlChars(hAttr))
+  const stripAttrComments = (s: string): string => {
+    const out: Array<string> = []
+    let i = 0
+    while (i < s.length) {
+      if (s[i] === "/" && i + 1 < s.length && s[i + 1] === "*") {
+        const end = findAfter(s, "*/", i + 2)
+        out.push("\u0000")
+        if (end < 0) break
+        i = end + 2
+      } else {
+        out.push(s[i] === "\u0000" ? "\ufffd" : s[i]!)
+        i++
+      }
+    }
+    return Arr.join(out, "")
+  }
+  const parseAttrLength = (raw: string | undefined): number | undefined => {
+    const decoded = decodeXmlChars(raw)
+    if (decoded === undefined) return undefined
+    const cleaned = trimCssSep(stripAttrComments(decoded))
+    const direct = svgLengthPx(cleaned)
+    if (direct !== undefined) return direct
+    const math = evalCssMathPx(cleaned)
+    return typeof math === "number" ? math : undefined
+  }
+  const w = styleW === "auto" ? undefined : styleW ?? parseAttrLength(wAttr)
+  const h = styleH === "auto" ? undefined : styleH ?? parseAttrLength(hAttr)
   if (w !== undefined && h !== undefined) return [w, h]
   const vbDecoded = decodeXmlChars(vb)
   if (vbDecoded !== undefined) {

@@ -1350,7 +1350,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const sweepDeg = view.getFloat32(off + 24, true)
           if (Number.isFinite(startDeg) && Number.isFinite(sweepDeg)) {
             const a1 = -(startDeg % 360) * Math.PI / 180
-            const remDeg = Math.abs(sweepDeg) > 360 ? sweepDeg % 360 : sweepDeg
+            const absSweep = Math.abs(sweepDeg)
+            const remDeg = absSweep >= 360 ? sweepDeg % 360 : sweepDeg
             const remDelta = -remDeg * Math.PI / 180
             const startLogX = acx + radius * Math.cos(a1)
             const startLogY = acy + radius * Math.sin(a1)
@@ -1381,15 +1382,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
               }
             }
-            if (Math.abs(sweepDeg) >= 360) {
-              const fullTurns = Math.trunc(Math.abs(sweepDeg) / 360)
-              const parityTurns = fullTurns % 2 === 0 ? 2 : 1
-              for (let t = 0; t < parityTurns; t++) {
+            if (absSweep >= 360) {
+              const turnsToDraw = absSweep < 360 * 64
+                ? Math.trunc(absSweep / 360)
+                : (absSweep % 720) >= 360
+                ? 63
+                : 64
+              for (let t = 0; t < turnsToDraw; t++) {
                 drawArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI)
               }
             }
-            const remDeltaFinal = Math.abs(sweepDeg) >= 360 ? -(sweepDeg % 360) * Math.PI / 180 : remDelta
-            drawArcSegs(a1, remDeltaFinal)
+            drawArcSegs(a1, remDelta)
             const d = Arr.join(parts, "")
             state.cx = endLogX
             state.cy = endLogY
