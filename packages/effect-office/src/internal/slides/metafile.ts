@@ -2341,6 +2341,48 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       rBounds.push({ key: item.key, abs: item.abs, minS, maxS })
                     }
                     if (rBounds.length === 0) return false
+                    const rAbsCounts = new Map<bigint, number>()
+                    const rGroupIndices = new Map<bigint, Array<number>>()
+                    for (let i = 0; i < rBounds.length; i++) {
+                      const a = rBounds[i]!.abs
+                      rAbsCounts.set(a, (rAbsCounts.get(a) ?? 0) + 1)
+                      const list = rGroupIndices.get(a)
+                      if (list !== undefined) list.push(i)
+                      else rGroupIndices.set(a, [i])
+                    }
+                    const rGroups = Array.from(rGroupIndices.entries())
+                    // If every magnitude group in this first cancelling subset shares a common multiplicity
+                    // g > 1 (e.g. 3×8000 + 3×5334), bump pairShift to a multiple of 2*g so all equal
+                    // magnitudes can receive identical even shifts.
+                    if (fixedShift === 0n && handledSubsets.length === 0 && rGroups.length >= 1) {
+                      let gCount = 0n
+                      for (const [, idxs] of rGroups) {
+                        const c = BigInt(idxs.length)
+                        gCount = gCount === 0n ? c : gcdBig(gCount, c)
+                      }
+                      const needMod = 2n * gCount
+                      if (gCount > 1n && pairShift % needMod !== 0n) {
+                        const delta = needMod - (pairShift % needMod)
+                        const nextPS = pairShift + delta
+                        let canBump = singleAbs - nextPS >= floor && nextPS <= rMaxSum
+                        if (canBump) {
+                          for (const it of manyList) {
+                            if (shiftByKey.get(it.key) === pairShift && it.abs - nextPS < floor) {
+                              canBump = false
+                              break
+                            }
+                          }
+                        }
+                        if (canBump) {
+                          for (const it of manyList) {
+                            if (shiftByKey.get(it.key) === pairShift) shiftByKey.set(it.key, nextPS)
+                          }
+                          pairShift = nextPS
+                          pairTarget = singleAbs - pairShift
+                          shiftByKey.set(singleKey, pairShift)
+                        }
+                      }
+                    }
                     const remShift = pairShift - fixedShift
                     if (remShift < rMinSum || remShift > rMaxSum) return false
                     let absSum = 0n
@@ -2356,16 +2398,6 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       if (evenShift > b.maxS) evenShift = b.maxS
                       return evenShift
                     })
-                    const rAbsCounts = new Map<bigint, number>()
-                    const rGroupIndices = new Map<bigint, Array<number>>()
-                    for (let i = 0; i < rBounds.length; i++) {
-                      const a = rBounds[i]!.abs
-                      rAbsCounts.set(a, (rAbsCounts.get(a) ?? 0) + 1)
-                      const list = rGroupIndices.get(a)
-                      if (list !== undefined) list.push(i)
-                      else rGroupIndices.set(a, [i])
-                    }
-                    const rGroups = Array.from(rGroupIndices.entries())
                     let chosenSum = 0n
                     for (const s of chosenShifts) chosenSum += s
                     let diff = remShift - chosenSum
