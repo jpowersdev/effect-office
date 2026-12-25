@@ -283,6 +283,18 @@ describe("text", () => {
       assert.deepStrictEqual(page.problems, ["characters of the font Song, which the file does not bring"])
     }))
 
+  it.effect("draws the signs of a Symbol font by their codes", () =>
+    Effect.gen(function*() {
+      const symbol = (encoding: string) =>
+        draw("BT /F1 40 Tf 10 40 Td (a) Tj ET", {
+          resources: `/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Symbol ${encoding} >> >>`
+        })
+      const byCode = yield* symbol("")
+      const byName = yield* symbol("/Encoding << /Differences [97 /alpha] >>")
+      assert.isTrue(isInked(byCode, 0, 0, 100, 100))
+      assert.deepStrictEqual(byCode.data, byName.data)
+    }))
+
   it.effect("draws the glyphs of Type 3 fonts", () =>
     Effect.gen(function*() {
       const page = yield* draw("1 0 0 rg BT /F1 10 Tf 20 20 Td (ab) Tj ET", {

@@ -26,7 +26,7 @@ import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Str from "effect/String"
 import type { Bitmap } from "./Bitmap.ts"
-import type { Font, TextOrientation, WritingMode } from "./Font.ts"
+import type { Font, MissingFont as FontMissing, TextOrientation, WritingMode } from "./Font.ts"
 import type { Hyphenator } from "./Hyphenation.ts"
 import { subsetCff } from "./internal/cffSubset.ts"
 import { hasColors } from "./internal/colorGlyphs/colorFont.ts"
@@ -2524,13 +2524,7 @@ export const images: {
  * @category models
  * @since 0.9.0
  */
-export interface MissingFont {
-  readonly name: string
-  readonly bold: boolean
-  readonly italic: boolean
-  readonly serif: boolean
-  readonly monospace: boolean
-}
+export type MissingFont = FontMissing
 
 /**
  * How to draw the pages of a PDF.

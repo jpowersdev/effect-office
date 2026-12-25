@@ -379,7 +379,7 @@ export interface Pen extends Ink {
   readonly pick: (colored: number | undefined) => string
 }
 
-const spacedFeatures: Features = { liga: false, clig: false }
+export const spacedFeatures: Features = { liga: false, clig: false }
 
 /** The glyphs of a line. Letters set apart are not joined, as in browsers. */
 const glyphsOf = (face: Face, text: string, spacing: TextSpacing | undefined): ReadonlyArray<Glyph> =>

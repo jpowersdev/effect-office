@@ -59,6 +59,26 @@ import { OfficeError, Unsupported } from "./OfficeError.ts"
 const TypeId = "~effect-office/Font"
 
 /**
+ * A font that a file names but does not bring along.
+ *
+ * **Details**
+ *
+ * `name` is the name in the file, such as `"Calibri"`, or `"Calibri-Bold"` in a PDF. The rest is
+ * what the file says of the font, or what its name suggests.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export interface MissingFont {
+  readonly name: string
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly serif: boolean
+  readonly monospace: boolean
+}
+
+/**
  * A font that was read from a file.
  *
  * **Details**
