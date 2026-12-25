@@ -434,14 +434,22 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   const unitId = readCssIdent(rest, 0)
   if (unitId === undefined || unitId.end !== rest.length) return undefined
   const unit = Str.toLowerCase(unitId.ident)
-  if (unit === "px") return v * 0.75
-  if (unit === "pt") return v
-  if (unit === "pc") return v * 12
-  if (unit === "in") return v * 72
-  if (unit === "cm") return v * (72 / 2.54)
-  if (unit === "mm") return v * (72 / 25.4)
-  if (unit === "q") return v * (72 / 101.6)
-  return undefined
+  const res = unit === "px"
+    ? v * 0.75
+    : unit === "pt"
+    ? v
+    : unit === "pc"
+    ? v * 12
+    : unit === "in"
+    ? v * 72
+    : unit === "cm"
+    ? v * (72 / 2.54)
+    : unit === "mm"
+    ? v * (72 / 25.4)
+    : unit === "q"
+    ? v * (72 / 101.6)
+    : undefined
+  return res !== undefined && Number.isFinite(res) && res > 0 ? res : undefined
 }
 
 const decodeXmlChars = (s: string | undefined): string | undefined => {

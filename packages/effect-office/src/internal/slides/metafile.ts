@@ -1423,7 +1423,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             }
             const fullTurnsNum = Math.trunc(absSweep / 360)
-            if (absSweep <= 360 * 64 && (!inPath || fullTurnsNum <= 1 || pathDirectLoopCount + fullTurnsNum <= 2048)) {
+            if (absSweep <= 360 * 64 && (!inPath || fullTurnsNum <= 4 || pathDirectLoopCount + fullTurnsNum <= 16384)) {
               for (let t = 0; t < fullTurnsNum; t++) {
                 buildArcSegs(a1, (sweepDeg > 0 ? -2 : 2) * Math.PI, parts)
               }
@@ -1897,10 +1897,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const entryCount = BigInt(Math.max(1, pathArcTurns.size))
             const maxPerEntry = maxTotalLoops / entryCount > 2n ? maxTotalLoops / entryCount : 2n
             let totalAbsSum = 0n
-            let maxNeededAbs = 0n
-            let minAbs = -1n
-            let posCount = 0
-            let negCount = 0
+            let maxOverNeeded = 0n
+            let minOverAbs = -1n
+            let overPosCount = 0
+            let overNegCount = 0
+            let nonOverSum = 0n
             for (const [key, t] of totals.entries()) {
               const direct = pathDirectTurns.get(key)?.turns ?? 0n
               const st = t / gcdDiv
@@ -1908,19 +1909,24 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
               const a = st < 0n ? -st : st
               totalAbsSum += neededAbs === 0n && direct === 0n ? 2n : neededAbs
-              if (neededAbs > maxNeededAbs) maxNeededAbs = neededAbs
-              if (a > 0n && (minAbs < 0n || a < minAbs)) minAbs = a
-              if (st > 0n) posCount++
-              else if (st < 0n) negCount++
+              if (neededAbs > maxPerEntry) {
+                if (neededAbs > maxOverNeeded) maxOverNeeded = neededAbs
+                if (minOverAbs < 0n || a < minOverAbs) minOverAbs = a
+                if (st > 0n) overPosCount++
+                else if (st < 0n) overNegCount++
+              } else {
+                nonOverSum += a
+              }
             }
             // Only clamp/shift when the SUM of required deferred loops actually exceeds maxTotalLoops.
             const hasOverflow = totalAbsSum > maxTotalLoops
-            // Shifting by a single even constant preserves all subset winding sums ONLY for a single opposite-sign pair.
-            const evenShift = hasOverflow && maxNeededAbs > maxPerEntry
-              ? ((maxNeededAbs - maxPerEntry + 1n) / 2n) * 2n
+            // Shifting a single overflowing opposite-sign pair by an even constant preserves ALL subset
+            // winding sums and parities (e.g. +40071, -40000, -71 -> +10921, -10850, -71).
+            const evenShift = hasOverflow && maxOverNeeded > maxPerEntry
+              ? ((maxOverNeeded - maxPerEntry + 1n) / 2n) * 2n
               : 0n
-            const canUniformShift = hasOverflow && evenShift > 0n && posCount === 1 && negCount === 1 &&
-              minAbs >= 0n && minAbs - evenShift >= 2n
+            const canUniformShift = hasOverflow && evenShift > 0n && overPosCount === 1 && overNegCount === 1 &&
+              minOverAbs >= 0n && minOverAbs - evenShift > nonOverSum + 1n
             const bigMags: Array<bigint> = []
             const rankReserve = hasOverflow && !canUniformShift ? entryCount * 2n + 2n : 0n
             const rankThreshold = maxPerEntry > rankReserve + 2n ? maxPerEntry - rankReserve : maxPerEntry
@@ -1936,12 +1942,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const direct = pathDirectTurns.get(key)?.turns ?? 0n
               const total = totals.get(key)! / gcdDiv
               const absT = total < 0n ? -total : total
+              const rawNeededAbs = total - direct < 0n ? -(total - direct) : total - direct
               let target: bigint
               if (!hasOverflow) {
                 target = total
-              } else if (canUniformShift && absT > 0n) {
+              } else if (canUniformShift && rawNeededAbs > maxPerEntry) {
                 const shifted = absT - evenShift
                 target = total < 0n ? -shifted : shifted
+              } else if (canUniformShift) {
+                target = total
               } else if (absT <= rankThreshold) {
                 target = total
               } else if (bigMags.length > 0) {
