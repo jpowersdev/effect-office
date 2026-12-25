@@ -2356,6 +2356,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       if (evenShift > b.maxS) evenShift = b.maxS
                       return evenShift
                     })
+                    const rAbsCounts = new Map<bigint, number>()
+                    for (const b of rBounds) rAbsCounts.set(b.abs, (rAbsCounts.get(b.abs) ?? 0) + 1)
                     let chosenSum = 0n
                     for (const s of chosenShifts) chosenSum += s
                     let diff = remShift - chosenSum
@@ -2385,13 +2387,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         } else {
                           let bestIdx = -1
                           let bestErr = 0n
-                          for (let i = 0; i < rBounds.length; i++) {
-                            if (chosenShifts[i]! + 2n > rBounds[i]!.maxS) continue
-                            const err = (rBounds[i]!.abs - chosenShifts[i]!) * absSum - remRes * rBounds[i]!.abs
-                            if (bestIdx === -1 || err > bestErr) {
-                              bestIdx = i
-                              bestErr = err
+                          for (const pass of [0, 1]) {
+                            for (let i = 0; i < rBounds.length; i++) {
+                              if (pass === 0 && (rAbsCounts.get(rBounds[i]!.abs) ?? 0) > 1) continue
+                              if (chosenShifts[i]! + 2n > rBounds[i]!.maxS) continue
+                              const err = (rBounds[i]!.abs - chosenShifts[i]!) * absSum - remRes * rBounds[i]!.abs
+                              if (bestIdx === -1 || err > bestErr) {
+                                bestIdx = i
+                                bestErr = err
+                              }
                             }
+                            if (bestIdx !== -1) break
                           }
                           if (bestIdx === -1) break
                           chosenShifts[bestIdx] = chosenShifts[bestIdx]! + 2n
@@ -2423,13 +2429,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                         } else {
                           let bestIdx = -1
                           let bestErr = 0n
-                          for (let i = 0; i < rBounds.length; i++) {
-                            if (chosenShifts[i]! - 2n < rBounds[i]!.minS) continue
-                            const err = (rBounds[i]!.abs - chosenShifts[i]!) * absSum - remRes * rBounds[i]!.abs
-                            if (bestIdx === -1 || err < bestErr) {
-                              bestIdx = i
-                              bestErr = err
+                          for (const pass of [0, 1]) {
+                            for (let i = 0; i < rBounds.length; i++) {
+                              if (pass === 0 && (rAbsCounts.get(rBounds[i]!.abs) ?? 0) > 1) continue
+                              if (chosenShifts[i]! - 2n < rBounds[i]!.minS) continue
+                              const err = (rBounds[i]!.abs - chosenShifts[i]!) * absSum - remRes * rBounds[i]!.abs
+                              if (bestIdx === -1 || err < bestErr) {
+                                bestIdx = i
+                                bestErr = err
+                              }
                             }
+                            if (bestIdx !== -1) break
                           }
                           if (bestIdx === -1) break
                           chosenShifts[bestIdx] = chosenShifts[bestIdx]! - 2n
@@ -2438,9 +2448,11 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                       }
                     }
                     if (diff !== 0n) return false
-                    // Preserve strict ordering of residuals for distinct magnitudes when room permits.
+                    // Preserve strict ordering of residuals for distinct unique magnitudes when room permits.
                     for (let i = 0; i < rBounds.length; i++) {
+                      if ((rAbsCounts.get(rBounds[i]!.abs) ?? 0) > 1) continue
                       for (let j = i + 1; j < rBounds.length; j++) {
+                        if ((rAbsCounts.get(rBounds[j]!.abs) ?? 0) > 1) continue
                         const ai = rBounds[i]!.abs
                         const aj = rBounds[j]!.abs
                         if (ai === aj) continue
