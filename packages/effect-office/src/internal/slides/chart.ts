@@ -464,14 +464,18 @@ const valueBoundsFor = (
     const isHorizontal = axis.pos === "b" || axis.pos === "t"
     const isScatterX = (plot.kind === "scatter" || plot.kind === "bubble") && isHorizontal
     if (plot.kind === "bar" || plot.kind === "area") forceZero = true
+    const otherAxisOpt = Arr.findFirst(plot.axIds, (id) => id !== axisId)
+    const otherAxis = otherAxisOpt._tag === "Some" ? parsed.axes.get(otherAxisOpt.value) : undefined
+    const otherIsLog = otherAxis?.logBase !== undefined && otherAxis.logBase > 1
 
     if (isScatterX) {
       for (const s of plot.series) {
         if (formatCode === undefined && s.xFormatCode !== undefined) formatCode = s.xFormatCode
         const len = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
         for (let i = 0; i < len; i++) {
-          const y = s.values[i]
-          if ((y === null || y === undefined) && parsed.dispBlanksAs !== "zero") continue
+          const rawY = s.values[i]
+          const y = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
+          if (y === null || y === undefined || (otherIsLog && y <= 0)) continue
           push(s.xValues !== undefined ? s.xValues[i] : i + 1)
         }
       }
@@ -494,8 +498,12 @@ const valueBoundsFor = (
         for (const s of plot.series) {
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
-          if (v >= 0) posSum += v / total
-          else negSum += v / total
+          if (v >= 0) {
+            posSum += v / total
+            if (isLogAxis) push(posSum)
+          } else {
+            negSum += v / total
+          }
         }
         push(posSum)
         push(negSum)
@@ -539,9 +547,9 @@ const valueBoundsFor = (
         ? Math.min(s.xValues?.length ?? s.values.length, s.values.length)
         : Math.max(s.values.length, plotCatCount)
       for (let i = 0; i < len; i++) {
+        const xVal = isScatterOrBubble ? (s.xValues !== undefined ? s.xValues[i] : i + 1) : 1
         const hasX = !isScatterOrBubble ||
-          s.xValues === undefined ||
-          (s.xValues[i] !== null && s.xValues[i] !== undefined)
+          (xVal !== null && xVal !== undefined && (!otherIsLog || xVal > 0))
         if (!hasX) continue
         const v = s.values[i]
         if (v !== null && v !== undefined) {

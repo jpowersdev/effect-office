@@ -817,6 +817,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       case 45: // EMR_ARC
       case 46: // EMR_CHORD
       case 47: // EMR_PIE
+      case 55: // EMR_ARCTO
         if (rsize >= 40) {
           const rawL = view.getInt32(off + 8, true)
           const rawT = view.getInt32(off + 12, true)
@@ -826,40 +827,59 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const rawSy = view.getInt32(off + 28, true)
           const rawEx = view.getInt32(off + 32, true)
           const rawEy = view.getInt32(off + 36, true)
+          const isArcTo = rtype === 55
           const mode = rtype === 47 ? "pie" : rtype === 46 ? "chord" : "arc"
           const clockwise = state.arcDirection === 2
+          const logCx = (rawL + rawR) / 2
+          const logCy = (rawT + rawB) / 2
+          const logRx = Math.abs(rawR - rawL) / 2
+          const logRy = Math.abs(rawB - rawT) / 2
+          const logA1 = Math.atan2((rawSy - logCy) / Math.max(logRy, 1e-6), (rawSx - logCx) / Math.max(logRx, 1e-6))
+          const logA2 = Math.atan2((rawEy - logCy) / Math.max(logRy, 1e-6), (rawEx - logCx) / Math.max(logRx, 1e-6))
+          const startLogX = logCx + logRx * Math.cos(logA1)
+          const startLogY = logCy + logRy * Math.sin(logA1)
+          const endLogX = logCx + logRx * Math.cos(logA2)
+          const endLogY = logCy + logRy * Math.sin(logA2)
           let d: string
           if (state.m12 !== 0 || state.m21 !== 0) {
-            const cx = (rawL + rawR) / 2
-            const cy = (rawT + rawB) / 2
-            const rx = Math.abs(rawR - rawL) / 2
-            const ry = Math.abs(rawB - rawT) / 2
-            const a1 = Math.atan2((rawSy - cy) / Math.max(ry, 1e-6), (rawSx - cx) / Math.max(rx, 1e-6))
-            const a2 = Math.atan2((rawEy - cy) / Math.max(ry, 1e-6), (rawEx - cx) / Math.max(rx, 1e-6))
-            let delta = clockwise ? a2 - a1 : a1 - a2
+            let delta = clockwise ? logA2 - logA1 : logA1 - logA2
             while (delta <= 0) delta += Math.PI * 2
             const segs = Math.max(1, Math.ceil(delta / (Math.PI / 2)))
             const dir = clockwise ? 1 : -1
             const step = dir * delta / segs
             const k = (4 / 3) * Math.tan(Math.abs(step) / 4)
-            const [s0, s1] = mapPt(state, cx + rx * Math.cos(a1), cy + ry * Math.sin(a1))
+            const [s0, s1] = mapPt(state, startLogX, startLogY)
             const parts: Array<string> = mode === "pie"
               ? (() => {
-                const [mcx, mcy] = mapPt(state, cx, cy)
+                const [mcx, mcy] = mapPt(state, logCx, logCy)
                 return [`M${shown(mcx)} ${shown(mcy)}L${shown(s0)} ${shown(s1)}`]
+              })()
+              : isArcTo
+              ? (() => {
+                const [cpx, cpy] = mapPt(state, state.cx, state.cy)
+                return inPath && pathAtCp
+                  ? [`L${shown(s0)} ${shown(s1)}`]
+                  : [`M${shown(cpx)} ${shown(cpy)}L${shown(s0)} ${shown(s1)}`]
               })()
               : [`M${shown(s0)} ${shown(s1)}`]
             for (let i = 0; i < segs; i++) {
-              const t0 = a1 + i * step
+              const t0 = logA1 + i * step
               const t1 = t0 + step
               const cos0 = Math.cos(t0)
               const sin0 = Math.sin(t0)
               const cos1 = Math.cos(t1)
               const sin1 = Math.sin(t1)
-              // Tangent along angle direction `dir`: (-dir * sin t, dir * cos t)
-              const [c1x, c1y] = mapPt(state, cx + rx * (cos0 - dir * k * sin0), cy + ry * (sin0 + dir * k * cos0))
-              const [c2x, c2y] = mapPt(state, cx + rx * (cos1 + dir * k * sin1), cy + ry * (sin1 - dir * k * cos1))
-              const [ex, ey] = mapPt(state, cx + rx * cos1, cy + ry * sin1)
+              const [c1x, c1y] = mapPt(
+                state,
+                logCx + logRx * (cos0 - dir * k * sin0),
+                logCy + logRy * (sin0 + dir * k * cos0)
+              )
+              const [c2x, c2y] = mapPt(
+                state,
+                logCx + logRx * (cos1 + dir * k * sin1),
+                logCy + logRy * (sin1 - dir * k * cos1)
+              )
+              const [ex, ey] = mapPt(state, logCx + logRx * cos1, logCy + logRy * sin1)
               parts.push(`C${shown(c1x)} ${shown(c1y)} ${shown(c2x)} ${shown(c2y)} ${shown(ex)} ${shown(ey)}`)
             }
             if (mode !== "arc") parts.push("Z")
@@ -869,7 +889,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const [x2, y2] = mapPt(state, rawR, rawB)
             const [sx, sy] = mapPt(state, rawSx, rawSy)
             const [ex, ey] = mapPt(state, rawEx, rawEy)
-            d = arcPathD(
+            const arc = arcPathD(
               (x1 + x2) / 2,
               (y1 + y2) / 2,
               Math.abs(x2 - x1) / 2,
@@ -881,10 +901,21 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               mode,
               clockwise
             )
+            if (isArcTo) {
+              const [cpx, cpy] = mapPt(state, state.cx, state.cy)
+              const bodyArc = Str.replace(/^M/, "L")(arc)
+              d = inPath && pathAtCp ? bodyArc : `M${shown(cpx)} ${shown(cpy)}${bodyArc}`
+            } else {
+              d = arc
+            }
+          }
+          if (isArcTo) {
+            state.cx = endLogX
+            state.cy = endLogY
           }
           if (inPath) {
             pathParts.push(d)
-            pathAtCp = false
+            pathAtCp = isArcTo
           } else {
             emit(
               `<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`
@@ -1128,28 +1159,29 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             if (href !== undefined) {
               const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
               const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
-              const cropped = biW > 0 && biH > 0 && cxSrc > 0 && cySrc > 0 &&
+              const [ox, oy] = mapPt(state, dx, dy)
+              const [ux, uy] = mapPt(state, dx + cxDest, dy)
+              const [vx, vy] = mapPt(state, dx, dy + cyDest)
+              const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
                 (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
-              const needsMatrix = cropped || state.m12 !== 0 || state.m21 !== 0 || state.m11 < 0 || state.m22 < 0 ||
-                cxDest < 0 || cyDest < 0
+              const needsMatrix = cropped || state.m12 !== 0 || state.m21 !== 0 || ux - ox < 0 || vy - oy < 0
               if (needsMatrix) {
-                const [ox, oy] = mapPt(state, dx, dy)
-                const [ux, uy] = mapPt(state, dx + cxDest, dy)
-                const [vx, vy] = mapPt(state, dx, dy + cyDest)
                 const mat = `matrix(${shown(ux - ox)} ${shown(uy - oy)} ${shown(vx - ox)} ${shown(vy - oy)} ${
                   shown(ox)
                 } ${shown(oy)})`
                 if (cropped) {
                   const cid = `c${clipCount++}`
                   defs.push(`<clipPath id="${cid}"><rect x="0" y="0" width="1" height="1"/></clipPath>`)
-                  const ix = -xSrc / cxSrc
-                  const iy = -ySrc / cySrc
-                  const iw = biW / cxSrc
-                  const ih = biH / cySrc
+                  const wSrc = Math.abs(cxSrc)
+                  const hSrc = Math.abs(cySrc)
+                  const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
+                  const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
+                  const tx = cxSrc > 0 ? -xSrc / wSrc : 1 + xSrc / wSrc
+                  const ty = cySrc > 0 ? -ySrc / hSrc : 1 + ySrc / hSrc
                   emit(
-                    `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="${shown(ix, 6)}" y="${
-                      shown(iy, 6)
-                    }" width="${shown(iw, 6)}" height="${shown(ih, 6)}" preserveAspectRatio="none"/></g>`
+                    `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
+                      shown(sx, 6)
+                    } 0 0 ${shown(sy, 6)} ${shown(tx, 6)} ${shown(ty, 6)})" preserveAspectRatio="none"/></g>`
                   )
                 } else {
                   emit(
@@ -1157,12 +1189,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   )
                 }
               } else {
-                const [x1, y1] = mapPt(state, dx, dy)
-                const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
                 emit(
-                  `<image href="${href}" x="${shown(Math.min(x1, x2))}" y="${shown(Math.min(y1, y2))}" width="${
-                    shown(Math.abs(x2 - x1))
-                  }" height="${shown(Math.abs(y2 - y1))}" preserveAspectRatio="none"/>`
+                  `<image href="${href}" x="${shown(ox)}" y="${shown(oy)}" width="${shown(ux - ox)}" height="${
+                    shown(vy - oy)
+                  }" preserveAspectRatio="none"/>`
                 )
               }
             }
@@ -1176,28 +1206,27 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const cxDest = view.getInt32(off + 32, true)
           const cyDest = view.getInt32(off + 36, true)
           const dwRop = view.getUint32(off + 40, true)
+          const xSrc = view.getInt32(off + 44, true)
+          const ySrc = view.getInt32(off + 48, true)
           const offBmi = view.getUint32(off + 84, true)
           const cbBmi = view.getUint32(off + 88, true)
           const offBits = view.getUint32(off + 92, true)
           const cbBits = view.getUint32(off + 96, true)
           const rotated = state.m12 !== 0 || state.m21 !== 0
-          const needsImgMatrix = rotated || state.m11 < 0 || state.m22 < 0 || cxDest < 0 || cyDest < 0
-          const [x1, y1] = mapPt(state, dx, dy)
+          const [ox, oy] = mapPt(state, dx, dy)
+          const [ux, uy] = mapPt(state, dx + cxDest, dy)
+          const [vx, vy] = mapPt(state, dx, dy + cyDest)
           const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
-          const rx = Math.min(x1, x2)
-          const ry = Math.min(y1, y2)
-          const rw = Math.abs(x2 - x1)
-          const rh = Math.abs(y2 - y1)
+          const rx = Math.min(ox, x2)
+          const ry = Math.min(oy, y2)
+          const rw = Math.abs(x2 - ox)
+          const rh = Math.abs(y2 - oy)
           const emitBlitFill = (fillAttr: string) => {
             if (rotated) {
-              const p0 = mapPt(state, dx, dy)
-              const p1 = mapPt(state, dx + cxDest, dy)
-              const p2 = mapPt(state, dx + cxDest, dy + cyDest)
-              const p3 = mapPt(state, dx, dy + cyDest)
               emit(
-                `<path${fillAttr} stroke="none" d="M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${
-                  shown(p2[0])
-                } ${shown(p2[1])}L${shown(p3[0])} ${shown(p3[1])}Z"/>`
+                `<path${fillAttr} stroke="none" d="M${shown(ox)} ${shown(oy)}L${shown(ux)} ${shown(uy)}L${shown(x2)} ${
+                  shown(y2)
+                }L${shown(vx)} ${shown(vy)}Z"/>`
               )
             } else {
               emit(
@@ -1213,19 +1242,40 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi)
             if (href !== undefined) {
+              const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
+              const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
+              const cxSrc = Math.abs(cxDest)
+              const cySrc = Math.abs(cyDest)
+              const cropped = biW > 0 && biH > 0 && cxSrc > 0 && cySrc > 0 &&
+                (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
+              const needsImgMatrix = cropped || rotated || ux - ox < 0 || vy - oy < 0
               if (needsImgMatrix) {
-                const [ox, oy] = mapPt(state, dx, dy)
-                const [ux, uy] = mapPt(state, dx + cxDest, dy)
-                const [vx, vy] = mapPt(state, dx, dy + cyDest)
-                emit(
-                  `<image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${shown(ux - ox)} ${
-                    shown(uy - oy)
-                  } ${shown(vx - ox)} ${shown(vy - oy)} ${shown(ox)} ${shown(oy)})" preserveAspectRatio="none"/>`
-                )
+                const mat = `matrix(${shown(ux - ox)} ${shown(uy - oy)} ${shown(vx - ox)} ${shown(vy - oy)} ${
+                  shown(ox)
+                } ${shown(oy)})`
+                if (cropped) {
+                  const cid = `c${clipCount++}`
+                  defs.push(`<clipPath id="${cid}"><rect x="0" y="0" width="1" height="1"/></clipPath>`)
+                  const wSrc = Math.abs(cxSrc)
+                  const hSrc = Math.abs(cySrc)
+                  const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
+                  const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
+                  const tx = cxSrc > 0 ? -xSrc / wSrc : 1 + xSrc / wSrc
+                  const ty = cySrc > 0 ? -ySrc / hSrc : 1 + ySrc / hSrc
+                  emit(
+                    `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
+                      shown(sx, 6)
+                    } 0 0 ${shown(sy, 6)} ${shown(tx, 6)} ${shown(ty, 6)})" preserveAspectRatio="none"/></g>`
+                  )
+                } else {
+                  emit(
+                    `<image href="${href}" x="0" y="0" width="1" height="1" transform="${mat}" preserveAspectRatio="none"/>`
+                  )
+                }
               } else {
                 emit(
-                  `<image href="${href}" x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
-                    shown(rh)
+                  `<image href="${href}" x="${shown(ox)}" y="${shown(oy)}" width="${shown(ux - ox)}" height="${
+                    shown(vy - oy)
                   }" preserveAspectRatio="none"/>`
                 )
               }

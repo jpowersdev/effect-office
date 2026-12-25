@@ -48,7 +48,7 @@ const niceNumber = (range: number, round: boolean): number => {
 /** Rounds away floating-point noise on tick values (`0.30000000000000004` -> `0.3`). */
 const cleanTick = (v: number): number => {
   if (Math.abs(v) < 1e-12) return 0
-  return Number(v.toPrecision(12))
+  return Number(v.toPrecision(15))
 }
 
 /** Computes a PowerPoint/Excel-like numeric axis scale. */
