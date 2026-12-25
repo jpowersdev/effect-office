@@ -1431,11 +1431,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               buildArcSegs(a1, remDelta, parts)
             }
             const d = Arr.join(parts, "")
+            const prevCx = state.cx
+            const prevCy = state.cy
             state.cx = endLogX
             state.cy = endLogY
             if (inPath) {
               pathParts.push(d)
-              if (remDelta === 0) pathArcPartsCount++
+              if (remDelta === 0 && prevCx === startLogX && prevCy === startLogY) pathArcPartsCount++
               pathAtCp = true
             } else {
               emit(`<path fill="none"${strokeAttrs(state, minStroke)} d="${d}"/>`)

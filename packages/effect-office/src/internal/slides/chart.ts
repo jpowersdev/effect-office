@@ -1957,10 +1957,26 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const startD = startParts.day
       const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
       const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
-      for (let k = 0; k <= 500; k++) {
-        const ms = axis.majorTimeUnit === "years"
-          ? Date.UTC(startY + k * step, startM, startD)
-          : Date.UTC(startY, startM + k * step, startD)
+      const endParts = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + Math.ceil(limit) * 86_400_000))
+      const totalMonthsSpan = (endParts.year - startY) * 12 + (endParts.month - 1 - startM)
+      const totalUnits = axis.majorTimeUnit === "years"
+        ? Math.max(0, Math.ceil((endParts.year - startY + 1) / step))
+        : Math.max(0, Math.ceil((totalMonthsSpan + 1) / step))
+      const stride = totalUnits > 500 ? Math.ceil(totalUnits / 500) : 1
+      const daysInMonth = (y: number, m: number): number =>
+        m === 1
+          ? ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
+          : m === 3 || m === 5 || m === 8 || m === 10
+          ? 30
+          : 31
+      for (let iter = 0, k = 0; iter <= 500; iter++, k += stride) {
+        const totalM = axis.majorTimeUnit === "years"
+          ? (startY + k * step) * 12 + startM
+          : startY * 12 + startM + k * step
+        const ty = Math.floor(totalM / 12)
+        const tm = totalM - ty * 12
+        const td = Math.min(startD, daysInMonth(ty, tm))
+        const ms = Date.UTC(ty, tm, td)
         const serial = (ms - epochMs) / 86_400_000
         if (serial > limit) break
         const rawFrac = (serial - dateRange.min) / slots
