@@ -105,7 +105,7 @@ const readCssIdent = (src: string, start: number): { readonly ident: string; rea
   return { ident: Arr.join(out, ""), end: i }
 }
 
-const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined => {
+const parseDecimalRat = (rawNum: string, allowTruncate = false): readonly [bigint, bigint] | undefined => {
   const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(rawNum)
   if (m === null) return undefined
   const neg = m[1] === "-"
@@ -124,7 +124,7 @@ const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined 
   const trailingZeros = combined.length - end
   let sigDigits = Str.slice(lead, end)(combined)
   let dropped = 0
-  if (sigDigits.length > 100) {
+  if (allowTruncate && sigDigits.length > 100) {
     dropped = sigDigits.length - 100
     sigDigits = Str.slice(0, 100)(sigDigits)
     let sigEnd = sigDigits.length
@@ -135,7 +135,7 @@ const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined 
   const exp = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
   if (!Number.isFinite(exp)) return undefined
   const netExp = exp - fracPart.length + trailingZeros + dropped
-  if (Math.abs(netExp) > 500) return undefined
+  if (Math.abs(netExp) > 2000 || sigDigits.length > 2000) return undefined
   const rawInt = BigInt(sigDigits)
   const signed = neg ? -rawInt : rawInt
   return netExp >= 0
@@ -407,7 +407,7 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
     const numMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(rest)
     if (numMatch === null) return undefined
     pos += numMatch[0].length
-    const rat = parseDecimalRat(numMatch[1]!)
+    const rat = parseDecimalRat(numMatch[1]!, false)
     if (rat === undefined) return undefined
     if (pos < n && expr[pos] === "%") {
       pos++
@@ -447,7 +447,7 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   const trimmed = trimCssSep(raw)
   const numMatch = /^\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(trimmed)
   if (numMatch === null) return undefined
-  const rat = parseDecimalRat(numMatch[1]!)
+  const rat = parseDecimalRat(numMatch[1]!, true)
   if (rat === undefined || rat[0] <= 0n) return undefined
   const rest = Str.slice(numMatch[0].length)(trimmed)
   let uRat: readonly [bigint, bigint] | undefined
