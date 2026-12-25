@@ -186,7 +186,7 @@ const penDash = (style: number, w: number): string => {
 const strokeAttrs = (s: DcState, minWidth: number): string => {
   if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return ` stroke="none"`
   const w = s.pen.cosmetic === true || s.pen.width === 0
-    ? Math.max(minWidth, s.pen.width || 1)
+    ? s.pen.width > 0 ? s.pen.width : 1
     : Math.max(minWidth, scaleLen(s, s.pen.width))
   return ` stroke="${s.pen.color}" stroke-width="${shown(w)}" stroke-linecap="round" stroke-linejoin="round"${
     penDash(s.pen.style, w)
@@ -443,12 +443,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   const adjustIsotropic = () => {
     if (state.mapMode !== 7 || state.wex === 0 || state.wey === 0) return
-    const sx = Math.abs(state.vex / state.wex)
-    const sy = Math.abs(state.vey / state.wey)
-    if (sx > sy) {
-      state.vex = Math.sign(state.vex || 1) * sy * Math.abs(state.wex)
-    } else if (sy > sx) {
-      state.vey = Math.sign(state.vey || 1) * sx * Math.abs(state.wey)
+    const pxPerMmX = devX / mmX
+    const pxPerMmY = devY / mmY
+    const physX = Math.abs(state.vex / state.wex) / pxPerMmX
+    const physY = Math.abs(state.vey / state.wey) / pxPerMmY
+    if (physX > physY) {
+      state.vex = Math.sign(state.vex || 1) * physY * pxPerMmX * Math.abs(state.wex)
+    } else if (physY > physX) {
+      state.vey = Math.sign(state.vey || 1) * physX * pxPerMmY * Math.abs(state.wey)
     }
   }
   const stack: Array<DcState> = []

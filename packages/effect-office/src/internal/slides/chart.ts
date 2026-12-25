@@ -1278,7 +1278,11 @@ const drawPiePlots = Effect.fnUntraced(function*(
 
       const fill = resolveSeriesFill(s, i, plot.varyColors ? i : sIdx, drawing)
       const explicitLine = resolveSeriesLine(s, i, plot.varyColors ? i : sIdx, drawing, undefined)
-      const sliceLine = explicitLine ?? (s.values.length > 1 ? bgBorder : undefined)
+      const ptLn = child(pt?.spPr, "a:ln")
+      const noBorder = ptLn !== undefined
+        ? child(ptLn, "a:noFill") !== undefined
+        : child(child(s.spPr, "a:ln"), "a:noFill") !== undefined
+      const sliceLine = noBorder ? undefined : explicitLine ?? (s.values.length > 1 ? bgBorder : undefined)
       const path = slicePath(sx, sy, ringOuterR, innerR, angle, sweep)
       const d = pathData(path)
       const sliceBox: Rect = { x: sx - ringOuterR, y: sy - ringOuterR, width: ringOuterR * 2, height: ringOuterR * 2 }
@@ -1429,10 +1433,23 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   }
 
   // Spokes + category labels
+  const catAxis = Arr.findFirst(
+    [...parsed.axes.values()],
+    (a) => a.kind !== "val" && Arr.some(plots, (p) => Arr.contains(p.axIds, a.id))
+  ).pipe((o) => (o._tag === "Some" ? o.value : undefined))
+  const catSeries = Arr.findFirst(
+    Arr.flatMap(plots, (p) => p.series),
+    (s) => s.categories.length > 0 || (s.categoryNumeric?.length ?? 0) > 0
+  ).pipe((o) => (o._tag === "Some" ? o.value : undefined))
+  const showCatLabels = catAxis?.deleted !== true && catAxis?.tickLblPos !== "none"
   for (let i = 0; i < n; i++) {
     const a = angleOf(i)
     out.push(lineSegment(canvas, cx, cy, cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, gridLine))
-    const cat = categories[i] ?? ""
+    if (!showCatLabels) continue
+    const numCat = catSeries?.categoryNumeric?.[i]
+    const cat = numCat !== undefined && numCat !== null && Number.isFinite(numCat)
+      ? formatAxisNumber(numCat, catAxis, catSeries?.categoryFormatCode, parsed.date1904)
+      : categories[i] ?? ""
     if (cat !== "") {
       const body = yield* buildPlainText(cat, { size: 9, align: "ctr", chartTxPr: parsed.txPr }, textCtx)
       const m = measureText(body)
