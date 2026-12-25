@@ -1135,6 +1135,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     ? "utf-16le"
     : bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff
     ? "utf-16be"
+    : bytes.length >= 4 && bytes[0] !== 0 && bytes[1] === 0 && bytes[2] !== 0 && bytes[3] === 0
+    ? "utf-16le"
+    : bytes.length >= 4 && bytes[0] === 0 && bytes[1] !== 0 && bytes[2] === 0 && bytes[3] !== 0
+    ? "utf-16be"
     : "utf-8"
   const head = new TextDecoder(encoding, { fatal: false }).decode(bytes.subarray(0, 262144))
   const tag = findSvgOpenTag(head)

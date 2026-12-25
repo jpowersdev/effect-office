@@ -225,24 +225,78 @@ const fillAttrs = (s: DcState): string => {
   return ` fill="${s.brush.color}" fill-rule="${rule}"`
 }
 
-const invertHexColor = (hex: string): string => {
-  if (hex.length !== 7 || hex[0] !== "#") return hex
+const parseHexRgb = (hex: string): number | undefined => {
+  if (hex.length !== 7 || hex[0] !== "#") return undefined
   const v = Number.parseInt(Str.slice(1)(hex), 16)
-  if (!Number.isFinite(v)) return hex
-  return `#${Str.padStart(6, "0")(((v ^ 0xffffff) >>> 0).toString(16))}`
+  return Number.isFinite(v) ? v & 0xffffff : undefined
 }
 
-const ropFillAttr = (dwRop: number, state: DcState): string | undefined => {
-  if (dwRop === 0x00000042) return ` fill="#000000"`
-  if (dwRop === 0x00ff0062) return ` fill="#ffffff"`
-  if (dwRop === 0x00f00021) return fillAttrs(state)
-  if (dwRop === 0x000f0001) {
-    return state.brush.style === 1 || state.brush.color === "none"
-      ? ` fill="none"`
-      : ` fill="${invertHexColor(state.brush.color)}"`
+const rgbToHex = (rgb: number): string => `#${Str.padStart(6, "0")((rgb & 0xffffff).toString(16))}`
+
+type SolidRect = {
+  readonly x1: number
+  readonly y1: number
+  readonly x2: number
+  readonly y2: number
+  readonly rgb: number
+}
+
+type BackdropEntry =
+  | (SolidRect & { readonly _tag: "rect"; readonly key: string })
+  | { readonly _tag: "unknown" }
+
+const resolveBackdropRgb = (
+  entries: ReadonlyArray<BackdropEntry>,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  key: string
+): number | undefined => {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!
+    if (e._tag === "unknown") return undefined
+    if (e.key !== key) return undefined
+    if (e.x2 <= x1 || e.x1 >= x2 || e.y2 <= y1 || e.y1 >= y2) continue
+    if (e.x1 <= x1 && e.y1 <= y1 && e.x2 >= x2 && e.y2 >= y2) return e.rgb
+    return undefined
   }
-  if (dwRop === 0x00550009) return ` fill="#ffffff" style="mix-blend-mode:difference"`
-  if (dwRop === 0x005a0049) return `${fillAttrs(state)} style="mix-blend-mode:difference"`
+  return undefined
+}
+
+const ropFillResult = (
+  dwRop: number,
+  state: DcState,
+  backdropRgb?: number
+): { readonly fillAttr: string; readonly rgb: number | undefined } | undefined => {
+  if (dwRop === 0x00000042) return { fillAttr: ` fill="#000000"`, rgb: 0x000000 }
+  if (dwRop === 0x00ff0062) return { fillAttr: ` fill="#ffffff"`, rgb: 0xffffff }
+  if (dwRop === 0x00f00021) {
+    const rgb = state.brush.style === 1 ? undefined : parseHexRgb(state.brush.color)
+    return { fillAttr: fillAttrs(state), rgb }
+  }
+  if (dwRop === 0x000f0001) {
+    if (state.brush.style === 1 || state.brush.color === "none") return { fillAttr: ` fill="none"`, rgb: undefined }
+    const brushRgb = parseHexRgb(state.brush.color)
+    if (brushRgb === undefined) return { fillAttr: ` fill="${state.brush.color}"`, rgb: undefined }
+    const inv = (brushRgb ^ 0xffffff) & 0xffffff
+    return { fillAttr: ` fill="${rgbToHex(inv)}"`, rgb: inv }
+  }
+  if (dwRop === 0x00550009) {
+    if (backdropRgb !== undefined) {
+      const inv = (backdropRgb ^ 0xffffff) & 0xffffff
+      return { fillAttr: ` fill="${rgbToHex(inv)}"`, rgb: inv }
+    }
+    return { fillAttr: ` fill="#ffffff" style="mix-blend-mode:difference"`, rgb: undefined }
+  }
+  if (dwRop === 0x005a0049) {
+    const brushRgb = state.brush.style === 1 ? undefined : parseHexRgb(state.brush.color)
+    if (backdropRgb !== undefined && brushRgb !== undefined) {
+      const xorRgb = (backdropRgb ^ brushRgb) & 0xffffff
+      return { fillAttr: ` fill="${rgbToHex(xorRgb)}"`, rgb: xorRgb }
+    }
+    return { fillAttr: `${fillAttrs(state)} style="mix-blend-mode:difference"`, rgb: undefined }
+  }
   return undefined
 }
 
@@ -788,7 +842,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     return wrapClip(el, clipId, maskId)
   }
 
-  const emit = (el: string) => {
+  const emfBackdrops: Array<BackdropEntry> = []
+  const emfBackdropKey = (): string => `${state.clipId ?? ""}|${state.maskId ?? ""}|${state.metaClips.length}`
+
+  const emit = (el: string, solid?: SolidRect) => {
     if (el === "") return
     let out = applyClipLayer(el, state.clipId, state.maskId, state.clipOffX, state.clipOffY)
     for (let i = state.metaClips.length - 1; i >= 0; i--) {
@@ -796,6 +853,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       out = applyClipLayer(out, mc.clipId, mc.maskId, mc.offX, mc.offY)
     }
     body.push(out)
+    emfBackdrops.push(solid !== undefined ? { _tag: "rect", ...solid, key: emfBackdropKey() } : { _tag: "unknown" })
   }
 
   const resetMaskBounds = () => {
@@ -1522,10 +1580,14 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               ? Math.min(lh / 2, Math.abs(view.getInt32(off + 28, true)) * syAxis / 2)
               : 0
             const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
+            const solidRgb = rx === 0 && ry === 0 && state.brush.style !== 1
+              ? parseHexRgb(state.brush.color)
+              : undefined
             emit(
               `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
                 fillAttrs(state)
-              }${strokeAttrs(state, minStroke)}/>`
+              }${strokeAttrs(state, minStroke)}/>`,
+              solidRgb !== undefined ? { x1: lx, y1: ly, x2: lx + lw, y2: ly + lh, rgb: solidRgb } : undefined
             )
           }
         }
@@ -3760,7 +3822,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const [ux, uy] = mapPt(state, dx + cxDest, dy)
           const [vx, vy] = mapPt(state, dx, dy + cyDest)
           const [x2, y2] = mapPt(state, dx + cxDest, dy + cyDest)
-          const emitStretchFill = (fillAttr: string) => {
+          const emitStretchFill = (fillAttr: string, rgb: number | undefined) => {
             if (rotated) {
               emit(
                 `<path${fillAttr} stroke="none" d="M${shown(ox)} ${shown(oy)}L${shown(ux)} ${shown(uy)}L${shown(x2)} ${
@@ -3768,16 +3830,31 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                 }L${shown(vx)} ${shown(vy)}Z"/>`
               )
             } else {
+              const rx1 = Math.min(ox, x2)
+              const ry1 = Math.min(oy, y2)
+              const rx2 = Math.max(ox, x2)
+              const ry2 = Math.max(oy, y2)
               emit(
-                `<rect x="${shown(Math.min(ox, x2))}" y="${shown(Math.min(oy, y2))}" width="${
-                  shown(Math.abs(x2 - ox))
-                }" height="${shown(Math.abs(y2 - oy))}"${fillAttr} stroke="none"/>`
+                `<rect x="${shown(rx1)}" y="${shown(ry1)}" width="${shown(rx2 - rx1)}" height="${
+                  shown(ry2 - ry1)
+                }"${fillAttr} stroke="none"/>`,
+                rgb !== undefined ? { x1: rx1, y1: ry1, x2: rx2, y2: ry2, rgb } : undefined
               )
             }
           }
-          const ropFill = ropFillAttr(dwRop, state)
+          const stretchBackdrop = !rotated
+            ? resolveBackdropRgb(
+              emfBackdrops,
+              Math.min(ox, x2),
+              Math.min(oy, y2),
+              Math.max(ox, x2),
+              Math.max(oy, y2),
+              emfBackdropKey()
+            )
+            : undefined
+          const ropFill = ropFillResult(dwRop, state, stretchBackdrop)
           if (ropFill !== undefined) {
-            emitStretchFill(ropFill)
+            emitStretchFill(ropFill.fillAttr, ropFill.rgb)
           } else if (
             dwRop !== 0x00aa0029 &&
             cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end
@@ -3848,7 +3925,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const ry = Math.min(oy, y2)
           const rw = Math.abs(x2 - ox)
           const rh = Math.abs(y2 - oy)
-          const emitBlitFill = (fillAttr: string) => {
+          const emitBlitFill = (fillAttr: string, rgb: number | undefined) => {
             if (rotated) {
               emit(
                 `<path${fillAttr} stroke="none" d="M${shown(ox)} ${shown(oy)}L${shown(ux)} ${shown(uy)}L${shown(x2)} ${
@@ -3859,13 +3936,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               emit(
                 `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(rw)}" height="${
                   shown(rh)
-                }"${fillAttr} stroke="none"/>`
+                }"${fillAttr} stroke="none"/>`,
+                rgb !== undefined ? { x1: rx, y1: ry, x2: rx + rw, y2: ry + rh, rgb } : undefined
               )
             }
           }
-          const ropFill = ropFillAttr(dwRop, state)
+          const blitBackdrop = !rotated
+            ? resolveBackdropRgb(emfBackdrops, rx, ry, rx + rw, ry + rh, emfBackdropKey())
+            : undefined
+          const ropFill = ropFillResult(dwRop, state, blitBackdrop)
           if (ropFill !== undefined) {
-            emitBlitFill(ropFill)
+            emitBlitFill(ropFill.fillAttr, ropFill.rgb)
           } else if (
             dwRop !== 0x00aa0029 &&
             cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end
@@ -3876,10 +3957,29 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const href = dibToBmpDataUrl(dib, cbBmi, dwRop === 0x00330008)
             if (href !== undefined) {
               const [biW, biH] = dibDimensions(view, off + offBmi, cbBmi)
-              const cxSrc = rtype === 77 ? view.getInt32(off + 100, true) : Math.abs(cxDest)
-              const cySrc = rtype === 77 ? view.getInt32(off + 104, true) : Math.abs(cyDest)
+              const rawSM11 = view.getFloat32(off + 52, true)
+              const rawSM12 = view.getFloat32(off + 56, true)
+              const rawSM21 = view.getFloat32(off + 60, true)
+              const rawSM22 = view.getFloat32(off + 64, true)
+              const rawSDx = view.getFloat32(off + 68, true)
+              const rawSDy = view.getFloat32(off + 72, true)
+              const validSrcXform = Number.isFinite(rawSM11) && Number.isFinite(rawSM12) &&
+                Number.isFinite(rawSM21) && Number.isFinite(rawSM22) && Number.isFinite(rawSDx) &&
+                Number.isFinite(rawSDy) && (rawSM11 !== 0 || rawSM12 !== 0 || rawSM21 !== 0 || rawSM22 !== 0)
+              const sM11 = validSrcXform ? rawSM11 : 1
+              const sM12 = validSrcXform ? rawSM12 : 0
+              const sM21 = validSrcXform ? rawSM21 : 0
+              const sM22 = validSrcXform ? rawSM22 : 1
+              const sDx = Number.isFinite(rawSDx) ? rawSDx : 0
+              const sDy = Number.isFinite(rawSDy) ? rawSDy : 0
+              const rawCxSrc = rtype === 77 ? view.getInt32(off + 100, true) : Math.abs(cxDest)
+              const rawCySrc = rtype === 77 ? view.getInt32(off + 104, true) : Math.abs(cyDest)
+              const txSrc = xSrc * sM11 + ySrc * sM21 + sDx
+              const tySrc = xSrc * sM12 + ySrc * sM22 + sDy
+              const cxSrc = rawCxSrc * sM11
+              const cySrc = rawCySrc * sM22
               const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
-                (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
+                (txSrc !== 0 || tySrc !== 0 || cxSrc !== biW || cySrc !== biH)
               const needsImgMatrix = cropped || rotated || ux - ox < 0 || vy - oy < 0
               if (needsImgMatrix) {
                 const mat = `matrix(${shown(ux - ox)} ${shown(uy - oy)} ${shown(vx - ox)} ${shown(vy - oy)} ${
@@ -3892,8 +3992,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   const hSrc = Math.abs(cySrc)
                   const sx = cxSrc > 0 ? biW / wSrc : -biW / wSrc
                   const sy = cySrc > 0 ? biH / hSrc : -biH / hSrc
-                  const tx = cxSrc > 0 ? -xSrc / wSrc : (xSrc > 0 ? xSrc : wSrc) / wSrc
-                  const ty = cySrc > 0 ? -ySrc / hSrc : (ySrc > 0 ? ySrc : hSrc) / hSrc
+                  const tx = cxSrc > 0 ? -txSrc / wSrc : (txSrc > 0 ? txSrc : wSrc) / wSrc
+                  const ty = cySrc > 0 ? -tySrc / hSrc : (tySrc > 0 ? tySrc : hSrc) / hSrc
                   emit(
                     `<g transform="${mat}" clip-path="url(#${cid})"><image href="${href}" x="0" y="0" width="1" height="1" transform="matrix(${
                       shown(sx, 6)
@@ -4123,7 +4223,13 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const initH = placeableBox !== undefined ? Math.max(1, Math.abs(placeableBox[3] - placeableBox[1])) : 1000
   const minStroke = Math.max(initW, initH) / 1000
 
-  const emit = (el: string) => {
+  const wmfBackdrops: Array<BackdropEntry> = []
+  const wmfBackdropKey = (): string =>
+    `${state.clipId ?? ""}|${
+      state.hasWindowExt ? `${state.wx},${state.wy},${state.wex},${state.wey}` : `${state.wx},${state.wy}`
+    }`
+
+  const emit = (el: string, solid?: SolidRect) => {
     if (el !== "") {
       const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
         ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
@@ -4131,6 +4237,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       if (win !== undefined) lastWin = win
       else hasUnwindowedDraw = true
       body.push({ el, win, org: [state.wx, state.wy], clipId: state.clipId })
+      wmfBackdrops.push(solid !== undefined ? { _tag: "rect", ...solid, key: wmfBackdropKey() } : { _tag: "unknown" })
     }
   }
 
@@ -4178,6 +4285,12 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.wx = view.getInt16(p + 2, true)
         }
         break
+      case 0x0211: // META_OFFSETWINDOWORG
+        if (rsize >= 10) {
+          state.wy += view.getInt16(p, true)
+          state.wx += view.getInt16(p + 2, true)
+        }
+        break
       case 0x020c: // META_SETWINDOWEXT
         if (rsize >= 10) {
           state.wey = view.getInt16(p, true)
@@ -4185,6 +4298,20 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.vey = state.wey
           state.vex = state.wex
           state.hasWindowExt = true
+        }
+        break
+      case 0x0410: // META_SCALEWINDOWEXT
+        if (rsize >= 14) {
+          const yd = view.getInt16(p, true)
+          const yn = view.getInt16(p + 2, true)
+          const xd = view.getInt16(p + 4, true)
+          const xn = view.getInt16(p + 6, true)
+          if (xd !== 0 && yd !== 0) {
+            state.wex = Math.trunc(state.wex * xn / xd)
+            state.wey = Math.trunc(state.wey * yn / yd)
+            state.vex = state.wex
+            state.vey = state.wey
+          }
         }
         break
       case 0x012d: // META_SELECTOBJECT
@@ -4332,10 +4459,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             )
           } else {
             const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
+            const solidRgb = rx === 0 && ry === 0 && state.brush.style !== 1
+              ? parseHexRgb(state.brush.color)
+              : undefined
             emit(
               `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
                 fillAttrs(state)
-              }${strokeAttrs(state, minStroke)}/>`
+              }${strokeAttrs(state, minStroke)}/>`,
+              solidRgb !== undefined ? { x1: lx, y1: ly, x2: lx + lw, y2: ly + lh, rgb: solidRgb } : undefined
             )
           }
         }
@@ -4387,11 +4518,20 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const x = view.getInt16(p + 10, true)
             wmfMap(x, y)
             wmfMap(x + w, y + h)
-            const fillAttr = ropFillAttr(dwRop, state) ?? fillAttrs(state)
+            const rx1 = Math.min(x, x + w)
+            const ry1 = Math.min(y, y + h)
+            const rx2 = Math.max(x, x + w)
+            const ry2 = Math.max(y, y + h)
+            const backdrop = resolveBackdropRgb(wmfBackdrops, rx1, ry1, rx2, ry2, wmfBackdropKey())
+            const res = ropFillResult(dwRop, state, backdrop) ?? {
+              fillAttr: fillAttrs(state),
+              rgb: state.brush.style === 1 ? undefined : parseHexRgb(state.brush.color)
+            }
             emit(
-              `<rect x="${shown(Math.min(x, x + w))}" y="${shown(Math.min(y, y + h))}" width="${
-                shown(Math.abs(w))
-              }" height="${shown(Math.abs(h))}"${fillAttr} stroke="none"/>`
+              `<rect x="${shown(rx1)}" y="${shown(ry1)}" width="${shown(rx2 - rx1)}" height="${
+                shown(ry2 - ry1)
+              }"${res.fillAttr} stroke="none"/>`,
+              res.rgb !== undefined ? { x1: rx1, y1: ry1, x2: rx2, y2: ry2, rgb: res.rgb } : undefined
             )
           }
         }
@@ -4597,14 +4737,20 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dx = view.getInt16(destBase + 6, true)
             dibOff = noBitmap ? off + rsize : base + 16
           }
-          const ropFill = ropFillAttr(dwRop, state)
+          const rx1 = Math.min(dx, dx + dw)
+          const ry1 = Math.min(dy, dy + dh)
+          const rx2 = Math.max(dx, dx + dw)
+          const ry2 = Math.max(dy, dy + dh)
+          const wmfBackdrop = resolveBackdropRgb(wmfBackdrops, rx1, ry1, rx2, ry2, wmfBackdropKey())
+          const ropFill = ropFillResult(dwRop, state, wmfBackdrop)
           if (ropFill !== undefined) {
             wmfMap(dx, dy)
             wmfMap(dx + dw, dy + dh)
             emit(
-              `<rect x="${shown(Math.min(dx, dx + dw))}" y="${shown(Math.min(dy, dy + dh))}" width="${
-                shown(Math.abs(dw))
-              }" height="${shown(Math.abs(dh))}"${ropFill} stroke="none"/>`
+              `<rect x="${shown(rx1)}" y="${shown(ry1)}" width="${shown(rx2 - rx1)}" height="${
+                shown(ry2 - ry1)
+              }"${ropFill.fillAttr} stroke="none"/>`,
+              ropFill.rgb !== undefined ? { x1: rx1, y1: ry1, x2: rx2, y2: ry2, rgb: ropFill.rgb } : undefined
             )
           } else if (dwRop !== 0x00aa0029 && dibOff < off + rsize) {
             const href = dibToBmpDataUrl(bytes.subarray(dibOff, off + rsize), undefined, dwRop === 0x00330008)
