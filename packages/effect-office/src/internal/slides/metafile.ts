@@ -3569,14 +3569,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const rgnEnd = Math.min(end, off + 16 + cbRgnData)
             const rectDs: Array<string> = []
             const pushRect = (rawL: number, rawT: number, rawR: number, rawB: number) => {
-              const p0 = mapPt(state, rawL, rawT)
-              const p1 = mapPt(state, rawR, rawT)
-              const p2 = mapPt(state, rawR, rawB)
-              const p3 = mapPt(state, rawL, rawB)
+              // MS-EMF §2.3.2.2: EMR_EXTSELECTCLIPRGN region rectangles are already in device units.
+              const l = Math.min(rawL, rawR)
+              const t = Math.min(rawT, rawB)
+              const r = Math.max(rawL, rawR)
+              const b = Math.max(rawT, rawB)
               rectDs.push(
-                `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
-                  shown(p3[0])
-                } ${shown(p3[1])}Z`
+                `M${shown(l)} ${shown(t)}L${shown(r)} ${shown(t)}L${shown(r)} ${shown(b)}L${shown(l)} ${shown(b)}Z`
               )
             }
             if (nCount > 0 && off + 48 + nCount * 16 <= rgnEnd) {
