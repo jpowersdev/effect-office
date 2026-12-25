@@ -819,17 +819,17 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
               } else {
                 const leIneq = formToIneq(diff, false)
                 const geIneq = negIneq(leIneq, false)
-                const leCons = [...rb.constraints, leIneq]
-                const geCons = [...rb.constraints, geIneq]
-                const leOk = isFeasible(leCons)
-                const geOk = isFeasible(geCons)
-                if (leOk && !geOk) {
+                const leStrictOk = isFeasible([...rb.constraints, formToIneq(diff, true)])
+                const geStrictOk = isFeasible([...rb.constraints, negIneq(leIneq, true)])
+                if (!geStrictOk) {
+                  // diff <= 0 holds everywhere on rb.constraints (no split needed)
                   out.push({ form: op === "min" ? lb.form : rb.form, constraints: rb.constraints })
-                } else if (geOk && !leOk) {
+                } else if (!leStrictOk) {
+                  // diff >= 0 holds everywhere on rb.constraints (no split needed)
                   out.push({ form: op === "min" ? rb.form : lb.form, constraints: rb.constraints })
-                } else if (leOk && geOk) {
-                  out.push({ form: op === "min" ? lb.form : rb.form, constraints: leCons })
-                  out.push({ form: op === "min" ? rb.form : lb.form, constraints: geCons })
+                } else {
+                  out.push({ form: op === "min" ? lb.form : rb.form, constraints: [...rb.constraints, leIneq] })
+                  out.push({ form: op === "min" ? rb.form : lb.form, constraints: [...rb.constraints, geIneq] })
                 }
               }
             }

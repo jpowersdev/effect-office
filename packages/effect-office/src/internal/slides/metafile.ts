@@ -2233,24 +2233,27 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               const maxShift = minOverAbs >= floor ? ((minOverAbs - floor) / 2n) * 2n : -1n
               if (minShift > 0n && minShift <= maxShift) {
                 const overEntries: Array<{ readonly key: string; readonly st: bigint }> = []
+                const allEntries: Array<{ readonly st: bigint; readonly isOver: boolean }> = []
                 for (const [key, t] of totals.entries()) {
                   const direct = pathDirectTurns.get(key)?.turns ?? 0n
                   const st = t / gcdDiv
                   const neededRaw = st - direct
                   const neededAbs = neededRaw < 0n ? -neededRaw : neededRaw
-                  if (neededAbs > maxPerEntry) overEntries.push({ key, st })
+                  const isOver = neededAbs > maxPerEntry
+                  if (isOver) overEntries.push({ key, st })
+                  if (st !== 0n) allEntries.push({ st, isOver })
                 }
                 const forbidden = new Set<bigint>()
-                if (overEntries.length <= 12) {
-                  const subsetCount = 1 << overEntries.length
+                if (allEntries.length <= 14) {
+                  const subsetCount = 1 << allEntries.length
                   for (let mask = 1; mask < subsetCount; mask++) {
                     let sum = 0n
                     let signBal = 0n
-                    for (let i = 0; i < overEntries.length; i++) {
+                    for (let i = 0; i < allEntries.length; i++) {
                       if ((mask & (1 << i)) === 0) continue
-                      const st = overEntries[i]!.st
-                      sum += st
-                      signBal += st > 0n ? 1n : -1n
+                      const entry = allEntries[i]!
+                      sum += entry.st
+                      if (entry.isOver) signBal += entry.st > 0n ? 1n : -1n
                     }
                     if (signBal !== 0n && sum !== 0n && sum % signBal === 0n) {
                       const bad = sum / signBal
