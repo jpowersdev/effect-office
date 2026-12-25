@@ -1965,11 +1965,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   : 0n
                 const floor = nonOverSum + 2n
                 if (pairShift > 0n && singleAbs - pairShift >= floor) {
+                  const pairTarget = singleAbs - pairShift
                   shiftByKey.set(singleKey, pairShift)
                   shiftByKey.set(exactPartner.key, pairShift)
                   for (const item of manyList) {
                     if (item.key === exactPartner.key) continue
-                    const s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                    let s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                    if (item.abs - s === pairTarget && item.abs - (s + 2n) >= 2n) s += 2n
                     if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
                   }
                   canUniformShift = true

@@ -110,17 +110,33 @@ const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined 
   if (m === null) return undefined
   const neg = m[1] === "-"
   const intPart = m[2] ?? ""
-  const fracPart = Str.replace(/0+$/, "")(m[3] ?? "")
-  if (intPart === "" && (m[3] ?? "") === "") return undefined
-  const rawDigits = Str.replace(/^0+/, "")(intPart + fracPart)
-  if (rawDigits === "") return [0n, 1n]
-  const trimmedDigits = Str.replace(/0+$/, "")(rawDigits)
-  const trailingZeros = rawDigits.length - trimmedDigits.length
+  const rawFrac = m[3] ?? ""
+  if (intPart === "" && rawFrac === "") return undefined
+  let fracEnd = rawFrac.length
+  while (fracEnd > 0 && rawFrac[fracEnd - 1] === "0") fracEnd--
+  const fracPart = fracEnd === rawFrac.length ? rawFrac : Str.slice(0, fracEnd)(rawFrac)
+  const combined = intPart + fracPart
+  let lead = 0
+  while (lead < combined.length && combined[lead] === "0") lead++
+  if (lead === combined.length) return [0n, 1n]
+  let end = combined.length
+  while (end > lead && combined[end - 1] === "0") end--
+  const trailingZeros = combined.length - end
+  let sigDigits = Str.slice(lead, end)(combined)
+  let dropped = 0
+  if (sigDigits.length > 100) {
+    dropped = sigDigits.length - 100
+    sigDigits = Str.slice(0, 100)(sigDigits)
+    let sigEnd = sigDigits.length
+    while (sigEnd > 0 && sigDigits[sigEnd - 1] === "0") sigEnd--
+    dropped += sigDigits.length - sigEnd
+    sigDigits = Str.slice(0, sigEnd)(sigDigits)
+  }
   const exp = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
   if (!Number.isFinite(exp)) return undefined
-  const netExp = exp - fracPart.length + trailingZeros
-  if (Math.abs(netExp) > 500 || trimmedDigits.length > 2000) return undefined
-  const rawInt = BigInt(trimmedDigits)
+  const netExp = exp - fracPart.length + trailingZeros + dropped
+  if (Math.abs(netExp) > 500) return undefined
+  const rawInt = BigInt(sigDigits)
   const signed = neg ? -rawInt : rawInt
   return netExp >= 0
     ? [signed * (10n ** BigInt(netExp)), 1n]
