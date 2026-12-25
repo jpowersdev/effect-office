@@ -110,15 +110,17 @@ const parseDecimalRat = (rawNum: string): readonly [bigint, bigint] | undefined 
   if (m === null) return undefined
   const neg = m[1] === "-"
   const intPart = m[2] ?? ""
-  const fracPart = m[3] ?? ""
-  const digits = intPart + fracPart
-  if (digits === "") return undefined
+  const fracPart = Str.replace(/0+$/, "")(m[3] ?? "")
+  if (intPart === "" && (m[3] ?? "") === "") return undefined
+  const rawDigits = Str.replace(/^0+/, "")(intPart + fracPart)
+  if (rawDigits === "") return [0n, 1n]
+  const trimmedDigits = Str.replace(/0+$/, "")(rawDigits)
+  const trailingZeros = rawDigits.length - trimmedDigits.length
   const exp = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
-  if (!Number.isFinite(exp) || Math.abs(exp) > 400) return undefined
-  const rawInt = BigInt(digits)
-  if (rawInt === 0n) return [0n, 1n]
-  const netExp = exp - fracPart.length
-  if (Math.abs(netExp) > 500) return undefined
+  if (!Number.isFinite(exp)) return undefined
+  const netExp = exp - fracPart.length + trailingZeros
+  if (Math.abs(netExp) > 500 || trimmedDigits.length > 2000) return undefined
+  const rawInt = BigInt(trimmedDigits)
   const signed = neg ? -rawInt : rawInt
   return netExp >= 0
     ? [signed * (10n ** BigInt(netExp)), 1n]

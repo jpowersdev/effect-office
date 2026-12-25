@@ -1424,7 +1424,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
             const fullTurnsNum = Math.trunc(absSweep / 360)
             if (
-              absSweep <= 360 * 512 &&
+              fullTurnsNum <= 512 &&
               (!inPath || fullTurnsNum <= 4 || pathDirectLoopCount + fullTurnsNum <= 16384)
             ) {
               for (let t = 0; t < fullTurnsNum; t++) {
@@ -1951,39 +1951,69 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   manyList.push({ key, needed: neededAbs, abs: a })
                 }
               }
-              const floor = nonOverSum + 2n
-              const singleNeedMin = singleNeeded > maxPerEntry
-                ? ((singleNeeded - maxPerEntry + 1n) / 2n) * 2n
-                : 0n
-              let manyMinSum = 0n
-              let manyMaxSum = 0n
-              const manyBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
-              let feasible = true
-              for (const item of manyList) {
-                const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
-                const maxRaw = item.abs - floor
-                const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
-                if (maxS < minS) {
-                  feasible = false
+              let exactPartner: { readonly key: string; readonly needed: bigint; readonly abs: bigint } | undefined
+              for (const m of manyList) {
+                if (m.abs === singleAbs) {
+                  exactPartner = m
                   break
                 }
-                manyMinSum += minS
-                manyMaxSum += maxS
-                manyBounds.push({ key: item.key, minS, maxS })
               }
-              const singleMaxRaw = singleAbs - floor
-              const singleMaxS = singleMaxRaw >= 0n ? (singleMaxRaw / 2n) * 2n : -1n
-              const targetTotalS = singleNeedMin > manyMinSum ? singleNeedMin : manyMinSum
-              if (feasible && targetTotalS > 0n && targetTotalS <= singleMaxS && targetTotalS <= manyMaxSum) {
-                let extra = targetTotalS - manyMinSum
-                for (const b of manyBounds) {
-                  const room = b.maxS - b.minS
-                  const add = extra < room ? extra : room
-                  shiftByKey.set(b.key, b.minS + add)
-                  extra -= add
+              if (exactPartner !== undefined) {
+                const pairMaxNeeded = singleNeeded > exactPartner.needed ? singleNeeded : exactPartner.needed
+                const pairShift = pairMaxNeeded > maxPerEntry
+                  ? ((pairMaxNeeded - maxPerEntry + 1n) / 2n) * 2n
+                  : 0n
+                const floor = nonOverSum + 2n
+                if (pairShift > 0n && singleAbs - pairShift >= floor) {
+                  shiftByKey.set(singleKey, pairShift)
+                  shiftByKey.set(exactPartner.key, pairShift)
+                  for (const item of manyList) {
+                    if (item.key === exactPartner.key) continue
+                    const s = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                    if (s > 0n && item.abs - s >= 2n) shiftByKey.set(item.key, s)
+                  }
+                  canUniformShift = true
                 }
-                shiftByKey.set(singleKey, targetTotalS)
-                canUniformShift = true
+              } else {
+                let manyAbsSum = 0n
+                for (const item of manyList) manyAbsSum += item.abs
+                const diffFromCancel = singleAbs > manyAbsSum ? singleAbs - manyAbsSum : manyAbsSum - singleAbs
+                if (manyList.length === 1 || diffFromCancel <= nonOverSum) {
+                  const floor = nonOverSum + 2n
+                  const singleNeedMin = singleNeeded > maxPerEntry
+                    ? ((singleNeeded - maxPerEntry + 1n) / 2n) * 2n
+                    : 0n
+                  let manyMinSum = 0n
+                  let manyMaxSum = 0n
+                  const manyBounds: Array<{ readonly key: string; minS: bigint; maxS: bigint }> = []
+                  let feasible = true
+                  for (const item of manyList) {
+                    const minS = item.needed > maxPerEntry ? ((item.needed - maxPerEntry + 1n) / 2n) * 2n : 0n
+                    const maxRaw = item.abs - floor
+                    const maxS = maxRaw >= 0n ? (maxRaw / 2n) * 2n : -1n
+                    if (maxS < minS) {
+                      feasible = false
+                      break
+                    }
+                    manyMinSum += minS
+                    manyMaxSum += maxS
+                    manyBounds.push({ key: item.key, minS, maxS })
+                  }
+                  const singleMaxRaw = singleAbs - floor
+                  const singleMaxS = singleMaxRaw >= 0n ? (singleMaxRaw / 2n) * 2n : -1n
+                  const targetTotalS = singleNeedMin > manyMinSum ? singleNeedMin : manyMinSum
+                  if (feasible && targetTotalS > 0n && targetTotalS <= singleMaxS && targetTotalS <= manyMaxSum) {
+                    let extra = targetTotalS - manyMinSum
+                    for (const b of manyBounds) {
+                      const room = b.maxS - b.minS
+                      const add = extra < room ? extra : room
+                      shiftByKey.set(b.key, b.minS + add)
+                      extra -= add
+                    }
+                    shiftByKey.set(singleKey, targetTotalS)
+                    canUniformShift = true
+                  }
+                }
               }
             }
             const bigMags: Array<bigint> = []
