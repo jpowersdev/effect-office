@@ -345,6 +345,20 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
   let startY = 0
   const maxSeg = 4
 
+  const warpedLineSteps = (x0: number, y0: number, x1: number, y1: number): number => {
+    const base = Num.clamp(Math.ceil(Math.hypot(x1 - x0, y1 - y0) / maxSeg), { minimum: 1, maximum: 24 })
+    if (base >= 16) return base
+    const [p0x, p0y] = map(x0, y0)
+    const [p1x, p1y] = map(x1, y1)
+    for (const t of [0.25, 0.5, 0.75]) {
+      const [mx, my] = map(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+      const lx = p0x + (p1x - p0x) * t
+      const ly = p0y + (p1y - p0y) * t
+      if (Math.hypot(mx - lx, my - ly) > 0.25) return Math.max(base, 24)
+    }
+    return base
+  }
+
   for (const cmd of commands) {
     if (cmd === moveTo) {
       curX = points[at++]!
@@ -356,7 +370,7 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
     } else if (cmd === lineTo) {
       const tx = points[at++]!
       const ty = points[at++]!
-      const steps = Num.clamp(Math.ceil(Math.hypot(tx - curX, ty - curY) / maxSeg), { minimum: 1, maximum: 16 })
+      const steps = warpedLineSteps(curX, curY, tx, ty)
       for (let i = 1; i <= steps; i++) {
         const t = i / steps
         const [nx, ny] = map(curX + (tx - curX) * t, curY + (ty - curY) * t)
@@ -378,8 +392,8 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
       curX = x3
       curY = y3
     } else {
-      if (Math.hypot(startX - curX, startY - curY) > maxSeg) {
-        const steps = Math.min(16, Math.ceil(Math.hypot(startX - curX, startY - curY) / maxSeg))
+      const steps = warpedLineSteps(curX, curY, startX, startY)
+      if (steps > 1) {
         for (let i = 1; i < steps; i++) {
           const t = i / steps
           const [nx, ny] = map(curX + (startX - curX) * t, curY + (startY - curY) * t)

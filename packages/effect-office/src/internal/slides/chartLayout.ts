@@ -119,9 +119,9 @@ export const computeScale = (options: {
       }
     }
     if (ticks.length === 0) {
-      const cMin = cleanLog(min)
-      const cMax = cleanLog(max)
-      if (cMin < cMax) ticks.push(cMin, cMax)
+      const cMin = axis?.min !== undefined ? min : cleanLog(min)
+      const cMax = axis?.max !== undefined ? max : cleanLog(max)
+      if (cMin < cMax && cMin >= min && cMax <= max) ticks.push(cMin, cMax)
       else if (min < max) ticks.push(min, max)
       else ticks.push(min)
     }

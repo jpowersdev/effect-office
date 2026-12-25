@@ -457,11 +457,52 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     state.maskMaxY = vbY + vbH
   }
 
-  const expandMaskBounds = (): readonly [number, number, number, number] => {
-    const mx = Math.min(state.maskMinX, vbX - state.clipOffX)
-    const my = Math.min(state.maskMinY, vbY - state.clipOffY)
-    const mr = Math.max(state.maskMaxX, vbX + vbW - state.clipOffX)
-    const mb = Math.max(state.maskMaxY, vbY + vbH - state.clipOffY)
+  const pathBounds = (d: string): readonly [number, number, number, number] | undefined => {
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    const add = (x: number, y: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+    const re = /([MLCAZ])([^MLCAZ]*)/gi
+    let m: RegExpExecArray | null
+    while ((m = re.exec(d)) !== null) {
+      const cmd = Str.toUpperCase(m[1]!)
+      if (cmd === "Z") continue
+      const nums = Arr.map(Arr.filter(Str.split(/[\s,]+/)(Str.trim(m[2]!)), Str.isNonEmpty), Number)
+      if (cmd === "A") {
+        for (let i = 0; i + 6 < nums.length; i += 7) {
+          const rx = Math.abs(nums[i]!)
+          const ry = Math.abs(nums[i + 1]!)
+          const ex = nums[i + 5]!
+          const ey = nums[i + 6]!
+          add(ex - rx, ey - ry)
+          add(ex + rx, ey + ry)
+        }
+      } else {
+        for (let i = 0; i + 1 < nums.length; i += 2) add(nums[i]!, nums[i + 1]!)
+      }
+    }
+    return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : undefined
+  }
+
+  const expandMaskBounds = (d: string): readonly [number, number, number, number] => {
+    let mx = Math.min(state.maskMinX, vbX - state.clipOffX)
+    let my = Math.min(state.maskMinY, vbY - state.clipOffY)
+    let mr = Math.max(state.maskMaxX, vbX + vbW - state.clipOffX)
+    let mb = Math.max(state.maskMaxY, vbY + vbH - state.clipOffY)
+    const pb = pathBounds(d)
+    if (pb !== undefined) {
+      mx = Math.min(mx, pb[0] - state.clipOffX)
+      my = Math.min(my, pb[1] - state.clipOffY)
+      mr = Math.max(mr, pb[2] - state.clipOffX)
+      mb = Math.max(mb, pb[3] - state.clipOffY)
+    }
     state.maskMinX = mx
     state.maskMinY = my
     state.maskMaxX = mr
@@ -532,7 +573,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }
     // Lift any existing <clipPath> into a <mask> so AND/OR/XOR/DIFF compose with 100% accuracy.
     // Pending clip offsets distribute over boolean ops: T(dx,dy)(M) op P = T(dx,dy)(M op T(-dx,-dy)(P)).
-    const [mx, my, mw, mh] = expandMaskBounds()
+    const [mx, my, mw, mh] = expandMaskBounds(d)
     let prevMask = state.maskId
     if (prevMask === undefined && state.clipId !== undefined) {
       const liftId = `m${clipCount++}`
@@ -1344,30 +1385,33 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const nCount = view.getUint32(off + 24, true)
             const rgnEnd = Math.min(end, off + 16 + cbRgnData)
             const rectDs: Array<string> = []
+            const pushRect = (rawL: number, rawT: number, rawR: number, rawB: number) => {
+              const p0 = mapPt(state, rawL, rawT)
+              const p1 = mapPt(state, rawR, rawT)
+              const p2 = mapPt(state, rawR, rawB)
+              const p3 = mapPt(state, rawL, rawB)
+              rectDs.push(
+                `M${shown(p0[0])} ${shown(p0[1])}L${shown(p1[0])} ${shown(p1[1])}L${shown(p2[0])} ${shown(p2[1])}L${
+                  shown(p3[0])
+                } ${shown(p3[1])}Z`
+              )
+            }
             if (nCount > 0 && off + 48 + nCount * 16 <= rgnEnd) {
               for (let i = 0; i < nCount; i++) {
                 const ro = off + 48 + i * 16
-                const [rx1, ry1] = mapPt(state, view.getInt32(ro, true), view.getInt32(ro + 4, true))
-                const [rx2, ry2] = mapPt(state, view.getInt32(ro + 8, true), view.getInt32(ro + 12, true))
-                const rl = Math.min(rx1, rx2)
-                const rt = Math.min(ry1, ry2)
-                const rr = Math.max(rx1, rx2)
-                const rb = Math.max(ry1, ry2)
-                rectDs.push(
-                  `M${shown(rl)} ${shown(rt)}L${shown(rr)} ${shown(rt)}L${shown(rr)} ${shown(rb)}L${shown(rl)} ${
-                    shown(rb)
-                  }Z`
+                pushRect(
+                  view.getInt32(ro, true),
+                  view.getInt32(ro + 4, true),
+                  view.getInt32(ro + 8, true),
+                  view.getInt32(ro + 12, true)
                 )
               }
             } else {
-              const [x1, y1] = mapPt(state, view.getInt32(off + 32, true), view.getInt32(off + 36, true))
-              const [x2, y2] = mapPt(state, view.getInt32(off + 40, true), view.getInt32(off + 44, true))
-              const l = Math.min(x1, x2)
-              const t = Math.min(y1, y2)
-              const r = Math.max(x1, x2)
-              const b = Math.max(y1, y2)
-              rectDs.push(
-                `M${shown(l)} ${shown(t)}L${shown(r)} ${shown(t)}L${shown(r)} ${shown(b)}L${shown(l)} ${shown(b)}Z`
+              pushRect(
+                view.getInt32(off + 32, true),
+                view.getInt32(off + 36, true),
+                view.getInt32(off + 40, true),
+                view.getInt32(off + 44, true)
               )
             }
             applyEmfClip(Arr.join(rectDs, ""), "nonzero", iMode)
