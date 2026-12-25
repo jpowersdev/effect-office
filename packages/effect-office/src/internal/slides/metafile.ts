@@ -225,22 +225,53 @@ const fillAttrs = (s: DcState): string => {
   return ` fill="${s.brush.color}" fill-rule="${rule}"`
 }
 
-/** Wraps a raw Windows DIB (`BITMAPINFOHEADER` + palette + bits) in a 14-byte BMP file header. */
+const invertHexColor = (hex: string): string => {
+  if (hex.length !== 7 || hex[0] !== "#") return hex
+  const v = Number.parseInt(Str.slice(1)(hex), 16)
+  if (!Number.isFinite(v)) return hex
+  return `#${Str.padStart(6, "0")(((v ^ 0xffffff) >>> 0).toString(16))}`
+}
+
+const ropFillAttr = (dwRop: number, state: DcState): string | undefined => {
+  if (dwRop === 0x00000042) return ` fill="#000000"`
+  if (dwRop === 0x00ff0062) return ` fill="#ffffff"`
+  if (dwRop === 0x00f00021) return fillAttrs(state)
+  if (dwRop === 0x000f0001) {
+    return state.brush.style === 1 || state.brush.color === "none"
+      ? ` fill="none"`
+      : ` fill="${invertHexColor(state.brush.color)}"`
+  }
+  if (dwRop === 0x00550009) return ` fill="#ffffff" style="mix-blend-mode:difference"`
+  if (dwRop === 0x005a0049) return `${fillAttrs(state)} style="mix-blend-mode:difference"`
+  return undefined
+}
+
+const dibDimensions = (view: DataView, off: number, len: number): readonly [number, number] => {
+  if (len < 12) return [0, 0]
+  const hdrSize = view.getUint32(off, true)
+  if (hdrSize === 12) return [view.getUint16(off + 4, true), view.getUint16(off + 6, true)]
+  if (hdrSize >= 40) return [Math.abs(view.getInt32(off + 4, true)), Math.abs(view.getInt32(off + 8, true))]
+  return [0, 0]
+}
+
+/** Wraps a raw Windows DIB (`BITMAPCOREHEADER` or `BITMAPINFOHEADER` + palette + bits) in a 14-byte BMP file header. */
 const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number, invert?: boolean): string | undefined => {
-  if (dib.length < 40) return undefined
+  if (dib.length < 12) return undefined
   const view = new DataView(dib.buffer, dib.byteOffset, dib.byteLength)
   const headerSize = view.getUint32(0, true)
-  if (!Num.between(headerSize, { minimum: 40, maximum: dib.length })) return undefined
-  const width = Math.abs(view.getInt32(4, true))
-  const height = Math.abs(view.getInt32(8, true))
-  const bitCount = view.getUint16(14, true)
-  const compression = view.getUint32(16, true)
-  const clrUsed = view.getUint32(32, true)
-  const maskBytes = compression === 3 && headerSize === 40 ? 12 : 0
+  const isCore = headerSize === 12
+  if (!isCore && !Num.between(headerSize, { minimum: 40, maximum: dib.length })) return undefined
+  const width = isCore ? view.getUint16(4, true) : Math.abs(view.getInt32(4, true))
+  const height = isCore ? view.getUint16(6, true) : Math.abs(view.getInt32(8, true))
+  const bitCount = isCore ? view.getUint16(10, true) : view.getUint16(14, true)
+  const compression = isCore ? 0 : view.getUint32(16, true)
+  const clrUsed = isCore ? 0 : view.getUint32(32, true)
+  const palEntrySize = isCore ? 3 : 4
+  const maskBytes = !isCore && compression === 3 && headerSize === 40 ? 12 : 0
   const paletteBytes = clrUsed > 0
-    ? clrUsed * 4
+    ? clrUsed * palEntrySize
     : bitCount <= 8
-    ? (1 << bitCount) * 4
+    ? (1 << bitCount) * palEntrySize
     : 0
   const relPixelOff = bitsOffset !== undefined ? bitsOffset : headerSize + maskBytes + paletteBytes
   const pixelOffset = 14 + relPixelOff
@@ -255,7 +286,7 @@ const dibToBmpDataUrl = (dib: Uint8Array, bitsOffset?: number, invert?: boolean)
     if (bitCount <= 8) {
       const palStart = 14 + headerSize
       const palEnd = Math.min(out.length, palStart + paletteBytes)
-      for (let i = palStart; i + 2 < palEnd; i += 4) {
+      for (let i = palStart; i + 2 < palEnd; i += palEntrySize) {
         out[i] = out[i]! ^ 0xff
         out[i + 1] = out[i + 1]! ^ 0xff
         out[i + 2] = out[i + 2]! ^ 0xff
@@ -3744,12 +3775,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               )
             }
           }
-          if (dwRop === 0x00000042) {
-            emitStretchFill(` fill="#000000"`)
-          } else if (dwRop === 0x00ff0062) {
-            emitStretchFill(` fill="#ffffff"`)
-          } else if (dwRop === 0x00f00021) {
-            emitStretchFill(fillAttrs(state))
+          const ropFill = ropFillAttr(dwRop, state)
+          if (ropFill !== undefined) {
+            emitStretchFill(ropFill)
           } else if (
             dwRop !== 0x00aa0029 &&
             cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end
@@ -3759,8 +3787,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi, dwRop === 0x00330008)
             if (href !== undefined) {
-              const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
-              const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
+              const [biW, biH] = dibDimensions(view, off + offBmi, cbBmi)
               const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
                 (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
               const needsMatrix = cropped || rotated || ux - ox < 0 || vy - oy < 0
@@ -3836,12 +3863,9 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               )
             }
           }
-          if (dwRop === 0x00000042) {
-            emitBlitFill(` fill="#000000"`)
-          } else if (dwRop === 0x00ff0062) {
-            emitBlitFill(` fill="#ffffff"`)
-          } else if (dwRop === 0x00f00021) {
-            emitBlitFill(fillAttrs(state))
+          const ropFill = ropFillAttr(dwRop, state)
+          if (ropFill !== undefined) {
+            emitBlitFill(ropFill)
           } else if (
             dwRop !== 0x00aa0029 &&
             cbBmi > 0 && cbBits > 0 && off + offBmi + cbBmi <= end && off + offBits + cbBits <= end
@@ -3851,8 +3875,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dib.set(bytes.subarray(off + offBits, off + offBits + cbBits), cbBmi)
             const href = dibToBmpDataUrl(dib, cbBmi, dwRop === 0x00330008)
             if (href !== undefined) {
-              const biW = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 4, true)) : 0
-              const biH = cbBmi >= 12 ? Math.abs(view.getInt32(off + offBmi + 8, true)) : 0
+              const [biW, biH] = dibDimensions(view, off + offBmi, cbBmi)
               const cxSrc = rtype === 77 ? view.getInt32(off + 100, true) : Math.abs(cxDest)
               const cySrc = rtype === 77 ? view.getInt32(off + 104, true) : Math.abs(cyDest)
               const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
@@ -4364,11 +4387,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const x = view.getInt16(p + 10, true)
             wmfMap(x, y)
             wmfMap(x + w, y + h)
-            const fillAttr = dwRop === 0x00000042
-              ? ` fill="#000000"`
-              : dwRop === 0x00ff0062
-              ? ` fill="#ffffff"`
-              : fillAttrs(state)
+            const fillAttr = ropFillAttr(dwRop, state) ?? fillAttrs(state)
             emit(
               `<rect x="${shown(Math.min(x, x + w))}" y="${shown(Math.min(y, y + h))}" width="${
                 shown(Math.abs(w))
@@ -4578,26 +4597,21 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             dx = view.getInt16(destBase + 6, true)
             dibOff = noBitmap ? off + rsize : base + 16
           }
-          if (dwRop === 0x00000042 || dwRop === 0x00ff0062 || dwRop === 0x00f00021) {
+          const ropFill = ropFillAttr(dwRop, state)
+          if (ropFill !== undefined) {
             wmfMap(dx, dy)
             wmfMap(dx + dw, dy + dh)
-            const fillAttr = dwRop === 0x00000042
-              ? ` fill="#000000"`
-              : dwRop === 0x00ff0062
-              ? ` fill="#ffffff"`
-              : fillAttrs(state)
             emit(
               `<rect x="${shown(Math.min(dx, dx + dw))}" y="${shown(Math.min(dy, dy + dh))}" width="${
                 shown(Math.abs(dw))
-              }" height="${shown(Math.abs(dh))}"${fillAttr} stroke="none"/>`
+              }" height="${shown(Math.abs(dh))}"${ropFill} stroke="none"/>`
             )
           } else if (dwRop !== 0x00aa0029 && dibOff < off + rsize) {
             const href = dibToBmpDataUrl(bytes.subarray(dibOff, off + rsize), undefined, dwRop === 0x00330008)
             if (href !== undefined) {
               wmfMap(dx, dy)
               wmfMap(dx + dw, dy + dh)
-              const biW = dibOff + 12 <= off + rsize ? Math.abs(view.getInt32(dibOff + 4, true)) : 0
-              const biH = dibOff + 12 <= off + rsize ? Math.abs(view.getInt32(dibOff + 8, true)) : 0
+              const [biW, biH] = dibDimensions(view, dibOff, off + rsize - dibOff)
               const cropped = biW > 0 && biH > 0 && cxSrc !== 0 && cySrc !== 0 &&
                 (xSrc !== 0 || ySrc !== 0 || cxSrc !== biW || cySrc !== biH)
               if (cropped || dw < 0 || dh < 0) {
