@@ -1068,6 +1068,11 @@ const evalCssMathPx = (
     }
     return a.sign * b.sign * Math.exp(a.logMag - b.logMag)
   }
+  const isLogMagZero = (node: MathAst, lm: LogMag | undefined): boolean => {
+    if (lm !== undefined) return false
+    const ec = evalConst(node)
+    return ec !== undefined ? ec[0] === 0n : evalFloatChild(node) === 0
+  }
   const evalLogMag = (node: MathAst): LogMag | undefined => {
     if (!containsFloat(node)) {
       const ec = evalConst(node)
@@ -1091,20 +1096,16 @@ const evalCssMathPx = (
         if (!Number.isFinite(lm)) return undefined
         return { logMag: lm, sign: (l.sign * r.sign) as -1 | 1 }
       }
-      const el = evalConst(node.left)
-      const er = evalConst(node.right)
       const l = evalLogMag(node.left)
       const r = evalLogMag(node.right)
-      const lIsZero = l === undefined && (el !== undefined ? el[0] === 0n : evalFloatChild(node.left) === 0)
-      const rIsZero = r === undefined && (er !== undefined ? er[0] === 0n : evalFloatChild(node.right) === 0)
-      if (lIsZero) {
+      if (isLogMagZero(node.left, l)) {
         if (r === undefined) return undefined
         if (node.op === "+") return r
         return r.scaleRat !== undefined && r.expPart !== undefined
           ? makeRatLogMag([-r.scaleRat[0], r.scaleRat[1]], r.expPart)
           : { logMag: r.logMag, sign: -r.sign as -1 | 1 }
       }
-      if (rIsZero) return l
+      if (isLogMagZero(node.right, r)) return l
       if (l === undefined || r === undefined) return undefined
       if (l.scaleRat !== undefined && r.scaleRat !== undefined && l.expPart !== undefined && l.expPart === r.expPart) {
         const sr = node.op === "+" ? addRat(l.scaleRat, r.scaleRat) : subRat(l.scaleRat, r.scaleRat)
@@ -1126,12 +1127,11 @@ const evalCssMathPx = (
       let best: LogMag | undefined
       let hasZero = false
       for (const a of node.args) {
-        const ea = evalConst(a)
-        if (ea !== undefined && ea[0] === 0n) {
+        const lm = evalLogMag(a)
+        if (isLogMagZero(a, lm)) {
           hasZero = true
           continue
         }
-        const lm = evalLogMag(a)
         if (lm === undefined) return undefined
         if (best === undefined) {
           best = lm
@@ -1145,37 +1145,31 @@ const evalCssMathPx = (
       return best
     }
     if (node._tag === "clamp") {
-      const eVal = evalConst(node.val)
-      let cur: LogMag | "zero" | undefined = eVal !== undefined && eVal[0] === 0n ? "zero" : evalLogMag(node.val)
+      const lmVal = evalLogMag(node.val)
+      let cur: LogMag | "zero" | undefined = isLogMagZero(node.val, lmVal) ? "zero" : lmVal
       if (cur === undefined) return undefined
       if (node.max !== undefined) {
-        const eMax = evalConst(node.max)
-        if (eMax !== undefined && eMax[0] === 0n) {
+        const hi = evalLogMag(node.max)
+        if (isLogMagZero(node.max, hi)) {
           if (cur !== "zero" && cur.sign > 0) cur = "zero"
-        } else {
-          const hi = evalLogMag(node.max)
-          if (hi === undefined) {
-            if (evalFloatChild(node.max) !== Infinity) return undefined
-          } else if (cur === "zero") {
-            if (hi.sign < 0) cur = hi
-          } else if (cmpLogMag(hi, cur) < 0) {
-            cur = hi
-          }
+        } else if (hi === undefined) {
+          if (evalFloatChild(node.max) !== Infinity) return undefined
+        } else if (cur === "zero") {
+          if (hi.sign < 0) cur = hi
+        } else if (cmpLogMag(hi, cur) < 0) {
+          cur = hi
         }
       }
       if (node.min !== undefined) {
-        const eMin = evalConst(node.min)
-        if (eMin !== undefined && eMin[0] === 0n) {
+        const lo = evalLogMag(node.min)
+        if (isLogMagZero(node.min, lo)) {
           if (cur !== "zero" && cur.sign < 0) cur = "zero"
-        } else {
-          const lo = evalLogMag(node.min)
-          if (lo === undefined) {
-            if (evalFloatChild(node.min) !== -Infinity) return undefined
-          } else if (cur === "zero") {
-            if (lo.sign > 0) cur = lo
-          } else if (cmpLogMag(lo, cur) > 0) {
-            cur = lo
-          }
+        } else if (lo === undefined) {
+          if (evalFloatChild(node.min) !== -Infinity) return undefined
+        } else if (cur === "zero") {
+          if (lo.sign > 0) cur = lo
+        } else if (cmpLogMag(lo, cur) > 0) {
+          cur = lo
         }
       }
       return cur === "zero" ? undefined : cur
@@ -1214,9 +1208,8 @@ const evalCssMathPx = (
         let commonExp: number | undefined
         let allSameExp = true
         for (const a of node.args) {
-          const ea = evalConst(a)
-          if (ea !== undefined && ea[0] === 0n) continue
           const lm = evalLogMag(a)
+          if (isLogMagZero(a, lm)) continue
           if (lm === undefined) return undefined
           lms.push(lm.logMag)
           if (allSameExp && lm.scaleRat !== undefined && lm.expPart !== undefined) {
