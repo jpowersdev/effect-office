@@ -1206,14 +1206,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let styleHPrio: CssPrio | undefined
   let styleFontSizePrio: CssPrio | undefined
   let declOrder = 0
-  const fontPrefixKeywords: ReadonlySet<string> = new Set([
-    "normal",
-    "italic",
-    "oblique",
-    "small-caps",
-    "bold",
-    "bolder",
-    "lighter",
+  const fontStretchKeywords: ReadonlySet<string> = new Set([
     "ultra-condensed",
     "extra-condensed",
     "condensed",
@@ -1223,12 +1216,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "extra-expanded",
     "ultra-expanded"
   ])
-  const fontSizeUnknownKeywords: ReadonlySet<string> = new Set([
+  const cssWideKeywords: ReadonlySet<string> = new Set([
     "initial",
     "unset",
     "inherit",
     "revert",
-    "revert-layer",
+    "revert-layer"
+  ])
+  const fontSizeRelKeywords: ReadonlySet<string> = new Set([
     "smaller",
     "larger",
     "xx-small",
@@ -1240,42 +1235,148 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "xx-large",
     "xxx-large"
   ])
-  const zeroFontLenRe = /^\+?(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?(?:px|pt|pc|in|cm|mm|q)?$/i
-  const parseFontSizeVal = (valStr: string): number | "unknown" | undefined => {
+  const parseFontSizeVal = (
+    valStr: string,
+    inShorthand = false,
+    allowUnitless = false
+  ): number | "unknown" | undefined => {
     const kwId = readCssIdent(valStr, 0)
-    const kw = kwId !== undefined && kwId.end === valStr.length ? Str.toLowerCase(kwId.ident) : ""
-    if (fontSizeUnknownKeywords.has(kw)) return "unknown"
-    if (zeroFontLenRe.test(valStr)) return 0
-    const relNum = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(valStr)
-    if (relNum !== null) {
-      const unitRest = Str.slice(relNum[0].length)(valStr)
-      if (unitRest === "%") return "unknown"
-      if (unitRest !== "") {
-        const uId = readCssIdent(unitRest, 0)
-        if (uId !== undefined && uId.end === unitRest.length) {
-          const uLow = Str.toLowerCase(uId.ident)
-          if (cssRelativeLengthUnits.has(uLow)) return "unknown"
-          if (
-            Number(relNum[0]) === 0 &&
-            (uLow === "px" || uLow === "pt" || uLow === "pc" || uLow === "in" || uLow === "cm" || uLow === "mm" ||
-              uLow === "q")
-          ) {
-            return 0
-          }
-        }
-      }
+    if (kwId !== undefined && kwId.end === valStr.length) {
+      const kw = Str.toLowerCase(kwId.ident)
+      if (!inShorthand && cssWideKeywords.has(kw)) return "unknown"
+      if (fontSizeRelKeywords.has(kw)) return "unknown"
+      return undefined
     }
-    const direct = svgLengthPx(valStr)
-    if (direct !== undefined) return direct
+    const relNum = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(valStr)
+    if (relNum !== null) {
+      const numVal = Number(relNum[1]!)
+      if (!Number.isFinite(numVal) || numVal < 0) return undefined
+      const unitRest = Str.slice(relNum[0].length)(valStr)
+      if (unitRest === "") {
+        if (numVal === 0) return 0
+        if (!allowUnitless) return undefined
+        return svgLengthPx(valStr)
+      }
+      if (unitRest === "%") return numVal === 0 ? 0 : "unknown"
+      const uId = readCssIdent(unitRest, 0)
+      if (uId === undefined || uId.end !== unitRest.length) return undefined
+      const uLow = Str.toLowerCase(uId.ident)
+      if (cssRelativeLengthUnits.has(uLow)) return numVal === 0 ? 0 : "unknown"
+      if (cssUnitToPtRat(uLow) !== undefined) {
+        if (numVal === 0) return 0
+        return svgLengthPx(valStr)
+      }
+      return undefined
+    }
     const math = evalCssMathPx(valStr, true)
     return typeof math === "number" ? math : math === "auto" ? "unknown" : undefined
   }
   const parseFontShorthandSize = (valStr: string): number | "unknown" | undefined => {
-    const kwId = readCssIdent(valStr, 0)
-    if (kwId !== undefined && kwId.end === valStr.length) {
-      const kw = Str.toLowerCase(kwId.ident)
+    type FontTok =
+      | { readonly kind: "string"; readonly raw: string }
+      | { readonly kind: "slash" }
+      | { readonly kind: "comma" }
+      | { readonly kind: "fn"; readonly raw: string }
+      | { readonly kind: "ident"; readonly raw: string; readonly ident: string }
+      | { readonly kind: "num"; readonly raw: string; readonly value: number }
+      | { readonly kind: "other"; readonly raw: string }
+    const tokens: Array<FontTok> = []
+    let i = 0
+    const n = valStr.length
+    while (i < n) {
+      if (isCssWs(valStr[i]!)) {
+        i++
+        continue
+      }
+      if (valStr[i] === "/" && i + 1 < n && valStr[i + 1] === "*") {
+        const end = findAfter(valStr, "*/", i + 2)
+        i = end < 0 ? n : end + 2
+        continue
+      }
+      const ch = valStr[i]!
+      if (ch === "\"" || ch === "'") {
+        const q = readCssQuotedString(valStr, i)
+        if (q === undefined) return undefined
+        tokens.push({ kind: "string", raw: Str.slice(i, q.end)(valStr) })
+        i = q.end
+        continue
+      }
+      if (ch === "/") {
+        tokens.push({ kind: "slash" })
+        i++
+        continue
+      }
+      if (ch === ",") {
+        tokens.push({ kind: "comma" })
+        i++
+        continue
+      }
       if (
-        kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" || kw === "revert-layer" ||
+        (ch >= "0" && ch <= "9") ||
+        ((ch === "." || ch === "+" || ch === "-") && i + 1 < n &&
+          ((valStr[i + 1]! >= "0" && valStr[i + 1]! <= "9") ||
+            (valStr[i + 1] === "." && i + 2 < n && valStr[i + 2]! >= "0" && valStr[i + 2]! <= "9")))
+      ) {
+        const nm = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(Str.slice(i)(valStr))
+        if (nm === null) return undefined
+        const uStart = i + nm[0].length
+        if (uStart < n && valStr[uStart] === "%") {
+          tokens.push({ kind: "other", raw: Str.slice(i, uStart + 1)(valStr) })
+          i = uStart + 1
+          continue
+        }
+        const uId = uStart < n ? readCssIdent(valStr, uStart) : undefined
+        if (uId !== undefined) {
+          tokens.push({ kind: "other", raw: Str.slice(i, uId.end)(valStr) })
+          i = uId.end
+          continue
+        }
+        tokens.push({ kind: "num", raw: nm[0], value: Number(nm[0]) })
+        i = uStart
+        continue
+      }
+      const id = readCssIdent(valStr, i)
+      if (id !== undefined) {
+        if (id.end < n && valStr[id.end] === "(") {
+          let j = id.end + 1
+          let depth = 1
+          while (j < n && depth > 0) {
+            const fc = valStr[j]!
+            if (fc === "/" && j + 1 < n && valStr[j + 1] === "*") {
+              const end = findAfter(valStr, "*/", j + 2)
+              j = end < 0 ? n : end + 2
+            } else if (fc === "\"" || fc === "'") {
+              const q = readCssQuotedString(valStr, j)
+              if (q === undefined) return undefined
+              j = q.end
+            } else if (fc === "\\" && j + 1 < n) {
+              j += 2
+            } else if (fc === "(") {
+              depth++
+              j++
+            } else if (fc === ")") {
+              depth--
+              j++
+            } else {
+              j++
+            }
+          }
+          if (depth !== 0) return undefined
+          tokens.push({ kind: "fn", raw: Str.slice(i, j)(valStr) })
+          i = j
+          continue
+        }
+        tokens.push({ kind: "ident", raw: Str.slice(i, id.end)(valStr), ident: id.ident })
+        i = id.end
+        continue
+      }
+      return undefined
+    }
+    if (tokens.length === 0) return undefined
+    if (tokens.length === 1 && tokens[0]!.kind === "ident") {
+      const kw = Str.toLowerCase(tokens[0]!.ident)
+      if (
+        cssWideKeywords.has(kw) ||
         kw === "caption" || kw === "icon" || kw === "menu" || kw === "message-box" || kw === "small-caption" ||
         kw === "status-bar"
       ) {
@@ -1283,95 +1384,179 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       return undefined
     }
-    // Split top-level whitespace tokens
-    const tokens: Array<string> = []
-    let i = 0
-    const n = valStr.length
-    while (i < n) {
-      while (i < n && isCssWs(valStr[i]!)) i++
-      if (i >= n) break
-      const start = i
-      let depth = 0
-      while (i < n) {
-        const ch = valStr[i]!
-        if (ch === "\\" && i + 1 < n) i += 2
-        else if (ch === "\"" || ch === "'") {
-          const q = ch
-          i++
-          while (i < n) {
-            const sc = valStr[i]!
-            i++
-            if (sc === "\\" && i < n) i++
-            else if (sc === q) break
-          }
-        } else if (ch === "(") {
-          depth++
-          i++
-        } else if (ch === ")") {
-          if (depth > 0) depth--
-          i++
-        } else if (depth === 0 && isCssWs(ch)) {
-          break
-        } else {
-          i++
-        }
-      }
-      tokens.push(Str.slice(start, i)(valStr))
-    }
     let idx = 0
-    let prevOblique = false
+    let hasStyle = false
+    let hasVariant = false
+    let hasWeight = false
+    let hasStretch = false
+    let normalCount = 0
     while (idx < tokens.length) {
       const tok = tokens[idx]!
-      const low = Str.toLowerCase(tok)
-      if (fontPrefixKeywords.has(low)) {
-        prevOblique = low === "oblique"
-        idx++
-        continue
-      }
-      if (prevOblique && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)$/i.test(tok)) {
-        prevOblique = false
-        idx++
-        continue
-      }
-      prevOblique = false
-      if (/^\d{1,4}(?:\.\d+)?$/.test(tok)) {
-        const wNum = Number(tok)
-        if (Num.between({ minimum: 1, maximum: 1000 })(wNum)) {
+      if (tok.kind === "ident") {
+        const low = Str.toLowerCase(tok.ident)
+        if (low === "normal") {
+          normalCount++
           idx++
           continue
         }
+        if (low === "italic" || low === "oblique") {
+          if (hasStyle) return undefined
+          hasStyle = true
+          idx++
+          if (low === "oblique" && idx < tokens.length) {
+            const angTok = tokens[idx]!
+            if (angTok.kind === "other") {
+              const angRaw = angTok.raw
+              const angNum = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(angRaw)
+              if (angNum !== null) {
+                const angUnitId = readCssIdent(angRaw, angNum[0].length)
+                if (angUnitId !== undefined && angUnitId.end === angRaw.length) {
+                  const au = Str.toLowerCase(angUnitId.ident)
+                  const av = Number(angNum[1]!)
+                  const deg = au === "deg"
+                    ? av
+                    : au === "rad"
+                    ? (av * 180) / Math.PI
+                    : au === "grad"
+                    ? av * 0.9
+                    : au === "turn"
+                    ? av * 360
+                    : undefined
+                  if (deg !== undefined) {
+                    if (!Number.isFinite(deg) || !Num.between({ minimum: -90, maximum: 90 })(deg)) return undefined
+                    idx++
+                  }
+                }
+              }
+            }
+          }
+          continue
+        }
+        if (low === "small-caps") {
+          if (hasVariant) return undefined
+          hasVariant = true
+          idx++
+          continue
+        }
+        if (low === "bold" || low === "bolder" || low === "lighter") {
+          if (hasWeight) return undefined
+          hasWeight = true
+          idx++
+          continue
+        }
+        if (fontStretchKeywords.has(low)) {
+          if (hasStretch) return undefined
+          hasStretch = true
+          idx++
+          continue
+        }
+        break
+      }
+      if (tok.kind === "num") {
+        if (Num.between({ minimum: 1, maximum: 1000 })(tok.value) && idx + 1 < tokens.length) {
+          if (hasWeight) return undefined
+          hasWeight = true
+          idx++
+          continue
+        }
+        break
       }
       break
     }
+    const usedSlots = (hasStyle ? 1 : 0) + (hasVariant ? 1 : 0) + (hasWeight ? 1 : 0) + (hasStretch ? 1 : 0) +
+      normalCount
+    if (usedSlots > 4 || idx >= tokens.length) return undefined
+    const sizeTok = tokens[idx]!
+    if (sizeTok.kind === "string" || sizeTok.kind === "slash" || sizeTok.kind === "comma") return undefined
+    const parsedSize = parseFontSizeVal(sizeTok.raw, true, false)
+    if (parsedSize === undefined) return undefined
+    idx++
+    if (idx < tokens.length && tokens[idx]!.kind === "slash") {
+      idx++
+      if (idx >= tokens.length) return undefined
+      const lhTok = tokens[idx]!
+      const lhValid = lhTok.kind === "ident"
+        ? Str.toLowerCase(lhTok.ident) === "normal"
+        : lhTok.kind === "num"
+        ? Number.isFinite(lhTok.value) && lhTok.value >= 0
+        : lhTok.kind === "other" || lhTok.kind === "fn"
+        ? parseFontSizeVal(lhTok.raw, true, false) !== undefined
+        : false
+      if (!lhValid) return undefined
+      idx++
+    }
     if (idx >= tokens.length) return undefined
-    let sizeTok = tokens[idx]!
-    let nextIdx = idx + 1
-    // Handle size/line-height attached or separated by '/' at top level (outside parens)
-    let slashIdx = -1
-    let sDepth = 0
-    for (let si = 0; si < sizeTok.length; si++) {
-      const sc = sizeTok[si]!
-      if (sc === "\\" && si + 1 < sizeTok.length) si++
-      else if (sc === "(") sDepth++
-      else if (sc === ")") {
-        if (sDepth > 0) sDepth--
-      } else if (sc === "/" && sDepth === 0) {
-        slashIdx = si
-        break
+    // Validate <font-family>: comma-separated list of (<string> | <custom-ident>+)
+    let segLen = 0
+    let segKind: "string" | "ident" | undefined
+    let firstIdent = ""
+    const finishSeg = (): boolean => {
+      if (segLen === 0) return false
+      if (segKind === "ident" && segLen === 1) {
+        const low = Str.toLowerCase(firstIdent)
+        if (cssWideKeywords.has(low) || low === "default") return false
+      }
+      segLen = 0
+      segKind = undefined
+      firstIdent = ""
+      return true
+    }
+    for (let fi = idx; fi < tokens.length; fi++) {
+      const ft = tokens[fi]!
+      if (ft.kind === "comma") {
+        if (!finishSeg()) return undefined
+        continue
+      }
+      if (ft.kind === "string") {
+        if (segLen > 0) return undefined
+        segKind = "string"
+        segLen = 1
+        continue
+      }
+      if (ft.kind === "ident") {
+        if (segKind === "string") return undefined
+        if (segLen === 0) firstIdent = ft.ident
+        segKind = "ident"
+        segLen++
+        continue
+      }
+      return undefined
+    }
+    if (!finishSeg()) return undefined
+    return parsedSize
+  }
+  const findTopLevelBang = (rawVal: string): number | "invalid" => {
+    let bangIdx = -1
+    let depth = 0
+    let i = 0
+    const n = rawVal.length
+    while (i < n) {
+      const ch = rawVal[i]!
+      if (ch === "/" && i + 1 < n && rawVal[i + 1] === "*") {
+        const end = findAfter(rawVal, "*/", i + 2)
+        i = end < 0 ? n : end + 2
+      } else if (ch === "\"" || ch === "'") {
+        const q = readCssQuotedString(rawVal, i)
+        if (q === undefined) return "invalid"
+        i = q.end
+      } else if (ch === "\\" && i + 1 < n) {
+        const hex = /^[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?/.exec(Str.slice(i + 1, i + 9)(rawVal))
+        i += hex !== null ? 1 + hex[0].length : 2
+      } else if (ch === "(") {
+        depth++
+        i++
+      } else if (ch === ")") {
+        if (depth > 0) depth--
+        i++
+      } else if (ch === "!" && depth === 0) {
+        if (bangIdx >= 0) return "invalid"
+        bangIdx = i
+        i++
+      } else {
+        i++
       }
     }
-    if (slashIdx >= 0) {
-      const afterSlash = Str.slice(slashIdx + 1)(sizeTok)
-      sizeTok = Str.slice(0, slashIdx)(sizeTok)
-      if (afterSlash === "") nextIdx += 1
-    } else if (nextIdx < tokens.length && tokens[nextIdx] === "/") {
-      nextIdx += 2
-    } else if (nextIdx < tokens.length && Str.startsWith("/")(tokens[nextIdx]!)) {
-      nextIdx += 1
-    }
-    // Must have at least one font-family token remaining
-    if (nextIdx >= tokens.length) return undefined
-    return parseFontSizeVal(sizeTok)
+    return bangIdx
   }
   const applyCssDeclBlock = (
     cssBlock: string,
@@ -1386,14 +1571,15 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const prop = Str.toLowerCase(propRaw)
       if (prop !== "width" && prop !== "height" && prop !== "all" && prop !== "font-size" && prop !== "font") continue
       const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
-      const bang = Str.indexOf("!")(rawVal)
+      const bang = findTopLevelBang(rawVal)
+      if (bang === "invalid") continue
       let imp = 0
       let valStr = rawVal
-      if (Option.isSome(bang)) {
-        const impRaw = unescapeCssIdent(trimCssSep(Str.slice(bang.value + 1)(rawVal)))
+      if (bang >= 0) {
+        const impRaw = unescapeCssIdent(trimCssSep(Str.slice(bang + 1)(rawVal)))
         if (impRaw === undefined || Str.toLowerCase(impRaw) !== "important") continue
         imp = 1
-        valStr = trimCssSep(Str.slice(0, bang.value)(rawVal))
+        valStr = trimCssSep(Str.slice(0, bang)(rawVal))
       }
       const kwId = readCssIdent(valStr, 0)
       const kw = kwId !== undefined && kwId.end === valStr.length ? Str.toLowerCase(kwId.ident) : ""
@@ -4829,7 +5015,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const decoded = decodeXmlChars(fontSizeAttr)
     if (decoded === undefined) return undefined
     const cleaned = trimCssSep(stripAttrComments(decoded))
-    const parsed = parseFontSizeVal(cleaned)
+    const parsed = parseFontSizeVal(cleaned, false, true)
     return typeof parsed === "number" ? parsed : undefined
   })()
   const rootFontSizePt = styleFontSize === "unknown"
