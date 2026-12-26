@@ -1357,6 +1357,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     readonly children: Array<SvgDomNode>
     closed: boolean
     hasText: boolean
+    hasNonWsText: boolean
     readonly dirItems: Array<SvgDomNode | "ltr" | "rtl">
     childrenTruncated: boolean
   }
@@ -1371,6 +1372,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     children: [],
     closed: false,
     hasText: false,
+    hasNonWsText: false,
     dirItems: [],
     childrenTruncated: false
   }
@@ -1935,7 +1937,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const rtlStrongRe =
     /[\u05d0-\u05ea\u05ef-\u05f4\u0608\u060b\u060d\u061b\u061e-\u064a\u066d-\u066f\u0671-\u06d3\u06d5\u06e5-\u06e6\u06ee-\u06ef\u06fa-\u06fc\u06ff\u0700-\u070d\u0710-\u072f\u074d-\u07a5\u07b1\u07c0-\u07ea\u07f4-\u07f5\u07fa\u0800-\u0815\u081a\u0824\u0828\u0830-\u0858\u085e\u0860-\u086a\u0870-\u088e\u08a0-\u08c9\u200f\ufb1d\ufb1f-\ufb28\ufb2a-\ufb36\ufb38-\ufb3c\ufb3e\ufb40-\ufb41\ufb43-\ufb44\ufb46-\ufbb1\ufbd3-\ufd3d\ufd50-\ufd8f\ufd92-\ufdc7\ufdf0-\ufdfc\ufe70-\ufe74\ufe76-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
   const ltrStrongRe =
-    /[A-Za-z\u00c0-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\u2dff\u3005-\u3007\u3021-\u3029\u3031-\u3035\u3038-\u303c\u3040-\ud7ff\uf900-\ufaff\uff21-\uff3a\uff41-\uff5a\uff66-\uffbe]/u
+    /[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\u2dff\u3005-\u3007\u3021-\u3029\u3031-\u3035\u3038-\u303c\u3040-\ud7ff\uf900-\ufaff\uff21-\uff3a\uff41-\uff5a\uff66-\uffbe\u{10000}-\u{107ff}\u{11003}-\u{16fff}\u{17000}-\u{18dff}\u{1b000}-\u{1bc9f}\u{1d400}-\u{1d7c9}\u{20000}-\u{3ffff}]/u
   const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
     for (const ch of text) {
       if (rtlStrongRe.test(ch)) return "rtl"
@@ -2060,6 +2062,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const htmlFloatRe = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/
   const htmlEmailRe =
     /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
+  const daysFromCivil = (y: number, m: number, d: number): number => {
+    const yr = m <= 2 ? y - 1 : y
+    const era = Math.floor(yr / 400)
+    const yoe = yr - era * 400
+    const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+    const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+  }
   const parseTemporalVal = (type: string, raw: string): number | undefined => {
     if (type === "date") {
       const m = /^(\d{4,})-(\d{2})-(\d{2})$/.exec(raw)
@@ -2071,7 +2081,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
       const dim = mo === 2 ? (isLeap ? 29 : 28) : (mo === 4 || mo === 6 || mo === 9 || mo === 11 ? 30 : 31)
       if (!Num.between(d, { minimum: 1, maximum: dim })) return undefined
-      return Date.UTC(y, mo - 1, d)
+      return daysFromCivil(y, mo, d) * 86400000
     }
     if (type === "month") {
       const m = /^(\d{4,})-(\d{2})$/.exec(raw)
@@ -2103,20 +2113,28 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (m === null) return undefined
       const y = Number(m[1])
       const w = Number(m[2])
-      if (y < 1 || !Num.between(w, { minimum: 1, maximum: 53 })) return undefined
-      return y * 100 + w
+      if (y < 1) return undefined
+      const jan1Days = daysFromCivil(y, 1, 1)
+      const jan1Dow = ((jan1Days + 4) % 7 + 7) % 7 // 0=Sun..6=Sat
+      const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
+      const maxWeek = jan1Dow === 4 || (isLeap && jan1Dow === 3) ? 53 : 52
+      if (!Num.between(w, { minimum: 1, maximum: maxWeek })) return undefined
+      const jan4Days = jan1Days + 3
+      const jan4IsoDow = ((jan4Days + 3) % 7 + 7) % 7 // 0=Mon..6=Sun
+      const week1MonDays = jan4Days - jan4IsoDow
+      return (week1MonDays + (w - 1) * 7) * 86400000
     }
     return undefined
   }
   const evalXhtmlFormPseudo = (node: SvgDomNode, pName: string): "match" | "nomatch" | "unknown" => {
     const xhtml = "http://www.w3.org/1999/xhtml"
     const getInputType = (el: SvgDomNode): string => {
-      const raw = asciiLower(trimCssSep(el.attrs.get("type") ?? "text"))
+      const raw = asciiLower(el.attrs.get("type") ?? "text")
       return knownHtmlInputTypes.has(raw) ? raw : "text"
     }
     const sanitizeInputValue = (el: SvgDomNode, iType: string): string => {
       const raw = el.attrs.get("value") ?? ""
-      if (iType === "number") return htmlFloatRe.test(raw) ? raw : ""
+      if (iType === "number") return htmlFloatRe.test(raw) && Number.isFinite(Number(raw)) ? raw : ""
       if (iType === "email" || iType === "url") return trimCssSep(Str.replace(/[\r\n]/g, "")(raw))
       if (iType === "text" || iType === "search" || iType === "tel" || iType === "password") {
         return Str.replace(/[\r\n]/g, "")(raw)
@@ -2305,7 +2323,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (displaySize <= 1 && isFirstChildOpt) {
           const optVal = selectedOpt.attrs.has("value")
             ? (selectedOpt.attrs.get("value") ?? "")
-            : (selectedOpt.hasText ? "x" : "")
+            : (selectedOpt.hasNonWsText ? "x" : "")
           if (optVal === "") return "invalid"
         }
         return "valid"
@@ -2335,6 +2353,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (it === "checkbox") {
         return el.attrs.has("required") && !el.attrs.has("checked") ? "invalid" : "valid"
       }
+      if (it === "file") {
+        return el.attrs.has("required") ? "invalid" : "valid"
+      }
       const val = sanitizeInputValue(el, it)
       if (el.attrs.has("required") && val === "") return "invalid"
       if (val === "") return "valid"
@@ -2349,20 +2370,23 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const v = Number(val)
         const minAttr = el.attrs.get("min")
         const maxAttr = el.attrs.get("max")
-        const minV = minAttr !== undefined && htmlFloatRe.test(trimCssSep(minAttr))
-          ? Number(trimCssSep(minAttr))
-          : undefined
-        const maxV = maxAttr !== undefined && htmlFloatRe.test(trimCssSep(maxAttr))
-          ? Number(trimCssSep(maxAttr))
-          : undefined
+        const minV =
+          minAttr !== undefined && htmlFloatRe.test(trimCssSep(minAttr)) && Number.isFinite(Number(trimCssSep(minAttr)))
+            ? Number(trimCssSep(minAttr))
+            : undefined
+        const maxV =
+          maxAttr !== undefined && htmlFloatRe.test(trimCssSep(maxAttr)) && Number.isFinite(Number(trimCssSep(maxAttr)))
+            ? Number(trimCssSep(maxAttr))
+            : undefined
         if ((minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)) return "invalid"
         const stepAttr = el.attrs.get("step")
         const stepLower = stepAttr !== undefined ? asciiLower(trimCssSep(stepAttr)) : undefined
         if (stepLower !== "any") {
-          const stepNum = stepLower !== undefined && htmlFloatRe.test(stepLower) && Number(stepLower) > 0
+          const stepNum = stepLower !== undefined && htmlFloatRe.test(stepLower) && Number(stepLower) > 0 &&
+              Number.isFinite(Number(stepLower))
             ? Number(stepLower)
             : 1
-          const stepBase = minV ?? 0
+          const stepBase = minV ?? v
           const rem = (v - stepBase) / stepNum
           if (Math.abs(rem - Math.round(rem)) > 1e-9) return "invalid"
         }
@@ -2373,7 +2397,32 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           const maxAttr = el.attrs.get("max")
           const minV = minAttr !== undefined ? parseTemporalVal(it, trimCssSep(minAttr)) : undefined
           const maxV = maxAttr !== undefined ? parseTemporalVal(it, trimCssSep(maxAttr)) : undefined
-          if ((minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)) return "invalid"
+          const oor = it === "time" && minV !== undefined && maxV !== undefined && minV > maxV
+            ? (v < minV && v > maxV)
+            : (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
+          if (oor) return "invalid"
+          const stepAttr = el.attrs.get("step")
+          const stepLower = stepAttr !== undefined ? asciiLower(trimCssSep(stepAttr)) : undefined
+          if (stepLower !== "any") {
+            const scale = it === "date"
+              ? 86400000
+              : it === "week"
+              ? 604800000
+              : it === "month"
+              ? 1
+              : 1000
+            const defStep = it === "time" || it === "datetime-local" ? 60 : 1
+            const rawStep = stepLower !== undefined && htmlFloatRe.test(stepLower) && Number(stepLower) > 0 &&
+                Number.isFinite(Number(stepLower))
+              ? Number(stepLower)
+              : defStep
+            const allowedStep = (it === "date" || it === "month" || it === "week")
+              ? Math.max(1, Math.round(rawStep)) * scale
+              : rawStep * scale
+            const stepBase = minV ?? (it === "week" ? -259200000 : 0)
+            const rem = (v - stepBase) / allowedStep
+            if (Math.abs(rem - Math.round(rem)) > 1e-9) return "invalid"
+          }
         }
       }
       if (
@@ -2383,14 +2432,15 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const pat = el.attrs.get("pattern")!
         try {
           const re = new RegExp(`^(?:${pat})$`, "v")
-          if (!re.test(val)) return "invalid"
-        } catch {
-          try {
-            const re = new RegExp(`^(?:${pat})$`, "u")
-            if (!re.test(val)) return "invalid"
-          } catch {
-            // Invalid pattern regex is ignored per HTML spec
+          if (it === "email" && el.attrs.has("multiple")) {
+            for (const p of Str.split(",")(val)) {
+              if (!re.test(trimCssSep(p))) return "invalid"
+            }
+          } else if (!re.test(val)) {
+            return "invalid"
           }
+        } catch {
+          // Invalid v-mode pattern regex is ignored per HTML spec
         }
       }
       return "valid"
@@ -2517,7 +2567,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (val === "") return pName === "in-range" ? "match" : "nomatch"
           const v = parseTemporalVal(inputType, val)
           if (v === undefined) return pName === "in-range" ? "match" : "nomatch"
-          const oor = (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
+          const oor = inputType === "time" && minV !== undefined && maxV !== undefined && minV > maxV
+            ? (v < minV && v > maxV)
+            : (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
           return (pName === "out-of-range" ? oor : !oor) ? "match" : "nomatch"
         }
       }
@@ -4073,6 +4125,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const top = domStack[domStack.length - 1]!
       top.hasText = true
       const seg = decodeXmlChars(Str.slice(scanPos, lt)(head), true) ?? ""
+      if (/[^ \t\r\n\f]/.test(seg)) top.hasNonWsText = true
       const sd = findFirstStrongDir(seg)
       if (sd !== undefined) top.dirItems.push(sd)
     }
@@ -4087,7 +4140,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (cEnd > lt + 9 && domStack.length > 0 && truncatedDepth === 0) {
         const top = domStack[domStack.length - 1]!
         top.hasText = true
-        const sd = findFirstStrongDir(Str.slice(lt + 9, cEnd)(head))
+        const seg = Str.slice(lt + 9, cEnd)(head)
+        if (/[^ \t\r\n\f]/.test(seg)) top.hasNonWsText = true
+        const sd = findFirstStrongDir(seg)
         if (sd !== undefined) top.dirItems.push(sd)
       }
       scanPos = end < 0 ? headLen : end + 3
@@ -4184,6 +4239,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             children: [],
             closed: selfClosing || openMatch !== null,
             hasText: false,
+            hasNonWsText: false,
             dirItems: [],
             childrenTruncated: false
           }
