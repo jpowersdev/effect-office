@@ -725,21 +725,41 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     const rad = (d * Math.PI) / 180
     return fn === "sin" ? Math.sin(rad) : fn === "cos" ? Math.cos(rad) : Math.tan(rad)
   }
+  const evalFloatMemo = new Map<MathAst, number>()
+  const evalConstMemo = new Map<MathAst, Rat | undefined>()
+  const evalFloatChild = (child: MathAst): number => {
+    const ec = evalConst(child)
+    if (ec !== undefined) {
+      if (ec[0] === 0n) {
+        const fc = evalFloat(child)
+        return Object.is(fc, -0) ? -0 : 0
+      }
+      return ratToSignedNumber(ec)
+    }
+    return evalFloat(child)
+  }
   const evalFloat = (node: MathAst): number => {
+    const cached = evalFloatMemo.get(node)
+    if (cached !== undefined) return cached
+    const res = evalFloatUncached(node)
+    evalFloatMemo.set(node, res)
+    return res
+  }
+  const evalFloatUncached = (node: MathAst): number => {
     if (node._tag === "num") return node.negZero === true ? -0 : ratToSignedNumber(node.rat)
     if (node._tag === "len") {
       return node.unit === undefined ? (node.negZero === true ? -0 : ratToSignedNumber(node.rat)) : 0
     }
     if (node._tag === "flt") return node.value
     if (node._tag === "bin") {
-      const l = evalFloat(node.left)
-      const r = evalFloat(node.right)
+      const l = evalFloatChild(node.left)
+      const r = evalFloatChild(node.right)
       return node.op === "+" ? l + r : node.op === "-" ? l - r : node.op === "*" ? l * r : l / r
     }
     if (node._tag === "fn") {
-      let best = evalFloat(node.args[0]!)
+      let best = evalFloatChild(node.args[0]!)
       for (let i = 1; i < node.args.length; i++) {
-        const cur = evalFloat(node.args[i]!)
+        const cur = evalFloatChild(node.args[i]!)
         best = node.name === "min" ? Math.min(best, cur) : Math.max(best, cur)
       }
       return best
@@ -752,26 +772,19 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         const exact = evalConst(node)
         if (exact !== undefined) {
           if (exact[0] === 0n && node.name !== "abs") {
-            const fRef = evalFloat(node.name === "mod" ? node.args[1]! : node.args[0]!)
+            const fRef = evalFloatChild(node.name === "mod" ? node.args[1]! : node.args[0]!)
             if (node.name === "sign") return Object.is(fRef, -0) ? -0 : 0
             return fRef < 0 || Object.is(fRef, -0) ? -0 : 0
           }
           return ratToSignedNumber(exact)
         }
       }
-      const vals = Arr.map(node.args, (a) => {
-        const ea = evalConst(a)
-        if (ea !== undefined) {
-          if (ea[0] === 0n) return Object.is(evalFloat(a), -0) ? -0 : 0
-          return ratToSignedNumber(ea)
-        }
-        return evalFloat(a)
-      })
+      const vals = Arr.map(node.args, evalFloatChild)
       const v0 = vals[0]!
       const v1 = vals[1]
       switch (node.name) {
         case "hypot":
-          return Math.hypot(...vals)
+          return Arr.some(vals, Number.isNaN) ? NaN : Math.hypot(...vals)
         case "abs":
           return Math.abs(v0)
         case "sign":
@@ -814,13 +827,15 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         case "rem":
           return v0 % v1!
         case "pow":
-          return Math.pow(v0, v1!)
+          return Number.isNaN(v0) || Number.isNaN(v1!) ? NaN : Math.pow(v0, v1!)
         case "sqrt":
           return Math.sqrt(v0)
         case "log":
-          if (v1 === undefined) return Math.log(v0)
-          if (v1 <= 0 || v1 === 1 || !Number.isFinite(v1)) return NaN
-          return Math.log(v0) / Math.log(v1)
+          if (v1 !== undefined && (v1 <= 0 || v1 === 1 || !Number.isFinite(v1))) return NaN
+          if (v0 < 0 || Number.isNaN(v0)) return NaN
+          if (v0 === 0) return -Infinity
+          if (v0 === Infinity) return Infinity
+          return v1 === undefined ? Math.log(v0) : Math.log(v0) / Math.log(v1)
         case "exp":
           return Math.exp(v0)
         case "sin":
@@ -839,12 +854,18 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           return NaN
       }
     }
-    let res = evalFloat(node.val)
-    if (node.max !== undefined) res = Math.min(res, evalFloat(node.max))
-    if (node.min !== undefined) res = Math.max(res, evalFloat(node.min))
+    let res = evalFloatChild(node.val)
+    if (node.max !== undefined) res = Math.min(res, evalFloatChild(node.max))
+    if (node.min !== undefined) res = Math.max(res, evalFloatChild(node.min))
     return res
   }
   const evalConst = (node: MathAst): Rat | undefined => {
+    if (evalConstMemo.has(node)) return evalConstMemo.get(node)
+    const res = evalConstUncached(node)
+    evalConstMemo.set(node, res)
+    return res
+  }
+  const evalConstUncached = (node: MathAst): Rat | undefined => {
     if (node._tag === "num") return node.rat
     if (node._tag === "len") return node.unit === undefined ? node.rat : [0n, 1n]
     if (node._tag === "flt") {
