@@ -245,7 +245,7 @@ const cssUnitToPtRat = (unit: string): readonly [bigint, bigint] | undefined =>
     ? [90n, 127n]
     : undefined
 
-const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" | undefined => {
+const evalCssMathPx = (raw: string, allowNonPositive = false, emPt?: number): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type Rat = readonly [bigint, bigint]
@@ -626,6 +626,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       return { ast: { _tag: "num", rat: r, ...(isNegZero ? { negZero: true } : {}) }, dim: dimNum }
     }
     const unit = Str.toLowerCase(rawUnit)
+    if ((unit === "em" || unit === "rem") && emPt !== undefined && Number.isFinite(emPt)) {
+      const emRat = parseDecimalRat(emPt.toString(), false)
+      if (emRat === undefined) return undefined
+      const r = reduceRat(rat[0] * emRat[0], rat[1] * emRat[1])
+      if (r === undefined) return undefined
+      const negZeroEm = r[0] === 0n && Str.startsWith("-")(numMatch[1]!)
+      return { ast: { _tag: "len", rat: r, unit: undefined, ...(negZeroEm ? { negZero: true } : {}) }, dim: dimLen }
+    }
     if (cssRelativeLengthUnits.has(unit)) {
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
@@ -5815,66 +5823,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         }
       }
     }
-    const subParts: Array<string> = []
-    let i = 0
-    let last = 0
-    let replaced = false
-    const n = raw.length
-    while (i < n) {
-      const ch = raw[i]!
-      if (ch === "/" && i + 1 < n && raw[i + 1] === "*") {
-        const end = findAfter(raw, "*/", i + 2)
-        i = end < 0 ? n : end + 2
-        continue
-      }
-      if (ch === "\"" || ch === "'") {
-        const q = readCssQuotedString(raw, i)
-        if (q === undefined) break
-        i = q.end
-        continue
-      }
-      if (
-        /[a-zA-Z_]/.test(ch) || ch === "\\" ||
-        (ch === "-" && i + 1 < n && (/[a-zA-Z_-]/.test(raw[i + 1]!) || raw[i + 1] === "\\"))
-      ) {
-        const id = readCssIdent(raw, i)
-        i = id !== undefined ? id.end : i + 1
-        continue
-      }
-      if (
-        (ch >= "0" && ch <= "9") ||
-        ((ch === "." || ch === "+" || ch === "-") && i + 1 < n &&
-          ((raw[i + 1]! >= "0" && raw[i + 1]! <= "9") || raw[i + 1] === "."))
-      ) {
-        const nm = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(Str.slice(i)(raw))
-        if (nm !== null) {
-          const uStart = i + nm[0].length
-          const uId = readCssIdent(raw, uStart)
-          if (uId !== undefined) {
-            const uLow = Str.toLowerCase(uId.ident)
-            if (uLow === "em" || uLow === "rem") {
-              const v = Number(nm[0]) * emPt
-              if (!Number.isFinite(v)) return undefined
-              const normV = v === 0 ? 0 : v
-              subParts.push(Str.slice(last, i)(raw))
-              subParts.push(`${normV}pt`)
-              i = uId.end
-              last = i
-              replaced = true
-              continue
-            }
-            i = uId.end
-            continue
-          }
-          i = uStart
-          continue
-        }
-      }
-      i++
-    }
-    if (!replaced) return undefined
-    subParts.push(Str.slice(last)(raw))
-    const math = evalCssMathPx(Arr.join(subParts, ""))
+    const math = evalCssMathPx(raw, false, emPt)
     return typeof math === "number" ? math : undefined
   }
   const parseAttrLength = (raw: string | undefined, emPt?: number): number | undefined => {
