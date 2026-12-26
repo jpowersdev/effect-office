@@ -750,7 +750,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         node.name === "abs"
       ) {
         const exact = evalConst(node)
-        if (exact !== undefined) return ratToSignedNumber(exact)
+        if (exact !== undefined) {
+          if (exact[0] === 0n && node.name !== "abs") {
+            const fRef = evalFloat(node.name === "mod" ? node.args[1]! : node.args[0]!)
+            if (node.name === "sign") return Object.is(fRef, -0) ? -0 : 0
+            return fRef < 0 || Object.is(fRef, -0) ? -0 : 0
+          }
+          return ratToSignedNumber(exact)
+        }
       }
       const vals = Arr.map(node.args, evalFloat)
       const v0 = vals[0]!
@@ -822,21 +829,26 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   const evalConst = (node: MathAst): Rat | undefined => {
     if (node._tag === "num") return node.rat
     if (node._tag === "len") return node.unit === undefined ? node.rat : [0n, 1n]
-    if (node._tag === "flt") return undefined
+    if (node._tag === "flt") {
+      if (!Number.isFinite(node.value)) return undefined
+      return parseDecimalRat(node.value.toString(), false)
+    }
     if (node._tag === "v4fn") {
       if (
-        node.name !== "abs" && node.name !== "sign" && node.name !== "round" && node.name !== "mod" &&
-        node.name !== "rem"
+        node.name === "abs" || node.name === "sign" || node.name === "round" || node.name === "mod" ||
+        node.name === "rem"
       ) {
-        return undefined
+        const exactArgs: Array<Rat> = []
+        for (const a of node.args) {
+          const ea = evalConst(a)
+          if (ea === undefined) return undefined
+          exactArgs.push(ea)
+        }
+        return evalExactV4(node.name, node.strategy, exactArgs)
       }
-      const exactArgs: Array<Rat> = []
-      for (const a of node.args) {
-        const ea = evalConst(a)
-        if (ea === undefined) return undefined
-        exactArgs.push(ea)
-      }
-      return evalExactV4(node.name, node.strategy, exactArgs)
+      const fv = evalFloat(node)
+      if (!Number.isFinite(fv)) return undefined
+      return parseDecimalRat(fv.toString(), false)
     }
     if (node._tag === "bin") {
       const l = evalConst(node.left)
@@ -1087,6 +1099,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         if (allConst) {
           const exact = evalExactV4(node.name, node.strategy, constArgs)
           if (exact !== undefined) return [{ start: zeroRat, slope: zeroRat, intercept: exact }]
+          const fv = evalFloat({
+            ...node,
+            args: Arr.map(constArgs, (r): MathAst => ({ _tag: "num", rat: r }))
+          })
+          if (Number.isFinite(fv)) {
+            const r = parseDecimalRat(fv.toString(), false)
+            if (r !== undefined) return [{ start: zeroRat, slope: zeroRat, intercept: r }]
+          }
         }
         if (node.name === "abs" && evalArgs.length === 1) {
           const segs = evalArgs[0]!
@@ -1278,6 +1298,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         }
         const exact = evalExactV4(node.name, node.strategy, constArgs)
         if (exact !== undefined) return [{ form: { c: exact, coeffs: new Map() }, constraints }]
+        const fv = evalFloat({
+          ...node,
+          args: Arr.map(constArgs, (r): MathAst => ({ _tag: "num", rat: r }))
+        })
+        if (Number.isFinite(fv)) {
+          const r = parseDecimalRat(fv.toString(), false)
+          if (r !== undefined) return [{ form: { c: r, coeffs: new Map() }, constraints }]
+        }
         return "auto"
       }
       if (node._tag === "bin") {
