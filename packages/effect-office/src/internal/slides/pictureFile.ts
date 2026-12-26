@@ -1351,17 +1351,103 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     return Arr.join(out, "")
   }
   const parseAnPlusB = (raw: string): readonly [number, number] | undefined => {
-    const s = Str.toLowerCase(trimCssSep(stripCssComments(raw, "")))
-    if (s === "") return undefined
-    if (s === "odd") return [2, 1]
-    if (s === "even") return [2, 0]
-    if (/^[+-]?\d+$/.test(s)) return [0, Number(s)]
-    const m = /^([+-]?\d*)n(?:[ \t\r\n\f]*([+-])[ \t\r\n\f]*(\d+))?$/.exec(s)
-    if (m === null) return undefined
-    const aStr = m[1]!
-    const a = aStr === "" || aStr === "+" ? 1 : aStr === "-" ? -1 : Number(aStr)
-    const b = m[2] !== undefined ? (m[2] === "-" ? -Number(m[3]!) : Number(m[3]!)) : 0
-    return [a, b]
+    const n = raw.length
+    let i = 0
+    const skip = (): void => {
+      while (i < n) {
+        if (isCssWs(raw[i]!)) i++
+        else if (raw[i] === "/" && i + 1 < n && raw[i + 1] === "*") {
+          const end = findAfter(raw, "*/", i + 2)
+          i = end < 0 ? n : end + 2
+        } else break
+      }
+    }
+    const readUnsignedInt = (): number | undefined => {
+      const m = /^\d+/.exec(Str.slice(i)(raw))
+      if (m === null) return undefined
+      i += m[0].length
+      return Number(m[0])
+    }
+    const parseTrailingB = (a: number): readonly [number, number] | undefined => {
+      skip()
+      if (i === n) return [a, 0]
+      const signCh = raw[i]!
+      if (signCh !== "+" && signCh !== "-") return undefined
+      const sign = signCh === "-" ? -1 : 1
+      i++
+      skip()
+      const bVal = readUnsignedInt()
+      if (bVal === undefined) return undefined
+      skip()
+      return i === n ? [a, sign * bVal] : undefined
+    }
+    skip()
+    if (i >= n) return undefined
+    const ch = raw[i]!
+    // Leading ident (odd, even, n, -n, n-B, -n-B, or escaped e.g. \6f dd)
+    if (/[a-zA-Z_-]/.test(ch) || ch === "\\" || ch > "\u007f") {
+      if (ch === "-" && i + 1 < n && raw[i + 1]! >= "0" && raw[i + 1]! <= "9") {
+        // Signed negative integer or -An+B (handled below)
+      } else {
+        const id = readCssIdent(raw, i)
+        if (id === undefined) return undefined
+        i = id.end
+        const low = Str.toLowerCase(id.ident)
+        if (low === "odd") {
+          skip()
+          return i === n ? [2, 1] : undefined
+        }
+        if (low === "even") {
+          skip()
+          return i === n ? [2, 0] : undefined
+        }
+        if (low === "n") return parseTrailingB(1)
+        if (low === "-n") return parseTrailingB(-1)
+        const nDash = /^(-?)n-(\d+)$/.exec(low)
+        if (nDash !== null) {
+          skip()
+          return i === n ? [nDash[1] === "-" ? -1 : 1, -Number(nDash[2]!)] : undefined
+        }
+        return undefined
+      }
+    }
+    // Leading '+' followed directly by 'n' or escaped '\6e'
+    if (ch === "+" && i + 1 < n && (/[a-zA-Z_]/.test(raw[i + 1]!) || raw[i + 1] === "\\")) {
+      const id = readCssIdent(raw, i + 1)
+      if (id === undefined) return undefined
+      i = id.end
+      const low = Str.toLowerCase(id.ident)
+      if (low === "n") return parseTrailingB(1)
+      const nDash = /^n-(\d+)$/.exec(low)
+      if (nDash !== null) {
+        skip()
+        return i === n ? [1, -Number(nDash[1]!)] : undefined
+      }
+      return undefined
+    }
+    // Signed integer or dimension <signed-int>n / <signed-int>n-<uint>
+    let sign = 1
+    if (ch === "+" || ch === "-") {
+      sign = ch === "-" ? -1 : 1
+      i++
+    }
+    const num = readUnsignedInt()
+    if (num === undefined) return undefined
+    if (i < n && (/[a-zA-Z_]/.test(raw[i]!) || raw[i] === "\\")) {
+      const unitId = readCssIdent(raw, i)
+      if (unitId === undefined) return undefined
+      i = unitId.end
+      const uLow = Str.toLowerCase(unitId.ident)
+      if (uLow === "n") return parseTrailingB(sign * num)
+      const nDash = /^n-(\d+)$/.exec(uLow)
+      if (nDash !== null) {
+        skip()
+        return i === n ? [sign * num, -Number(nDash[1]!)] : undefined
+      }
+      return undefined
+    }
+    skip()
+    return i === n ? [0, sign * num] : undefined
   }
   const matchesAnPlusBOne = (ab: readonly [number, number]): boolean => {
     const [a, b] = ab
@@ -1713,8 +1799,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (isDouble) return { _tag: "nomatch" }
         if (
           !isFunc && (
-            pName === "root" || pName === "first-child" || pName === "last-child" || pName === "only-child" ||
-            pName === "first-of-type" || pName === "last-of-type" || pName === "only-of-type"
+            pName === "root" || pName === "scope" || pName === "first-child" || pName === "last-child" ||
+            pName === "only-child" || pName === "first-of-type" || pName === "last-of-type" || pName === "only-of-type"
           )
         ) {
           cls++
@@ -1955,7 +2041,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     cssNsPrefixes: ReadonlyMap<string, string>,
     nesting = 0,
     allowLeadingCombinator = false,
-    inHas = false
+    inHas = false,
+    inLogical = false
   ): readonly [number, number, number] | undefined => {
     if (nesting > 16) return undefined
     const n = selRaw.length
@@ -2030,7 +2117,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const pName = Str.toLowerCase(p.ident)
         const isFunc = p.end < n && selRaw[p.end] === "("
         if (inHas && pName === "has") return undefined
-        if (inHas && (isDouble || knownLegacySingleColonPseudoElements.has(pName))) return undefined
+        if ((inHas || inLogical) && (isDouble || knownLegacySingleColonPseudoElements.has(pName))) return undefined
         if (isDouble) {
           if (isFunc ? !knownFuncPseudoElements.has(pName) : !knownNonFuncPseudoElements.has(pName)) return undefined
         } else if (isFunc) {
@@ -2049,7 +2136,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (pName === "is") {
             let maxS: readonly [number, number, number] = [0, 0, 0]
             for (const arg of splitCssSelectors(paren.inner)) {
-              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, inHas)
+              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, inHas, true)
               if (
                 s !== undefined && (
                   s[0] > maxS[0] || (s[0] === maxS[0] && (s[1] > maxS[1] || (s[1] === maxS[1] && s[2] > maxS[2])))
@@ -2074,7 +2161,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
                 cssNsPrefixes,
                 nesting + 1,
                 pName === "has",
-                inHas || pName === "has"
+                inHas || pName === "has",
+                true
               )
               if (s === undefined) return undefined
               if (

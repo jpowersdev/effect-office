@@ -4553,7 +4553,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const defs: Array<string> = []
   const wmfClips: Array<
     | {
-      readonly kind: "intersect"
+      readonly kind: "intersect" | "exclude"
       readonly id: string
       readonly prevId: string | undefined
       readonly l: number
@@ -4979,8 +4979,10 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           emit(`<path${mode === "arc" ? ` fill="none"` : fillAttrs(state)}${strokeAttrs(state, minStroke)} d="${d}"/>`)
         }
         break
+      case 0x0415: // META_EXCLUDECLIPRECT
       case 0x0416: // META_INTERSECTCLIPRECT
         if (rsize >= 14) {
+          const isExclude = rfunc === 0x0415
           const b0 = view.getInt16(p, true)
           const r0 = view.getInt16(p + 2, true)
           const t0 = view.getInt16(p + 4, true)
@@ -5003,7 +5005,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             : undefined
           const id = `c${clipCount++}`
           wmfClips.push({
-            kind: "intersect",
+            kind: isExclude ? "exclude" : "intersect",
             id,
             prevId: state.clipId,
             l,
@@ -5015,7 +5017,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             vorg: [state.vx, state.vy]
           })
           state.clipId = id
-          if (state.clipRect === undefined) {
+          if (isExclude) {
+            state.clipRect = undefined
+          } else if (state.clipRect === undefined) {
             state.clipRect = [l, t, r, b]
           } else {
             const il = Math.max(state.clipRect[0], l)
@@ -5416,7 +5420,92 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   if (body.length === 0) return undefined
   const resolvedWmfClips = new Map<string, readonly [number, number, number, number]>()
+  const wmfMaskIds = new Set<string>()
+  const maskPad = Math.max(vbW, vbH, 100) * 4
+  const mX = vbX - maskPad
+  const mY = vbY - maskPad
+  const mW = vbW + maskPad * 2
+  const mH = vbH + maskPad * 2
+  const mapWmfClipRect = (
+    l: number,
+    t: number,
+    r: number,
+    b: number,
+    win: WmfWin | undefined,
+    org: readonly [number, number],
+    vorg: readonly [number, number]
+  ): readonly [number, number, number, number] => {
+    let cl = l
+    let ct = t
+    let cr = r
+    let cb = b
+    if (win !== undefined) {
+      const sx = hasViewportTransform ? win.vex / win.wex : vbW / win.wex
+      const sy = hasViewportTransform ? win.vey / win.wey : vbH / win.wey
+      const tx = hasViewportTransform ? win.vx - win.wx * sx : vbX - win.wx * sx
+      const ty = hasViewportTransform ? win.vy - win.wy * sy : vbY - win.wy * sy
+      const x1 = cl * sx + tx
+      const x2 = cr * sx + tx
+      const y1 = ct * sy + ty
+      const y2 = cb * sy + ty
+      cl = Math.min(x1, x2)
+      cr = Math.max(x1, x2)
+      ct = Math.min(y1, y2)
+      cb = Math.max(y1, y2)
+    } else if (org[0] !== 0 || org[1] !== 0 || vorg[0] !== 0 || vorg[1] !== 0) {
+      cl += vorg[0] - org[0]
+      cr += vorg[0] - org[0]
+      ct += vorg[1] - org[1]
+      cb += vorg[1] - org[1]
+    }
+    return [cl, ct, cr, cb]
+  }
   for (const clip of wmfClips) {
+    const prevIsMask = clip.prevId !== undefined && wmfMaskIds.has(clip.prevId)
+    if (clip.kind === "exclude" || prevIsMask) {
+      wmfMaskIds.add(clip.id)
+      const maskHdr = `<mask id="${clip.id}" maskUnits="userSpaceOnUse" x="${shown(mX)}" y="${shown(mY)}" width="${
+        shown(mW)
+      }" height="${shown(mH)}">`
+      if (clip.kind === "exclude") {
+        const [el, et, er, eb] = mapWmfClipRect(clip.l, clip.t, clip.r, clip.b, clip.win, clip.org, clip.vorg)
+        const baseRect = `<rect x="${shown(mX)}" y="${shown(mY)}" width="${shown(mW)}" height="${
+          shown(mH)
+        }" fill="#ffffff"/>`
+        const base = clip.prevId === undefined
+          ? baseRect
+          : prevIsMask
+          ? `<g mask="url(#${clip.prevId})">${baseRect}</g>`
+          : `<g clip-path="url(#${clip.prevId})">${baseRect}</g>`
+        defs.push(
+          `${maskHdr}${base}<rect x="${shown(el)}" y="${shown(et)}" width="${shown(Math.max(0, er - el))}" height="${
+            shown(Math.max(0, eb - et))
+          }" fill="#000000"/></mask>`
+        )
+      } else if (clip.kind === "offset") {
+        const sx = clip.win !== undefined
+          ? (hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex)
+          : 1
+        const sy = clip.win !== undefined
+          ? (hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey)
+          : 1
+        defs.push(
+          `${maskHdr}<g transform="translate(${shown(clip.dx * sx)} ${shown(clip.dy * sy)})"><rect x="${
+            shown(mX)
+          }" y="${shown(mY)}" width="${shown(mW)}" height="${
+            shown(mH)
+          }" fill="#ffffff" mask="url(#${clip.prevId})"/></g></mask>`
+        )
+      } else {
+        const [cl, ct, cr, cb] = mapWmfClipRect(clip.l, clip.t, clip.r, clip.b, clip.win, clip.org, clip.vorg)
+        defs.push(
+          `${maskHdr}<rect x="${shown(cl)}" y="${shown(ct)}" width="${shown(Math.max(0, cr - cl))}" height="${
+            shown(Math.max(0, cb - ct))
+          }" fill="#ffffff" mask="url(#${clip.prevId})"/></mask>`
+        )
+      }
+      continue
+    }
     let cl: number
     let ct: number
     let cr: number
@@ -5431,29 +5520,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       cr = prev[2] + clip.dx * sx
       cb = prev[3] + clip.dy * sy
     } else {
-      cl = clip.l
-      ct = clip.t
-      cr = clip.r
-      cb = clip.b
-      if (clip.win !== undefined) {
-        const sx = hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex
-        const sy = hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey
-        const tx = hasViewportTransform ? clip.win.vx - clip.win.wx * sx : vbX - clip.win.wx * sx
-        const ty = hasViewportTransform ? clip.win.vy - clip.win.wy * sy : vbY - clip.win.wy * sy
-        const x1 = cl * sx + tx
-        const x2 = cr * sx + tx
-        const y1 = ct * sy + ty
-        const y2 = cb * sy + ty
-        cl = Math.min(x1, x2)
-        cr = Math.max(x1, x2)
-        ct = Math.min(y1, y2)
-        cb = Math.max(y1, y2)
-      } else if (clip.org[0] !== 0 || clip.org[1] !== 0 || clip.vorg[0] !== 0 || clip.vorg[1] !== 0) {
-        cl += clip.vorg[0] - clip.org[0]
-        cr += clip.vorg[0] - clip.org[0]
-        ct += clip.vorg[1] - clip.org[1]
-        cb += clip.vorg[1] - clip.org[1]
-      }
+      ;[cl, ct, cr, cb] = mapWmfClipRect(clip.l, clip.t, clip.r, clip.b, clip.win, clip.org, clip.vorg)
       if (clip.prevId !== undefined) {
         const prev = resolvedWmfClips.get(clip.prevId)
         if (prev !== undefined) {
@@ -5490,7 +5557,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       } else if (org[0] !== 0 || org[1] !== 0 || vorg[0] !== 0 || vorg[1] !== 0) {
         drawn = `<g transform="translate(${shown(vorg[0] - org[0])} ${shown(vorg[1] - org[1])})">${drawn}</g>`
       }
-      return wrapClip(drawn, clipId)
+      return clipId !== undefined && wmfMaskIds.has(clipId)
+        ? wrapClip(drawn, undefined, clipId)
+        : wrapClip(drawn, clipId)
     }),
     ""
   )
