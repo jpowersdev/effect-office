@@ -1073,6 +1073,40 @@ const evalCssMathPx = (
     }
     return a.sign * b.sign * Math.exp(a.logMag - b.logMag)
   }
+  const evalExpRatioFrac = (scaleA: Rat, scaleB: Rat, d: number): number | undefined => {
+    if (!Number.isFinite(d) || d === 0) return undefined
+    const absD = Math.abs(d)
+    if (absD < 1e-100) return undefined
+    const num = (scaleA[0] < 0n ? -scaleA[0] : scaleA[0]) * scaleB[1]
+    const den = scaleA[1] * (scaleB[0] < 0n ? -scaleB[0] : scaleB[0])
+    if (num === 0n || den === 0n) return undefined
+    const ratioBits = Math.max(0, num.toString(2).length - den.toString(2).length)
+    const intBits = Math.ceil(absD / Math.LN2) + ratioBits + 64
+    const k = Math.max(1, Math.ceil(Math.log2(absD * 256)))
+    const sNum = intBits + k + 64
+    if (sNum > 16384) return undefined
+    const S = BigInt(sNum)
+    const one = 1n << S
+    const e = Math.floor(Math.log2(absD)) - 52
+    const m = Math.round(absD * Math.pow(2, -e))
+    if (m === 0) return undefined
+    const shiftT = S - BigInt(k) + BigInt(e)
+    const t = shiftT >= 0n ? BigInt(m) << shiftT : BigInt(m) >> -shiftT
+    let sum = one
+    let term = one
+    for (let n = 1n;; n++) {
+      term = (term * t) / (n << S)
+      if (term === 0n) break
+      sum += term
+    }
+    for (let i = 0; i < k; i++) {
+      sum = (sum * sum) >> S
+    }
+    const prod = d > 0 ? (sum * num) / den : (num << (2n * S)) / (den * sum)
+    const fracBig = prod & (one - 1n)
+    const top53 = Number(fracBig >> (S - 53n))
+    return top53 / Math.pow(2, 53)
+  }
   const isLogMagZero = (node: MathAst, lm: LogMag | undefined): boolean => {
     if (lm !== undefined) return false
     const ec = evalConst(node)
@@ -1315,6 +1349,19 @@ const evalCssMathPx = (
             if (node.name === "rem" || lmA.sign === lmB.sign) return lmA
             return { logMag: lmB.logMag + Math.log1p(-Math.exp(lmA.logMag - lmB.logMag)), sign: lmB.sign }
           }
+          if (
+            lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
+            lmB.expPart !== undefined && lmA.expPart !== lmB.expPart
+          ) {
+            const frac = evalExpRatioFrac(lmA.scaleRat, lmB.scaleRat, lmA.expPart - lmB.expPart)
+            if (frac !== undefined && frac > 0) {
+              if (node.name === "rem") {
+                return { logMag: lmB.logMag + Math.log(frac), sign: lmA.sign }
+              }
+              const m = lmA.sign === lmB.sign ? frac : 1 - frac
+              return { logMag: lmB.logMag + Math.log(m), sign: lmB.sign }
+            }
+          }
           const diffLm = lmA.logMag - lmB.logMag
           if (diffLm < 50) {
             const q = evalLogMagRatio(lmA, lmB)
@@ -1400,14 +1447,23 @@ const evalCssMathPx = (
         }
         case "round": {
           const step = v1 ?? 1
-          const lmStep = node.args[1] !== undefined && (step === 0 || Math.abs(step) < minNormal)
-            ? evalLogMag(node.args[1]!)
-            : undefined
-          if (step === 0 && lmStep !== undefined && Number.isFinite(v0)) {
-            if (v0 !== 0) return v0
-            const lmRes = evalLogMag(node)
-            if (lmRes !== undefined) return lmRes.sign * Math.exp(lmRes.logMag)
-            return v0
+          if (
+            step === 0 || Math.abs(v0) < minNormal || Math.abs(step) < minNormal || !Number.isFinite(v0) ||
+            !Number.isFinite(step)
+          ) {
+            const lmB: LogMag | undefined = node.args[1] !== undefined
+              ? evalLogMag(node.args[1]!)
+              : { logMag: 0, sign: 1, scaleRat: [1n, 1n], expPart: 0 }
+            if (lmB !== undefined && Number.isFinite(v0) && Number.isFinite(step)) {
+              const lmA = evalLogMag(node.args[0]!)
+              if (lmA === undefined && v0 === 0) return Object.is(v0, -0) ? -0 : 0
+              if (lmA !== undefined) {
+                if (lmA.logMag - lmB.logMag >= 50 && Math.abs(v0) >= minNormal) return v0
+                const lmRes = evalLogMag(node)
+                if (lmRes !== undefined) return lmRes.sign * Math.exp(lmRes.logMag)
+                return lmA.sign < 0 ? -0 : 0
+              }
+            }
           }
           if (
             step === 0 || Number.isNaN(v0) || Number.isNaN(step) || (!Number.isFinite(v0) && !Number.isFinite(step))
