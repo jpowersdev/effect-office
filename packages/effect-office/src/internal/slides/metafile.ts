@@ -5474,12 +5474,19 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   if (body.length === 0) return undefined
   const resolvedWmfClips = new Map<string, readonly [number, number, number, number]>()
   const wmfMaskIds = new Set<string>()
+  const useUnitScale = !hasViewportTransform && hasUnwindowedDraw
+  const wmfWinScale = (w: WmfWin): readonly [sx: number, sy: number, tx: number, ty: number] => {
+    const sx = hasViewportTransform ? w.vex / w.wex : useUnitScale ? 1 : vbW / w.wex
+    const sy = hasViewportTransform ? w.vey / w.wey : useUnitScale ? 1 : vbH / w.wey
+    const tx = hasViewportTransform ? w.vx - w.wx * sx : useUnitScale ? w.vx - w.wx : vbX - w.wx * sx
+    const ty = hasViewportTransform ? w.vy - w.wy * sy : useUnitScale ? w.vy - w.wy : vbY - w.wy * sy
+    return [sx, sy, tx, ty]
+  }
   let totalOffX = 0
   let totalOffY = 0
   for (const clip of wmfClips) {
     if (clip.kind === "offset") {
-      const sx = clip.win !== undefined ? (hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex) : 1
-      const sy = clip.win !== undefined ? (hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey) : 1
+      const [sx, sy] = clip.win !== undefined ? wmfWinScale(clip.win) : [1, 1]
       totalOffX += Math.abs(clip.dx * sx)
       totalOffY += Math.abs(clip.dy * sy)
     }
@@ -5490,17 +5497,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const mY = vbY - maskPadY
   const mW = vbW + maskPadX * 2
   const mH = vbH + maskPadY * 2
-  const useUnitScale = !hasViewportTransform && hasUnwindowedDraw
-  const wmfWinScale = (w: WmfWin): readonly [sx: number, sy: number, tx: number, ty: number] => {
-    const sx = hasViewportTransform ? w.vex / w.wex : useUnitScale ? 1 : vbW / w.wex
-    const sy = hasViewportTransform ? w.vey / w.wey : useUnitScale ? 1 : vbH / w.wey
-    const tx = hasViewportTransform ? w.vx - w.wx * sx : useUnitScale ? w.vx - w.wx : vbX - w.wx * sx
-    const ty = hasViewportTransform ? w.vy - w.wy * sy : useUnitScale ? w.vy - w.wy : vbY - w.wy * sy
-    return [sx, sy, tx, ty]
-  }
-  const fmtCoord = (v: number): string => v !== 0 && Math.abs(v) < 0.01 ? String(Number(v.toPrecision(6))) : shown(v)
-  const fmtScale = (v: number): string =>
-    v !== 0 && Math.abs(v) < 1e-4 ? String(Number(v.toPrecision(12))) : shown(v, 6)
+  const fmtCoord = (v: number): string => v === 0 ? "0" : String(Number(v.toPrecision(12)))
+  const fmtScale = fmtCoord
   const mapWmfClipRect = (
     l: number,
     t: number,
