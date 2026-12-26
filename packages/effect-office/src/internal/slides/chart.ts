@@ -1892,6 +1892,14 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     return outTicks
   }
 
+  let labelL = 0
+  let labelR = 0
+  let labelT = 0
+  let labelB = 0
+  let titleL = 0
+  let titleR = 0
+  let titleT = 0
+  let titleB = 0
   for (const axis of axesList) {
     if (axis.deleted) continue
     if (axis.title !== undefined) {
@@ -1905,6 +1913,12 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         axisTitleBodies.set(axis.id, { body: tb, w: m.width, h: m.height })
       }
     }
+    const titleInfo = axisTitleBodies.get(axis.id)
+    const titlePad = titleInfo !== undefined ? titleInfo.h + 8 : 0
+    if (axis.pos === "l") titleL = Math.max(titleL, titlePad)
+    else if (axis.pos === "r") titleR = Math.max(titleR, titlePad)
+    else if (axis.pos === "b") titleB = Math.max(titleB, titlePad)
+    else if (axis.pos === "t") titleT = Math.max(titleT, titlePad)
 
     if (axis.tickLblPos === "none") continue
     const rot = txPrRotation(axis.txPr)
@@ -1986,19 +2000,26 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     }
     axisTickLabels.set(axis.id, measured)
 
-    const titleInfo = axisTitleBodies.get(axis.id)
-    const titlePad = titleInfo !== undefined ? titleInfo.h + 8 : 0
     const tickPad = 6
-    if (axis.pos === "l") {
-      marginL = Math.max(marginL, Math.min(avail.width * 0.35, maxW + tickPad) + titlePad)
-    } else if (axis.pos === "r") {
-      marginR = Math.max(marginR, Math.min(avail.width * 0.35, maxW + tickPad) + titlePad)
-    } else if (axis.pos === "b") {
-      marginB = Math.max(marginB, Math.min(avail.height * 0.35, maxH + tickPad) + titlePad)
-    } else if (axis.pos === "t") {
-      marginT = Math.max(marginT, Math.min(avail.height * 0.35, maxH + tickPad) + titlePad)
+    const cappedW = Math.min(avail.width * 0.35, maxW + tickPad)
+    const cappedH = Math.min(avail.height * 0.35, maxH + tickPad)
+    const labelSide = axis.pos === "l" || axis.pos === "r"
+      ? (axis.tickLblPos === "high" ? "r" : axis.tickLblPos === "low" ? "l" : axis.pos)
+      : (axis.tickLblPos === "high" ? "t" : axis.tickLblPos === "low" ? "b" : axis.pos)
+    if (labelSide === "l") {
+      labelL = Math.max(labelL, cappedW)
+    } else if (labelSide === "r") {
+      labelR = Math.max(labelR, cappedW)
+    } else if (labelSide === "b") {
+      labelB = Math.max(labelB, cappedH)
+    } else if (labelSide === "t") {
+      labelT = Math.max(labelT, cappedH)
     }
   }
+  marginL = Math.max(marginL, labelL + titleL)
+  marginR = Math.max(marginR, labelR + titleR)
+  marginB = Math.max(marginB, labelB + titleB)
+  marginT = Math.max(marginT, labelT + titleT)
 
   const autoPlotRect: Rect = {
     x: avail.x + marginL,

@@ -4625,8 +4625,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   const wmfMap = (x: number, y: number): readonly [number, number] => {
     if (!state.hasWindowExt) {
-      const dx = x - state.wx
-      const dy = y - state.wy
+      const dx = x - state.wx + state.vx
+      const dy = y - state.wy + state.vy
       if (dx < minX) minX = dx
       if (dy < minY) minY = dy
       if (dx > maxX) maxX = dx
@@ -5129,9 +5129,23 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const color = colorRef(view.getUint32(p, true))
           const py = view.getInt16(p + 4, true)
           const px = view.getInt16(p + 6, true)
-          wmfMap(px, py)
-          wmfMap(px + 1, py + 1)
-          emit(`<rect x="${shown(px)}" y="${shown(py)}" width="1" height="1" fill="${color}" stroke="none"/>`)
+          const sx = state.hasWindowExt && state.hasViewportExt && state.wex !== 0 && state.vex !== 0
+            ? state.vex / state.wex
+            : 1
+          const sy = state.hasWindowExt && state.hasViewportExt && state.wey !== 0 && state.vey !== 0
+            ? state.vey / state.wey
+            : 1
+          const pw = Math.abs(1 / sx)
+          const ph = Math.abs(1 / sy)
+          const rx = sx < 0 ? px - pw : px
+          const ry = sy < 0 ? py - ph : py
+          wmfMap(rx, ry)
+          wmfMap(rx + pw, ry + ph)
+          emit(
+            `<rect x="${shown(rx)}" y="${shown(ry)}" width="${shown(pw)}" height="${
+              shown(ph)
+            }" fill="${color}" stroke="none"/>`
+          )
         }
         break
       case 0x0521: // META_TEXTOUT
