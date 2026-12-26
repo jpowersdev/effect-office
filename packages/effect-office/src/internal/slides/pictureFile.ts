@@ -1746,6 +1746,159 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     readonly nsMode: "none" | "any" | "prefix"
     readonly nsUri: string | undefined
   }): boolean => matchAttrSelectorOn(svgAttrs, parsed, svgRootNsPrefixes)
+  const getNodeLang = (node: SvgDomNode): string | undefined => {
+    let cur: SvgDomNode | undefined = node
+    while (cur !== undefined) {
+      let xmlLang: string | undefined
+      for (const [k, v] of cur.attrs.entries()) {
+        const colonIdx = Str.indexOf(":")(k)
+        if (Option.isSome(colonIdx)) {
+          const pfx = Str.slice(0, colonIdx.value)(k)
+          const loc = Str.slice(colonIdx.value + 1)(k)
+          if (loc === "lang" && cur.nsPrefixes[pfx] === "http://www.w3.org/XML/1998/namespace") {
+            xmlLang = v
+            break
+          }
+        }
+      }
+      if (xmlLang !== undefined) return xmlLang
+      const plainLang = cur.attrs.get("lang")
+      if (plainLang !== undefined) return plainLang
+      cur = cur.parent
+    }
+    return undefined
+  }
+  const matchLangRange = (elemLang: string, rangeRaw: string): boolean => {
+    const lang = asciiLower(trimCssSep(elemLang))
+    const range = asciiLower(trimCssSep(rangeRaw))
+    if (lang === "" || range === "") return false
+    if (range === "*") return true
+    const lParts = Str.split("-")(lang)
+    const rParts = Str.split("-")(range)
+    if (rParts[0] !== "*" && rParts[0] !== lParts[0]) return false
+    let li = 1
+    let ri = 1
+    while (ri < rParts.length) {
+      const rp = rParts[ri]!
+      if (rp === "*") {
+        ri++
+        continue
+      }
+      if (li >= lParts.length) return false
+      if (lParts[li] === rp) {
+        li++
+        ri++
+      } else if (lParts[li]!.length === 1) {
+        return false
+      } else {
+        li++
+      }
+    }
+    return true
+  }
+  const readCssQuotedString = (
+    s: string,
+    start: number
+  ): { readonly value: string; readonly end: number } | undefined => {
+    const n = s.length
+    if (start >= n || (s[start] !== "\"" && s[start] !== "'")) return undefined
+    const q = s[start]!
+    let j = start + 1
+    const parts: Array<string> = []
+    let closedQ = false
+    while (j < n) {
+      const sc = s[j]!
+      if (sc === "\n" || sc === "\r" || sc === "\f") return undefined
+      j++
+      if (sc === "\\") {
+        if (j >= n) return undefined
+        const next = s[j]!
+        if (next === "\r" && j + 1 < n && s[j + 1] === "\n") {
+          j += 2
+        } else if (next === "\n" || next === "\r" || next === "\f") {
+          j++
+        } else {
+          const hexMatch = /^[0-9a-fA-F]{1,6}/.exec(Str.slice(j, j + 6)(s))
+          if (hexMatch !== null) {
+            const cp = Number.parseInt(hexMatch[0], 16)
+            parts.push(
+              cp > 0 && cp <= 0x10ffff && !Num.between(cp, { minimum: 0xd800, maximum: 0xdfff })
+                ? String.fromCodePoint(cp)
+                : "\ufffd"
+            )
+            j += hexMatch[0].length
+            if (j < n && s[j] === "\r" && j + 1 < n && s[j + 1] === "\n") j += 2
+            else if (j < n && isCssWs(s[j]!)) j++
+          } else {
+            parts.push(next)
+            j++
+          }
+        }
+      } else if (sc === q) {
+        closedQ = true
+        break
+      } else {
+        parts.push(sc)
+      }
+    }
+    return closedQ ? { value: Arr.join(parts, ""), end: j } : undefined
+  }
+  const matchesLangSelector = (node: SvgDomNode, inner: string): boolean => {
+    const elemLang = getNodeLang(node)
+    if (elemLang === undefined || trimCssSep(elemLang) === "") return false
+    const n = inner.length
+    let i = 0
+    const skipWsComm = (): void => {
+      while (i < n) {
+        if (isCssWs(inner[i]!)) i++
+        else if (inner[i] === "/" && i + 1 < n && inner[i + 1] === "*") {
+          const end = findAfter(inner, "*/", i + 2)
+          i = end < 0 ? n : end + 2
+        } else break
+      }
+    }
+    while (i < n) {
+      skipWsComm()
+      if (i >= n) break
+      let range: string
+      if (inner[i] === "\"" || inner[i] === "'") {
+        const str = readCssQuotedString(inner, i)
+        if (str === undefined) return false
+        range = str.value
+        i = str.end
+      } else {
+        const id = readCssIdent(inner, i)
+        if (id === undefined) return false
+        range = id.ident
+        i = id.end
+      }
+      if (matchLangRange(elemLang, range)) return true
+      skipWsComm()
+      if (i < n) {
+        if (inner[i] !== ",") return false
+        i++
+      }
+    }
+    return false
+  }
+  const isSvgLink = (node: SvgDomNode): boolean => {
+    if (node.ns === "http://www.w3.org/2000/svg" && node.tag === "a") {
+      if (node.attrs.has("href")) return true
+      for (const k of node.attrs.keys()) {
+        const colonIdx = Str.indexOf(":")(k)
+        if (Option.isSome(colonIdx)) {
+          const pfx = Str.slice(0, colonIdx.value)(k)
+          const loc = Str.slice(colonIdx.value + 1)(k)
+          if (loc === "href" && node.nsPrefixes[pfx] === "http://www.w3.org/1999/xlink") return true
+        }
+      }
+      return false
+    }
+    if (node.ns === "http://www.w3.org/1999/xhtml" && (node.tag === "a" || node.tag === "area")) {
+      return node.attrs.has("href")
+    }
+    return false
+  }
   const getSiblings = (
     node: SvgDomNode
   ): { readonly siblings: ReadonlyArray<SvgDomNode>; readonly truncated: boolean } =>
@@ -1939,6 +2092,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
               }
               if (!matchesAnPlusB(ab, count + 1)) return "nomatch"
             }
+          } else if (pName === "lang") {
+            if (!matchesLangSelector(node, paren.inner)) return "nomatch"
           } else {
             hasUnknown = true
           }
@@ -2004,6 +2159,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (node.childrenTruncated) hasUnknown = true
           i = p.end
           matchedAny = true
+        } else if (pName === "any-link" || pName === "link") {
+          if (!isSvgLink(node)) return "nomatch"
+          i = p.end
+          matchedAny = true
+        } else if (pName === "visited") {
+          return "nomatch"
         } else {
           hasUnknown = true
           i = p.end
@@ -2283,6 +2444,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let cls = 0
     let types = 0
     let matchedAny = false
+    let hasExplicitNs = false
     let hasTypeOrUniv = false
     let hasSub = false
     let hasUnknown = false
@@ -2292,6 +2454,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         skipWsAndComments()
         if (i !== n) return { _tag: "nomatch" }
         if (!matchedAny) return { _tag: "nomatch" }
+        if (nesting === 0 && !hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) {
+          return { _tag: "nomatch" }
+        }
         return hasUnknown ? { _tag: "unknown" } : { _tag: "match", spec: [ids, cls, types] }
       }
       if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
@@ -2306,6 +2471,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         hasTypeOrUniv = true
         const afterStar = skipCommentsFrom(i + 1)
         if (afterStar < n && selRaw[afterStar] === "|") {
+          hasExplicitNs = true
           i = skipCommentsFrom(afterStar + 1)
           if (i < n && selRaw[i] === "*") {
             i++
@@ -2503,6 +2669,15 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           hasSub = true
           i = p.end
           matchedAny = true
+        } else if (!isFunc && (pName === "any-link" || pName === "link" || pName === "visited")) {
+          return { _tag: "nomatch" }
+        } else if (isFunc && pName === "lang") {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined || !matchesLangSelector(svgDomRoot, paren.inner)) return { _tag: "nomatch" }
+          cls++
+          hasSub = true
+          i = paren.end
+          matchedAny = true
         } else if (isFunc) {
           const paren = readBalancedParens(selRaw, p.end)
           if (paren === undefined) return { _tag: "nomatch" }
@@ -2524,6 +2699,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const afterIdent = skipCommentsFrom(t.end)
         if (afterIdent < n && selRaw[afterIdent] === "|") {
           if (cssNsPrefixes.get(t.ident) !== svgNs) return { _tag: "nomatch" }
+          hasExplicitNs = true
           i = skipCommentsFrom(afterIdent + 1)
           if (i < n && selRaw[i] === "*") {
             i++
@@ -2544,6 +2720,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
     if (!matchedAny) return { _tag: "nomatch" }
+    if (nesting === 0 && !hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) {
+      return { _tag: "nomatch" }
+    }
     return hasUnknown ? { _tag: "unknown" } : { _tag: "match", spec: [ids, cls, types] }
   }
   const matchRootSelector = (
