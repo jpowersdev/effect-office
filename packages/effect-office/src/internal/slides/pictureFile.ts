@@ -1093,6 +1093,17 @@ const evalCssMathPx = (
     }
     return a.sign * b.sign * Math.exp(a.logMag - b.logMag)
   }
+  // CSS Values 4 math precision bounds (intentional limits):
+  // - Exact rational arithmetic is used for rational subexpressions (up to 65,536-bit numerators/denominators).
+  // - High-precision exponential ratio remainders (`evalExpRatioFrac`) are bounded to `|d| >= 1e-100` and
+  //   `<= 65,536` working bits (~60x wider than IEEE-754 double's `exp(±709)` range) to prevent unbounded work.
+  // - All other transcendental/floating-point operations use IEEE-754 double precision (matching browsers),
+  //   with log-magnitude tracking for overflow/underflow.
+  const floatMod = (a: number, b: number): number => {
+    const rem = a % b
+    if (rem === 0) return b < 0 ? -0 : 0
+    return (rem < 0) !== (b < 0) ? rem + b : rem
+  }
   const evalExpRatioFrac = (scaleA: Rat, scaleB: Rat, dNum: bigint, dDen: bigint): number | undefined => {
     if (dNum === 0n || dDen === 0n) return undefined
     const negD = (dNum < 0n) !== (dDen < 0n)
@@ -1111,7 +1122,7 @@ const evalCssMathPx = (
       Math.ceil(Math.log2(absD)) + Num.clamp({ minimum: 16, maximum: 256 })(Math.floor(Math.sqrt(intBits)))
     )
     const sNum = intBits + k + 64
-    if (sNum > 262144) return undefined
+    if (sNum > 65536) return undefined
     const S = BigInt(sNum)
     const one = 1n << S
     const shiftT = S - BigInt(k)
@@ -1439,7 +1450,7 @@ const evalCssMathPx = (
               Number.isFinite(fa) && Number.isFinite(fb) &&
               Math.abs(fa) >= minNormal && Math.abs(fb) >= minNormal
             ) {
-              const rf = node.name === "rem" ? fa % fb : fa - fb * Math.floor(fa / fb)
+              const rf = node.name === "rem" ? fa % fb : floatMod(fa, fb)
               if (rf === 0 || !Number.isFinite(rf)) return undefined
               return { logMag: Math.log(Math.abs(rf)), sign: rf > 0 ? 1 : -1 }
             }
@@ -1621,8 +1632,7 @@ const evalCssMathPx = (
               return b < 0 ? -0 : 0
             }
           }
-          const r = v0 - b * Math.floor(v0 / b)
-          return r === 0 ? (b < 0 ? -0 : 0) : r
+          return floatMod(v0, b)
         }
         case "rem": {
           const b = v1!
