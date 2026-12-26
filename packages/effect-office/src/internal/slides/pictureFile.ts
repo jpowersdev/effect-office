@@ -759,7 +759,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           return ratToSignedNumber(exact)
         }
       }
-      const vals = Arr.map(node.args, evalFloat)
+      const vals = Arr.map(node.args, (a) => {
+        const ea = evalConst(a)
+        if (ea !== undefined) {
+          if (ea[0] === 0n) return Object.is(evalFloat(a), -0) ? -0 : 0
+          return ratToSignedNumber(ea)
+        }
+        return evalFloat(a)
+      })
       const v0 = vals[0]!
       const v1 = vals[1]
       switch (node.name) {
@@ -773,11 +780,12 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           const step = v1 ?? 1
           if (step === 0 || Number.isNaN(v0) || Number.isNaN(step)) return NaN
           if (!Number.isFinite(v0)) return v0
+          const isNeg = v0 < 0 || Object.is(v0, -0)
           const absStep = Math.abs(step)
           if (!Number.isFinite(absStep)) {
-            if (node.strategy === "up") return v0 > 0 ? Infinity : 0
-            if (node.strategy === "down") return v0 < 0 ? -Infinity : 0
-            return 0
+            if (node.strategy === "up") return v0 > 0 ? Infinity : isNeg ? -0 : 0
+            if (node.strategy === "down") return v0 < 0 ? -Infinity : isNeg ? -0 : 0
+            return isNeg ? -0 : 0
           }
           const q = v0 / absStep
           const rounded = node.strategy === "up"
@@ -787,7 +795,8 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
             : node.strategy === "to-zero"
             ? Math.trunc(q)
             : Math.round(q)
-          return rounded * absStep
+          const res = rounded * absStep
+          return res === 0 ? (isNeg ? -0 : 0) : res
         }
         case "mod": {
           const b = v1!
@@ -911,10 +920,12 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   const foldConstFloatSubtrees = (node: MathAst): MathAst | undefined => {
     if (!containsFloat(node)) return node
     if (!containsRel(node)) {
+      const exact = evalConst(node)
+      if (exact !== undefined) return { _tag: "num", rat: exact }
       const fv = evalFloat(node)
       if (!Number.isFinite(fv)) return undefined
       const r = parseDecimalRat(fv.toString(), false)
-      return r === undefined ? undefined : { _tag: "num", rat: r }
+      return r === undefined ? undefined : { _tag: "num", rat: r, ...(Object.is(fv, -0) ? { negZero: true } : {}) }
     }
     if (node._tag === "bin") {
       const l = foldConstFloatSubtrees(node.left)
@@ -1101,7 +1112,11 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           if (exact !== undefined) return [{ start: zeroRat, slope: zeroRat, intercept: exact }]
           const fv = evalFloat({
             ...node,
-            args: Arr.map(constArgs, (r): MathAst => ({ _tag: "num", rat: r }))
+            args: Arr.map(constArgs, (r, idx): MathAst => ({
+              _tag: "num",
+              rat: r,
+              ...(r[0] === 0n && Object.is(evalFloat(node.args[idx]!), -0) ? { negZero: true } : {})
+            }))
           })
           if (Number.isFinite(fv)) {
             const r = parseDecimalRat(fv.toString(), false)
@@ -1300,7 +1315,11 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         if (exact !== undefined) return [{ form: { c: exact, coeffs: new Map() }, constraints }]
         const fv = evalFloat({
           ...node,
-          args: Arr.map(constArgs, (r): MathAst => ({ _tag: "num", rat: r }))
+          args: Arr.map(constArgs, (r, idx): MathAst => ({
+            _tag: "num",
+            rat: r,
+            ...(r[0] === 0n && Object.is(evalFloat(node.args[idx]!), -0) ? { negZero: true } : {})
+          }))
         })
         if (Number.isFinite(fv)) {
           const r = parseDecimalRat(fv.toString(), false)
