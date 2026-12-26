@@ -1267,7 +1267,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const end = findAfter(s, "*/", i + 2)
         if (end < 0) break
         if (replacement !== "") out.push(replacement)
-        i = end
+        i = end + 2
       } else if (ch === "\"" || ch === "'") {
         const q = ch
         out.push(q)
@@ -1312,7 +1312,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (ch === "/" && i + 1 < n && sel[i + 1] === "*") {
         const end = findAfter(sel, "*/", i + 2)
         if (end < 0) return undefined
-        i = end
+        i = end + 2
         continue
       }
       if (ch === "*") {
@@ -1360,7 +1360,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           pos++
         } else if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
           const end = findAfter(css, "*/", pos + 2)
-          pos = end < 0 ? len : end
+          pos = end < 0 ? len : end + 2
         } else {
           break
         }
@@ -1373,7 +1373,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const c = css[pos]!
         if (c === "/" && pos + 1 < len && css[pos + 1] === "*") {
           const end = findAfter(css, "*/", pos + 2)
-          pos = end < 0 ? len : end
+          pos = end < 0 ? len : end + 2
           continue
         }
         if (c === "\"" || c === "'") {
@@ -1406,7 +1406,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         while (pos < len && css[pos] !== "{" && css[pos] !== ";") {
           if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
             const end = findAfter(css, "*/", pos + 2)
-            pos = end < 0 ? len : end
+            pos = end < 0 ? len : end + 2
           } else {
             pos++
           }
@@ -1427,7 +1427,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       while (pos < len && css[pos] !== "{") {
         if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
           const end = findAfter(css, "*/", pos + 2)
-          pos = end < 0 ? len : end
+          pos = end < 0 ? len : end + 2
         } else if (css[pos] === "\"" || css[pos] === "'") {
           const q = css[pos]!
           pos++
@@ -1477,20 +1477,19 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const bodyParts: Array<string> = []
     let bPos = 0
     while (bPos < rawBody.length) {
-      const cAfter = findAfter(rawBody, "<![CDATA[", bPos)
-      if (cAfter < 0) {
+      const cStart = findAfter(rawBody, "<![CDATA[", bPos)
+      if (cStart < 0) {
         bodyParts.push(decodeXmlChars(Str.slice(bPos)(rawBody)) ?? "")
         break
       }
-      const cStart = cAfter - 9
       if (cStart > bPos) bodyParts.push(decodeXmlChars(Str.slice(bPos, cStart)(rawBody)) ?? "")
-      const cEnd = findAfter(rawBody, "]]>", cAfter)
+      const cEnd = findAfter(rawBody, "]]>", cStart + 9)
       if (cEnd < 0) {
-        bodyParts.push(Str.slice(cAfter)(rawBody))
+        bodyParts.push(Str.slice(cStart + 9)(rawBody))
         break
       }
-      bodyParts.push(Str.slice(cAfter, cEnd - 3)(rawBody))
-      bPos = cEnd
+      bodyParts.push(Str.slice(cStart + 9, cEnd)(rawBody))
+      bPos = cEnd + 3
     }
     parseStyleSheet(Arr.join(bodyParts, ""))
   }
