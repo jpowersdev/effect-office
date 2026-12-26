@@ -115,9 +115,18 @@ const unescapeCssIdent = (s: string): string | undefined => {
 }
 
 const readCssIdent = (src: string, start: number): { readonly ident: string; readonly end: number } | undefined => {
+  const n = src.length
+  if (start >= n) return undefined
+  const first = src[start]!
+  if (first >= "0" && first <= "9") return undefined
+  if (first === "-") {
+    if (start + 1 >= n) return undefined
+    const second = src[start + 1]!
+    if (second >= "0" && second <= "9") return undefined
+    if (second !== "-" && second !== "\\" && !/[a-zA-Z_]/.test(second) && !(second > "\u007f")) return undefined
+  }
   const out: Array<string> = []
   let i = start
-  const n = src.length
   while (i < n) {
     const ch = src[i]!
     if (ch === "\\") {
@@ -1298,11 +1307,46 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return false
   }
+  const readBalancedParens = (
+    s: string,
+    openIdx: number
+  ): { readonly inner: string; readonly end: number } | undefined => {
+    const n = s.length
+    if (openIdx >= n || s[openIdx] !== "(") return undefined
+    let j = openIdx + 1
+    let depth = 1
+    while (j < n && depth > 0) {
+      const c = s[j]!
+      if (c === "\\" && j + 1 < n) {
+        j += 2
+      } else if (c === "/" && j + 1 < n && s[j + 1] === "*") {
+        const end = findAfter(s, "*/", j + 2)
+        j = end < 0 ? n : end + 2
+      } else if (c === "\"" || c === "'") {
+        const q = c
+        j++
+        while (j < n) {
+          const sc = s[j]!
+          j++
+          if (sc === "\\" && j < n) j++
+          else if (sc === q) break
+        }
+      } else {
+        if (c === "(") depth++
+        else if (c === ")") depth--
+        j++
+      }
+    }
+    if (depth !== 0) return undefined
+    return { inner: Str.slice(openIdx + 1, j - 1)(s), end: j }
+  }
   const matchRootSelector = (
     selRaw: string,
     defaultCssNs: string | undefined,
-    cssNsPrefixes: ReadonlyMap<string, string>
+    cssNsPrefixes: ReadonlyMap<string, string>,
+    nesting = 0
   ): readonly [number, number, number] | undefined => {
+    if (nesting > 16) return undefined
     const svgNs = "http://www.w3.org/2000/svg"
     const n = selRaw.length
     let i = 0
@@ -1393,12 +1437,44 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         i = c.end
         matchedAny = true
       } else if (ch === ":") {
-        const p = readCssIdent(selRaw, i + 1)
-        if (p === undefined || Str.toLowerCase(p.ident) !== "root") return undefined
-        cls++
-        hasSub = true
-        i = p.end
-        matchedAny = true
+        const pStart = skipCommentsFrom(i + 1)
+        const p = readCssIdent(selRaw, pStart)
+        if (p === undefined) return undefined
+        const pName = Str.toLowerCase(p.ident)
+        if (pName === "root" && (p.end >= n || selRaw[p.end] !== "(")) {
+          cls++
+          hasSub = true
+          i = p.end
+          matchedAny = true
+        } else if ((pName === "is" || pName === "where") && p.end < n && selRaw[p.end] === "(") {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined) return undefined
+          let bestInner: readonly [number, number, number] | undefined
+          for (const arg of splitCssSelectors(paren.inner)) {
+            if (isInvalidCssSelector(arg, cssNsPrefixes)) continue
+            const sp = matchRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1)
+            if (
+              sp !== undefined && (
+                bestInner === undefined || sp[0] > bestInner[0] ||
+                (sp[0] === bestInner[0] && (sp[1] > bestInner[1] || (sp[1] === bestInner[1] && sp[2] >= bestInner[2])))
+              )
+            ) {
+              bestInner = sp
+            }
+          }
+          if (bestInner === undefined) return undefined
+          if (pName === "is") {
+            ids += bestInner[0]
+            cls += bestInner[1]
+            types += bestInner[2]
+          }
+          hasSub = true
+          hasExplicitNs = true
+          i = paren.end
+          matchedAny = true
+        } else {
+          return undefined
+        }
       } else {
         if (hasTypeOrUniv || hasSub) return undefined
         hasTypeOrUniv = true
@@ -1431,14 +1507,33 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return undefined
     return [ids, cls, types]
   }
-  const hasUndeclaredCssNsPrefix = (selRaw: string, cssNsPrefixes: ReadonlyMap<string, string>): boolean => {
-    let i = 0
+  const isInvalidCssSelector = (selRaw: string, cssNsPrefixes: ReadonlyMap<string, string>): boolean => {
     const n = selRaw.length
+    let i = 0
+    const skipCommentsFrom = (k: number): number => {
+      let j = k
+      while (j + 1 < n && selRaw[j] === "/" && selRaw[j + 1] === "*") {
+        const end = findAfter(selRaw, "*/", j + 2)
+        if (end < 0) return n
+        j = end + 2
+      }
+      return j
+    }
+    let hasAnyToken = false
+    let hasTypeOrUniv = false
+    let hasSub = false
+    let inAttr = false
     while (i < n) {
       const ch = selRaw[i]!
-      if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
+      if (isCssWs(ch)) {
+        if (!inAttr) {
+          hasTypeOrUniv = false
+          hasSub = false
+        }
+        i++
+      } else if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
         const end = findAfter(selRaw, "*/", i + 2)
-        if (end < 0) break
+        if (end < 0) return true
         i = end + 2
       } else if (ch === "\"" || ch === "'") {
         const q = ch
@@ -1449,66 +1544,125 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (sc === "\\" && i < n) i++
           else if (sc === q) break
         }
-      } else if (ch === ":") {
-        const p = readCssIdent(selRaw, i + 1)
-        if (
-          p !== undefined && p.end < n && selRaw[p.end] === "(" &&
-          (Str.toLowerCase(p.ident) === "is" || Str.toLowerCase(p.ident) === "where")
-        ) {
-          let j = p.end + 1
-          let depth = 1
-          while (j < n && depth > 0) {
-            const c = selRaw[j]!
-            if (c === "\\" && j + 1 < n) {
-              j += 2
-            } else if (c === "/" && j + 1 < n && selRaw[j + 1] === "*") {
-              const end = findAfter(selRaw, "*/", j + 2)
-              j = end < 0 ? n : end + 2
-            } else if (c === "\"" || c === "'") {
-              const q = c
-              j++
-              while (j < n) {
-                const sc = selRaw[j]!
-                j++
-                if (sc === "\\" && j < n) j++
-                else if (sc === q) break
-              }
-            } else {
-              if (c === "(") depth++
-              else if (c === ")") depth--
-              j++
+      } else if (inAttr) {
+        if (ch === "]") {
+          inAttr = false
+          i++
+        } else if (/[a-zA-Z_-]/.test(ch) || ch === "\\" || ch > "\u007f") {
+          const id = readCssIdent(selRaw, i)
+          if (id !== undefined) {
+            const j = skipCommentsFrom(id.end)
+            if (j < n && selRaw[j] === "|" && selRaw[j + 1] !== "=") {
+              if (!cssNsPrefixes.has(id.ident)) return true
+              i = j + 1
+              continue
             }
+            i = id.end
+          } else {
+            i++
           }
-          i = j
-          continue
-        }
-        i = p !== undefined ? p.end : i + 1
-      } else if (/[a-zA-Z_-]/.test(ch) || ch === "\\" || ch > "\u007f") {
-        const id = readCssIdent(selRaw, i)
-        if (id !== undefined) {
-          let j = id.end
-          while (j + 1 < n && selRaw[j] === "/" && selRaw[j + 1] === "*") {
-            const end = findAfter(selRaw, "*/", j + 2)
-            if (end < 0) {
-              j = n
-              break
-            }
-            j = end + 2
-          }
-          if (j < n && selRaw[j] === "|" && selRaw[j + 1] !== "=") {
-            if (!cssNsPrefixes.has(id.ident)) return true
-            i = j + 1
-            continue
-          }
-          i = id.end
         } else {
           i++
         }
-      } else {
+      } else if (ch === ">" || ch === "+" || ch === "~") {
+        hasTypeOrUniv = false
+        hasSub = false
         i++
+      } else if (ch === "[") {
+        hasAnyToken = true
+        hasSub = true
+        inAttr = true
+        i++
+      } else if (ch === ".") {
+        const c = readCssIdent(selRaw, i + 1)
+        if (c === undefined) return true
+        hasAnyToken = true
+        hasSub = true
+        i = c.end
+      } else if (ch === "#") {
+        const id = readCssIdent(selRaw, i + 1)
+        if (id === undefined) return true
+        hasAnyToken = true
+        hasSub = true
+        i = id.end
+      } else if (ch === ":") {
+        let pStart = skipCommentsFrom(i + 1)
+        if (pStart < n && selRaw[pStart] === ":") pStart = skipCommentsFrom(pStart + 1)
+        const p = readCssIdent(selRaw, pStart)
+        if (p === undefined) return true
+        hasAnyToken = true
+        hasSub = true
+        const pName = Str.toLowerCase(p.ident)
+        if ((pName === "is" || pName === "where") && p.end < n && selRaw[p.end] === "(") {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined) return true
+          i = paren.end
+        } else if (p.end < n && selRaw[p.end] === "(") {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined) return true
+          if (pName === "not" || pName === "has") {
+            for (const arg of splitCssSelectors(paren.inner)) {
+              if (isInvalidCssSelector(arg, cssNsPrefixes)) return true
+            }
+          }
+          i = paren.end
+        } else {
+          i = p.end
+        }
+      } else if (ch === "*") {
+        if (hasTypeOrUniv || hasSub) return true
+        hasAnyToken = true
+        hasTypeOrUniv = true
+        const afterStar = skipCommentsFrom(i + 1)
+        if (afterStar < n && selRaw[afterStar] === "|") {
+          const next = skipCommentsFrom(afterStar + 1)
+          if (next < n && selRaw[next] === "*") {
+            i = next + 1
+          } else {
+            const loc = readCssIdent(selRaw, next)
+            if (loc === undefined) return true
+            i = loc.end
+          }
+        } else {
+          i++
+        }
+      } else if (ch === "|") {
+        if (hasTypeOrUniv || hasSub) return true
+        hasAnyToken = true
+        hasTypeOrUniv = true
+        const next = skipCommentsFrom(i + 1)
+        if (next < n && selRaw[next] === "*") {
+          i = next + 1
+        } else {
+          const loc = readCssIdent(selRaw, next)
+          if (loc === undefined) return true
+          i = loc.end
+        }
+      } else if (/[a-zA-Z_-]/.test(ch) || ch === "\\" || ch > "\u007f") {
+        if (hasTypeOrUniv || hasSub) return true
+        const id = readCssIdent(selRaw, i)
+        if (id === undefined) return true
+        hasAnyToken = true
+        hasTypeOrUniv = true
+        const j = skipCommentsFrom(id.end)
+        if (j < n && selRaw[j] === "|" && selRaw[j + 1] !== "=") {
+          if (!cssNsPrefixes.has(id.ident)) return true
+          const next = skipCommentsFrom(j + 1)
+          if (next < n && selRaw[next] === "*") {
+            i = next + 1
+          } else {
+            const loc = readCssIdent(selRaw, next)
+            if (loc === undefined) return true
+            i = loc.end
+          }
+        } else {
+          i = id.end
+        }
+      } else {
+        return true
       }
     }
-    return false
+    return !hasAnyToken
   }
   const splitCssSelectors = (selText: string): ReadonlyArray<string> => {
     const parts: Array<string> = []
@@ -1790,7 +1944,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       let bestSpec: readonly [number, number, number] | undefined
       let invalidSelectorList = false
       for (const part of splitCssSelectors(selText)) {
-        if (hasUndeclaredCssNsPrefix(part, cssNsPrefixes)) {
+        if (isInvalidCssSelector(part, cssNsPrefixes)) {
           invalidSelectorList = true
           break
         }
