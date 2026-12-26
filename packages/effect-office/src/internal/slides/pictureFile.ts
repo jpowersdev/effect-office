@@ -268,8 +268,8 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   const isLenDim = (d: Dim): boolean => d.len === 1 && d.ang === 0 && d.time === 0 && d.freq === 0 && d.res === 0
   const isAngDim = (d: Dim): boolean => d.len === 0 && d.ang === 1 && d.time === 0 && d.freq === 0 && d.res === 0
   type MathAst =
-    | { readonly _tag: "num"; readonly rat: Rat }
-    | { readonly _tag: "len"; readonly rat: Rat; readonly unit: string | undefined }
+    | { readonly _tag: "num"; readonly rat: Rat; readonly negZero?: boolean }
+    | { readonly _tag: "len"; readonly rat: Rat; readonly unit: string | undefined; readonly negZero?: boolean }
     | { readonly _tag: "flt"; readonly value: number }
     | { readonly _tag: "bin"; readonly op: "+" | "-" | "*" | "/"; readonly left: MathAst; readonly right: MathAst }
     | { readonly _tag: "fn"; readonly name: "min" | "max"; readonly args: ReadonlyArray<MathAst> }
@@ -602,12 +602,16 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     pos += numMatch[0].length
     const rat = parseDecimalRat(numMatch[1]!, false)
     if (rat === undefined) return undefined
+    const isNegZero = rat[0] === 0n && Str.startsWith("-")(numMatch[1]!)
     if (pos < n && expr[pos] === "%") {
       pos++
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
       if (r[0] !== 0n) relUnits.add("%")
-      return { ast: { _tag: "len", rat: r, unit: r[0] === 0n ? undefined : "%" }, dim: dimLen }
+      return {
+        ast: { _tag: "len", rat: r, unit: r[0] === 0n ? undefined : "%", ...(isNegZero ? { negZero: true } : {}) },
+        dim: dimLen
+      }
     }
     let rawUnit: string | undefined
     if (pos < n && (/[a-zA-Z_-]/.test(expr[pos]!) || expr[pos] === "\\")) {
@@ -619,20 +623,23 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     if (rawUnit === undefined) {
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
-      return { ast: { _tag: "num", rat: r }, dim: dimNum }
+      return { ast: { _tag: "num", rat: r, ...(isNegZero ? { negZero: true } : {}) }, dim: dimNum }
     }
     const unit = Str.toLowerCase(rawUnit)
     if (cssRelativeLengthUnits.has(unit)) {
       const r = reduceRat(rat[0], rat[1])
       if (r === undefined) return undefined
       if (r[0] !== 0n) relUnits.add(unit)
-      return { ast: { _tag: "len", rat: r, unit: r[0] === 0n ? undefined : unit }, dim: dimLen }
+      return {
+        ast: { _tag: "len", rat: r, unit: r[0] === 0n ? undefined : unit, ...(isNegZero ? { negZero: true } : {}) },
+        dim: dimLen
+      }
     }
     const uRat = cssUnitToPtRat(unit)
     if (uRat !== undefined) {
       const r = reduceRat(rat[0] * uRat[0], rat[1] * uRat[1])
       if (r === undefined) return undefined
-      return { ast: { _tag: "len", rat: r, unit: undefined }, dim: dimLen }
+      return { ast: { _tag: "len", rat: r, unit: undefined, ...(isNegZero ? { negZero: true } : {}) }, dim: dimLen }
     }
     const fv = Number(numMatch[1]!)
     if (unit === "deg" || unit === "rad" || unit === "grad" || unit === "turn") {
@@ -711,17 +718,18 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   }
   const trigDeg = (fn: "sin" | "cos" | "tan", deg: number): number => {
     if (!Number.isFinite(deg)) return NaN
-    const d = ((deg % 360) + 360) % 360
-    if (d === 0 || d === 180) return fn === "cos" ? (d === 0 ? 1 : -1) : 0
-    if (d === 90 || d === 270) {
-      return fn === "sin" ? (d === 90 ? 1 : -1) : fn === "cos" ? 0 : d === 90 ? Infinity : -Infinity
-    }
+    const d = deg % 360
+    if (d === 0 || d === 180 || d === -180) return fn === "cos" ? (d === 0 ? 1 : -1) : d === 0 ? d : 0
+    if (d === 90 || d === -270) return fn === "sin" ? 1 : fn === "cos" ? 0 : Infinity
+    if (d === -90 || d === 270) return fn === "sin" ? -1 : fn === "cos" ? 0 : -Infinity
     const rad = (d * Math.PI) / 180
     return fn === "sin" ? Math.sin(rad) : fn === "cos" ? Math.cos(rad) : Math.tan(rad)
   }
   const evalFloat = (node: MathAst): number => {
-    if (node._tag === "num") return ratToSignedNumber(node.rat)
-    if (node._tag === "len") return node.unit === undefined ? ratToSignedNumber(node.rat) : 0
+    if (node._tag === "num") return node.negZero === true ? -0 : ratToSignedNumber(node.rat)
+    if (node._tag === "len") {
+      return node.unit === undefined ? (node.negZero === true ? -0 : ratToSignedNumber(node.rat)) : 0
+    }
     if (node._tag === "flt") return node.value
     if (node._tag === "bin") {
       const l = evalFloat(node.left)
@@ -737,7 +745,10 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       return best
     }
     if (node._tag === "v4fn") {
-      if (node.name === "round" || node.name === "mod" || node.name === "rem") {
+      if (
+        node.name === "round" || node.name === "mod" || node.name === "rem" || node.name === "sign" ||
+        node.name === "abs"
+      ) {
         const exact = evalConst(node)
         if (exact !== undefined) return ratToSignedNumber(exact)
       }
@@ -862,22 +873,96 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     }
     return res
   }
+  const containsRel = (node: MathAst): boolean => {
+    if (node._tag === "len") return node.unit !== undefined
+    if (node._tag === "num" || node._tag === "flt") return false
+    if (node._tag === "bin") return containsRel(node.left) || containsRel(node.right)
+    if (node._tag === "fn" || node._tag === "v4fn") return Arr.some(node.args, containsRel)
+    return containsRel(node.val) || (node.min !== undefined && containsRel(node.min)) ||
+      (node.max !== undefined && containsRel(node.max))
+  }
+  const containsFloat = (node: MathAst): boolean => {
+    if (node._tag === "flt") return true
+    if (node._tag === "v4fn") {
+      if (
+        node.name !== "abs" && node.name !== "sign" && node.name !== "round" && node.name !== "mod" &&
+        node.name !== "rem"
+      ) return true
+      return Arr.some(node.args, containsFloat)
+    }
+    if (node._tag === "num" || node._tag === "len") return false
+    if (node._tag === "bin") return containsFloat(node.left) || containsFloat(node.right)
+    if (node._tag === "fn") return Arr.some(node.args, containsFloat)
+    return containsFloat(node.val) || (node.min !== undefined && containsFloat(node.min)) ||
+      (node.max !== undefined && containsFloat(node.max))
+  }
+  const foldConstFloatSubtrees = (node: MathAst): MathAst | undefined => {
+    if (!containsFloat(node)) return node
+    if (!containsRel(node)) {
+      const fv = evalFloat(node)
+      if (!Number.isFinite(fv)) return undefined
+      const r = parseDecimalRat(fv.toString(), false)
+      return r === undefined ? undefined : { _tag: "num", rat: r }
+    }
+    if (node._tag === "bin") {
+      const l = foldConstFloatSubtrees(node.left)
+      const r = foldConstFloatSubtrees(node.right)
+      if (l === undefined || r === undefined) return undefined
+      return { _tag: "bin", op: node.op, left: l, right: r }
+    }
+    if (node._tag === "fn") {
+      const nextArgs: Array<MathAst> = []
+      for (const a of node.args) {
+        const fa = foldConstFloatSubtrees(a)
+        if (fa === undefined) return undefined
+        nextArgs.push(fa)
+      }
+      return { _tag: "fn", name: node.name, args: nextArgs }
+    }
+    if (node._tag === "v4fn") {
+      const nextArgs: Array<MathAst> = []
+      for (const a of node.args) {
+        const fa = foldConstFloatSubtrees(a)
+        if (fa === undefined) return undefined
+        nextArgs.push(fa)
+      }
+      return { ...node, args: nextArgs }
+    }
+    if (node._tag === "clamp") {
+      const val = foldConstFloatSubtrees(node.val)
+      const min = node.min !== undefined ? foldConstFloatSubtrees(node.min) : undefined
+      const max = node.max !== undefined ? foldConstFloatSubtrees(node.max) : undefined
+      if (
+        val === undefined || (node.min !== undefined && min === undefined) ||
+        (node.max !== undefined && max === undefined)
+      ) {
+        return undefined
+      }
+      return { _tag: "clamp", min, val, max }
+    }
+    return node
+  }
   const parsed = parseMathFn(0)
   skipSep()
   if (parsed === undefined || !isLenDim(parsed.dim) || pos !== n) return undefined
+  let rootAst: MathAst = parsed.ast
   if (hasFloatNode) {
-    if (relUnits.size > 0) return "auto"
-    const fv = evalFloat(parsed.ast)
-    if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
-    if (fv <= 0) return allowNonPositive ? 0 : undefined
-    return fv
+    if (relUnits.size === 0) {
+      const fv = evalFloat(rootAst)
+      if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
+      if (fv <= 0) return allowNonPositive ? 0 : undefined
+      return fv
+    }
+    const folded = foldConstFloatSubtrees(rootAst)
+    if (folded === undefined) return "auto"
+    rootAst = folded
   }
   // Validate arithmetic and compute exact rational value at u_i = 0.
-  const baseVal = evalConst(parsed.ast)
+  const baseVal = evalConst(rootAst)
   if (baseVal === undefined) {
     if (relUnits.size > 0) return "auto"
     // Fall back to IEEE-754 float evaluation for expressions with ±Infinity (e.g. min(20px, 1px / 0)).
-    const fv = evalFloat(parsed.ast)
+    const fv = evalFloat(rootAst)
     if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
     if (fv <= 0) return allowNonPositive ? 0 : undefined
     return fv
@@ -1066,7 +1151,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       }
       return res
     }
-    const pwl = evalPwl(parsed.ast)
+    const pwl = evalPwl(rootAst)
     if (pwl === undefined) return undefined
     if (pwl === "auto") return "auto"
     if (pwl.length !== 1 || pwl[0]!.slope[0] !== 0n || cmpRat(pwl[0]!.intercept, baseVal) !== 0) return "auto"
@@ -1319,7 +1404,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       }
       return res
     }
-    const branches = evalMulti(parsed.ast, [])
+    const branches = evalMulti(rootAst, [])
     if (branches === undefined) return undefined
     if (branches === "auto") return "auto"
     for (const b of branches) {
