@@ -1782,7 +1782,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       return c
     }
-    let hasExplicitNs = false
     let matchedAny = false
     let hasUnknown = false
     while (i < n) {
@@ -1792,7 +1791,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (ch === "*") {
         const afterStar = skipComm(i + 1)
         if (afterStar < n && compound[afterStar] === "|") {
-          hasExplicitNs = true
           i = skipComm(afterStar + 1)
           if (i < n && compound[i] === "*") {
             i++
@@ -1809,7 +1807,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         i++
         matchedAny = true
       } else if (ch === "|") {
-        hasExplicitNs = true
         if (node.ns !== "") return "nomatch"
         i = skipComm(i + 1)
         if (i < n && compound[i] === "*") {
@@ -2018,7 +2015,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const afterIdent = skipComm(t.end)
         if (afterIdent < n && compound[afterIdent] === "|") {
           if (!cssNsPrefixes.has(t.ident) || cssNsPrefixes.get(t.ident) !== node.ns) return "nomatch"
-          hasExplicitNs = true
           i = skipComm(afterIdent + 1)
           if (i < n && compound[i] === "*") {
             i++
@@ -2037,7 +2033,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
     if (!matchedAny) return "nomatch"
-    if (!hasExplicitNs && defaultCssNs !== undefined && node.ns !== defaultCssNs) return "nomatch"
     return hasUnknown ? "unknown" : "match"
   }
   const evalComplexOnNode = (
@@ -2288,7 +2283,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let cls = 0
     let types = 0
     let matchedAny = false
-    let hasExplicitNs = false
     let hasTypeOrUniv = false
     let hasSub = false
     let hasUnknown = false
@@ -2298,7 +2292,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         skipWsAndComments()
         if (i !== n) return { _tag: "nomatch" }
         if (!matchedAny) return { _tag: "nomatch" }
-        if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return { _tag: "nomatch" }
         return hasUnknown ? { _tag: "unknown" } : { _tag: "match", spec: [ids, cls, types] }
       }
       if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
@@ -2313,7 +2306,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         hasTypeOrUniv = true
         const afterStar = skipCommentsFrom(i + 1)
         if (afterStar < n && selRaw[afterStar] === "|") {
-          hasExplicitNs = true
           i = skipCommentsFrom(afterStar + 1)
           if (i < n && selRaw[i] === "*") {
             i++
@@ -2446,7 +2438,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             types += maxValidSpec[2]
           }
           hasSub = true
-          hasExplicitNs = true
           i = paren.end
           matchedAny = true
         } else if (pName === "not" && isFunc) {
@@ -2505,6 +2496,13 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           hasSub = true
           i = paren.end
           matchedAny = true
+        } else if (!isFunc && pName === "empty") {
+          if (svgDomRoot.children.length > 0 || svgDomRoot.hasText) return { _tag: "nomatch" }
+          if (svgDomRoot.childrenTruncated) hasUnknown = true
+          cls++
+          hasSub = true
+          i = p.end
+          matchedAny = true
         } else if (isFunc) {
           const paren = readBalancedParens(selRaw, p.end)
           if (paren === undefined) return { _tag: "nomatch" }
@@ -2526,7 +2524,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const afterIdent = skipCommentsFrom(t.end)
         if (afterIdent < n && selRaw[afterIdent] === "|") {
           if (cssNsPrefixes.get(t.ident) !== svgNs) return { _tag: "nomatch" }
-          hasExplicitNs = true
           i = skipCommentsFrom(afterIdent + 1)
           if (i < n && selRaw[i] === "*") {
             i++
@@ -2547,7 +2544,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
     if (!matchedAny) return { _tag: "nomatch" }
-    if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return { _tag: "nomatch" }
     return hasUnknown ? { _tag: "unknown" } : { _tag: "match", spec: [ids, cls, types] }
   }
   const matchRootSelector = (
