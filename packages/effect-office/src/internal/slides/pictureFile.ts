@@ -1196,18 +1196,43 @@ const evalCssMathPx = (
       }
       if (node.name === "sqrt") {
         const inner = evalLogMag(node.args[0]!)
-        return inner !== undefined && inner.sign > 0 ? { logMag: inner.logMag * 0.5, sign: 1 } : undefined
+        if (inner === undefined || inner.sign <= 0) return undefined
+        if (inner.scaleRat !== undefined && inner.expPart !== undefined) {
+          const sr = evalExactV4("sqrt", undefined, [inner.scaleRat])
+          if (sr !== undefined) {
+            const res = makeRatLogMag(sr, inner.expPart * 0.5)
+            if (res !== undefined) return res
+          }
+        }
+        return { logMag: inner.logMag * 0.5, sign: 1 }
       }
       if (node.name === "hypot") {
         const lms: Array<number> = []
+        const rats: Array<Rat> = []
+        let commonExp: number | undefined
+        let allSameExp = true
         for (const a of node.args) {
           const ea = evalConst(a)
           if (ea !== undefined && ea[0] === 0n) continue
           const lm = evalLogMag(a)
           if (lm === undefined) return undefined
           lms.push(lm.logMag)
+          if (allSameExp && lm.scaleRat !== undefined && lm.expPart !== undefined) {
+            if (commonExp === undefined) commonExp = lm.expPart
+            else if (commonExp !== lm.expPart) allSameExp = false
+            rats.push(lm.scaleRat)
+          } else {
+            allSameExp = false
+          }
         }
         if (lms.length === 0) return undefined
+        if (allSameExp && commonExp !== undefined && rats.length > 0) {
+          const sr = evalExactV4("hypot", undefined, rats)
+          if (sr !== undefined) {
+            const res = makeRatLogMag(sr, commonExp)
+            if (res !== undefined) return res
+          }
+        }
         let maxLm = lms[0]!
         for (let i = 1; i < lms.length; i++) {
           if (lms[i]! > maxLm) maxLm = lms[i]!
@@ -1222,8 +1247,15 @@ const evalCssMathPx = (
         const base = evalLogMag(node.args[0]!)
         const expV = evalFloatChild(node.args[1]!)
         if (base === undefined || !Number.isFinite(expV)) return undefined
+        const eb = evalConst(node.args[1]!)
+        if (base.scaleRat !== undefined && base.expPart !== undefined && eb !== undefined) {
+          const sr = evalExactV4("pow", undefined, [base.scaleRat, eb])
+          if (sr !== undefined) {
+            const res = makeRatLogMag(sr, base.expPart * expV)
+            if (res !== undefined) return res
+          }
+        }
         if (base.sign < 0) {
-          const eb = evalConst(node.args[1]!)
           if (eb !== undefined ? eb[1] !== 1n : !Number.isInteger(expV)) return undefined
           const isOdd = eb !== undefined ? (eb[0] & 1n) === 1n : Math.abs(expV % 2) === 1
           return { logMag: base.logMag * expV, sign: isOdd ? -1 : 1 }
@@ -1382,9 +1414,8 @@ const evalCssMathPx = (
           ) {
             const lmB = evalLogMag(node.args[1]!)
             if (lmB !== undefined) {
-              const ea0 = evalConst(node.args[0]!)
-              if (ea0 !== undefined && ea0[0] === 0n) return lmB.sign < 0 ? -0 : 0
               const lmA = evalLogMag(node.args[0]!)
+              if (lmA === undefined && v0 === 0) return lmB.sign < 0 ? -0 : 0
               if (lmA !== undefined) {
                 const lm = evalLogMag(node)
                 if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
@@ -1425,9 +1456,8 @@ const evalCssMathPx = (
           ) {
             const lmB = evalLogMag(node.args[1]!)
             if (lmB !== undefined) {
-              const ea0 = evalConst(node.args[0]!)
-              if (ea0 !== undefined && ea0[0] === 0n) return Object.is(v0, -0) ? -0 : 0
               const lmA = evalLogMag(node.args[0]!)
+              if (lmA === undefined && v0 === 0) return Object.is(v0, -0) ? -0 : 0
               if (lmA !== undefined) {
                 const lm = evalLogMag(node)
                 if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
