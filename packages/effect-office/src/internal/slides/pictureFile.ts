@@ -277,6 +277,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       readonly _tag: "v4fn"
       readonly name: string
       readonly strategy: string | undefined
+      readonly argIsAngle?: boolean
       readonly args: ReadonlyArray<MathAst>
     }
     | {
@@ -432,18 +433,10 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       }
       return { ast: { _tag: "fn", name: fnName === "min" ? "min" : "max", args: astArgs }, dim: first.dim }
     }
-    hasFloatNode = true
     const astArgs: Array<MathAst> = []
     for (const a of args) {
       if (a === undefined) return undefined
       astArgs.push(a.ast)
-    }
-    if (fnName === "hypot") {
-      const first = args[0]!
-      for (let i = 1; i < args.length; i++) {
-        if (!sameDim(args[i]!.dim, first.dim)) return undefined
-      }
-      return { ast: { _tag: "v4fn", name: fnName, strategy: undefined, args: astArgs }, dim: first.dim }
     }
     if (fnName === "abs") {
       if (args.length !== 1) return undefined
@@ -472,6 +465,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       if (args.length !== 2 || !sameDim(args[0]!.dim, args[1]!.dim)) return undefined
       return { ast: { _tag: "v4fn", name: fnName, strategy: undefined, args: astArgs }, dim: args[0]!.dim }
     }
+    hasFloatNode = true
+    if (fnName === "hypot") {
+      const first = args[0]!
+      for (let i = 1; i < args.length; i++) {
+        if (!sameDim(args[i]!.dim, first.dim)) return undefined
+      }
+      return { ast: { _tag: "v4fn", name: fnName, strategy: undefined, args: astArgs }, dim: first.dim }
+    }
     if (fnName === "sqrt" || fnName === "exp") {
       if (args.length !== 1 || !isNumDim(args[0]!.dim)) return undefined
       return { ast: { _tag: "v4fn", name: fnName, strategy: undefined, args: astArgs }, dim: dimNum }
@@ -487,7 +488,10 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     }
     if (fnName === "sin" || fnName === "cos" || fnName === "tan") {
       if (args.length !== 1 || (!isNumDim(args[0]!.dim) && !isAngDim(args[0]!.dim))) return undefined
-      return { ast: { _tag: "v4fn", name: fnName, strategy: undefined, args: astArgs }, dim: dimNum }
+      return {
+        ast: { _tag: "v4fn", name: fnName, strategy: undefined, argIsAngle: isAngDim(args[0]!.dim), args: astArgs },
+        dim: dimNum
+      }
     }
     if (fnName === "asin" || fnName === "acos" || fnName === "atan") {
       if (args.length !== 1 || !isNumDim(args[0]!.dim)) return undefined
@@ -633,14 +637,14 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     const fv = Number(numMatch[1]!)
     if (unit === "deg" || unit === "rad" || unit === "grad" || unit === "turn") {
       hasFloatNode = true
-      const rad = unit === "rad"
+      const deg = unit === "deg"
         ? fv
-        : unit === "deg"
-        ? (fv * Math.PI) / 180
         : unit === "grad"
-        ? (fv * Math.PI) / 200
-        : fv * 2 * Math.PI
-      return { ast: { _tag: "flt", value: rad }, dim: dimAng }
+        ? fv * 0.9
+        : unit === "turn"
+        ? fv * 360
+        : (fv * 180) / Math.PI
+      return { ast: { _tag: "flt", value: deg }, dim: dimAng }
     }
     if (unit === "s" || unit === "ms") {
       hasFloatNode = true
@@ -662,6 +666,59 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   const mulRat = (a: Rat, b: Rat): Rat | undefined => reduceRat(a[0] * b[0], a[1] * b[1])
   const divRat = (a: Rat, b: Rat): Rat | undefined => (b[0] === 0n ? undefined : reduceRat(a[0] * b[1], a[1] * b[0]))
   const ratToSignedNumber = (r: Rat): number => r[0] < 0n ? -ratToNumber(-r[0], r[1]) : ratToNumber(r[0], r[1])
+  const floorDivBig = (p: bigint, q: bigint): bigint => (p >= 0n ? p / q : -((-p + q - 1n) / q))
+  const ceilDivBig = (p: bigint, q: bigint): bigint => (p >= 0n ? (p + q - 1n) / q : -((-p) / q))
+  const roundNearestBig = (p: bigint, q: bigint): bigint => {
+    const fl = floorDivBig(p, q)
+    const rem = p - fl * q
+    return rem * 2n >= q ? fl + 1n : fl
+  }
+  const evalExactV4 = (
+    name: string,
+    strategy: string | undefined,
+    args: ReadonlyArray<Rat>
+  ): Rat | undefined => {
+    const a = args[0]!
+    if (name === "abs") return [a[0] < 0n ? -a[0] : a[0], a[1]]
+    if (name === "sign") return a[0] > 0n ? [1n, 1n] : a[0] < 0n ? [-1n, 1n] : [0n, 1n]
+    if (name === "round" || name === "mod" || name === "rem") {
+      const b: Rat = args[1] ?? [1n, 1n]
+      if (b[0] === 0n) return undefined
+      if (name === "round") {
+        const absB: Rat = [b[0] < 0n ? -b[0] : b[0], b[1]]
+        const p = a[0] * absB[1]
+        const q = a[1] * absB[0]
+        const k = strategy === "up"
+          ? ceilDivBig(p, q)
+          : strategy === "down"
+          ? floorDivBig(p, q)
+          : strategy === "to-zero"
+          ? p / q
+          : roundNearestBig(p, q)
+        return mulRat([k, 1n], absB)
+      }
+      let p = a[0] * b[1]
+      let q = a[1] * b[0]
+      if (q < 0n) {
+        p = -p
+        q = -q
+      }
+      const k = name === "rem" ? p / q : floorDivBig(p, q)
+      const kb = mulRat([k, 1n], b)
+      return kb === undefined ? undefined : subRat(a, kb)
+    }
+    return undefined
+  }
+  const trigDeg = (fn: "sin" | "cos" | "tan", deg: number): number => {
+    if (!Number.isFinite(deg)) return NaN
+    const d = ((deg % 360) + 360) % 360
+    if (d === 0 || d === 180) return fn === "cos" ? (d === 0 ? 1 : -1) : 0
+    if (d === 90 || d === 270) {
+      return fn === "sin" ? (d === 90 ? 1 : -1) : fn === "cos" ? 0 : d === 90 ? Infinity : -Infinity
+    }
+    const rad = (d * Math.PI) / 180
+    return fn === "sin" ? Math.sin(rad) : fn === "cos" ? Math.cos(rad) : Math.tan(rad)
+  }
   const evalFloat = (node: MathAst): number => {
     if (node._tag === "num") return ratToSignedNumber(node.rat)
     if (node._tag === "len") return node.unit === undefined ? ratToSignedNumber(node.rat) : 0
@@ -680,6 +737,10 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
       return best
     }
     if (node._tag === "v4fn") {
+      if (node.name === "round" || node.name === "mod" || node.name === "rem") {
+        const exact = evalConst(node)
+        if (exact !== undefined) return ratToSignedNumber(exact)
+      }
       const vals = Arr.map(node.args, evalFloat)
       const v0 = vals[0]!
       const v1 = vals[1]
@@ -727,19 +788,17 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         case "exp":
           return Math.exp(v0)
         case "sin":
-          return Math.sin(v0)
         case "cos":
-          return Math.cos(v0)
         case "tan":
-          return Math.tan(v0)
+          return trigDeg(node.name, node.argIsAngle === true ? v0 : (v0 * 180) / Math.PI)
         case "asin":
-          return Math.asin(v0)
+          return (Math.asin(v0) * 180) / Math.PI
         case "acos":
-          return Math.acos(v0)
+          return (Math.acos(v0) * 180) / Math.PI
         case "atan":
-          return Math.atan(v0)
+          return (Math.atan(v0) * 180) / Math.PI
         case "atan2":
-          return Math.atan2(v0, v1!)
+          return (Math.atan2(v0, v1!) * 180) / Math.PI
         default:
           return NaN
       }
@@ -752,7 +811,22 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   const evalConst = (node: MathAst): Rat | undefined => {
     if (node._tag === "num") return node.rat
     if (node._tag === "len") return node.unit === undefined ? node.rat : [0n, 1n]
-    if (node._tag === "flt" || node._tag === "v4fn") return undefined
+    if (node._tag === "flt") return undefined
+    if (node._tag === "v4fn") {
+      if (
+        node.name !== "abs" && node.name !== "sign" && node.name !== "round" && node.name !== "mod" &&
+        node.name !== "rem"
+      ) {
+        return undefined
+      }
+      const exactArgs: Array<Rat> = []
+      for (const a of node.args) {
+        const ea = evalConst(a)
+        if (ea === undefined) return undefined
+        exactArgs.push(ea)
+      }
+      return evalExactV4(node.name, node.strategy, exactArgs)
+    }
     if (node._tag === "bin") {
       const l = evalConst(node.left)
       const r = evalConst(node.right)
@@ -794,13 +868,20 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   if (hasFloatNode) {
     if (relUnits.size > 0) return "auto"
     const fv = evalFloat(parsed.ast)
-    if (!Number.isFinite(fv)) return undefined
+    if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
     if (fv <= 0) return allowNonPositive ? 0 : undefined
     return fv
   }
-  // Validate arithmetic (including division by zero) and compute value at u_i = 0.
+  // Validate arithmetic and compute exact rational value at u_i = 0.
   const baseVal = evalConst(parsed.ast)
-  if (baseVal === undefined) return relUnits.size > 0 ? "auto" : undefined
+  if (baseVal === undefined) {
+    if (relUnits.size > 0) return "auto"
+    // Fall back to IEEE-754 float evaluation for expressions with ±Infinity (e.g. min(20px, 1px / 0)).
+    const fv = evalFloat(parsed.ast)
+    if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
+    if (fv <= 0) return allowNonPositive ? 0 : undefined
+    return fv
+  }
   if (relUnits.size === 1) {
     // Exact 1D piecewise-linear evaluation over u >= 0: zero false positives, zero false negatives.
     type PwlSeg = { readonly start: Rat; readonly slope: Rat; readonly intercept: Rat }
@@ -901,7 +982,35 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           ? [{ start: zeroRat, slope: zeroRat, intercept: node.rat }]
           : [{ start: zeroRat, slope: node.rat, intercept: zeroRat }]
       }
-      if (node._tag === "flt" || node._tag === "v4fn") return "auto"
+      if (node._tag === "flt") return "auto"
+      if (node._tag === "v4fn") {
+        const evalArgs: Array<ReadonlyArray<PwlSeg>> = []
+        for (const a of node.args) {
+          const ea = evalPwl(a)
+          if (ea === undefined || ea === "auto") return ea
+          evalArgs.push(ea)
+        }
+        const constArgs: Array<Rat> = []
+        let allConst = true
+        for (const ea of evalArgs) {
+          if (ea.length !== 1 || ea[0]!.slope[0] !== 0n) {
+            allConst = false
+            break
+          }
+          constArgs.push(ea[0]!.intercept)
+        }
+        if (allConst) {
+          const exact = evalExactV4(node.name, node.strategy, constArgs)
+          if (exact !== undefined) return [{ start: zeroRat, slope: zeroRat, intercept: exact }]
+        }
+        if (node.name === "abs" && evalArgs.length === 1) {
+          const segs = evalArgs[0]!
+          const negSegs = scalePwl(segs, [-1n, 1n])
+          if (negSegs === undefined || negSegs === "auto") return negSegs
+          return combinePwl(segs, negSegs, "max")
+        }
+        return "auto"
+      }
       if (node._tag === "bin") {
         if (node.op === "+" || node.op === "-") {
           const l = evalPwl(node.left)
@@ -1073,7 +1182,19 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         if (node.unit === undefined) return [{ form: { c: node.rat, coeffs: new Map() }, constraints }]
         return [{ form: { c: zeroRat, coeffs: new Map([[node.unit, node.rat]]) }, constraints }]
       }
-      if (node._tag === "flt" || node._tag === "v4fn") return "auto"
+      if (node._tag === "flt") return "auto"
+      if (node._tag === "v4fn") {
+        const constArgs: Array<Rat> = []
+        for (const a of node.args) {
+          const ba = evalMulti(a, constraints)
+          if (ba === undefined || ba === "auto") return ba
+          if (ba.length !== 1 || ba[0]!.form.coeffs.size > 0) return "auto"
+          constArgs.push(ba[0]!.form.c)
+        }
+        const exact = evalExactV4(node.name, node.strategy, constArgs)
+        if (exact !== undefined) return [{ form: { c: exact, coeffs: new Map() }, constraints }]
+        return "auto"
+      }
       if (node._tag === "bin") {
         if (node.op === "+" || node.op === "-") {
           const leftB = evalMulti(node.left, constraints)
