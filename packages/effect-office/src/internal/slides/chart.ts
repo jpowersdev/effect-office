@@ -3030,7 +3030,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               y: ly,
               width: lbl.w + 4,
               height: lbl.h + 2,
-              anchorX: diagRot ? (rot < 0 ? "right" : "left") : "center",
+              anchorX: diagRot ? ((rot < 0) === (labelSide === "t") ? "left" : "right") : "center",
               anchorY: labelSide === "t" ? "bottom" : "top",
               angle: rot
             })
@@ -3063,7 +3063,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               y: ly,
               width: lbl.w + 4,
               height: lbl.h + 2,
-              anchorX: diagRot ? (rot < 0 ? "right" : "left") : "center",
+              anchorX: diagRot ? ((rot < 0) === (labelSide === "t") ? "left" : "right") : "center",
               anchorY: labelSide === "t" ? "bottom" : "top",
               angle: rot
             })

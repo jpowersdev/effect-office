@@ -5141,7 +5141,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const ph = Math.abs(1 / sy)
           const rx = sx < 0 ? px - pw : px
           const ry = sy < 0 ? py - ph : py
-          const fmtPx = (v: number): string => String(Number(v.toPrecision(7)))
+          const fmtPx = (v: number): string => String(Number(v.toPrecision(12)))
           wmfMap(rx, ry)
           wmfMap(rx + pw, ry + ph)
           emit(
@@ -5609,10 +5609,19 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     Arr.map(body, ({ clipId, el, org, vorg, win: itemWin }) => {
       let drawn = el
       if (itemWin !== undefined) {
-        const sx = hasViewportTransform ? itemWin.vex / itemWin.wex : vbW / itemWin.wex
-        const sy = hasViewportTransform ? itemWin.vey / itemWin.wey : vbH / itemWin.wey
-        const tx = hasViewportTransform ? itemWin.vx - itemWin.wx * sx : vbX - itemWin.wx * sx
-        const ty = hasViewportTransform ? itemWin.vy - itemWin.wy * sy : vbY - itemWin.wy * sy
+        const useUnitScale = !hasViewportTransform && hasUnwindowedDraw
+        const sx = hasViewportTransform ? itemWin.vex / itemWin.wex : useUnitScale ? 1 : vbW / itemWin.wex
+        const sy = hasViewportTransform ? itemWin.vey / itemWin.wey : useUnitScale ? 1 : vbH / itemWin.wey
+        const tx = hasViewportTransform
+          ? itemWin.vx - itemWin.wx * sx
+          : useUnitScale
+          ? itemWin.vx - itemWin.wx
+          : vbX - itemWin.wx * sx
+        const ty = hasViewportTransform
+          ? itemWin.vy - itemWin.wy * sy
+          : useUnitScale
+          ? itemWin.vy - itemWin.wy
+          : vbY - itemWin.wy * sy
         if (!(Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6)) {
           drawn = `<g transform="translate(${shown(tx)} ${shown(ty)}) scale(${shown(sx, 6)} ${
             shown(sy, 6)
@@ -5627,8 +5636,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }),
     ""
   )
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
-    shown(vbH)
+  const fmtDim = (v: number): string => v > 0 && v < 0.01 ? String(Number(v.toPrecision(6))) : shown(v)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${fmtDim(vbW)} ${
+    fmtDim(vbH)
   }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${content}</svg>`
   return { svg, width: widthPt, height: heightPt }
 }
