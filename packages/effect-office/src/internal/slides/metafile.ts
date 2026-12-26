@@ -5490,6 +5490,17 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const mY = vbY - maskPadY
   const mW = vbW + maskPadX * 2
   const mH = vbH + maskPadY * 2
+  const useUnitScale = !hasViewportTransform && hasUnwindowedDraw
+  const wmfWinScale = (w: WmfWin): readonly [sx: number, sy: number, tx: number, ty: number] => {
+    const sx = hasViewportTransform ? w.vex / w.wex : useUnitScale ? 1 : vbW / w.wex
+    const sy = hasViewportTransform ? w.vey / w.wey : useUnitScale ? 1 : vbH / w.wey
+    const tx = hasViewportTransform ? w.vx - w.wx * sx : useUnitScale ? w.vx - w.wx : vbX - w.wx * sx
+    const ty = hasViewportTransform ? w.vy - w.wy * sy : useUnitScale ? w.vy - w.wy : vbY - w.wy * sy
+    return [sx, sy, tx, ty]
+  }
+  const fmtCoord = (v: number): string => v !== 0 && Math.abs(v) < 0.01 ? String(Number(v.toPrecision(6))) : shown(v)
+  const fmtScale = (v: number): string =>
+    v !== 0 && Math.abs(v) < 1e-4 ? String(Number(v.toPrecision(12))) : shown(v, 6)
   const mapWmfClipRect = (
     l: number,
     t: number,
@@ -5504,10 +5515,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     let cr = r
     let cb = b
     if (win !== undefined) {
-      const sx = hasViewportTransform ? win.vex / win.wex : vbW / win.wex
-      const sy = hasViewportTransform ? win.vey / win.wey : vbH / win.wey
-      const tx = hasViewportTransform ? win.vx - win.wx * sx : vbX - win.wx * sx
-      const ty = hasViewportTransform ? win.vy - win.wy * sy : vbY - win.wy * sy
+      const [sx, sy, tx, ty] = wmfWinScale(win)
       const x1 = cl * sx + tx
       const x2 = cr * sx + tx
       const y1 = ct * sy + ty
@@ -5528,13 +5536,13 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     const prevIsMask = clip.prevId !== undefined && wmfMaskIds.has(clip.prevId)
     if (clip.kind === "exclude" || prevIsMask) {
       wmfMaskIds.add(clip.id)
-      const maskHdr = `<mask id="${clip.id}" maskUnits="userSpaceOnUse" x="${shown(mX)}" y="${shown(mY)}" width="${
-        shown(mW)
-      }" height="${shown(mH)}">`
+      const maskHdr = `<mask id="${clip.id}" maskUnits="userSpaceOnUse" x="${fmtCoord(mX)}" y="${
+        fmtCoord(mY)
+      }" width="${fmtCoord(mW)}" height="${fmtCoord(mH)}">`
       if (clip.kind === "exclude") {
         const [el, et, er, eb] = mapWmfClipRect(clip.l, clip.t, clip.r, clip.b, clip.win, clip.org, clip.vorg)
-        const baseRect = `<rect x="${shown(mX)}" y="${shown(mY)}" width="${shown(mW)}" height="${
-          shown(mH)
+        const baseRect = `<rect x="${fmtCoord(mX)}" y="${fmtCoord(mY)}" width="${fmtCoord(mW)}" height="${
+          fmtCoord(mH)
         }" fill="#ffffff"/>`
         const base = clip.prevId === undefined
           ? baseRect
@@ -5542,29 +5550,24 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           ? `<g mask="url(#${clip.prevId})">${baseRect}</g>`
           : `<g clip-path="url(#${clip.prevId})">${baseRect}</g>`
         defs.push(
-          `${maskHdr}${base}<rect x="${shown(el)}" y="${shown(et)}" width="${shown(Math.max(0, er - el))}" height="${
-            shown(Math.max(0, eb - et))
-          }" fill="#000000"/></mask>`
+          `${maskHdr}${base}<rect x="${fmtCoord(el)}" y="${fmtCoord(et)}" width="${
+            fmtCoord(Math.max(0, er - el))
+          }" height="${fmtCoord(Math.max(0, eb - et))}" fill="#000000"/></mask>`
         )
       } else if (clip.kind === "offset") {
-        const sx = clip.win !== undefined
-          ? (hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex)
-          : 1
-        const sy = clip.win !== undefined
-          ? (hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey)
-          : 1
+        const [sx, sy] = clip.win !== undefined ? wmfWinScale(clip.win) : [1, 1]
         defs.push(
-          `${maskHdr}<g transform="translate(${shown(clip.dx * sx)} ${shown(clip.dy * sy)})"><rect x="${
-            shown(mX)
-          }" y="${shown(mY)}" width="${shown(mW)}" height="${
-            shown(mH)
+          `${maskHdr}<g transform="translate(${fmtCoord(clip.dx * sx)} ${fmtCoord(clip.dy * sy)})"><rect x="${
+            fmtCoord(mX)
+          }" y="${fmtCoord(mY)}" width="${fmtCoord(mW)}" height="${
+            fmtCoord(mH)
           }" fill="#ffffff" mask="url(#${clip.prevId})"/></g></mask>`
         )
       } else {
         const [cl, ct, cr, cb] = mapWmfClipRect(clip.l, clip.t, clip.r, clip.b, clip.win, clip.org, clip.vorg)
         defs.push(
-          `${maskHdr}<rect x="${shown(cl)}" y="${shown(ct)}" width="${shown(Math.max(0, cr - cl))}" height="${
-            shown(Math.max(0, cb - ct))
+          `${maskHdr}<rect x="${fmtCoord(cl)}" y="${fmtCoord(ct)}" width="${fmtCoord(Math.max(0, cr - cl))}" height="${
+            fmtCoord(Math.max(0, cb - ct))
           }" fill="#ffffff" mask="url(#${clip.prevId})"/></mask>`
         )
       }
@@ -5577,8 +5580,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     if (clip.kind === "offset") {
       const prev = resolvedWmfClips.get(clip.prevId)
       if (prev === undefined) continue
-      const sx = clip.win !== undefined ? (hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex) : 1
-      const sy = clip.win !== undefined ? (hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey) : 1
+      const [sx, sy] = clip.win !== undefined ? wmfWinScale(clip.win) : [1, 1]
       cl = prev[0] + clip.dx * sx
       ct = prev[1] + clip.dy * sy
       cr = prev[2] + clip.dx * sx
@@ -5599,9 +5601,9 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }
     resolvedWmfClips.set(clip.id, [cl, ct, cr, cb])
     defs.push(
-      `<clipPath id="${clip.id}"><rect x="${shown(cl)}" y="${shown(ct)}" width="${
-        shown(Math.max(0, cr - cl))
-      }" height="${shown(Math.max(0, cb - ct))}"/></clipPath>`
+      `<clipPath id="${clip.id}"><rect x="${fmtCoord(cl)}" y="${fmtCoord(ct)}" width="${
+        fmtCoord(Math.max(0, cr - cl))
+      }" height="${fmtCoord(Math.max(0, cb - ct))}"/></clipPath>`
     )
   }
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
@@ -5609,26 +5611,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     Arr.map(body, ({ clipId, el, org, vorg, win: itemWin }) => {
       let drawn = el
       if (itemWin !== undefined) {
-        const useUnitScale = !hasViewportTransform && hasUnwindowedDraw
-        const sx = hasViewportTransform ? itemWin.vex / itemWin.wex : useUnitScale ? 1 : vbW / itemWin.wex
-        const sy = hasViewportTransform ? itemWin.vey / itemWin.wey : useUnitScale ? 1 : vbH / itemWin.wey
-        const tx = hasViewportTransform
-          ? itemWin.vx - itemWin.wx * sx
-          : useUnitScale
-          ? itemWin.vx - itemWin.wx
-          : vbX - itemWin.wx * sx
-        const ty = hasViewportTransform
-          ? itemWin.vy - itemWin.wy * sy
-          : useUnitScale
-          ? itemWin.vy - itemWin.wy
-          : vbY - itemWin.wy * sy
+        const [sx, sy, tx, ty] = wmfWinScale(itemWin)
         if (!(Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6)) {
-          drawn = `<g transform="translate(${shown(tx)} ${shown(ty)}) scale(${shown(sx, 6)} ${
-            shown(sy, 6)
+          drawn = `<g transform="translate(${fmtCoord(tx)} ${fmtCoord(ty)}) scale(${fmtScale(sx)} ${
+            fmtScale(sy)
           })">${drawn}</g>`
         }
       } else if (org[0] !== 0 || org[1] !== 0 || vorg[0] !== 0 || vorg[1] !== 0) {
-        drawn = `<g transform="translate(${shown(vorg[0] - org[0])} ${shown(vorg[1] - org[1])})">${drawn}</g>`
+        drawn = `<g transform="translate(${fmtCoord(vorg[0] - org[0])} ${fmtCoord(vorg[1] - org[1])})">${drawn}</g>`
       }
       return clipId !== undefined && wmfMaskIds.has(clipId)
         ? wrapClip(drawn, undefined, clipId)
@@ -5636,9 +5626,8 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }),
     ""
   )
-  const fmtDim = (v: number): string => v > 0 && v < 0.01 ? String(Number(v.toPrecision(6))) : shown(v)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${fmtDim(vbW)} ${
-    fmtDim(vbH)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${fmtCoord(vbX)} ${fmtCoord(vbY)} ${fmtCoord(vbW)} ${
+    fmtCoord(vbH)
   }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${content}</svg>`
   return { svg, width: widthPt, height: heightPt }
 }
