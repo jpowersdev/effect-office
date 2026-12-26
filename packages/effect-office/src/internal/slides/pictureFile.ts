@@ -245,7 +245,12 @@ const cssUnitToPtRat = (unit: string): readonly [bigint, bigint] | undefined =>
     ? [90n, 127n]
     : undefined
 
-const evalCssMathPx = (raw: string, allowNonPositive = false, emPt?: number): number | "auto" | undefined => {
+const evalCssMathPx = (
+  raw: string,
+  allowNonPositive = false,
+  emRat?: readonly [bigint, bigint],
+  outRat?: { value?: readonly [bigint, bigint] }
+): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type Rat = readonly [bigint, bigint]
@@ -626,9 +631,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false, emPt?: number): nu
       return { ast: { _tag: "num", rat: r, ...(isNegZero ? { negZero: true } : {}) }, dim: dimNum }
     }
     const unit = Str.toLowerCase(rawUnit)
-    if ((unit === "em" || unit === "rem") && emPt !== undefined && Number.isFinite(emPt)) {
-      const emRat = parseDecimalRat(emPt.toString(), false)
-      if (emRat === undefined) return undefined
+    if ((unit === "em" || unit === "rem") && emRat !== undefined) {
       const r = reduceRat(rat[0] * emRat[0], rat[1] * emRat[1])
       if (r === undefined) return undefined
       const negZeroEm = r[0] === 0n && Str.startsWith("-")(numMatch[1]!)
@@ -1503,13 +1506,20 @@ const evalCssMathPx = (raw: string, allowNonPositive = false, emPt?: number): nu
       if (isFeasible([...b.constraints, ltIneq]) || isFeasible([...b.constraints, gtIneq])) return "auto"
     }
   }
-  if (baseVal[0] <= 0n) return allowNonPositive ? 0 : undefined
+  if (baseVal[0] <= 0n) {
+    if (allowNonPositive && outRat !== undefined) outRat.value = [0n, 1n]
+    return allowNonPositive ? 0 : undefined
+  }
   const finalPt = ratToNumber(baseVal[0], baseVal[1])
-  if (!Number.isFinite(finalPt) || finalPt <= 0) return allowNonPositive && finalPt === 0 ? 0 : undefined
+  if (!Number.isFinite(finalPt) || finalPt <= 0) {
+    if (allowNonPositive && finalPt === 0 && outRat !== undefined) outRat.value = [0n, 1n]
+    return allowNonPositive && finalPt === 0 ? 0 : undefined
+  }
+  if (outRat !== undefined) outRat.value = baseVal
   return finalPt
 }
 
-const svgLengthPx = (raw: string | undefined): number | undefined => {
+const svgLengthRat = (raw: string | undefined): readonly [bigint, bigint] | undefined => {
   if (raw === undefined) return undefined
   const trimmed = trimCssSep(raw)
   const numMatch = /^\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(trimmed)
@@ -1527,6 +1537,13 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   }
   if (uRat === undefined) return undefined
   const res = ratToNumber(rat[0] * uRat[0], rat[1] * uRat[1])
+  return Number.isFinite(res) && res > 0 ? [rat[0] * uRat[0], rat[1] * uRat[1]] : undefined
+}
+
+const svgLengthPx = (raw: string | undefined): number | undefined => {
+  const rat = svgLengthRat(raw)
+  if (rat === undefined) return undefined
+  const res = ratToNumber(rat[0], rat[1])
   return Number.isFinite(res) && res > 0 ? res : undefined
 }
 
@@ -1781,7 +1798,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let styleH: number | "auto" | undefined
   let styleWRaw: string | undefined
   let styleHRaw: string | undefined
-  let styleFontSize: number | "unknown" | undefined
+  type FontSizeVal = { readonly pt: number; readonly rat: readonly [bigint, bigint] }
+  let styleFontSize: FontSizeVal | "unknown" | undefined
   let styleWPrio: CssPrio | undefined
   let styleHPrio: CssPrio | undefined
   let styleFontSizePrio: CssPrio | undefined
@@ -1815,11 +1833,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "xx-large",
     "xxx-large"
   ])
+  const zeroFontSize: FontSizeVal = { pt: 0, rat: [0n, 1n] }
   const parseFontSizeVal = (
     valStr: string,
     inShorthand = false,
     allowUnitless = false
-  ): number | "unknown" | undefined => {
+  ): FontSizeVal | "unknown" | undefined => {
     const kwId = readCssIdent(valStr, 0)
     if (kwId !== undefined && kwId.end === valStr.length) {
       const kw = Str.toLowerCase(kwId.ident)
@@ -1833,23 +1852,30 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (!Number.isFinite(numVal) || numVal < 0) return undefined
       const unitRest = Str.slice(relNum[0].length)(valStr)
       if (unitRest === "") {
-        if (numVal === 0) return 0
+        if (numVal === 0) return zeroFontSize
         if (!allowUnitless) return undefined
-        return svgLengthPx(valStr)
+        const rat = svgLengthRat(valStr)
+        return rat !== undefined ? { pt: ratToNumber(rat[0], rat[1]), rat } : undefined
       }
-      if (unitRest === "%") return numVal === 0 ? 0 : "unknown"
+      if (unitRest === "%") return numVal === 0 ? zeroFontSize : "unknown"
       const uId = readCssIdent(unitRest, 0)
       if (uId === undefined || uId.end !== unitRest.length) return undefined
       const uLow = Str.toLowerCase(uId.ident)
-      if (cssRelativeLengthUnits.has(uLow)) return numVal === 0 ? 0 : "unknown"
+      if (cssRelativeLengthUnits.has(uLow)) return numVal === 0 ? zeroFontSize : "unknown"
       if (cssUnitToPtRat(uLow) !== undefined) {
-        if (numVal === 0) return 0
-        return svgLengthPx(valStr)
+        if (numVal === 0) return zeroFontSize
+        const rat = svgLengthRat(valStr)
+        return rat !== undefined ? { pt: ratToNumber(rat[0], rat[1]), rat } : undefined
       }
       return undefined
     }
-    const math = evalCssMathPx(valStr, true)
-    return typeof math === "number" ? math : math === "auto" ? "unknown" : undefined
+    const outRat: { value?: readonly [bigint, bigint] } = {}
+    const math = evalCssMathPx(valStr, true, undefined, outRat)
+    if (typeof math === "number") {
+      const rat = outRat.value ?? parseDecimalRat(math.toString(), false)
+      return rat !== undefined ? { pt: math, rat } : undefined
+    }
+    return math === "auto" ? "unknown" : undefined
   }
   const genericFontFamilies: ReadonlySet<string> = new Set([
     "serif",
@@ -2142,7 +2168,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (res.len === 0 && res.ang === 1) return "angle"
     return undefined
   }
-  const parseFontShorthandSize = (valStr: string): number | "unknown" | undefined => {
+  const parseFontShorthandSize = (valStr: string): FontSizeVal | "unknown" | undefined => {
     type FontTok =
       | { readonly kind: "string"; readonly raw: string }
       | { readonly kind: "slash" }
@@ -5810,47 +5836,49 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return Arr.join(out, "")
   }
-  const resolveEmLength = (raw: string | undefined, emPt: number | undefined): number | undefined => {
-    if (raw === undefined || emPt === undefined) return undefined
+  const resolveEmLength = (raw: string | undefined, emVal: FontSizeVal | undefined): number | undefined => {
+    if (raw === undefined || emVal === undefined) return undefined
     const directNum = /^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(raw)
     if (directNum !== null) {
       const uId = readCssIdent(raw, directNum[0].length)
       if (uId !== undefined && uId.end === raw.length) {
         const uLow = Str.toLowerCase(uId.ident)
         if (uLow === "em" || uLow === "rem") {
-          const v = Number(directNum[1]) * emPt
+          const r = parseDecimalRat(directNum[1]!, true)
+          if (r === undefined) return undefined
+          const v = ratToNumber(r[0] * emVal.rat[0], r[1] * emVal.rat[1])
           return Number.isFinite(v) && v > 0 ? v : undefined
         }
       }
     }
-    const math = evalCssMathPx(raw, false, emPt)
+    const math = evalCssMathPx(raw, false, emVal.rat)
     return typeof math === "number" ? math : undefined
   }
-  const parseAttrLength = (raw: string | undefined, emPt?: number): number | undefined => {
+  const parseAttrLength = (raw: string | undefined, emVal?: FontSizeVal): number | undefined => {
     const decoded = decodeXmlChars(raw)
     if (decoded === undefined) return undefined
     const cleaned = trimCssSep(stripAttrComments(decoded))
     const direct = svgLengthPx(cleaned)
     if (direct !== undefined) return direct
-    const fromEm = resolveEmLength(cleaned, emPt)
+    const fromEm = resolveEmLength(cleaned, emVal)
     if (fromEm !== undefined) return fromEm
     const math = evalCssMathPx(cleaned)
     return typeof math === "number" ? math : undefined
   }
-  const attrFontSizePt = (() => {
+  const attrFontSizeVal = (() => {
     const decoded = decodeXmlChars(fontSizeAttr)
     if (decoded === undefined) return undefined
     const cleaned = trimCssSep(stripAttrComments(decoded))
     const parsed = parseFontSizeVal(cleaned, false, true)
-    return typeof parsed === "number" ? parsed : undefined
+    return typeof parsed === "object" ? parsed : undefined
   })()
-  const rootFontSizePt = styleFontSize === "unknown"
+  const rootFontSizeVal = styleFontSize === "unknown"
     ? undefined
-    : styleFontSize ?? attrFontSizePt
-  const resolvedStyleW = styleW === "auto" ? resolveEmLength(styleWRaw, rootFontSizePt) : styleW
-  const resolvedStyleH = styleH === "auto" ? resolveEmLength(styleHRaw, rootFontSizePt) : styleH
-  const w = styleW === "auto" ? resolvedStyleW : resolvedStyleW ?? parseAttrLength(wAttr, rootFontSizePt)
-  const h = styleH === "auto" ? resolvedStyleH : resolvedStyleH ?? parseAttrLength(hAttr, rootFontSizePt)
+    : styleFontSize ?? attrFontSizeVal
+  const resolvedStyleW = styleW === "auto" ? resolveEmLength(styleWRaw, rootFontSizeVal) : styleW
+  const resolvedStyleH = styleH === "auto" ? resolveEmLength(styleHRaw, rootFontSizeVal) : styleH
+  const w = styleW === "auto" ? resolvedStyleW : resolvedStyleW ?? parseAttrLength(wAttr, rootFontSizeVal)
+  const h = styleH === "auto" ? resolvedStyleH : resolvedStyleH ?? parseAttrLength(hAttr, rootFontSizeVal)
   if (w !== undefined && h !== undefined) return [w, h]
   const vbDecoded = decodeXmlChars(vb)
   if (vbDecoded !== undefined) {
