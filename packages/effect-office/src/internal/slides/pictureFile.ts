@@ -1357,6 +1357,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     readonly children: Array<SvgDomNode>
     closed: boolean
     hasText: boolean
+    firstStrongDir: "ltr" | "rtl" | undefined
     childrenTruncated: boolean
   }
   const svgDomRoot: SvgDomNode = {
@@ -1370,6 +1371,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     children: [],
     closed: false,
     hasText: false,
+    firstStrongDir: undefined,
     childrenTruncated: false
   }
   const svgDomNodes: Array<SvgDomNode> = []
@@ -1930,6 +1932,37 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     skipWsComm()
     return i === n ? Str.toLowerCase(id.ident) : undefined
   }
+  const rtlStrongRe = /[\u0590-\u08ff\u200f\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+  const ltrStrongRe = /[A-Za-z\u00c0-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\ud7ff\uf900-\ufaff]/u
+  const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
+    for (const ch of text) {
+      if (rtlStrongRe.test(ch)) return "rtl"
+      if (ltrStrongRe.test(ch)) return "ltr"
+    }
+    return undefined
+  }
+  const resolveAutoDir = (node: SvgDomNode): "ltr" | "rtl" | undefined => {
+    if (node.ns === "http://www.w3.org/1999/xhtml" && node.tag === "input") {
+      const val = node.attrs.get("value")
+      return val !== undefined ? findFirstStrongDir(val) : undefined
+    }
+    if (node.firstStrongDir !== undefined) return node.firstStrongDir
+    for (const child of node.children) {
+      if (child.ns === "http://www.w3.org/1999/xhtml") {
+        if (child.tag === "bdi" || child.tag === "script" || child.tag === "style" || child.tag === "textarea") {
+          continue
+        }
+        const cd = child.attrs.get("dir")
+        if (cd !== undefined) {
+          const cdl = asciiLower(trimCssSep(cd))
+          if (cdl === "ltr" || cdl === "rtl" || cdl === "auto") continue
+        }
+      }
+      const d = resolveAutoDir(child)
+      if (d !== undefined) return d
+    }
+    return undefined
+  }
   const getNodeDir = (node: SvgDomNode): "ltr" | "rtl" => {
     let cur: SvgDomNode | undefined = node
     while (cur !== undefined) {
@@ -1939,13 +1972,15 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           const dl = asciiLower(trimCssSep(d))
           if (dl === "rtl") return "rtl"
           if (dl === "ltr") return "ltr"
+          if (dl === "auto") return resolveAutoDir(cur) ?? "ltr"
         }
+        if (cur.tag === "bdi") return resolveAutoDir(cur) ?? "ltr"
       }
       cur = cur.parent
     }
     return "ltr"
   }
-  const staticFalseSvgPseudoClasses: ReadonlySet<string> = new Set([
+  const staticFalseAlwaysPseudoClasses: ReadonlySet<string> = new Set([
     "hover",
     "active",
     "focus",
@@ -1954,10 +1989,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "local-link",
     "target",
     "target-within",
+    "indeterminate",
+    "autofill",
+    "user-valid",
+    "user-invalid",
+    "fullscreen",
+    "modal",
+    "picture-in-picture",
+    "popover-open",
+    "playing",
+    "paused",
+    "seeking",
+    "buffering",
+    "stalled",
+    "muted",
+    "volume-locked"
+  ])
+  const staticFalseSvgOnlyPseudoClasses: ReadonlySet<string> = new Set([
     "enabled",
     "disabled",
     "checked",
-    "indeterminate",
     "default",
     "valid",
     "invalid",
@@ -1966,13 +2017,92 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "required",
     "optional",
     "read-write",
-    "placeholder-shown",
-    "autofill",
-    "fullscreen",
-    "modal",
-    "picture-in-picture"
+    "placeholder-shown"
   ])
   const staticTrueSvgPseudoClasses: ReadonlySet<string> = new Set(["defined", "read-only"])
+  const evalXhtmlFormPseudo = (node: SvgDomNode, pName: string): "match" | "nomatch" | "unknown" => {
+    const tag = node.tag
+    const isInput = tag === "input"
+    const inputType = isInput ? asciiLower(trimCssSep(node.attrs.get("type") ?? "text")) : ""
+    const isCheckable = isInput && (inputType === "checkbox" || inputType === "radio")
+    const isDisableable = isInput || tag === "button" || tag === "select" || tag === "textarea" ||
+      tag === "optgroup" || tag === "option" || tag === "fieldset"
+    const isDisabled = (): boolean => {
+      if (!isDisableable) return false
+      if (node.attrs.has("disabled")) return true
+      let anc = node.parent
+      let prev: SvgDomNode = node
+      while (anc !== undefined) {
+        if (anc.ns === "http://www.w3.org/1999/xhtml" && anc.tag === "fieldset" && anc.attrs.has("disabled")) {
+          let firstLegend: SvgDomNode | undefined
+          for (const ch of anc.children) {
+            if (ch.ns === "http://www.w3.org/1999/xhtml" && ch.tag === "legend") {
+              firstLegend = ch
+              break
+            }
+          }
+          if (firstLegend !== prev) return true
+        }
+        prev = anc
+        anc = anc.parent
+      }
+      return false
+    }
+    if (pName === "checked") {
+      if (isCheckable) return node.attrs.has("checked") ? "match" : "nomatch"
+      if (tag === "option") return node.attrs.has("selected") ? "match" : "nomatch"
+      return "nomatch"
+    }
+    if (pName === "disabled") return isDisabled() ? "match" : "nomatch"
+    if (pName === "enabled") return isDisableable && !isDisabled() ? "match" : "nomatch"
+    if (pName === "required") {
+      if (
+        (isInput && inputType !== "hidden" && inputType !== "range" && inputType !== "color" &&
+          inputType !== "button" && inputType !== "submit" && inputType !== "reset" && inputType !== "image") ||
+        tag === "select" || tag === "textarea"
+      ) {
+        return node.attrs.has("required") ? "match" : "nomatch"
+      }
+      return "nomatch"
+    }
+    if (pName === "optional") {
+      if (
+        (isInput && inputType !== "hidden" && inputType !== "range" && inputType !== "color" &&
+          inputType !== "button" && inputType !== "submit" && inputType !== "reset" && inputType !== "image") ||
+        tag === "select" || tag === "textarea"
+      ) {
+        return node.attrs.has("required") ? "nomatch" : "match"
+      }
+      return "nomatch"
+    }
+    if (pName === "read-write" || pName === "read-only") {
+      const ce = node.attrs.get("contenteditable")
+      const isCe = ce !== undefined && (ce === "" || asciiLower(ce) === "true" || asciiLower(ce) === "plaintext-only")
+      const isEditableControl =
+        ((isInput && inputType !== "hidden" && inputType !== "checkbox" && inputType !== "radio" &&
+          inputType !== "button" && inputType !== "submit" && inputType !== "reset" && inputType !== "image" &&
+          inputType !== "range" && inputType !== "color" && inputType !== "file") || tag === "textarea") &&
+        !node.attrs.has("readonly") && !isDisabled()
+      const rw = isCe || isEditableControl
+      return (pName === "read-write" ? rw : !rw) ? "match" : "nomatch"
+    }
+    if (pName === "defined") {
+      return Str.includes("-")(tag) ? "unknown" : "match"
+    }
+    if (pName === "placeholder-shown") {
+      if ((isInput || tag === "textarea") && (node.attrs.get("placeholder") ?? "") !== "") {
+        const hasVal = isInput ? (node.attrs.get("value") ?? "") !== "" : node.hasText
+        return hasVal ? "nomatch" : "match"
+      }
+      return "nomatch"
+    }
+    if (pName === "default") {
+      if (isCheckable) return node.attrs.has("checked") ? "match" : "nomatch"
+      if (tag === "option") return node.attrs.has("selected") ? "match" : "nomatch"
+      return "unknown"
+    }
+    return isDisableable ? "unknown" : "nomatch"
+  }
   const getSiblings = (
     node: SvgDomNode
   ): { readonly siblings: ReadonlyArray<SvgDomNode>; readonly truncated: boolean } =>
@@ -2244,9 +2374,16 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (!isSvgLink(node)) return "nomatch"
           i = p.end
           matchedAny = true
-        } else if (pName === "visited" || staticFalseSvgPseudoClasses.has(pName)) {
+        } else if (pName === "visited" || staticFalseAlwaysPseudoClasses.has(pName)) {
           return "nomatch"
-        } else if (staticTrueSvgPseudoClasses.has(pName)) {
+        } else if (staticFalseSvgOnlyPseudoClasses.has(pName) || staticTrueSvgPseudoClasses.has(pName)) {
+          if (node.ns === "http://www.w3.org/1999/xhtml") {
+            const r = evalXhtmlFormPseudo(node, pName)
+            if (r === "nomatch") return "nomatch"
+            if (r === "unknown") hasUnknown = true
+          } else if (staticFalseSvgOnlyPseudoClasses.has(pName)) {
+            return "nomatch"
+          }
           i = p.end
           matchedAny = true
         } else {
@@ -2767,8 +2904,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           i = p.end
           matchedAny = true
         } else if (
-          !isFunc &&
-          (pName === "any-link" || pName === "link" || pName === "visited" || staticFalseSvgPseudoClasses.has(pName))
+          !isFunc && (
+            pName === "any-link" || pName === "link" || pName === "visited" ||
+            staticFalseAlwaysPseudoClasses.has(pName) || staticFalseSvgOnlyPseudoClasses.has(pName)
+          )
         ) {
           return { _tag: "nomatch" }
         } else if (!isFunc && staticTrueSvgPseudoClasses.has(pName)) {
@@ -2883,9 +3022,19 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "read-write",
     "placeholder-shown",
     "autofill",
+    "user-valid",
+    "user-invalid",
     "fullscreen",
     "modal",
-    "picture-in-picture"
+    "picture-in-picture",
+    "popover-open",
+    "playing",
+    "paused",
+    "seeking",
+    "buffering",
+    "stalled",
+    "muted",
+    "volume-locked"
   ])
   const knownFuncPseudoClasses: ReadonlySet<string> = new Set([
     "is",
@@ -3494,7 +3643,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const lt = findAfter(head, "<", scanPos)
     if (lt < 0) break
     if (lt > scanPos && domStack.length > 0 && truncatedDepth === 0) {
-      domStack[domStack.length - 1]!.hasText = true
+      const top = domStack[domStack.length - 1]!
+      top.hasText = true
+      if (top.firstStrongDir === undefined) {
+        const seg = decodeXmlChars(Str.slice(scanPos, lt)(head), true) ?? ""
+        top.firstStrongDir = findFirstStrongDir(seg)
+      }
     }
     if (Str.startsWith("<!--", lt)(head)) {
       const end = findAfter(head, "-->", lt + 4)
@@ -3503,8 +3657,13 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     if (Str.startsWith("<![CDATA[", lt)(head)) {
       const end = findAfter(head, "]]>", lt + 9)
-      if ((end < 0 ? headLen : end) > lt + 9 && domStack.length > 0 && truncatedDepth === 0) {
-        domStack[domStack.length - 1]!.hasText = true
+      const cEnd = end < 0 ? headLen : end
+      if (cEnd > lt + 9 && domStack.length > 0 && truncatedDepth === 0) {
+        const top = domStack[domStack.length - 1]!
+        top.hasText = true
+        if (top.firstStrongDir === undefined) {
+          top.firstStrongDir = findFirstStrongDir(Str.slice(lt + 9, cEnd)(head))
+        }
       }
       scanPos = end < 0 ? headLen : end + 3
       continue
@@ -3600,6 +3759,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             children: [],
             closed: selfClosing || openMatch !== null,
             hasText: false,
+            firstStrongDir: undefined,
             childrenTruncated: false
           }
           parent.children.push(node)
