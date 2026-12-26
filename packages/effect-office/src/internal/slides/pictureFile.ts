@@ -1934,7 +1934,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   }
   const rtlStrongRe =
     /[\u05d0-\u05ea\u05ef-\u05f4\u0608\u060b\u060d\u061b\u061e-\u064a\u066d-\u066f\u0671-\u06d3\u06d5\u06e5-\u06e6\u06ee-\u06ef\u06fa-\u06fc\u06ff\u0700-\u070d\u0710-\u072f\u074d-\u07a5\u07b1\u07c0-\u07ea\u07f4-\u07f5\u07fa\u0800-\u0815\u081a\u0824\u0828\u0830-\u0858\u085e\u0860-\u086a\u0870-\u088e\u08a0-\u08c9\u200f\ufb1d\ufb1f-\ufb28\ufb2a-\ufb36\ufb38-\ufb3c\ufb3e\ufb40-\ufb41\ufb43-\ufb44\ufb46-\ufbb1\ufbd3-\ufd3d\ufd50-\ufd8f\ufd92-\ufdc7\ufdf0-\ufdfc\ufe70-\ufe74\ufe76-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
-  const ltrStrongRe = /[A-Za-z\u00c0-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\ud7ff\uf900-\ufaff]/u
+  const ltrStrongRe =
+    /[A-Za-z\u00c0-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\u2dff\u3005-\u3007\u3021-\u3029\u3031-\u3035\u3038-\u303c\u3040-\ud7ff\uf900-\ufaff\uff21-\uff3a\uff41-\uff5a\uff66-\uffbe]/u
   const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
     for (const ch of text) {
       if (rtlStrongRe.test(ch)) return "rtl"
@@ -2032,26 +2033,136 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "placeholder-shown"
   ])
   const staticTrueSvgPseudoClasses: ReadonlySet<string> = new Set(["defined", "read-only"])
+  const knownHtmlInputTypes: ReadonlySet<string> = new Set([
+    "hidden",
+    "text",
+    "search",
+    "tel",
+    "url",
+    "email",
+    "password",
+    "date",
+    "month",
+    "week",
+    "time",
+    "datetime-local",
+    "number",
+    "range",
+    "color",
+    "checkbox",
+    "radio",
+    "file",
+    "submit",
+    "image",
+    "reset",
+    "button"
+  ])
+  const htmlFloatRe = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/
+  const htmlEmailRe =
+    /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
+  const parseTemporalVal = (type: string, raw: string): number | undefined => {
+    if (type === "date") {
+      const m = /^(\d{4,})-(\d{2})-(\d{2})$/.exec(raw)
+      if (m === null) return undefined
+      const y = Number(m[1])
+      const mo = Number(m[2])
+      const d = Number(m[3])
+      if (y < 1 || !Num.between(mo, { minimum: 1, maximum: 12 })) return undefined
+      const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
+      const dim = mo === 2 ? (isLeap ? 29 : 28) : (mo === 4 || mo === 6 || mo === 9 || mo === 11 ? 30 : 31)
+      if (!Num.between(d, { minimum: 1, maximum: dim })) return undefined
+      return Date.UTC(y, mo - 1, d)
+    }
+    if (type === "month") {
+      const m = /^(\d{4,})-(\d{2})$/.exec(raw)
+      if (m === null) return undefined
+      const y = Number(m[1])
+      const mo = Number(m[2])
+      if (y < 1 || !Num.between(mo, { minimum: 1, maximum: 12 })) return undefined
+      return (y - 1970) * 12 + (mo - 1)
+    }
+    if (type === "time") {
+      const m = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(raw)
+      if (m === null) return undefined
+      const h = Number(m[1])
+      const mi = Number(m[2])
+      const s = m[3] !== undefined ? Number(m[3]) : 0
+      const ms = m[4] !== undefined ? Number(Str.padEnd(3, "0")(m[4])) : 0
+      if (h > 23 || mi > 59 || s > 59) return undefined
+      return ((h * 60 + mi) * 60 + s) * 1000 + ms
+    }
+    if (type === "datetime-local") {
+      const m = /^(\d{4,}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)$/.exec(raw)
+      if (m === null) return undefined
+      const dMs = parseTemporalVal("date", m[1]!)
+      const tMs = parseTemporalVal("time", m[2]!)
+      return dMs !== undefined && tMs !== undefined ? dMs + tMs : undefined
+    }
+    if (type === "week") {
+      const m = /^(\d{4,})-W(\d{2})$/.exec(raw)
+      if (m === null) return undefined
+      const y = Number(m[1])
+      const w = Number(m[2])
+      if (y < 1 || !Num.between(w, { minimum: 1, maximum: 53 })) return undefined
+      return y * 100 + w
+    }
+    return undefined
+  }
   const evalXhtmlFormPseudo = (node: SvgDomNode, pName: string): "match" | "nomatch" | "unknown" => {
     const xhtml = "http://www.w3.org/1999/xhtml"
-    const tag = node.tag
-    const isInput = tag === "input"
-    const inputType = isInput ? asciiLower(trimCssSep(node.attrs.get("type") ?? "text")) : ""
-    const isCheckable = isInput && (inputType === "checkbox" || inputType === "radio")
-    const isDisableable = isInput || tag === "button" || tag === "select" || tag === "textarea" ||
-      tag === "optgroup" || tag === "option" || tag === "fieldset"
+    const getInputType = (el: SvgDomNode): string => {
+      const raw = asciiLower(trimCssSep(el.attrs.get("type") ?? "text"))
+      return knownHtmlInputTypes.has(raw) ? raw : "text"
+    }
+    const sanitizeInputValue = (el: SvgDomNode, iType: string): string => {
+      const raw = el.attrs.get("value") ?? ""
+      if (iType === "number") return htmlFloatRe.test(raw) ? raw : ""
+      if (iType === "email" || iType === "url") return trimCssSep(Str.replace(/[\r\n]/g, "")(raw))
+      if (iType === "text" || iType === "search" || iType === "tel" || iType === "password") {
+        return Str.replace(/[\r\n]/g, "")(raw)
+      }
+      if (iType === "date" || iType === "month" || iType === "week" || iType === "time" || iType === "datetime-local") {
+        return parseTemporalVal(iType, raw) !== undefined ? raw : ""
+      }
+      return raw
+    }
+    const collectSubtree = (root: SvgDomNode, out: Array<SvgDomNode>): void => {
+      for (const ch of root.children) {
+        out.push(ch)
+        collectSubtree(ch, out)
+      }
+    }
+    const findAncestorTag = (el: SvgDomNode, targetTag: string): SvgDomNode | undefined => {
+      let anc = el.parent
+      while (anc !== undefined) {
+        if (anc.ns === xhtml && anc.tag === targetTag) return anc
+        anc = anc.parent
+      }
+      return undefined
+    }
+    const getFormOwner = (el: SvgDomNode): SvgDomNode | undefined => {
+      const formAttr = el.attrs.get("form")
+      if (formAttr !== undefined) {
+        if (formAttr === "") return undefined
+        for (const cand of svgDomNodes) {
+          if (cand.ns === xhtml && cand.tag === "form" && cand.id === formAttr) return cand
+        }
+        return undefined
+      }
+      return findAncestorTag(el, "form")
+    }
+    const isOptionItselfDisabled = (el: SvgDomNode): boolean => {
+      if (el.attrs.has("disabled")) return true
+      return el.parent !== undefined && el.parent.ns === xhtml && el.parent.tag === "optgroup" &&
+        el.parent.attrs.has("disabled")
+    }
     const isNodeDisabled = (el: SvgDomNode): boolean => {
       const t = el.tag
       const dis = t === "input" || t === "button" || t === "select" || t === "textarea" ||
         t === "optgroup" || t === "option" || t === "fieldset"
       if (!dis) return false
+      if (t === "option") return isOptionItselfDisabled(el)
       if (el.attrs.has("disabled")) return true
-      if (
-        t === "option" && el.parent !== undefined && el.parent.ns === xhtml && el.parent.tag === "optgroup" &&
-        el.parent.attrs.has("disabled")
-      ) {
-        return true
-      }
       let anc = el.parent
       let prev: SvgDomNode = el
       while (anc !== undefined) {
@@ -2070,49 +2181,34 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       return false
     }
-    const findAncestorTag = (el: SvgDomNode, targetTag: string): SvgDomNode | undefined => {
-      let anc = el.parent
-      while (anc !== undefined) {
-        if (anc.ns === xhtml && anc.tag === targetTag) return anc
-        anc = anc.parent
+    const getRadioGroup = (el: SvgDomNode): ReadonlyArray<SvgDomNode> => {
+      const rName = el.attrs.get("name") ?? ""
+      if (rName === "") return [el]
+      const formOwner = getFormOwner(el)
+      const out: Array<SvgDomNode> = []
+      for (const cand of svgDomNodes) {
+        if (
+          cand.ns === xhtml && cand.tag === "input" && getInputType(cand) === "radio" &&
+          (cand.attrs.get("name") ?? "") === rName && getFormOwner(cand) === formOwner
+        ) {
+          out.push(cand)
+        }
       }
-      return undefined
-    }
-    const collectSubtree = (root: SvgDomNode, out: Array<SvgDomNode>): void => {
-      for (const ch of root.children) {
-        out.push(ch)
-        collectSubtree(ch, out)
-      }
+      return out
     }
     const isRadioChecked = (el: SvgDomNode): boolean => {
       if (!el.attrs.has("checked")) return false
-      const rName = el.attrs.get("name") ?? ""
-      if (rName === "") return true
-      const formOwner = findAncestorTag(el, "form")
-      const scopeRoot = formOwner ?? svgDomRoot
-      const all: Array<SvgDomNode> = []
-      collectSubtree(scopeRoot, all)
+      const group = getRadioGroup(el)
       let lastChecked: SvgDomNode | undefined
-      for (const cand of all) {
-        if (
-          cand.ns === xhtml && cand.tag === "input" &&
-          asciiLower(trimCssSep(cand.attrs.get("type") ?? "text")) === "radio" &&
-          (cand.attrs.get("name") ?? "") === rName &&
-          findAncestorTag(cand, "form") === formOwner &&
-          cand.attrs.has("checked")
-        ) {
-          lastChecked = cand
-        }
+      for (const cand of group) {
+        if (cand.attrs.has("checked")) lastChecked = cand
       }
       return lastChecked === el
     }
-    const isOptionChecked = (el: SvgDomNode): boolean => {
-      const sel = findAncestorTag(el, "select")
-      if (sel === undefined) return el.attrs.has("selected")
+    const getSelectedOption = (sel: SvgDomNode): SvgDomNode | undefined => {
       const sizeStr = sel.attrs.get("size")
       const sizeNum = sizeStr !== undefined ? Number.parseInt(sizeStr, 10) : 1
-      const isMultiple = sel.attrs.has("multiple") || (Number.isFinite(sizeNum) && sizeNum > 1)
-      if (isMultiple) return el.attrs.has("selected")
+      const displaySize = Number.isFinite(sizeNum) && sizeNum > 0 ? sizeNum : 1
       const all: Array<SvgDomNode> = []
       collectSubtree(sel, all)
       let lastSelected: SvgDomNode | undefined
@@ -2120,66 +2216,213 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       for (const cand of all) {
         if (cand.ns === xhtml && cand.tag === "option" && findAncestorTag(cand, "select") === sel) {
           if (cand.attrs.has("selected")) lastSelected = cand
-          if (firstEnabled === undefined && !isNodeDisabled(cand)) firstEnabled = cand
+          if (firstEnabled === undefined && !isOptionItselfDisabled(cand)) firstEnabled = cand
         }
       }
-      return (lastSelected ?? firstEnabled) === el
+      if (lastSelected !== undefined) return lastSelected
+      return displaySize <= 1 ? firstEnabled : undefined
     }
-    const isChecked = (): boolean => {
-      if (isInput && inputType === "checkbox") return node.attrs.has("checked")
-      if (isInput && inputType === "radio") return isRadioChecked(node)
-      if (tag === "option") return isOptionChecked(node)
+    const isOptionChecked = (el: SvgDomNode): boolean => {
+      const sel = findAncestorTag(el, "select")
+      if (sel === undefined) return el.attrs.has("selected")
+      if (sel.attrs.has("multiple")) return el.attrs.has("selected")
+      return getSelectedOption(sel) === el
+    }
+    const isCheckedEl = (el: SvgDomNode): boolean => {
+      if (el.tag === "input") {
+        const it = getInputType(el)
+        if (it === "checkbox") return el.attrs.has("checked")
+        if (it === "radio") return isRadioChecked(el)
+        return false
+      }
+      if (el.tag === "option") return isOptionChecked(el)
       return false
     }
-    if (pName === "checked") return isChecked() ? "match" : "nomatch"
+    const isSubmitButton = (el: SvgDomNode): boolean => {
+      if (el.tag === "button") {
+        const bt = asciiLower(trimCssSep(el.attrs.get("type") ?? "submit"))
+        return bt === "" || bt === "submit" || (bt !== "button" && bt !== "reset")
+      }
+      if (el.tag === "input") {
+        const it = getInputType(el)
+        return it === "submit" || it === "image"
+      }
+      return false
+    }
+    const isControlValidState = (el: SvgDomNode): "valid" | "invalid" | "none" => {
+      const t = el.tag
+      if (t === "form") {
+        for (const cand of svgDomNodes) {
+          if (cand.ns !== xhtml || cand === el) continue
+          const ct = cand.tag
+          if (ct !== "input" && ct !== "select" && ct !== "textarea" && ct !== "button") continue
+          if (getFormOwner(cand) === el && isControlValidState(cand) === "invalid") return "invalid"
+        }
+        return "valid"
+      }
+      if (t === "fieldset") {
+        const all: Array<SvgDomNode> = []
+        collectSubtree(el, all)
+        for (const cand of all) {
+          if (cand.ns !== xhtml) continue
+          const ct = cand.tag
+          if (ct !== "input" && ct !== "select" && ct !== "textarea" && ct !== "button") continue
+          if (isControlValidState(cand) === "invalid") return "invalid"
+        }
+        return "valid"
+      }
+      if (t === "button") {
+        if (isNodeDisabled(el) || findAncestorTag(el, "datalist") !== undefined) return "none"
+        return isSubmitButton(el) ? "valid" : "none"
+      }
+      if (t !== "input" && t !== "textarea" && t !== "select") return "none"
+      if (isNodeDisabled(el) || findAncestorTag(el, "datalist") !== undefined) return "none"
+      if (t === "textarea") {
+        if (el.attrs.has("readonly")) return "none"
+        return el.attrs.has("required") && !el.hasText ? "invalid" : "valid"
+      }
+      if (t === "select") {
+        if (!el.attrs.has("required")) return "valid"
+        if (el.attrs.has("multiple")) {
+          const all: Array<SvgDomNode> = []
+          collectSubtree(el, all)
+          for (const cand of all) {
+            if (
+              cand.ns === xhtml && cand.tag === "option" && findAncestorTag(cand, "select") === el &&
+              cand.attrs.has("selected")
+            ) {
+              return "valid"
+            }
+          }
+          return "invalid"
+        }
+        const selectedOpt = getSelectedOption(el)
+        if (selectedOpt === undefined) return "invalid"
+        const sizeStr = el.attrs.get("size")
+        const sizeNum = sizeStr !== undefined ? Number.parseInt(sizeStr, 10) : 1
+        const displaySize = Number.isFinite(sizeNum) && sizeNum > 0 ? sizeNum : 1
+        const isFirstChildOpt = el.children[0] === selectedOpt
+        if (displaySize <= 1 && isFirstChildOpt) {
+          const optVal = selectedOpt.attrs.has("value")
+            ? (selectedOpt.attrs.get("value") ?? "")
+            : (selectedOpt.hasText ? "x" : "")
+          if (optVal === "") return "invalid"
+        }
+        return "valid"
+      }
+      // input
+      const it = getInputType(el)
+      if (it === "hidden" || it === "button" || it === "reset") return "none"
+      if (
+        el.attrs.has("readonly") &&
+        (it === "text" || it === "search" || it === "url" || it === "tel" || it === "email" ||
+          it === "password" || it === "date" || it === "month" || it === "week" || it === "time" ||
+          it === "datetime-local" || it === "number")
+      ) {
+        return "none"
+      }
+      if (it === "range" || it === "color" || it === "submit" || it === "image") return "valid"
+      if (it === "radio") {
+        const group = getRadioGroup(el)
+        let anyReq = false
+        let anyChk = false
+        for (const cand of group) {
+          if (cand.attrs.has("required")) anyReq = true
+          if (cand.attrs.has("checked")) anyChk = true
+        }
+        return anyReq && !anyChk ? "invalid" : "valid"
+      }
+      if (it === "checkbox") {
+        return el.attrs.has("required") && !el.attrs.has("checked") ? "invalid" : "valid"
+      }
+      const val = sanitizeInputValue(el, it)
+      if (el.attrs.has("required") && val === "") return "invalid"
+      if (val === "") return "valid"
+      if (it === "email") {
+        const parts = el.attrs.has("multiple") ? Str.split(",")(val) : [val]
+        for (const p of parts) {
+          if (!htmlEmailRe.test(trimCssSep(p))) return "invalid"
+        }
+      } else if (it === "url") {
+        if (!URL.canParse(val)) return "invalid"
+      } else if (it === "number") {
+        const v = Number(val)
+        const minAttr = el.attrs.get("min")
+        const maxAttr = el.attrs.get("max")
+        const minV = minAttr !== undefined && htmlFloatRe.test(trimCssSep(minAttr))
+          ? Number(trimCssSep(minAttr))
+          : undefined
+        const maxV = maxAttr !== undefined && htmlFloatRe.test(trimCssSep(maxAttr))
+          ? Number(trimCssSep(maxAttr))
+          : undefined
+        if ((minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)) return "invalid"
+        const stepAttr = el.attrs.get("step")
+        const stepLower = stepAttr !== undefined ? asciiLower(trimCssSep(stepAttr)) : undefined
+        if (stepLower !== "any") {
+          const stepNum = stepLower !== undefined && htmlFloatRe.test(stepLower) && Number(stepLower) > 0
+            ? Number(stepLower)
+            : 1
+          const stepBase = minV ?? 0
+          const rem = (v - stepBase) / stepNum
+          if (Math.abs(rem - Math.round(rem)) > 1e-9) return "invalid"
+        }
+      } else if (it === "date" || it === "month" || it === "week" || it === "time" || it === "datetime-local") {
+        const v = parseTemporalVal(it, val)
+        if (v !== undefined) {
+          const minAttr = el.attrs.get("min")
+          const maxAttr = el.attrs.get("max")
+          const minV = minAttr !== undefined ? parseTemporalVal(it, trimCssSep(minAttr)) : undefined
+          const maxV = maxAttr !== undefined ? parseTemporalVal(it, trimCssSep(maxAttr)) : undefined
+          if ((minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)) return "invalid"
+        }
+      }
+      if (
+        (it === "text" || it === "search" || it === "url" || it === "tel" || it === "email" || it === "password") &&
+        el.attrs.has("pattern")
+      ) {
+        const pat = el.attrs.get("pattern")!
+        try {
+          const re = new RegExp(`^(?:${pat})$`, "v")
+          if (!re.test(val)) return "invalid"
+        } catch {
+          try {
+            const re = new RegExp(`^(?:${pat})$`, "u")
+            if (!re.test(val)) return "invalid"
+          } catch {
+            // Invalid pattern regex is ignored per HTML spec
+          }
+        }
+      }
+      return "valid"
+    }
+    const tag = node.tag
+    const isInput = tag === "input"
+    const inputType = isInput ? getInputType(node) : ""
+    const isCheckable = isInput && (inputType === "checkbox" || inputType === "radio")
+    const isDisableable = isInput || tag === "button" || tag === "select" || tag === "textarea" ||
+      tag === "optgroup" || tag === "option" || tag === "fieldset"
+    if (pName === "checked") return isCheckedEl(node) ? "match" : "nomatch"
     if (pName === "disabled") return isNodeDisabled(node) ? "match" : "nomatch"
     if (pName === "enabled") return isDisableable && !isNodeDisabled(node) ? "match" : "nomatch"
     if (pName === "indeterminate") {
-      if (tag === "progress") {
-        const vStr = node.attrs.get("value")
-        if (vStr === undefined) return "match"
-        const v = Number(trimCssSep(vStr))
-        return Number.isFinite(v) && v >= 0 ? "nomatch" : "match"
-      }
+      if (tag === "progress") return node.attrs.has("value") ? "nomatch" : "match"
       if (isInput && inputType === "radio") {
-        const rName = node.attrs.get("name") ?? ""
-        if (rName === "") return node.attrs.has("checked") ? "nomatch" : "match"
-        const formOwner = findAncestorTag(node, "form")
-        const scopeRoot = formOwner ?? svgDomRoot
-        const all: Array<SvgDomNode> = []
-        collectSubtree(scopeRoot, all)
-        for (const cand of all) {
-          if (
-            cand.ns === xhtml && cand.tag === "input" &&
-            asciiLower(trimCssSep(cand.attrs.get("type") ?? "text")) === "radio" &&
-            (cand.attrs.get("name") ?? "") === rName &&
-            findAncestorTag(cand, "form") === formOwner &&
-            cand.attrs.has("checked")
-          ) {
-            return "nomatch"
-          }
+        const group = getRadioGroup(node)
+        for (const cand of group) {
+          if (cand.attrs.has("checked")) return "nomatch"
         }
         return "match"
       }
       return "nomatch"
     }
-    if (pName === "required") {
+    if (pName === "required" || pName === "optional") {
       if (
         (isInput && inputType !== "hidden" && inputType !== "range" && inputType !== "color" &&
           inputType !== "button" && inputType !== "submit" && inputType !== "reset" && inputType !== "image") ||
         tag === "select" || tag === "textarea"
       ) {
-        return node.attrs.has("required") ? "match" : "nomatch"
-      }
-      return "nomatch"
-    }
-    if (pName === "optional") {
-      if (
-        (isInput && inputType !== "hidden" && inputType !== "range" && inputType !== "color" &&
-          inputType !== "button" && inputType !== "submit" && inputType !== "reset" && inputType !== "image") ||
-        tag === "select" || tag === "textarea"
-      ) {
-        return node.attrs.has("required") ? "nomatch" : "match"
+        const req = node.attrs.has("required")
+        return (pName === "required" ? req : !req) ? "match" : "nomatch"
       }
       return "nomatch"
     }
@@ -2218,11 +2461,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const supportsPlaceholder = tag === "textarea" || (
         isInput && (
           inputType === "text" || inputType === "search" || inputType === "url" || inputType === "tel" ||
-          inputType === "email" || inputType === "password" || inputType === "number" || inputType === ""
+          inputType === "email" || inputType === "password" || inputType === "number"
         )
       )
       if (supportsPlaceholder && node.attrs.has("placeholder")) {
-        const hasVal = isInput ? (node.attrs.get("value") ?? "") !== "" : node.hasText
+        const hasVal = isInput ? sanitizeInputValue(node, inputType) !== "" : node.hasText
         return hasVal ? "nomatch" : "match"
       }
       return "nomatch"
@@ -2230,90 +2473,60 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (pName === "default") {
       if (isCheckable) return node.attrs.has("checked") ? "match" : "nomatch"
       if (tag === "option") return node.attrs.has("selected") ? "match" : "nomatch"
-      const isSubmitBtn = (tag === "button" && (() => {
-        const bt = asciiLower(trimCssSep(node.attrs.get("type") ?? "submit"))
-        return bt === "" || bt === "submit"
-      })()) || (isInput && (inputType === "submit" || inputType === "image"))
-      if (isSubmitBtn) {
-        const formOwner = findAncestorTag(node, "form")
+      if (isSubmitButton(node)) {
+        const formOwner = getFormOwner(node)
         if (formOwner === undefined) return "nomatch"
-        const all: Array<SvgDomNode> = []
-        collectSubtree(formOwner, all)
-        for (const cand of all) {
-          if (cand.ns !== xhtml || findAncestorTag(cand, "form") !== formOwner) continue
-          const candSubmit = (cand.tag === "button" && (() => {
-            const bt = asciiLower(trimCssSep(cand.attrs.get("type") ?? "submit"))
-            return bt === "" || bt === "submit"
-          })()) || (cand.tag === "input" && (() => {
-            const it = asciiLower(trimCssSep(cand.attrs.get("type") ?? "text"))
-            return it === "submit" || it === "image"
-          })())
-          if (candSubmit) return cand === node ? "match" : "nomatch"
+        for (const cand of svgDomNodes) {
+          if (cand.ns !== xhtml) continue
+          if (isSubmitButton(cand) && getFormOwner(cand) === formOwner) {
+            return cand === node ? "match" : "nomatch"
+          }
         }
       }
       return "nomatch"
     }
     if (pName === "in-range" || pName === "out-of-range") {
-      if (
-        isInput && (inputType === "number" || inputType === "range") &&
-        !isNodeDisabled(node) && !node.attrs.has("readonly")
-      ) {
-        const minAttr = node.attrs.get("min")
-        const maxAttr = node.attrs.get("max")
-        const hasMin = minAttr !== undefined && trimCssSep(minAttr) !== "" &&
-          Number.isFinite(Number(trimCssSep(minAttr)))
-        const hasMax = maxAttr !== undefined && trimCssSep(maxAttr) !== "" &&
-          Number.isFinite(Number(trimCssSep(maxAttr)))
-        if (!hasMin && !hasMax && inputType !== "range") return "nomatch"
-        const valRaw = trimCssSep(node.attrs.get("value") ?? "")
-        if (valRaw === "") return pName === "in-range" ? "match" : "nomatch"
-        const v = Number(valRaw)
-        if (!Number.isFinite(v)) return pName === "in-range" ? "match" : "nomatch"
-        const minV = hasMin ? Number(trimCssSep(minAttr!)) : (inputType === "range" ? 0 : undefined)
-        const maxV = hasMax ? Number(trimCssSep(maxAttr!)) : (inputType === "range" ? 100 : undefined)
-        const oor = (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
-        return (pName === "out-of-range" ? oor : !oor) ? "match" : "nomatch"
+      if (isInput && !isNodeDisabled(node) && !node.attrs.has("readonly")) {
+        if (inputType === "range") return pName === "in-range" ? "match" : "nomatch"
+        if (inputType === "number") {
+          const minAttr = node.attrs.get("min")
+          const maxAttr = node.attrs.get("max")
+          const minV = minAttr !== undefined && htmlFloatRe.test(trimCssSep(minAttr))
+            ? Number(trimCssSep(minAttr))
+            : undefined
+          const maxV = maxAttr !== undefined && htmlFloatRe.test(trimCssSep(maxAttr))
+            ? Number(trimCssSep(maxAttr))
+            : undefined
+          if (minV === undefined && maxV === undefined) return "nomatch"
+          const val = sanitizeInputValue(node, inputType)
+          if (val === "") return pName === "in-range" ? "match" : "nomatch"
+          const v = Number(val)
+          const oor = (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
+          return (pName === "out-of-range" ? oor : !oor) ? "match" : "nomatch"
+        }
+        if (
+          inputType === "date" || inputType === "month" || inputType === "week" ||
+          inputType === "time" || inputType === "datetime-local"
+        ) {
+          const minAttr = node.attrs.get("min")
+          const maxAttr = node.attrs.get("max")
+          const minV = minAttr !== undefined ? parseTemporalVal(inputType, trimCssSep(minAttr)) : undefined
+          const maxV = maxAttr !== undefined ? parseTemporalVal(inputType, trimCssSep(maxAttr)) : undefined
+          if (minV === undefined && maxV === undefined) return "nomatch"
+          const val = sanitizeInputValue(node, inputType)
+          if (val === "") return pName === "in-range" ? "match" : "nomatch"
+          const v = parseTemporalVal(inputType, val)
+          if (v === undefined) return pName === "in-range" ? "match" : "nomatch"
+          const oor = (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
+          return (pName === "out-of-range" ? oor : !oor) ? "match" : "nomatch"
+        }
       }
       return "nomatch"
     }
     if (pName === "valid" || pName === "invalid") {
-      const isCandidate = (
-        (isInput && inputType !== "hidden" && inputType !== "button" && inputType !== "reset" &&
-          !node.attrs.has("readonly")) ||
-        tag === "textarea" || tag === "select"
-      ) && !isNodeDisabled(node)
-      if (!isCandidate) return "nomatch"
-      let invalid = false
-      if (node.attrs.has("required")) {
-        if (isCheckable) {
-          if (!isChecked()) invalid = true
-        } else if (isInput) {
-          if ((node.attrs.get("value") ?? "") === "") invalid = true
-        } else if (tag === "textarea") {
-          if (!node.hasText) invalid = true
-        }
-      }
-      if (!invalid && isInput && (inputType === "number" || inputType === "range")) {
-        const valRaw = trimCssSep(node.attrs.get("value") ?? "")
-        if (valRaw !== "") {
-          const v = Number(valRaw)
-          if (!Number.isFinite(v)) {
-            invalid = true
-          } else {
-            const minAttr = node.attrs.get("min")
-            const maxAttr = node.attrs.get("max")
-            if (minAttr !== undefined && trimCssSep(minAttr) !== "") {
-              const mn = Number(trimCssSep(minAttr))
-              if (Number.isFinite(mn) && v < mn) invalid = true
-            }
-            if (maxAttr !== undefined && trimCssSep(maxAttr) !== "") {
-              const mx = Number(trimCssSep(maxAttr))
-              if (Number.isFinite(mx) && v > mx) invalid = true
-            }
-          }
-        }
-      }
-      return (pName === "invalid" ? invalid : !invalid) ? "match" : "nomatch"
+      const st = isControlValidState(node)
+      if (st === "none") return "nomatch"
+      return st === pName ? "match" : "nomatch"
     }
     return isDisableable ? "unknown" : "nomatch"
   }
