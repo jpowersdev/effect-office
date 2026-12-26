@@ -1286,9 +1286,13 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const expr = trimCssSep(raw)
     const n = expr.length
     let pos = 0
-    const skipSep = (): void => {
+    const skipSep = (): boolean => {
+      let hadWs = false
       while (pos < n) {
-        if (isCssSep(expr[pos]!)) {
+        if (isCssWs(expr[pos]!)) {
+          hadWs = true
+          pos++
+        } else if (expr[pos] === "\u0000") {
           pos++
         } else if (expr[pos] === "/" && pos + 1 < n && expr[pos + 1] === "*") {
           const end = findAfter(expr, "*/", pos + 2)
@@ -1297,29 +1301,41 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           break
         }
       }
+      return hadWs
     }
-    type MType = "num" | "angle" | "length"
-    const parseSum = (depth: number): MType | undefined => {
+    type Dim = { readonly len: number; readonly ang: number }
+    const dimNum: Dim = { len: 0, ang: 0 }
+    const dimLen: Dim = { len: 1, ang: 0 }
+    const dimAng: Dim = { len: 0, ang: 1 }
+    const sameDim = (a: Dim, b: Dim): boolean => a.len === b.len && a.ang === b.ang
+    const isNumDim = (d: Dim): boolean => d.len === 0 && d.ang === 0
+    const isAngDim = (d: Dim): boolean => d.len === 0 && d.ang === 1
+    const parseSum = (depth: number): Dim | undefined => {
       if (depth > 32) return undefined
-      let left = parseProduct(depth)
+      const left = parseProduct(depth)
       if (left === undefined) return undefined
       while (true) {
-        const beforeWs = pos
-        skipSep()
-        if (pos >= n) break
+        const saved = pos
+        const hadWsBefore = skipSep()
+        if (pos >= n) {
+          pos = saved
+          break
+        }
         const op = expr[pos]!
-        if ((op === "+" || op === "-") && pos > beforeWs && pos + 1 < n && isCssSep(expr[pos + 1]!)) {
+        if ((op === "+" || op === "-") && hadWsBefore) {
           pos++
-          skipSep()
+          const hadWsAfter = skipSep()
+          if (!hadWsAfter) return undefined
           const right = parseProduct(depth)
-          if (right === undefined || right !== left) return undefined
+          if (right === undefined || !sameDim(right, left)) return undefined
         } else {
+          pos = saved
           break
         }
       }
       return left
     }
-    const parseProduct = (depth: number): MType | undefined => {
+    const parseProduct = (depth: number): Dim | undefined => {
       let left = parseVal(depth)
       if (left === undefined) return undefined
       while (true) {
@@ -1335,12 +1351,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           skipSep()
           const right = parseVal(depth)
           if (right === undefined) return undefined
-          if (op === "*") {
-            if (left === "num") left = right
-            else if (right !== "num") return undefined
-          } else {
-            if (right !== "num") return undefined
-          }
+          left = op === "*"
+            ? { len: left.len + right.len, ang: left.ang + right.ang }
+            : { len: left.len - right.len, ang: left.ang - right.ang }
         } else {
           pos = saved
           break
@@ -1348,7 +1361,35 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       return left
     }
-    const parseVal = (depth: number): MType | undefined => {
+    const parseArgs = (depth: number, allowNoneAt02: boolean): ReadonlyArray<Dim | "none"> | undefined => {
+      const args: Array<Dim | "none"> = []
+      while (true) {
+        skipSep()
+        let cur: Dim | "none" | undefined
+        if (allowNoneAt02 && (args.length === 0 || args.length === 2)) {
+          const noneId = readCssIdent(expr, pos)
+          if (noneId !== undefined && Str.toLowerCase(noneId.ident) === "none") {
+            pos = noneId.end
+            cur = "none"
+          }
+        }
+        if (cur === undefined) cur = parseSum(depth + 1)
+        if (cur === undefined) return undefined
+        args.push(cur)
+        skipSep()
+        if (pos >= n) return undefined
+        if (expr[pos] === ")") {
+          pos++
+          return args
+        }
+        if (expr[pos] === ",") {
+          pos++
+          continue
+        }
+        return undefined
+      }
+    }
+    const parseVal = (depth: number): Dim | undefined => {
       skipSep()
       if (pos >= n) return undefined
       if (expr[pos] === "(") {
@@ -1371,61 +1412,119 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         pos += nm[0].length
         if (pos < n && expr[pos] === "%") {
           pos++
-          return "length"
+          return dimLen
         }
         const uId = pos < n ? readCssIdent(expr, pos) : undefined
         if (uId !== undefined) {
           pos = uId.end
           const u = Str.toLowerCase(uId.ident)
-          if (u === "deg" || u === "rad" || u === "grad" || u === "turn") return "angle"
-          if (cssRelativeLengthUnits.has(u) || cssUnitToPtRat(u) !== undefined) return "length"
+          if (u === "deg" || u === "rad" || u === "grad" || u === "turn") return dimAng
+          if (cssRelativeLengthUnits.has(u) || cssUnitToPtRat(u) !== undefined) return dimLen
           return undefined
         }
-        return "num"
+        return dimNum
       }
       const id = readCssIdent(expr, pos)
       if (id === undefined) return undefined
       const low = Str.toLowerCase(id.ident)
       if (id.end < n && expr[id.end] === "(") {
-        if (low !== "calc" && low !== "min" && low !== "max" && low !== "clamp") return undefined
         pos = id.end + 1
-        let argType: MType | undefined
-        let argCount = 0
-        while (true) {
+        if (low === "calc") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 1 || args[0] === "none") return undefined
+          return args[0]
+        }
+        if (low === "min" || low === "max" || low === "hypot") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length < 1 || args[0] === "none") return undefined
+          const first = args[0]!
+          for (let ai = 1; ai < args.length; ai++) {
+            const a = args[ai]!
+            if (a === "none" || !sameDim(a, first)) return undefined
+          }
+          return first
+        }
+        if (low === "clamp") {
+          const args = parseArgs(depth, true)
+          if (args === undefined || args.length !== 3 || args[1] === "none") return undefined
+          const mid = args[1]!
+          if (args[0] !== "none" && !sameDim(args[0]!, mid)) return undefined
+          if (args[2] !== "none" && !sameDim(args[2]!, mid)) return undefined
+          return mid
+        }
+        if (low === "round") {
           skipSep()
-          let cur: MType | "none" | undefined
-          if (low === "clamp" && (argCount === 0 || argCount === 2)) {
-            const noneId = readCssIdent(expr, pos)
-            if (noneId !== undefined && Str.toLowerCase(noneId.ident) === "none") {
-              pos = noneId.end
-              cur = "none"
+          const stratId = readCssIdent(expr, pos)
+          if (stratId !== undefined) {
+            const sk = Str.toLowerCase(stratId.ident)
+            if (sk === "nearest" || sk === "up" || sk === "down" || sk === "to-zero") {
+              pos = stratId.end
+              skipSep()
+              if (pos >= n || expr[pos] !== ",") return undefined
+              pos++
             }
           }
-          if (cur === undefined) cur = parseSum(depth + 1)
-          if (cur === undefined) return undefined
-          if (cur !== "none") {
-            if (argType === undefined) argType = cur
-            else if (argType !== cur) return undefined
-          }
-          argCount++
-          skipSep()
-          if (pos >= n) return undefined
-          if (expr[pos] === ")") {
-            pos++
-            break
-          }
-          if (expr[pos] === "," && low !== "calc") {
-            pos++
-            continue
-          }
-          return undefined
+          const args = parseArgs(depth, false)
+          if (args === undefined || (args.length !== 1 && args.length !== 2)) return undefined
+          const a0 = args[0]!
+          if (a0 === "none") return undefined
+          if (args.length === 1) return isNumDim(a0) ? dimNum : undefined
+          const a1 = args[1]!
+          if (a1 === "none" || !sameDim(a0, a1)) return undefined
+          return a0
         }
-        if (low === "clamp" && argCount !== 3) return undefined
-        return argType
+        if (low === "mod" || low === "rem") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 2 || args[0] === "none" || args[1] === "none") return undefined
+          return sameDim(args[0]!, args[1]!) ? args[0]! : undefined
+        }
+        if (low === "abs") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 1 || args[0] === "none") return undefined
+          return args[0]!
+        }
+        if (low === "sign") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 1 || args[0] === "none") return undefined
+          return dimNum
+        }
+        if (low === "sqrt" || low === "exp") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 1 || args[0] === "none") return undefined
+          return isNumDim(args[0]!) ? dimNum : undefined
+        }
+        if (low === "pow") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 2 || args[0] === "none" || args[1] === "none") return undefined
+          return isNumDim(args[0]!) && isNumDim(args[1]!) ? dimNum : undefined
+        }
+        if (low === "log") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || (args.length !== 1 && args.length !== 2)) return undefined
+          if (args[0] === "none" || !isNumDim(args[0]!)) return undefined
+          if (args.length === 2 && (args[1] === "none" || !isNumDim(args[1]!))) return undefined
+          return dimNum
+        }
+        if (low === "sin" || low === "cos" || low === "tan") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 1 || args[0] === "none") return undefined
+          return isNumDim(args[0]!) || isAngDim(args[0]!) ? dimNum : undefined
+        }
+        if (low === "asin" || low === "acos" || low === "atan") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 1 || args[0] === "none") return undefined
+          return isNumDim(args[0]!) ? dimAng : undefined
+        }
+        if (low === "atan2") {
+          const args = parseArgs(depth, false)
+          if (args === undefined || args.length !== 2 || args[0] === "none" || args[1] === "none") return undefined
+          return sameDim(args[0]!, args[1]!) ? dimAng : undefined
+        }
+        return undefined
       }
       if (low === "pi" || low === "e" || low === "infinity" || low === "-infinity" || low === "nan") {
         pos = id.end
-        return "num"
+        return dimNum
       }
       return undefined
     }
@@ -1433,7 +1532,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (id === undefined || id.end >= n || expr[id.end] !== "(") return undefined
     const res = parseVal(0)
     skipSep()
-    return pos === n ? res : undefined
+    if (pos !== n || res === undefined) return undefined
+    if (res.len === 0 && res.ang === 0) return "num"
+    if (res.len === 1 && res.ang === 0) return "length"
+    if (res.len === 0 && res.ang === 1) return "angle"
+    return undefined
   }
   const parseFontShorthandSize = (valStr: string): number | "unknown" | undefined => {
     type FontTok =
