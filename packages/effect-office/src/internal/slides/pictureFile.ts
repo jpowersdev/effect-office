@@ -977,8 +977,8 @@ const evalCssMathPx = (
           if (v0 < 0 || Object.is(v0, -0)) {
             const eb = evalConst(node.args[1]!)
             if (eb !== undefined) {
-              if (eb[1] !== 1n) return v0 < 0 && Number.isFinite(v0) ? NaN : Math.pow(v0, v1!)
               const mag = Math.pow(Object.is(v0, -0) ? 0 : -v0, v1!)
+              if (eb[1] !== 1n) return v0 < 0 && Number.isFinite(v0) ? NaN : mag
               return (eb[0] & 1n) === 1n ? -mag : mag
             }
           }
