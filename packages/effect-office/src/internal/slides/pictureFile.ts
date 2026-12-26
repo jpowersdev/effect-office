@@ -968,21 +968,25 @@ const evalCssMathPx = (
             const sameSign = (v0 > 0 || Object.is(v0, 0)) ? b > 0 : b < 0
             return sameSign ? v0 : NaN
           }
-          return v0 - b * Math.floor(v0 / b)
+          const r = v0 - b * Math.floor(v0 / b)
+          return r === 0 ? (b < 0 ? -0 : 0) : r
         }
         case "rem":
           return v0 % v1!
         case "pow": {
           if (Number.isNaN(v0) || Number.isNaN(v1!)) return NaN
+          const eb = evalConst(node.args[1]!)
+          const expVal = v1! === 0 && eb !== undefined && eb[0] !== 0n
+            ? (eb[0] > 0n ? Number.MIN_VALUE : -Number.MIN_VALUE)
+            : v1!
           if (v0 < 0 || Object.is(v0, -0)) {
-            const eb = evalConst(node.args[1]!)
             if (eb !== undefined) {
-              const mag = Math.pow(Object.is(v0, -0) ? 0 : -v0, v1!)
+              const mag = Math.pow(Object.is(v0, -0) ? 0 : -v0, expVal)
               if (eb[1] !== 1n) return v0 < 0 && Number.isFinite(v0) ? NaN : mag
               return (eb[0] & 1n) === 1n ? -mag : mag
             }
           }
-          return Math.pow(v0, v1!)
+          return Math.pow(v0, expVal)
         }
         case "sqrt":
           return Math.sqrt(v0)
