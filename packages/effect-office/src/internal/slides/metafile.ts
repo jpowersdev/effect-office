@@ -4551,17 +4551,28 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     readonly vey: number
   }
   const defs: Array<string> = []
-  const wmfClips: Array<{
-    readonly id: string
-    readonly prevId: string | undefined
-    readonly l: number
-    readonly t: number
-    readonly r: number
-    readonly b: number
-    readonly win: WmfWin | undefined
-    readonly org: readonly [number, number]
-    readonly vorg: readonly [number, number]
-  }> = []
+  const wmfClips: Array<
+    | {
+      readonly kind: "intersect"
+      readonly id: string
+      readonly prevId: string | undefined
+      readonly l: number
+      readonly t: number
+      readonly r: number
+      readonly b: number
+      readonly win: WmfWin | undefined
+      readonly org: readonly [number, number]
+      readonly vorg: readonly [number, number]
+    }
+    | {
+      readonly kind: "offset"
+      readonly id: string
+      readonly prevId: string
+      readonly dx: number
+      readonly dy: number
+      readonly win: WmfWin | undefined
+    }
+  > = []
   const body: Array<
     {
       readonly el: string
@@ -4668,42 +4679,6 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }
   }
 
-  const remapWmfClipRect = (
-    oldWx: number,
-    oldWy: number,
-    oldWex: number,
-    oldWey: number,
-    oldVx: number,
-    oldVy: number,
-    oldVex: number,
-    oldVey: number
-  ): void => {
-    if (state.clipRect === undefined) return
-    if (oldWex === 0 || oldWey === 0 || state.wex === 0 || state.wey === 0) {
-      state.clipRect = undefined
-      return
-    }
-    const oldSx = hasViewportTransform ? oldVex / oldWex : 1 / oldWex
-    const oldSy = hasViewportTransform ? oldVey / oldWey : 1 / oldWey
-    const newSx = hasViewportTransform ? state.vex / state.wex : 1 / state.wex
-    const newSy = hasViewportTransform ? state.vey / state.wey : 1 / state.wey
-    if (oldSx === 0 || oldSy === 0 || newSx === 0 || newSy === 0) {
-      state.clipRect = undefined
-      return
-    }
-    const oVx = hasViewportTransform ? oldVx : 0
-    const oVy = hasViewportTransform ? oldVy : 0
-    const nVx = hasViewportTransform ? state.vx : 0
-    const nVy = hasViewportTransform ? state.vy : 0
-    const mapX = (x: number): number => ((x - oldWx) * oldSx + oVx - nVx) / newSx + state.wx
-    const mapY = (y: number): number => ((y - oldWy) * oldSy + oVy - nVy) / newSy + state.wy
-    const x1 = mapX(state.clipRect[0])
-    const y1 = mapY(state.clipRect[1])
-    const x2 = mapX(state.clipRect[2])
-    const y2 = mapY(state.clipRect[3])
-    state.clipRect = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
-  }
-
   let safety = 0
   while (off + 6 <= bytes.length && safety++ < 200_000) {
     const rsizeWords = view.getUint32(off, true)
@@ -4744,23 +4719,20 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x020b: // META_SETWINDOWORG
         if (rsize >= 10) {
-          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wy = view.getInt16(p, true)
           state.wx = view.getInt16(p + 2, true)
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+          state.clipRect = undefined
         }
         break
       case 0x020f: // META_OFFSETWINDOWORG
         if (rsize >= 10) {
-          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wy += view.getInt16(p, true)
           state.wx += view.getInt16(p + 2, true)
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+          state.clipRect = undefined
         }
         break
       case 0x020c: // META_SETWINDOWEXT
         if (rsize >= 10) {
-          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wey = view.getInt16(p, true)
           state.wex = view.getInt16(p + 2, true)
           if (!state.hasViewportExt) {
@@ -4768,35 +4740,32 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.vex = state.wex
           }
           state.hasWindowExt = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+          state.clipRect = undefined
         }
         break
       case 0x020d: // META_SETVIEWPORTORG
         if (rsize >= 10) {
-          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.vy = view.getInt16(p, true)
           state.vx = view.getInt16(p + 2, true)
           hasViewportTransform = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+          state.clipRect = undefined
         }
         break
       case 0x0211: // META_OFFSETVIEWPORTORG
         if (rsize >= 10) {
-          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.vy += view.getInt16(p, true)
           state.vx += view.getInt16(p + 2, true)
           hasViewportTransform = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+          state.clipRect = undefined
         }
         break
       case 0x020e: // META_SETVIEWPORTEXT
         if (rsize >= 10) {
-          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.vey = view.getInt16(p, true)
           state.vex = view.getInt16(p + 2, true)
           state.hasViewportExt = true
           hasViewportTransform = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+          state.clipRect = undefined
         }
         break
       case 0x0412: // META_SCALEVIEWPORTEXT
@@ -4806,12 +4775,11 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const xd = view.getInt16(p + 4, true)
           const xn = view.getInt16(p + 6, true)
           if (xd !== 0 && yd !== 0) {
-            const { vex, vey, vx, vy, wex, wey, wx, wy } = state
             state.vex = Math.trunc(state.vex * xn / xd)
             state.vey = Math.trunc(state.vey * yn / yd)
             state.hasViewportExt = true
             hasViewportTransform = true
-            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+            state.clipRect = undefined
           }
         }
         break
@@ -4822,14 +4790,13 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const xd = view.getInt16(p + 4, true)
           const xn = view.getInt16(p + 6, true)
           if (xd !== 0 && yd !== 0) {
-            const { vex, vey, vx, vy, wex, wey, wx, wy } = state
             state.wex = Math.trunc(state.wex * xn / xd)
             state.wey = Math.trunc(state.wey * yn / yd)
             if (!state.hasViewportExt) {
               state.vex = state.wex
               state.vey = state.wey
             }
-            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
+            state.clipRect = undefined
           }
         }
         break
@@ -5036,6 +5003,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             : undefined
           const id = `c${clipCount++}`
           wmfClips.push({
+            kind: "intersect",
             id,
             prevId: state.clipId,
             l,
@@ -5059,15 +5027,18 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         }
         break
       case 0x0220: // META_OFFSETCLIPRGN
-        if (rsize >= 10 && state.clipId !== undefined && state.clipRect !== undefined) {
+        if (rsize >= 10 && state.clipId !== undefined) {
           const dy = view.getInt16(p, true)
           const dx = view.getInt16(p + 2, true)
           if (dx !== 0 || dy !== 0) {
-            const l = state.clipRect[0] + dx
-            const t = state.clipRect[1] + dy
-            const r = state.clipRect[2] + dx
-            const b = state.clipRect[3] + dy
-            state.clipRect = [l, t, r, b]
+            if (state.clipRect !== undefined) {
+              state.clipRect = [
+                state.clipRect[0] + dx,
+                state.clipRect[1] + dy,
+                state.clipRect[2] + dx,
+                state.clipRect[3] + dy
+              ]
+            }
             const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
               ? {
                 wx: state.wx,
@@ -5081,17 +5052,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
               : undefined
             const id = `c${clipCount++}`
-            wmfClips.push({
-              id,
-              prevId: undefined,
-              l,
-              t,
-              r,
-              b,
-              win,
-              org: [state.wx, state.wy],
-              vorg: [state.vx, state.vy]
-            })
+            wmfClips.push({ kind: "offset", id, prevId: state.clipId, dx, dy, win })
             state.clipId = id
           }
         }
@@ -5283,6 +5244,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
                   : undefined
                 const cid = `c${clipCount++}`
                 wmfClips.push({
+                  kind: "intersect",
                   id: cid,
                   prevId: state.clipId,
                   l: clipRect[0],
@@ -5453,33 +5415,60 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     : Math.max(1, vbH * 0.75)
 
   if (body.length === 0) return undefined
+  const resolvedWmfClips = new Map<string, readonly [number, number, number, number]>()
   for (const clip of wmfClips) {
-    let cl = clip.l
-    let ct = clip.t
-    let cr = clip.r
-    let cb = clip.b
-    if (clip.win !== undefined) {
-      const sx = hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex
-      const sy = hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey
-      const tx = hasViewportTransform ? clip.win.vx - clip.win.wx * sx : vbX - clip.win.wx * sx
-      const ty = hasViewportTransform ? clip.win.vy - clip.win.wy * sy : vbY - clip.win.wy * sy
-      const x1 = cl * sx + tx
-      const x2 = cr * sx + tx
-      const y1 = ct * sy + ty
-      const y2 = cb * sy + ty
-      cl = Math.min(x1, x2)
-      cr = Math.max(x1, x2)
-      ct = Math.min(y1, y2)
-      cb = Math.max(y1, y2)
-    } else if (clip.org[0] !== 0 || clip.org[1] !== 0 || clip.vorg[0] !== 0 || clip.vorg[1] !== 0) {
-      cl += clip.vorg[0] - clip.org[0]
-      cr += clip.vorg[0] - clip.org[0]
-      ct += clip.vorg[1] - clip.org[1]
-      cb += clip.vorg[1] - clip.org[1]
+    let cl: number
+    let ct: number
+    let cr: number
+    let cb: number
+    if (clip.kind === "offset") {
+      const prev = resolvedWmfClips.get(clip.prevId)
+      if (prev === undefined) continue
+      const sx = clip.win !== undefined ? (hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex) : 1
+      const sy = clip.win !== undefined ? (hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey) : 1
+      cl = prev[0] + clip.dx * sx
+      ct = prev[1] + clip.dy * sy
+      cr = prev[2] + clip.dx * sx
+      cb = prev[3] + clip.dy * sy
+    } else {
+      cl = clip.l
+      ct = clip.t
+      cr = clip.r
+      cb = clip.b
+      if (clip.win !== undefined) {
+        const sx = hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex
+        const sy = hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey
+        const tx = hasViewportTransform ? clip.win.vx - clip.win.wx * sx : vbX - clip.win.wx * sx
+        const ty = hasViewportTransform ? clip.win.vy - clip.win.wy * sy : vbY - clip.win.wy * sy
+        const x1 = cl * sx + tx
+        const x2 = cr * sx + tx
+        const y1 = ct * sy + ty
+        const y2 = cb * sy + ty
+        cl = Math.min(x1, x2)
+        cr = Math.max(x1, x2)
+        ct = Math.min(y1, y2)
+        cb = Math.max(y1, y2)
+      } else if (clip.org[0] !== 0 || clip.org[1] !== 0 || clip.vorg[0] !== 0 || clip.vorg[1] !== 0) {
+        cl += clip.vorg[0] - clip.org[0]
+        cr += clip.vorg[0] - clip.org[0]
+        ct += clip.vorg[1] - clip.org[1]
+        cb += clip.vorg[1] - clip.org[1]
+      }
+      if (clip.prevId !== undefined) {
+        const prev = resolvedWmfClips.get(clip.prevId)
+        if (prev !== undefined) {
+          cl = Math.max(cl, prev[0])
+          ct = Math.max(ct, prev[1])
+          const minR = Math.min(cr, prev[2])
+          const minB = Math.min(cb, prev[3])
+          cr = minR < cl ? cl : minR
+          cb = minB < ct ? ct : minB
+        }
+      }
     }
-    const prevAttr = clip.prevId === undefined ? "" : ` clip-path="url(#${clip.prevId})"`
+    resolvedWmfClips.set(clip.id, [cl, ct, cr, cb])
     defs.push(
-      `<clipPath id="${clip.id}"${prevAttr}><rect x="${shown(cl)}" y="${shown(ct)}" width="${
+      `<clipPath id="${clip.id}"><rect x="${shown(cl)}" y="${shown(ct)}" width="${
         shown(Math.max(0, cr - cl))
       }" height="${shown(Math.max(0, cb - ct))}"/></clipPath>`
     )
