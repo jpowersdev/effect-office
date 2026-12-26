@@ -467,16 +467,19 @@ const drawAnchoredText = Effect.fnUntraced(function*(
   const h = Math.max(1, options.height)
   const ax = options.anchorX ?? "center"
   const ay = options.anchorY ?? "middle"
-  const bx = ax === "left" ? options.x : ax === "right" ? options.x - w : options.x - w / 2
-  const by = ay === "top" ? options.y : ay === "bottom" ? options.y - h : options.y - h / 2
   const angle = options.angle ?? 0
   if (Math.abs(angle) < 0.01) {
+    const bx = ax === "left" ? options.x : ax === "right" ? options.x - w : options.x - w / 2
+    const by = ay === "top" ? options.y : ay === "bottom" ? options.y - h : options.y - h / 2
     return yield* drawText(canvas, body, { x: bx, y: by, width: w, height: h }, 0)
   }
   const drawn = yield* drawText(canvas, body, { x: -w / 2, y: -h / 2, width: w, height: h }, angle)
   if (drawn === "") return ""
-  const cx = bx + w / 2
-  const cy = by + h / 2
+  const rad = Math.abs(angle) * Math.PI / 180
+  const rotW = w * Math.cos(rad) + h * Math.sin(rad)
+  const rotH = w * Math.sin(rad) + h * Math.cos(rad)
+  const cx = ax === "left" ? options.x + rotW / 2 : ax === "right" ? options.x - rotW / 2 : options.x
+  const cy = ay === "top" ? options.y + rotH / 2 : ay === "bottom" ? options.y - rotH / 2 : options.y
   return `<g transform="translate(${shown(cx)} ${shown(cy)}) rotate(${shown(angle)})">${drawn}</g>`
 })
 
@@ -3021,12 +3024,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           } else {
             const x = plotRect.x + frac * plotRect.width
             const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
+            const diagRot = rot !== 0 && Math.abs(Math.abs(rot) - 90) >= 1
             const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
               x,
               y: ly,
               width: lbl.w + 4,
               height: lbl.h + 2,
-              anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
+              anchorX: diagRot ? (rot < 0 ? "right" : "left") : "center",
               anchorY: labelSide === "t" ? "bottom" : "top",
               angle: rot
             })
@@ -3053,12 +3057,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           } else {
             const x = catPos(i, count, axis, false)
             const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
+            const diagRot = rot !== 0 && Math.abs(Math.abs(rot) - 90) >= 1
             const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
               x,
               y: ly,
               width: lbl.w + 4,
               height: lbl.h + 2,
-              anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
+              anchorX: diagRot ? (rot < 0 ? "right" : "left") : "center",
               anchorY: labelSide === "t" ? "bottom" : "top",
               angle: rot
             })
