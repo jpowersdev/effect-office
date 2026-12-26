@@ -950,10 +950,10 @@ const svgLengthPx = (raw: string | undefined): number | undefined => {
   return Number.isFinite(res) && res > 0 ? res : undefined
 }
 
-const decodeXmlChars = (s: string | undefined): string | undefined => {
+const decodeXmlChars = (s: string | undefined, isTextContent = false): string | undefined => {
   if (s === undefined) return undefined
-  // XML 1.0 §3.3.3 Attribute-Value Normalization: literal CR/LF/TAB become space BEFORE entity expansion
-  const norm = Str.replace(/\r\n|[\r\n\t]/g, " ")(s)
+  // XML 1.0 §3.3.3 Attribute-Value Normalization vs §2.11 End-of-Line Handling for element text
+  const norm = isTextContent ? Str.replace(/\r\n|\r/g, "\n")(s) : Str.replace(/\r\n|[\r\n\t]/g, " ")(s)
   if (!Str.includes("&")(norm)) return norm
   const re = /&(?:#(?:x([0-9a-f]+)|(\d+))|(quot|apos|amp|lt|gt));/gi
   const out: Array<string> = []
@@ -1342,6 +1342,55 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (depth !== 0) return undefined
     return { inner: Str.slice(openIdx + 1, j - 1)(s), end: j }
   }
+  const asciiLower = (s: string): string => {
+    const out: Array<string> = []
+    for (let k = 0; k < s.length; k++) {
+      const ch = s[k]!
+      out.push(ch >= "A" && ch <= "Z" ? Str.toLowerCase(ch) : ch)
+    }
+    return Arr.join(out, "")
+  }
+  const parseAnPlusB = (raw: string): readonly [number, number] | undefined => {
+    const s = Str.toLowerCase(trimCssSep(stripCssComments(raw, "")))
+    if (s === "") return undefined
+    if (s === "odd") return [2, 1]
+    if (s === "even") return [2, 0]
+    if (/^[+-]?\d+$/.test(s)) return [0, Number(s)]
+    const m = /^([+-]?\d*)n(?:[ \t\r\n\f]*([+-])[ \t\r\n\f]*(\d+))?$/.exec(s)
+    if (m === null) return undefined
+    const aStr = m[1]!
+    const a = aStr === "" || aStr === "+" ? 1 : aStr === "-" ? -1 : Number(aStr)
+    const b = m[2] !== undefined ? (m[2] === "-" ? -Number(m[3]!) : Number(m[3]!)) : 0
+    return [a, b]
+  }
+  const matchesAnPlusBOne = (ab: readonly [number, number]): boolean => {
+    const [a, b] = ab
+    if (a === 0) return b === 1
+    const diff = 1 - b
+    return diff % a === 0 && diff / a >= 0
+  }
+  const splitNthOf = (inner: string): { readonly anb: string; readonly ofSel: string | undefined } => {
+    let i = 0
+    const n = inner.length
+    while (i < n) {
+      const ch = inner[i]!
+      if (ch === "/" && i + 1 < n && inner[i + 1] === "*") {
+        const end = findAfter(inner, "*/", i + 2)
+        i = end < 0 ? n : end + 2
+      } else if (isCssWs(ch)) {
+        const wsStart = i
+        while (i < n && isCssWs(inner[i]!)) i++
+        if (
+          i + 2 <= n && Str.toLowerCase(Str.slice(i, i + 2)(inner)) === "of" && (i + 2 === n || isCssWs(inner[i + 2]!))
+        ) {
+          return { anb: Str.slice(0, wsStart)(inner), ofSel: Str.slice(i + 2)(inner) }
+        }
+      } else {
+        i++
+      }
+    }
+    return { anb: inner, ofSel: undefined }
+  }
   const parseAttrSelector = (
     s: string,
     openIdx: number,
@@ -1353,7 +1402,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       readonly op: string | undefined
       readonly val: string | undefined
       readonly ci: boolean
-      readonly nsOk: boolean
+      readonly nsMode: "none" | "any" | "prefix"
+      readonly nsUri: string | undefined
     }
     | undefined =>
   {
@@ -1381,13 +1431,15 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     skipWs()
     if (j >= n || s[j] === "]") return undefined
     let name: string
-    let nsOk = true
+    let nsMode: "none" | "any" | "prefix" = "none"
+    let nsUri: string | undefined
     if (s[j] === "*") {
       const afterStar = skipComm(j + 1)
       if (afterStar >= n || s[afterStar] !== "|") return undefined
       const loc = readCssIdent(s, skipComm(afterStar + 1))
       if (loc === undefined) return undefined
       name = loc.ident
+      nsMode = "any"
       j = loc.end
     } else if (s[j] === "|") {
       const loc = readCssIdent(s, skipComm(j + 1))
@@ -1399,11 +1451,13 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (attrId === undefined) return undefined
       const afterId = skipComm(attrId.end)
       if (afterId < n && s[afterId] === "|" && s[afterId + 1] !== "=") {
-        if (!cssNsPrefixes.has(attrId.ident)) return undefined
+        const uri = cssNsPrefixes.get(attrId.ident)
+        if (uri === undefined) return undefined
         const loc = readCssIdent(s, skipComm(afterId + 1))
         if (loc === undefined) return undefined
         name = loc.ident
-        nsOk = false
+        nsMode = "prefix"
+        nsUri = uri
         j = loc.end
       } else {
         name = attrId.ident
@@ -1412,7 +1466,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     skipWs()
     if (j < n && s[j] === "]") {
-      return { end: j + 1, name, op: undefined, val: undefined, ci: false, nsOk }
+      return { end: j + 1, name, op: undefined, val: undefined, ci: false, nsMode, nsUri }
     }
     let op: string | undefined
     if (j < n && s[j] === "=") {
@@ -1436,10 +1490,32 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       let closedQ = false
       while (j < n) {
         const sc = s[j]!
+        if (sc === "\n" || sc === "\r" || sc === "\f") return undefined
         j++
-        if (sc === "\\" && j < n) {
-          parts.push(s[j]!)
-          j++
+        if (sc === "\\") {
+          if (j >= n) return undefined
+          const next = s[j]!
+          if (next === "\r" && j + 1 < n && s[j + 1] === "\n") {
+            j += 2
+          } else if (next === "\n" || next === "\r" || next === "\f") {
+            j++
+          } else {
+            const hexMatch = /^[0-9a-fA-F]{1,6}/.exec(Str.slice(j, j + 6)(s))
+            if (hexMatch !== null) {
+              const cp = Number.parseInt(hexMatch[0], 16)
+              parts.push(
+                cp > 0 && cp <= 0x10ffff && !Num.between(cp, { minimum: 0xd800, maximum: 0xdfff })
+                  ? String.fromCodePoint(cp)
+                  : "\ufffd"
+              )
+              j += hexMatch[0].length
+              if (j < n && s[j] === "\r" && j + 1 < n && s[j + 1] === "\n") j += 2
+              else if (j < n && isCssWs(s[j]!)) j++
+            } else {
+              parts.push(next)
+              j++
+            }
+          }
         } else if (sc === q) {
           closedQ = true
           break
@@ -1467,38 +1543,66 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       skipWs()
     }
     if (j >= n || s[j] !== "]") return undefined
-    return { end: j + 1, name, op, val, ci, nsOk }
+    return { end: j + 1, name, op, val, ci, nsMode, nsUri }
+  }
+  const svgRootNsPrefixes: Record<string, string> = { xml: "http://www.w3.org/XML/1998/namespace" }
+  for (const [k, v] of svgAttrs.entries()) {
+    if (Str.startsWith("xmlns:")(k)) svgRootNsPrefixes[Str.slice(6)(k)] = v
+  }
+  const matchAttrVal = (actual: string, op: string | undefined, val: string | undefined, ci: boolean): boolean => {
+    if (op === undefined) return true
+    const a = ci ? asciiLower(actual) : actual
+    const v = ci ? asciiLower(val ?? "") : (val ?? "")
+    if (op === "=") return a === v
+    if (op === "~=") {
+      return v !== "" && !/[ \t\r\n\f]/.test(v) && Arr.some(Str.split(/[ \t\r\n\f]+/)(a), (p) => p === v)
+    }
+    if (op === "|=") return a === v || Str.startsWith(`${v}-`)(a)
+    if (op === "^=") return v !== "" && Str.startsWith(v)(a)
+    if (op === "$=") return v !== "" && Str.endsWith(v)(a)
+    if (op === "*=") return v !== "" && Str.includes(v)(a)
+    return false
   }
   const matchAttrSelector = (parsed: {
     readonly name: string
     readonly op: string | undefined
     readonly val: string | undefined
     readonly ci: boolean
-    readonly nsOk: boolean
+    readonly nsMode: "none" | "any" | "prefix"
+    readonly nsUri: string | undefined
   }): boolean => {
-    if (!parsed.nsOk) return false
-    const actual = svgAttrs.get(parsed.name)
-    if (actual === undefined) return false
-    if (parsed.op === undefined) return true
-    const a = parsed.ci ? Str.toLowerCase(actual) : actual
-    const v = parsed.ci ? Str.toLowerCase(parsed.val ?? "") : (parsed.val ?? "")
-    if (parsed.op === "=") return a === v
-    if (parsed.op === "~=") {
-      return v !== "" && !/[ \t\r\n\f]/.test(v) && Arr.some(Str.split(/[ \t\r\n\f]+/)(a), (p) => p === v)
+    if (parsed.nsMode === "none") {
+      const actual = svgAttrs.get(parsed.name)
+      return actual !== undefined && matchAttrVal(actual, parsed.op, parsed.val, parsed.ci)
     }
-    if (parsed.op === "|=") return a === v || Str.startsWith(`${v}-`)(a)
-    if (parsed.op === "^=") return v !== "" && Str.startsWith(v)(a)
-    if (parsed.op === "$=") return v !== "" && Str.endsWith(v)(a)
-    if (parsed.op === "*=") return v !== "" && Str.includes(v)(a)
+    for (const [k, actual] of svgAttrs.entries()) {
+      const colonIdx = Str.indexOf(":")(k)
+      if (Option.isNone(colonIdx)) {
+        if (parsed.nsMode === "any" && k === parsed.name && matchAttrVal(actual, parsed.op, parsed.val, parsed.ci)) {
+          return true
+        }
+      } else {
+        const pfx = Str.slice(0, colonIdx.value)(k)
+        const loc = Str.slice(colonIdx.value + 1)(k)
+        if (loc !== parsed.name) continue
+        if (parsed.nsMode === "any" || svgRootNsPrefixes[pfx] === parsed.nsUri) {
+          if (matchAttrVal(actual, parsed.op, parsed.val, parsed.ci)) return true
+        }
+      }
+    }
     return false
   }
-  const matchRootSelector = (
+  type RootMatchResult =
+    | { readonly _tag: "match"; readonly spec: readonly [number, number, number] }
+    | { readonly _tag: "nomatch" }
+    | { readonly _tag: "unknown" }
+  const evalRootSelector = (
     selRaw: string,
     defaultCssNs: string | undefined,
     cssNsPrefixes: ReadonlyMap<string, string>,
     nesting = 0
-  ): readonly [number, number, number] | undefined => {
-    if (nesting > 16) return undefined
+  ): RootMatchResult => {
+    if (nesting > 16) return { _tag: "unknown" }
     const svgNs = "http://www.w3.org/2000/svg"
     const n = selRaw.length
     let i = 0
@@ -1519,7 +1623,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
     skipWsAndComments()
-    if (i >= n) return undefined
+    if (i >= n) return { _tag: "nomatch" }
     const skipCommentsFrom = (k: number): number => {
       let j = k
       while (j + 1 < n && selRaw[j] === "/" && selRaw[j + 1] === "*") {
@@ -1536,22 +1640,25 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let hasExplicitNs = false
     let hasTypeOrUniv = false
     let hasSub = false
+    let hasUnknown = false
     while (i < n) {
       const ch = selRaw[i]!
       if (isCssWs(ch)) {
         skipWsAndComments()
-        if (i !== n || !matchedAny) return undefined
-        if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return undefined
-        return [ids, cls, types]
+        if (i !== n) return { _tag: "nomatch" }
+        if (!matchedAny) return { _tag: "nomatch" }
+        if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return { _tag: "nomatch" }
+        return hasUnknown ? { _tag: "unknown" } : { _tag: "match", spec: [ids, cls, types] }
       }
       if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
         const end = findAfter(selRaw, "*/", i + 2)
-        if (end < 0) return undefined
+        if (end < 0) return { _tag: "nomatch" }
         i = end + 2
         continue
       }
+      if (ch === ">" || ch === "+" || ch === "~") return { _tag: "nomatch" }
       if (ch === "*") {
-        if (hasTypeOrUniv || hasSub) return undefined
+        if (hasTypeOrUniv || hasSub) return { _tag: "nomatch" }
         hasTypeOrUniv = true
         const afterStar = skipCommentsFrom(i + 1)
         if (afterStar < n && selRaw[afterStar] === "|") {
@@ -1562,56 +1669,108 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             matchedAny = true
           } else {
             const t = readCssIdent(selRaw, i)
-            if (t === undefined || t.ident !== "svg") return undefined
+            if (t === undefined || t.ident !== "svg") return { _tag: "nomatch" }
             types++
             i = t.end
             matchedAny = true
           }
           continue
         }
-        if (defaultCssNs !== undefined && defaultCssNs !== svgNs) return undefined
+        if (defaultCssNs !== undefined && defaultCssNs !== svgNs) return { _tag: "nomatch" }
         i++
         matchedAny = true
       } else if (ch === "|") {
-        return undefined
+        return { _tag: "nomatch" }
       } else if (ch === "[") {
         const parsedAttr = parseAttrSelector(selRaw, i, cssNsPrefixes)
-        if (parsedAttr === undefined || !matchAttrSelector(parsedAttr)) return undefined
+        if (parsedAttr === undefined || !matchAttrSelector(parsedAttr)) return { _tag: "nomatch" }
         cls++
         hasSub = true
         i = parsedAttr.end
         matchedAny = true
       } else if (ch === "#") {
         const id = readCssIdent(selRaw, i + 1)
-        if (id === undefined || svgId === undefined || id.ident !== svgId) return undefined
+        if (id === undefined || svgId === undefined || id.ident !== svgId) return { _tag: "nomatch" }
         ids++
         hasSub = true
         i = id.end
         matchedAny = true
       } else if (ch === ".") {
         const c = readCssIdent(selRaw, skipCommentsFrom(i + 1))
-        if (c === undefined || !svgClasses.has(c.ident)) return undefined
+        if (c === undefined || !svgClasses.has(c.ident)) return { _tag: "nomatch" }
         cls++
         hasSub = true
         i = c.end
         matchedAny = true
       } else if (ch === ":") {
-        const pStart = skipCommentsFrom(i + 1)
+        let pStart = skipCommentsFrom(i + 1)
+        const isDouble = pStart < n && selRaw[pStart] === ":"
+        if (isDouble) pStart = skipCommentsFrom(pStart + 1)
         const p = readCssIdent(selRaw, pStart)
-        if (p === undefined) return undefined
+        if (p === undefined) return { _tag: "nomatch" }
         const pName = Str.toLowerCase(p.ident)
-        if (pName === "root" && (p.end >= n || selRaw[p.end] !== "(")) {
+        const isFunc = p.end < n && selRaw[p.end] === "("
+        if (isDouble) return { _tag: "nomatch" }
+        if (
+          !isFunc && (
+            pName === "root" || pName === "first-child" || pName === "last-child" || pName === "only-child" ||
+            pName === "first-of-type" || pName === "last-of-type" || pName === "only-of-type"
+          )
+        ) {
           cls++
           hasSub = true
           i = p.end
           matchedAny = true
-        } else if ((pName === "is" || pName === "where") && p.end < n && selRaw[p.end] === "(") {
+        } else if (
+          isFunc && (
+            pName === "nth-child" || pName === "nth-last-child" || pName === "nth-of-type" ||
+            pName === "nth-last-of-type"
+          )
+        ) {
           const paren = readBalancedParens(selRaw, p.end)
-          if (paren === undefined) return undefined
+          if (paren === undefined) return { _tag: "nomatch" }
+          const { anb, ofSel } = pName === "nth-child" || pName === "nth-last-child"
+            ? splitNthOf(paren.inner)
+            : { anb: paren.inner, ofSel: undefined }
+          const ab = parseAnPlusB(anb)
+          if (ab === undefined || !matchesAnPlusBOne(ab)) return { _tag: "nomatch" }
+          cls++
+          if (ofSel !== undefined) {
+            let anyOfMatch = false
+            let anyOfUnknown = false
+            let maxOfSpec: readonly [number, number, number] = [0, 0, 0]
+            for (const arg of splitCssSelectors(ofSel)) {
+              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+              if (s === undefined) return { _tag: "nomatch" }
+              if (
+                s[0] > maxOfSpec[0] ||
+                (s[0] === maxOfSpec[0] && (s[1] > maxOfSpec[1] || (s[1] === maxOfSpec[1] && s[2] > maxOfSpec[2])))
+              ) {
+                maxOfSpec = s
+              }
+              const r = evalRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1)
+              if (r._tag === "match") anyOfMatch = true
+              else if (r._tag === "unknown") anyOfUnknown = true
+            }
+            if (!anyOfMatch) {
+              if (anyOfUnknown) hasUnknown = true
+              else return { _tag: "nomatch" }
+            }
+            ids += maxOfSpec[0]
+            cls += maxOfSpec[1]
+            types += maxOfSpec[2]
+          }
+          hasSub = true
+          i = paren.end
+          matchedAny = true
+        } else if ((pName === "is" || pName === "where") && isFunc) {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined) return { _tag: "nomatch" }
           let anyMatched = false
+          let anyUnknown = false
           let maxValidSpec: readonly [number, number, number] = [0, 0, 0]
           for (const arg of splitCssSelectors(paren.inner)) {
-            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes)
+            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
             if (argSpec === undefined) continue
             if (
               argSpec[0] > maxValidSpec[0] ||
@@ -1620,11 +1779,16 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             ) {
               maxValidSpec = argSpec
             }
-            if (!anyMatched && matchRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1) !== undefined) {
-              anyMatched = true
+            if (!anyMatched) {
+              const r = evalRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1)
+              if (r._tag === "match") anyMatched = true
+              else if (r._tag === "unknown") anyUnknown = true
             }
           }
-          if (!anyMatched) return undefined
+          if (!anyMatched) {
+            if (anyUnknown) hasUnknown = true
+            else return { _tag: "nomatch" }
+          }
           if (pName === "is") {
             ids += maxValidSpec[0]
             cls += maxValidSpec[1]
@@ -1634,13 +1798,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           hasExplicitNs = true
           i = paren.end
           matchedAny = true
-        } else if (pName === "not" && p.end < n && selRaw[p.end] === "(") {
+        } else if (pName === "not" && isFunc) {
           const paren = readBalancedParens(selRaw, p.end)
-          if (paren === undefined) return undefined
+          if (paren === undefined) return { _tag: "nomatch" }
           let maxValidSpec: readonly [number, number, number] = [0, 0, 0]
+          let anyUnknown = false
           for (const arg of splitCssSelectors(paren.inner)) {
-            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes)
-            if (argSpec === undefined) return undefined
+            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+            if (argSpec === undefined) return { _tag: "nomatch" }
             if (
               argSpec[0] > maxValidSpec[0] ||
               (argSpec[0] === maxValidSpec[0] &&
@@ -1648,25 +1813,38 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             ) {
               maxValidSpec = argSpec
             }
-            if (matchRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1) !== undefined) return undefined
+            const r = evalRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1)
+            if (r._tag === "match") return { _tag: "nomatch" }
+            if (r._tag === "unknown") anyUnknown = true
           }
+          if (anyUnknown) hasUnknown = true
           ids += maxValidSpec[0]
           cls += maxValidSpec[1]
           types += maxValidSpec[2]
           hasSub = true
           i = paren.end
           matchedAny = true
+        } else if (isFunc) {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined) return { _tag: "nomatch" }
+          hasUnknown = true
+          hasSub = true
+          i = paren.end
+          matchedAny = true
         } else {
-          return undefined
+          hasUnknown = true
+          hasSub = true
+          i = p.end
+          matchedAny = true
         }
       } else {
-        if (hasTypeOrUniv || hasSub) return undefined
+        if (hasTypeOrUniv || hasSub) return { _tag: "nomatch" }
         hasTypeOrUniv = true
         const t = readCssIdent(selRaw, i)
-        if (t === undefined) return undefined
+        if (t === undefined) return { _tag: "nomatch" }
         const afterIdent = skipCommentsFrom(t.end)
         if (afterIdent < n && selRaw[afterIdent] === "|") {
-          if (cssNsPrefixes.get(t.ident) !== svgNs) return undefined
+          if (cssNsPrefixes.get(t.ident) !== svgNs) return { _tag: "nomatch" }
           hasExplicitNs = true
           i = skipCommentsFrom(afterIdent + 1)
           if (i < n && selRaw[i] === "*") {
@@ -1674,22 +1852,30 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             matchedAny = true
           } else {
             const local = readCssIdent(selRaw, i)
-            if (local === undefined || local.ident !== "svg") return undefined
+            if (local === undefined || local.ident !== "svg") return { _tag: "nomatch" }
             types++
             i = local.end
             matchedAny = true
           }
         } else {
-          if (t.ident !== "svg" || (defaultCssNs !== undefined && defaultCssNs !== svgNs)) return undefined
+          if (t.ident !== "svg" || (defaultCssNs !== undefined && defaultCssNs !== svgNs)) return { _tag: "nomatch" }
           types++
           i = t.end
           matchedAny = true
         }
       }
     }
-    if (!matchedAny) return undefined
-    if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return undefined
-    return [ids, cls, types]
+    if (!matchedAny) return { _tag: "nomatch" }
+    if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return { _tag: "nomatch" }
+    return hasUnknown ? { _tag: "unknown" } : { _tag: "match", spec: [ids, cls, types] }
+  }
+  const matchRootSelector = (
+    selRaw: string,
+    defaultCssNs: string | undefined,
+    cssNsPrefixes: ReadonlyMap<string, string>
+  ): readonly [number, number, number] | undefined => {
+    const r = evalRootSelector(selRaw, defaultCssNs, cssNsPrefixes)
+    return r._tag === "match" ? r.spec : undefined
   }
   const knownNonFuncPseudoClasses: ReadonlySet<string> = new Set([
     "root",
@@ -1768,7 +1954,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     selRaw: string,
     cssNsPrefixes: ReadonlyMap<string, string>,
     nesting = 0,
-    allowLeadingCombinator = false
+    allowLeadingCombinator = false,
+    inHas = false
   ): readonly [number, number, number] | undefined => {
     if (nesting > 16) return undefined
     const n = selRaw.length
@@ -1842,6 +2029,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (p === undefined) return undefined
         const pName = Str.toLowerCase(p.ident)
         const isFunc = p.end < n && selRaw[p.end] === "("
+        if (inHas && pName === "has") return undefined
+        if (inHas && (isDouble || knownLegacySingleColonPseudoElements.has(pName))) return undefined
         if (isDouble) {
           if (isFunc ? !knownFuncPseudoElements.has(pName) : !knownNonFuncPseudoElements.has(pName)) return undefined
         } else if (isFunc) {
@@ -1860,7 +2049,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (pName === "is") {
             let maxS: readonly [number, number, number] = [0, 0, 0]
             for (const arg of splitCssSelectors(paren.inner)) {
-              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, inHas)
               if (
                 s !== undefined && (
                   s[0] > maxS[0] || (s[0] === maxS[0] && (s[1] > maxS[1] || (s[1] === maxS[1] && s[2] > maxS[2])))
@@ -1880,7 +2069,13 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (pName === "not" || pName === "has") {
             let maxS: readonly [number, number, number] = [0, 0, 0]
             for (const arg of splitCssSelectors(paren.inner)) {
-              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, pName === "has")
+              const s = validateAndMeasureCssSelector(
+                arg,
+                cssNsPrefixes,
+                nesting + 1,
+                pName === "has",
+                inHas || pName === "has"
+              )
               if (s === undefined) return undefined
               if (
                 s[0] > maxS[0] || (s[0] === maxS[0] && (s[1] > maxS[1] || (s[1] === maxS[1] && s[2] > maxS[2])))
@@ -1891,13 +2086,19 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             ids += maxS[0]
             cls += maxS[1]
             types += maxS[2]
-          } else if (pName === "nth-child" || pName === "nth-last-child") {
+          } else if (
+            pName === "nth-child" || pName === "nth-last-child" || pName === "nth-of-type" ||
+            pName === "nth-last-of-type"
+          ) {
+            const { anb, ofSel } = pName === "nth-child" || pName === "nth-last-child"
+              ? splitNthOf(paren.inner)
+              : { anb: paren.inner, ofSel: undefined }
+            if (parseAnPlusB(anb) === undefined) return undefined
             cls++
-            const ofMatch = /[ \t\r\n\f]+of[ \t\r\n\f]+([\s\S]+)$/i.exec(paren.inner)
-            if (ofMatch !== null) {
+            if (ofSel !== undefined) {
               let maxS: readonly [number, number, number] = [0, 0, 0]
-              for (const arg of splitCssSelectors(ofMatch[1]!)) {
-                const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+              for (const arg of splitCssSelectors(ofSel)) {
+                const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, inHas)
                 if (s === undefined) return undefined
                 if (
                   s[0] > maxS[0] || (s[0] === maxS[0] && (s[1] > maxS[1] || (s[1] === maxS[1] && s[2] > maxS[2])))
@@ -2382,7 +2583,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const nextLt = findAfter(head, "<", scanPos)
       if (nextLt < 0) break
       if (Str.startsWith("<![CDATA[", nextLt)(head)) {
-        if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
+        if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head), true) ?? "")
         const cEnd = findAfter(head, "]]>", nextLt + 9)
         if (cEnd < 0) {
           bodyParts.push(Str.slice(nextLt + 9)(head))
@@ -2396,14 +2597,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         continue
       }
       if (Str.startsWith("<!--", nextLt)(head)) {
-        if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
+        if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head), true) ?? "")
         const cEnd = findAfter(head, "-->", nextLt + 4)
         scanPos = cEnd < 0 ? headLen : cEnd + 3
         textStart = scanPos
         continue
       }
       if (Str.startsWith("<?", nextLt)(head)) {
-        if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
+        if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head), true) ?? "")
         const cEnd = findAfter(head, "?>", nextLt + 2)
         scanPos = cEnd < 0 ? headLen : cEnd + 2
         textStart = scanPos
@@ -2413,7 +2614,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         let closeEnd = nextLt + closeTagName.length
         while (closeEnd < headLen && isCssWs(head[closeEnd]!)) closeEnd++
         if (closeEnd < headLen && head[closeEnd] === ">") {
-          if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
+          if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head), true) ?? "")
           scanPos = closeEnd + 1
           foundClose = true
           break
