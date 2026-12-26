@@ -1344,24 +1344,9 @@ const evalCssMathPx = (
         case "hypot": {
           if (Arr.some(vals, Number.isNaN)) return NaN
           const h = Math.hypot(...vals)
-          if (h < minNormal || !Number.isFinite(h)) {
-            let sum: Rat = [0n, 1n]
-            let allExact = true
-            for (const a of node.args) {
-              const ea = evalConst(a)
-              if (ea === undefined) {
-                allExact = false
-                break
-              }
-              const sq = mulRat(ea, ea)
-              const next = sq !== undefined ? addRat(sum, sq) : undefined
-              if (next === undefined) {
-                allExact = false
-                break
-              }
-              sum = next
-            }
-            if (allExact && sum[0] > 0n) return Math.pow(2, ratLog2(sum) * 0.5)
+          if (h < minNormal || !Number.isFinite(h) || Arr.some(vals, (v) => v !== 0 && Math.abs(v) < minNormal)) {
+            const lm = evalLogMag(node)
+            if (lm !== undefined) return Math.exp(lm.logMag)
           }
           return h
         }
@@ -1595,6 +1580,7 @@ const evalCssMathPx = (
   }
   const evalConst = (node: MathAst): Rat | undefined => {
     if (evalConstMemo.has(node)) return evalConstMemo.get(node)
+    evalConstMemo.set(node, undefined)
     const res = evalConstUncached(node)
     evalConstMemo.set(node, res)
     return res
