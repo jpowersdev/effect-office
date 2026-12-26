@@ -1362,7 +1362,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         matchedAny = true
       } else {
         const t = readCssIdent(selRaw, i)
-        if (t === undefined || Str.toLowerCase(t.ident) !== "svg") return undefined
+        if (t === undefined || t.ident !== "svg") return undefined
         types++
         i = t.end
         matchedAny = true
@@ -1429,6 +1429,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const readBlock = (): string => {
       const start = pos
       let depth = 1
+      let parenDepth = 0
       while (pos < len && depth > 0) {
         const c = css[pos]!
         if (c === "\\" && pos + 1 < len) {
@@ -1451,8 +1452,20 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           }
           continue
         }
-        if (c === "{") depth++
-        else if (c === "}") depth--
+        if (c === "(") {
+          parenDepth++
+          pos++
+          continue
+        }
+        if (c === ")") {
+          if (parenDepth > 0) parenDepth--
+          pos++
+          continue
+        }
+        if (parenDepth === 0) {
+          if (c === "{") depth++
+          else if (c === "}") depth--
+        }
         if (depth > 0) pos++
       }
       const text = Str.slice(start, pos)(css)
@@ -1467,12 +1480,29 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const atName = atId !== undefined ? Str.toLowerCase(atId.ident) : ""
         pos = atId !== undefined ? atId.end : pos + 1
         const preludeStart = pos
-        while (pos < len && css[pos] !== "{" && css[pos] !== ";") {
-          if (css[pos] === "\\" && pos + 1 < len) {
+        let pDepth = 0
+        while (pos < len && (pDepth > 0 || (css[pos] !== "{" && css[pos] !== ";"))) {
+          const c = css[pos]!
+          if (c === "\\" && pos + 1 < len) {
             pos += 2
-          } else if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
+          } else if (c === "/" && pos + 1 < len && css[pos + 1] === "*") {
             const end = findAfter(css, "*/", pos + 2)
             pos = end < 0 ? len : end + 2
+          } else if (c === "\"" || c === "'") {
+            const q = c
+            pos++
+            while (pos < len) {
+              const sc = css[pos]!
+              pos++
+              if (sc === "\\" && pos < len) pos++
+              else if (sc === q) break
+            }
+          } else if (c === "(" || c === "[") {
+            pDepth++
+            pos++
+          } else if (c === ")" || c === "]") {
+            if (pDepth > 0) pDepth--
+            pos++
           } else {
             pos++
           }
@@ -1548,7 +1578,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       scanPos = end < 0 ? headLen : end + 2
       continue
     }
-    const openMatch = /^<style(?=[\t\r\n />])/i.exec(Str.slice(lt, lt + 10)(head))
     let tagEnd = lt + 1
     let quote: string | undefined
     while (tagEnd < headLen) {
@@ -1563,18 +1592,21 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       tagEnd++
     }
     if (tagEnd >= headLen) break
+    const openMatch = /^<(?:([^ \t\r\n/>"'<:]+):)?style(?=[\t\r\n />])/.exec(Str.slice(lt, tagEnd + 1)(head))
     if (openMatch === null) {
       scanPos = tagEnd + 1
       continue
     }
-    const rawOpen = Str.slice(lt + 6, tagEnd)(head)
+    const stylePrefix = openMatch[1]
+    const closeTagName = stylePrefix !== undefined ? `</${stylePrefix}:style` : "</style"
+    const rawOpen = Str.slice(lt + openMatch[0].length, tagEnd)(head)
     let selfClosing = false
     let k = rawOpen.length - 1
     while (k >= 0 && isCssWs(rawOpen[k]!)) k--
     if (k >= 0 && rawOpen[k] === "/") selfClosing = true
     scanPos = tagEnd + 1
     if (selfClosing) continue
-    const attrs = selfClosing ? Str.slice(0, k)(rawOpen) : rawOpen
+    const attrs = rawOpen
     const bodyParts: Array<string> = []
     let textStart = scanPos
     let foundClose = false
@@ -1609,8 +1641,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         textStart = scanPos
         continue
       }
-      if (Str.toLowerCase(Str.slice(nextLt, nextLt + 7)(head)) === "</style") {
-        let closeEnd = nextLt + 7
+      if (Str.startsWith(closeTagName, nextLt)(head)) {
+        let closeEnd = nextLt + closeTagName.length
         while (closeEnd < headLen && isCssWs(head[closeEnd]!)) closeEnd++
         if (closeEnd < headLen && head[closeEnd] === ">") {
           if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
@@ -1627,7 +1659,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const sAttrRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
     let am: RegExpExecArray | null
     while ((am = sAttrRe.exec(attrs)) !== null) {
-      const aName = Str.toLowerCase(am[1]!)
+      const aName = am[1]!
       const aVal = am[2] ?? am[3]
       if (aName === "type") styleTypeAttr = aVal
       else if (aName === "media") styleMediaAttr = aVal
