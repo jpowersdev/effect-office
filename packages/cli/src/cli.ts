@@ -351,22 +351,79 @@ const parsePages = (text: string): Effect.Effect<ReadonlyArray<number>, ReturnTy
   })
 
 const renderCommand = Command.make("render", {
-  file: Argument.String("file").pipe(Argument.withDescription("PDF file path")),
+  file: Argument.String("file").pipe(Argument.withDescription("PDF, PPTX, or ODP file path")),
   output: Argument.String("output").pipe(
-    Argument.withDescription("Output .png or .jpg path; several pages get their number before the extension")
+    Argument.withDescription(
+      "Output .png/.jpg (PDF) or .svg (PPTX/ODP) path; several pages/slides get their number before the extension"
+    )
   ),
-  pages: Flag.String("pages").pipe(Flag.optional, Flag.withDescription("Pages to draw, such as 1,3-5 (default: all)")),
-  dpi: Flag.Finite("dpi").pipe(Flag.optional, Flag.withDescription("Pixels per inch (default: 150)")),
-  width: Flag.Int("width").pipe(Flag.optional, Flag.withDescription("Fit pages in this many pixels across")),
-  height: Flag.Int("height").pipe(Flag.optional, Flag.withDescription("Fit pages in this many pixels down")),
+  pages: Flag.String("pages").pipe(
+    Flag.optional,
+    Flag.withDescription("Pages or slides to draw, such as 1,3-5 (default: all)")
+  ),
+  dpi: Flag.Finite("dpi").pipe(Flag.optional, Flag.withDescription("Pixels per inch for PDF (default: 150)")),
+  width: Flag.Int("width").pipe(Flag.optional, Flag.withDescription("Fit PDF pages in this many pixels across")),
+  height: Flag.Int("height").pipe(Flag.optional, Flag.withDescription("Fit PDF pages in this many pixels down")),
   quality: Flag.Int("quality").pipe(Flag.optional, Flag.withDescription("JPEG quality from 1 to 100 (default: 85)")),
   password: Flag.String("password").pipe(Flag.optional, Flag.withDescription("Password for encrypted PDF input"))
 }, ({ dpi, file, height, output, pages, password, quality, width }) =>
   Effect.gen(function*() {
+    const bytes = yield* readInputFile(file)
+    const detectedOpt = yield* Detect.detect(bytes, { filename: file })
+    const format = Option.isSome(detectedOpt) ? detectedOpt.value.format : undefined
+    if (format === "pptx" || format === "odp") {
+      const extension = /\.svg$/i.exec(output)?.[0]
+      if (extension === undefined) {
+        return yield* failOp(`Output "${output}" must end in .svg for ${Str.toUpperCase(format)} input`)
+      }
+      const stem = Str.slice(0, -extension.length)(output)
+      if (format === "pptx") {
+        const deck = yield* Pptx.decode(bytes)
+        const slides = Pptx.nodes(deck)
+        const wanted = Option.isSome(pages) ? yield* parsePages(pages.value) : Arr.map(slides, (_, i) => i + 1)
+        for (const n of wanted) {
+          if (n > slides.length) {
+            return yield* failOp(
+              `Slide ${n} is out of range (presentation has ${slides.length} slide${slides.length === 1 ? "" : "s"})`
+            )
+          }
+        }
+        const encoder = new TextEncoder()
+        for (const n of wanted) {
+          const drawn = yield* Pptx.svg(deck, slides[n - 1]!)
+          const target = wanted.length === 1 ? output : `${stem}-${n}${extension}`
+          yield* writeFileAtomic(target, encoder.encode(drawn.svg))
+          yield* Console.log(`Drew slide ${n} -> ${target} (${drawn.width} × ${drawn.height})`)
+          for (const problem of drawn.problems) yield* Console.error(`Slide ${n}: could not draw ${problem}`)
+        }
+      } else {
+        const deck = yield* Odp.decode(bytes)
+        const slides = Odp.nodes(deck)
+        const wanted = Option.isSome(pages) ? yield* parsePages(pages.value) : Arr.map(slides, (_, i) => i + 1)
+        for (const n of wanted) {
+          if (n > slides.length) {
+            return yield* failOp(
+              `Slide ${n} is out of range (presentation has ${slides.length} slide${slides.length === 1 ? "" : "s"})`
+            )
+          }
+        }
+        const encoder = new TextEncoder()
+        for (const n of wanted) {
+          const drawn = yield* Odp.svg(deck, slides[n - 1]!)
+          const target = wanted.length === 1 ? output : `${stem}-${n}${extension}`
+          yield* writeFileAtomic(target, encoder.encode(drawn.svg))
+          yield* Console.log(`Drew slide ${n} -> ${target} (${drawn.width} × ${drawn.height})`)
+          for (const problem of drawn.problems) yield* Console.error(`Slide ${n}: could not draw ${problem}`)
+        }
+      }
+      return
+    }
+    if (format !== undefined && format !== "pdf") {
+      return yield* failOp(`render supports PDF (.png/.jpg) and PPTX/ODP (.svg), got ${format}`)
+    }
     const extension = /\.(png|jpe?g)$/i.exec(output)?.[0]
     if (extension === undefined) return yield* failOp(`Output "${output}" must end in .png or .jpg`)
     const jpeg = Str.toLowerCase(extension) !== ".png"
-    const bytes = yield* readInputFile(file)
     const doc = yield* Pdf.decode(bytes, { password: Option.getOrUndefined(password) })
     const wanted = Option.isSome(pages) ? yield* parsePages(pages.value) : doc.pipe(Pdf.pages, Arr.map((_, i) => i + 1))
     const stem = Str.slice(0, -extension.length)(output)
@@ -386,7 +443,7 @@ const renderCommand = Command.make("render", {
         for (const problem of page.problems) yield* Console.error(`Page ${page.page}: could not draw ${problem}`)
       })
     ))
-  })).pipe(Command.withDescription("Draw the pages of a PDF as PNG or JPEG images"))
+  })).pipe(Command.withDescription("Draw PDF pages as PNG/JPEG or PPTX/ODP slides as SVG"))
 
 // -- replace ----------------------------------------------------------------
 

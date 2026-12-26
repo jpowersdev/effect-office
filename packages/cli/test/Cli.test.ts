@@ -296,6 +296,34 @@ it.layer(NodeServices.layer)("effect-office-cli", (it) => {
             "Invalid page list"
           )
 
+          // render draws PPTX and ODP slides as SVG, numbered when there are several
+          const twoPptx = yield* Pptx.empty.pipe(
+            Pptx.append([Pptx.slide("Blank", {}), Pptx.slide("Blank", {})]),
+            Pptx.encode
+          )
+          const srcPptx = Path.join(dir, "two.pptx")
+          Fs.writeFileSync(srcPptx, twoPptx)
+          const pptxRendered = runBin(["render", srcPptx, Path.join(dir, "slide.svg")])
+          assert.strictEqual(pptxRendered.status, 0, pptxRendered.stderr)
+          assert.include(Fs.readFileSync(Path.join(dir, "slide-2.svg"), "utf8"), "<svg")
+          const onePptxSlide = runBin(["render", srcPptx, Path.join(dir, "only.svg"), "--pages", "2"])
+          assert.strictEqual(onePptxSlide.status, 0, onePptxSlide.stderr)
+          assert.include(Fs.readFileSync(Path.join(dir, "only.svg"), "utf8"), "<svg")
+          assert.include(
+            runBin(["render", srcPptx, Path.join(dir, "bad.png")]).stderr,
+            "must end in .svg"
+          )
+
+          const twoOdp = yield* Odp.empty.pipe(
+            Odp.append([Odp.slide({ title: "One" }), Odp.slide({ title: "Two" })]),
+            Odp.encode
+          )
+          const srcOdp = Path.join(dir, "two.odp")
+          Fs.writeFileSync(srcOdp, twoOdp)
+          const odpRendered = runBin(["render", srcOdp, Path.join(dir, "odp-slide.svg")])
+          assert.strictEqual(odpRendered.status, 0, odpRendered.stderr)
+          assert.include(Fs.readFileSync(Path.join(dir, "odp-slide-2.svg"), "utf8"), "<svg")
+
           // 4. replace + diff (--exit-code)
           const replacedDocx = Path.join(dir, "replaced.docx")
           const origDoc = yield* Docx.empty.pipe(Docx.append([Docx.paragraph("Hello {{name}}")]), Docx.encode)
