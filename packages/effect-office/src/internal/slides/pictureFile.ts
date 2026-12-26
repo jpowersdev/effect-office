@@ -1935,9 +1935,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     return i === n ? Str.toLowerCase(id.ident) : undefined
   }
   const rtlStrongRe =
-    /[\u05d0-\u05ea\u05ef-\u05f4\u0608\u060b\u060d\u061b\u061e-\u064a\u066d-\u066f\u0671-\u06d3\u06d5\u06e5-\u06e6\u06ee-\u06ef\u06fa-\u06fc\u06ff\u0700-\u070d\u0710-\u072f\u074d-\u07a5\u07b1\u07c0-\u07ea\u07f4-\u07f5\u07fa\u0800-\u0815\u081a\u0824\u0828\u0830-\u0858\u085e\u0860-\u086a\u0870-\u088e\u08a0-\u08c9\u200f\ufb1d\ufb1f-\ufb28\ufb2a-\ufb36\ufb38-\ufb3c\ufb3e\ufb40-\ufb41\ufb43-\ufb44\ufb46-\ufbb1\ufbd3-\ufd3d\ufd50-\ufd8f\ufd92-\ufdc7\ufdf0-\ufdfc\ufe70-\ufe74\ufe76-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+    /[\u05d0-\u05ea\u05ef-\u05f4\u0608\u060b\u060d\u061b-\u061c\u061e-\u064a\u066d-\u066f\u0671-\u06d3\u06d5\u06e5-\u06e6\u06ee-\u06ef\u06fa-\u06fc\u06ff\u0700-\u070d\u0710-\u072f\u074d-\u07a5\u07b1\u07c0-\u07ea\u07f4-\u07f5\u07fa\u0800-\u0815\u081a\u0824\u0828\u0830-\u0858\u085e\u0860-\u086a\u0870-\u088e\u08a0-\u08c9\u200f\ufb1d\ufb1f-\ufb28\ufb2a-\ufb36\ufb38-\ufb3c\ufb3e\ufb40-\ufb41\ufb43-\ufb44\ufb46-\ufbb1\ufbd3-\ufd3d\ufd50-\ufd8f\ufd92-\ufdc7\ufdf0-\ufdfc\ufe70-\ufe74\ufe76-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
   const ltrStrongRe =
-    /[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\u2dff\u3005-\u3007\u3021-\u3029\u3031-\u3035\u3038-\u303c\u3040-\ud7ff\uf900-\ufaff\uff21-\uff3a\uff41-\uff5a\uff66-\uffbe\u{10000}-\u{107ff}\u{11003}-\u{16fff}\u{17000}-\u{18dff}\u{1b000}-\u{1bc9f}\u{1d400}-\u{1d7c9}\u{20000}-\u{3ffff}]/u
+    /[A-Za-z\u00aa\u00b5\u00ba\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02b8\u0370-\u052f\u0904-\u1fff\u200e\u2c00-\u2dff\u3005-\u3007\u3021-\u3029\u3031-\u3035\u3038-\u303c\u3040-\ud7ff\uf900-\ufaff\uff21-\uff3a\uff41-\uff5a\uff66-\uffbe\u{10000}-\u{107ff}\u{11003}-\u{16fff}\u{17000}-\u{18dff}\u{1b000}-\u{1bc9f}\u{1d400}-\u{1d7c9}\u{20000}-\u{3ffff}]/u
   const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
     for (const ch of text) {
       if (rtlStrongRe.test(ch)) return "rtl"
@@ -2059,6 +2059,41 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     "reset",
     "button"
   ])
+  const parseDecimalSci = (raw: string): { readonly mantissa: bigint; readonly exp: number } | undefined => {
+    const m = /^(-?)(?:(\d+)(?:\.(\d+))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw)
+    if (m === null) return undefined
+    const neg = m[1] === "-"
+    const intPart = m[2] ?? ""
+    const fracPart = m[3] ?? m[4] ?? ""
+    const expPart = m[5] !== undefined ? Number.parseInt(m[5], 10) : 0
+    if (!Number.isSafeInteger(expPart)) return undefined
+    const digits = `${intPart}${fracPart}`
+    const mantissa = BigInt(digits) * (neg ? -1n : 1n)
+    return { mantissa, exp: expPart - fracPart.length }
+  }
+  const isExactDecimalStepMatch = (valStr: string, baseStr: string, stepStr: string): boolean => {
+    const vd = parseDecimalSci(valStr)
+    const bd = parseDecimalSci(baseStr)
+    const sd = parseDecimalSci(stepStr)
+    if (vd === undefined || bd === undefined || sd === undefined || sd.mantissa <= 0n) return true
+    const minExp = Math.min(vd.exp, bd.exp, sd.exp)
+    const maxExp = Math.max(vd.exp, bd.exp, sd.exp)
+    if (maxExp - minExp > 300) {
+      const rem = (Number(valStr) - Number(baseStr)) / Number(stepStr)
+      return Math.abs(rem - Math.round(rem)) <= 1e-9
+    }
+    const vA = vd.mantissa * 10n ** BigInt(vd.exp - minExp)
+    const bA = bd.mantissa * 10n ** BigInt(bd.exp - minExp)
+    const sA = sd.mantissa * 10n ** BigInt(sd.exp - minExp)
+    return (vA - bA) % sA === 0n
+  }
+  const hasNonWsTextInSubtree = (el: SvgDomNode): boolean => {
+    if (el.hasNonWsText) return true
+    for (const ch of el.children) {
+      if (hasNonWsTextInSubtree(ch)) return true
+    }
+    return false
+  }
   const htmlFloatRe = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/
   const htmlEmailRe =
     /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
@@ -2323,7 +2358,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (displaySize <= 1 && isFirstChildOpt) {
           const optVal = selectedOpt.attrs.has("value")
             ? (selectedOpt.attrs.get("value") ?? "")
-            : (selectedOpt.hasNonWsText ? "x" : "")
+            : (hasNonWsTextInSubtree(selectedOpt) ? "x" : "")
           if (optVal === "") return "invalid"
         }
         return "valid"
@@ -2370,39 +2405,38 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const v = Number(val)
         const minAttr = el.attrs.get("min")
         const maxAttr = el.attrs.get("max")
-        const minV =
-          minAttr !== undefined && htmlFloatRe.test(trimCssSep(minAttr)) && Number.isFinite(Number(trimCssSep(minAttr)))
-            ? Number(trimCssSep(minAttr))
-            : undefined
-        const maxV =
-          maxAttr !== undefined && htmlFloatRe.test(trimCssSep(maxAttr)) && Number.isFinite(Number(trimCssSep(maxAttr)))
-            ? Number(trimCssSep(maxAttr))
-            : undefined
+        const minStr = minAttr !== undefined && htmlFloatRe.test(minAttr) && Number.isFinite(Number(minAttr))
+          ? minAttr
+          : undefined
+        const maxStr = maxAttr !== undefined && htmlFloatRe.test(maxAttr) && Number.isFinite(Number(maxAttr))
+          ? maxAttr
+          : undefined
+        const minV = minStr !== undefined ? Number(minStr) : undefined
+        const maxV = maxStr !== undefined ? Number(maxStr) : undefined
         if ((minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)) return "invalid"
         const stepAttr = el.attrs.get("step")
-        const stepLower = stepAttr !== undefined ? asciiLower(trimCssSep(stepAttr)) : undefined
+        const stepLower = stepAttr !== undefined ? asciiLower(stepAttr) : undefined
         if (stepLower !== "any") {
-          const stepNum = stepLower !== undefined && htmlFloatRe.test(stepLower) && Number(stepLower) > 0 &&
+          const stepStr = stepLower !== undefined && htmlFloatRe.test(stepLower) && Number(stepLower) > 0 &&
               Number.isFinite(Number(stepLower))
-            ? Number(stepLower)
-            : 1
-          const stepBase = minV ?? v
-          const rem = (v - stepBase) / stepNum
-          if (Math.abs(rem - Math.round(rem)) > 1e-9) return "invalid"
+            ? stepLower
+            : "1"
+          const baseStr = minStr ?? val
+          if (!isExactDecimalStepMatch(val, baseStr, stepStr)) return "invalid"
         }
       } else if (it === "date" || it === "month" || it === "week" || it === "time" || it === "datetime-local") {
         const v = parseTemporalVal(it, val)
         if (v !== undefined) {
           const minAttr = el.attrs.get("min")
           const maxAttr = el.attrs.get("max")
-          const minV = minAttr !== undefined ? parseTemporalVal(it, trimCssSep(minAttr)) : undefined
-          const maxV = maxAttr !== undefined ? parseTemporalVal(it, trimCssSep(maxAttr)) : undefined
+          const minV = minAttr !== undefined ? parseTemporalVal(it, minAttr) : undefined
+          const maxV = maxAttr !== undefined ? parseTemporalVal(it, maxAttr) : undefined
           const oor = it === "time" && minV !== undefined && maxV !== undefined && minV > maxV
             ? (v < minV && v > maxV)
             : (minV !== undefined && v < minV) || (maxV !== undefined && v > maxV)
           if (oor) return "invalid"
           const stepAttr = el.attrs.get("step")
-          const stepLower = stepAttr !== undefined ? asciiLower(trimCssSep(stepAttr)) : undefined
+          const stepLower = stepAttr !== undefined ? asciiLower(stepAttr) : undefined
           if (stepLower !== "any") {
             const scale = it === "date"
               ? 86400000
@@ -2419,7 +2453,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             const allowedStep = (it === "date" || it === "month" || it === "week")
               ? Math.max(1, Math.round(rawStep)) * scale
               : rawStep * scale
-            const stepBase = minV ?? (it === "week" ? -259200000 : 0)
+            const stepBase = minV ?? v
             const rem = (v - stepBase) / allowedStep
             if (Math.abs(rem - Math.round(rem)) > 1e-9) return "invalid"
           }
@@ -2541,11 +2575,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (inputType === "number") {
           const minAttr = node.attrs.get("min")
           const maxAttr = node.attrs.get("max")
-          const minV = minAttr !== undefined && htmlFloatRe.test(trimCssSep(minAttr))
-            ? Number(trimCssSep(minAttr))
+          const minV = minAttr !== undefined && htmlFloatRe.test(minAttr) && Number.isFinite(Number(minAttr))
+            ? Number(minAttr)
             : undefined
-          const maxV = maxAttr !== undefined && htmlFloatRe.test(trimCssSep(maxAttr))
-            ? Number(trimCssSep(maxAttr))
+          const maxV = maxAttr !== undefined && htmlFloatRe.test(maxAttr) && Number.isFinite(Number(maxAttr))
+            ? Number(maxAttr)
             : undefined
           if (minV === undefined && maxV === undefined) return "nomatch"
           const val = sanitizeInputValue(node, inputType)
@@ -2560,8 +2594,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         ) {
           const minAttr = node.attrs.get("min")
           const maxAttr = node.attrs.get("max")
-          const minV = minAttr !== undefined ? parseTemporalVal(inputType, trimCssSep(minAttr)) : undefined
-          const maxV = maxAttr !== undefined ? parseTemporalVal(inputType, trimCssSep(maxAttr)) : undefined
+          const minV = minAttr !== undefined ? parseTemporalVal(inputType, minAttr) : undefined
+          const maxV = maxAttr !== undefined ? parseTemporalVal(inputType, maxAttr) : undefined
           if (minV === undefined && maxV === undefined) return "nomatch"
           const val = sanitizeInputValue(node, inputType)
           if (val === "") return pName === "in-range" ? "match" : "nomatch"
