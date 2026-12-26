@@ -923,7 +923,8 @@ const evalCssMathPx = (
       if (sl === 0 && effR !== undefined) return effR
       if (effR === 0 && sl !== undefined) return sl
       const lmBin = evalLogMag(node)
-      return lmBin !== undefined ? lmBin.sign : undefined
+      if (lmBin !== undefined) return lmBin.sign
+      return isLogMagZero(node, undefined) ? 0 : undefined
     }
     if (node._tag === "fn") {
       let hasPos = false
@@ -1357,6 +1358,10 @@ const evalCssMathPx = (
         }
         case "round": {
           const step = v1 ?? 1
+          const lmStep = node.args[1] !== undefined && (step === 0 || Math.abs(step) < minNormal)
+            ? evalLogMag(node.args[1]!)
+            : undefined
+          if (step === 0 && lmStep !== undefined && Number.isFinite(v0) && v0 !== 0) return v0
           if (
             step === 0 || Number.isNaN(v0) || Number.isNaN(step) || (!Number.isFinite(v0) && !Number.isFinite(step))
           ) {
@@ -1376,6 +1381,7 @@ const evalCssMathPx = (
             return node.strategy === "down" ? -absStep : -0
           }
           const q = v0 / absStep
+          if (!Number.isFinite(q)) return v0
           const rounded = node.strategy === "up"
             ? Math.ceil(q)
             : node.strategy === "down"
