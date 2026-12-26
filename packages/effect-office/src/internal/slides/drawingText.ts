@@ -488,10 +488,11 @@ export const readText = (
 
     const attribute = (name: string): string | undefined =>
       Arr.flatMap(bodies, ({ attributes }) => attributes[name] === undefined ? [] : [attributes[name]])[0]
-    const warp = Arr.flatMap(bodies, (one) => {
-      const found = readTextWarp(child(one, "a:prstTxWarp"))
+    const firstWarp = Arr.flatMap(bodies, (one) => {
+      const found = child(one, "a:prstTxWarp")
       return found === undefined ? [] : [found]
     })[0]
+    const warp = readTextWarp(firstWarp)
     const shrunk = descend(body, "a:bodyPr", "a:normAutofit")?.attributes
     const anchor = attribute("anchor")
     return {

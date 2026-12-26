@@ -6,6 +6,7 @@
  */
 import * as Arr from "effect/Array"
 import * as Effect from "effect/Effect"
+import * as Num from "effect/Number"
 import * as Str from "effect/String"
 import type { OfficeError } from "../../OfficeError.ts"
 import type { Color } from "../colorGlyphs/paint.ts"
@@ -326,14 +327,23 @@ const drawPiece = Effect.fnUntraced(function*(
       const markup = canvas.glyphs.write(paints)
       const scale = 1 / font.face.unitsPerEm
       if (markup !== "") {
+        const warped: Matrix = options.warp === undefined
+          ? place
+          : (() => {
+            const eps = 1e-3
+            const [wx0, wy0] = options.warp(place[4], place[5])
+            const [wx1, wy1] = options.warp(place[4] + place[0] * eps, place[5] + place[1] * eps)
+            const [wx2, wy2] = options.warp(place[4] + place[2] * eps, place[5] + place[3] * eps)
+            return [(wx1 - wx0) / eps, (wy1 - wy0) / eps, (wx2 - wx0) / eps, (wy2 - wy0) / eps, wx0, wy0]
+          })()
         colored.push(
           canvas.glyphs.moved(markup, [
-            place[0] * scale,
-            place[1] * scale,
-            place[2] * scale,
-            place[3] * scale,
-            place[4],
-            place[5]
+            warped[0] * scale,
+            warped[1] * scale,
+            warped[2] * scale,
+            warped[3] * scale,
+            warped[4],
+            warped[5]
           ])
         )
       }
@@ -370,19 +380,32 @@ const marksOf = (
   x: number,
   baseline: number,
   box: Rect,
-  turned: number
+  turned: number,
+  warp?: WarpMap
 ): string => {
   const { font: { look }, rise, size, vertical } = piece.style
   if (look.underline === undefined && look.strike === undefined) return ""
   const thick = Math.max(0.35, size * 0.05)
   const from = x + piece.x
   const out: Array<string> = []
-  const bar = (y: number, height: number, fill: Fill) =>
+  const bar = (y: number, height: number, fill: Fill) => {
+    if (warp !== undefined) {
+      const p = new Path()
+      const top = y - height / 2
+      p.move(from, top)
+      p.line(from + piece.width, top)
+      p.line(from + piece.width, top + height)
+      p.line(from, top + height)
+      p.close()
+      out.push(`<path${paintWith(canvas, "fill", fill, box, turned)} d="${pathData(warpPath(p, warp))}"/>`)
+      return
+    }
     out.push(
       `<rect${paintWith(canvas, "fill", fill, box, turned)}${
         rectAttributes({ x: from, y: y - height / 2, width: piece.width, height })
       }/>`
     )
+  }
   const under = look.underlineFill ?? look.fill
   // On the left of the letters, when lines run down
   const underAt = vertical === undefined ? baseline - rise + size * 0.13 : baseline - rise + size * 0.58
@@ -402,23 +425,50 @@ const marksOf = (
     default: {
       const stroke = `fill="none"${paintWith(canvas, "stroke", under, box, turned)} stroke-width="${shown(thick)}"`
       if (look.underline === "wavy") {
-        const step = size * 0.12
-        const count = Math.max(1, Math.round(piece.width / step))
+        if (!(size > 0) || !(piece.width > 0)) break
+        const step = Math.max(0.5, size * 0.12)
+        const count = Num.clamp(Math.round(piece.width / step), { minimum: 1, maximum: 500 })
         const wide = piece.width / count
-        const waves = Arr.makeBy(count, (i) => {
-          const start = from + i * wide
-          return `Q${shown(start + wide / 2)} ${shown(underAt + (i % 2 === 0 ? -step : step))} ${shown(start + wide)} ${
-            shown(underAt)
-          }`
-        })
-        out.push(`<path ${stroke} d="M${shown(from)} ${shown(underAt)}${Arr.join(waves, "")}"/>`)
+        if (warp !== undefined) {
+          const p = new Path()
+          p.move(from, underAt)
+          for (let i = 0; i < count; i++) {
+            const x0 = from + i * wide
+            const x1 = x0 + wide
+            const cx = x0 + wide / 2
+            const cy = underAt + (i % 2 === 0 ? -step : step)
+            p.cubic(
+              x0 + (cx - x0) * 2 / 3,
+              underAt + (cy - underAt) * 2 / 3,
+              x1 + (cx - x1) * 2 / 3,
+              underAt + (cy - underAt) * 2 / 3,
+              x1,
+              underAt
+            )
+          }
+          out.push(`<path ${stroke} d="${pathData(warpPath(p, warp))}"/>`)
+        } else {
+          const waves = Arr.makeBy(count, (i) => {
+            const start = from + i * wide
+            return `Q${shown(start + wide / 2)} ${shown(underAt + (i % 2 === 0 ? -step : step))} ${
+              shown(start + wide)
+            } ${shown(underAt)}`
+          })
+          out.push(`<path ${stroke} d="M${shown(from)} ${shown(underAt)}${Arr.join(waves, "")}"/>`)
+        }
       } else {
         const dash = look.underline === "dotted" ? 1 : 4
-        out.push(
-          `<path ${stroke} stroke-dasharray="${shown(thick * dash)} ${shown(thick * (dash === 1 ? 1 : 2))}" d="M${
-            shown(from)
-          } ${shown(underAt)}h${shown(piece.width)}"/>`
-        )
+        const dashAttr = `stroke-dasharray="${shown(thick * dash)} ${shown(thick * (dash === 1 ? 1 : 2))}"`
+        if (warp !== undefined) {
+          const p = new Path()
+          p.move(from, underAt)
+          p.line(from + piece.width, underAt)
+          out.push(`<path ${stroke} ${dashAttr} d="${pathData(warpPath(p, warp))}"/>`)
+        } else {
+          out.push(
+            `<path ${stroke} ${dashAttr} d="M${shown(from)} ${shown(underAt)}h${shown(piece.width)}"/>`
+          )
+        }
       }
     }
   }
@@ -445,12 +495,22 @@ const drawLine = Effect.fnUntraced(function*(
     const { highlight } = piece.style.font.look
     if (highlight === undefined) continue
     const area = { x: x + piece.x, y: top, width: piece.width, height }
-    out.push(`<rect${paintWith(canvas, "fill", highlight, area)}${rectAttributes(area)}/>`)
+    if (warp !== undefined) {
+      const p = new Path()
+      p.move(area.x, area.y)
+      p.line(area.x + area.width, area.y)
+      p.line(area.x + area.width, area.y + area.height)
+      p.line(area.x, area.y + area.height)
+      p.close()
+      out.push(`<path${paintWith(canvas, "fill", highlight, area)} d="${pathData(warpPath(p, warp))}"/>`)
+    } else {
+      out.push(`<rect${paintWith(canvas, "fill", highlight, area)}${rectAttributes(area)}/>`)
+    }
   }
   for (const piece of line.pieces) {
     const { effects, link } = piece.style.font.look
     const drawn = yield* drawPiece(canvas, piece, { x, baseline, wordSpacing: line.wordSpacing, box, turned, warp })
-    const marked = `${drawn}${marksOf(canvas, piece, x, baseline, box, turned)}`
+    const marked = `${drawn}${marksOf(canvas, piece, x, baseline, box, turned, warp)}`
     if (marked === "") continue
     const area = { x: x + piece.x, y: top, width: piece.width, height }
     const shownText = hasEffects(effects) ? withEffects(canvas, marked, effects, area, turned) : marked
@@ -492,15 +552,31 @@ export const drawText = (
       : 0
     const fromLeft = direction === "downFromLeft" || direction === "stacked"
     const area = { x: 0, y: 0, width: Math.max(0, room.width), height: Math.max(0, room.height) }
+    const warpMinX = Arr.reduce(laid.lines, Number.POSITIVE_INFINITY, (min, one) => Math.min(min, one.x + along))
+    const warpMaxX = Arr.reduce(
+      laid.lines,
+      Number.NEGATIVE_INFINITY,
+      (max, one) => Math.max(max, one.x + along + one.line.width)
+    )
+    const warpMinY = Arr.reduce(
+      laid.lines,
+      Number.POSITIVE_INFINITY,
+      (min, one) => Math.min(min, fromLeft ? room.height - down - one.top - one.height : down + one.top)
+    )
+    const warpMaxY = Arr.reduce(
+      laid.lines,
+      Number.NEGATIVE_INFINITY,
+      (max, one) => Math.max(max, (fromLeft ? room.height - down - one.top - one.height : down + one.top) + one.height)
+    )
     const warp = body.warp === undefined
       ? undefined
       : makeWarpMap(
         body.warp,
         {
-          x: Arr.reduce(laid.lines, Number.POSITIVE_INFINITY, (min, one) => Math.min(min, one.x + along)),
-          y: down,
-          width: Math.max(1, laid.width),
-          height: Math.max(1, laid.height)
+          x: warpMinX,
+          y: warpMinY,
+          width: Math.max(1, warpMaxX - warpMinX),
+          height: Math.max(1, warpMaxY - warpMinY)
         },
         area
       )

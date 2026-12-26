@@ -575,6 +575,13 @@ describe("Pptx.svg", () => {
           xml.replace("<c:barChart>", "<c:bar3DChart>").replace("</c:barChart>", "</c:bar3DChart>")
         )
         assert.include((yield* Pptx.svg(bar3d, Pptx.nodes(bar3d)[0]!)).problems, "the 3-D look of a chart")
+
+        // Hostile huge ptCount must not OOM or throw RangeError
+        const hugeCount = yield* editChart((xml) =>
+          xml.replace(/<c:ptCount val="1"\/>/g, `<c:ptCount val="5000000000"/>`)
+        )
+        const drawnHuge = yield* Pptx.svg(hugeCount, Pptx.nodes(hugeCount)[0]!)
+        assert.include(drawnHuge.svg, "<svg ")
       }))
   })
 

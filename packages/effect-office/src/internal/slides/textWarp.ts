@@ -101,7 +101,7 @@ const adjDeg = (warp: TextWarp, name: string, fallbackDeg: number): number => {
  * Evaluates a preset text warp mapping normalized `(u, v) in [0, 1] x [0, 1]` to normalized
  * `(x, y) in [0, 1] x [0, 1]` inside the shape's text room.
  */
-const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
+const evaluateUnit = (warp: TextWarp, u: number, v: number, textRatio: number): Point => {
   const { preset } = warp
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t
   const envelope = (yTop: number, yBot: number, xOut = u): Point => [xOut, lerp(yTop, yBot, v)]
@@ -248,42 +248,61 @@ const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
     }
     case "textDoubleWave1": {
       const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const shift = adjShare(warp, "adj2", 0, -0.4, 0.4)
       const wave = a * Math.sin(4 * Math.PI * u)
-      return envelope(a + wave, 1 - a + wave)
+      return envelope(a + wave, 1 - a + wave, Num.clamp(u + shift * (v - 0.5), { minimum: 0, maximum: 1 }))
     }
     case "textWave4": {
       const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const shift = adjShare(warp, "adj2", 0, -0.4, 0.4)
       const wave = -a * Math.sin(4 * Math.PI * u)
-      return envelope(a + wave, 1 - a + wave)
+      return envelope(a + wave, 1 - a + wave, Num.clamp(u + shift * (v - 0.5), { minimum: 0, maximum: 1 }))
     }
     case "textArchUp":
     case "textArchUpPour": {
-      const startDeg = adjDeg(warp, "adj1", 180)
-      const endDeg = adjDeg(warp, "adj2", 0)
-      const sweep = endDeg >= startDeg ? endDeg - startDeg : 360 - (startDeg - endDeg)
-      const deg = startDeg + (sweep === 0 ? 180 : sweep) * u
+      const startDeg = warp.adjustments.adj !== undefined
+        ? adjDeg(warp, "adj", 180)
+        : adjDeg(warp, "adj1", 180)
+      const normStart = ((startDeg % 360) + 360) % 360
+      // Symmetric around top (270 deg): sweep clockwise from startDeg to (540 - startDeg)
+      const endDeg = normStart <= 270 ? 540 - normStart : 540 - normStart + 360
+      const sweep = ((endDeg - normStart) % 360) || 360
+      const deg = normStart + sweep * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textArchUpPour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.42
+      const thick = preset === "textArchUpPour"
+        ? adjShare(warp, "adj2", 0.5, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.4, { minimum: 0.35, maximum: 0.85 })
       const r = lerp(0.5, 0.5 * (1 - thick), v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
     case "textArchDown":
     case "textArchDownPour": {
-      const startDeg = adjDeg(warp, "adj1", 180)
-      const endDeg = adjDeg(warp, "adj2", 0)
-      const sweep = startDeg >= endDeg ? startDeg - endDeg : 360 - (endDeg - startDeg)
-      const deg = startDeg - (sweep === 0 ? 180 : sweep) * u
+      const endDeg = warp.adjustments.adj !== undefined
+        ? adjDeg(warp, "adj", 0)
+        : adjDeg(warp, "adj1", 0)
+      const normEnd = ((endDeg % 360) + 360) % 360
+      // Symmetric around bottom (90 deg): sweep counter-clockwise from (180 - endDeg) through 90 to endDeg
+      const startDeg = ((180 - normEnd) % 360 + 360) % 360
+      let sweep = startDeg - normEnd
+      if (sweep <= 0) sweep += 360
+      const deg = startDeg - sweep * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textArchDownPour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.42
+      const thick = preset === "textArchDownPour"
+        ? adjShare(warp, "adj2", 0.5, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.4, { minimum: 0.35, maximum: 0.85 })
       const r = lerp(0.5 * (1 - thick), 0.5, v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
     case "textCircle":
     case "textCirclePour": {
-      const startDeg = adjDeg(warp, "adj1", -180)
+      const startDeg = warp.adjustments.adj !== undefined
+        ? adjDeg(warp, "adj", -180)
+        : adjDeg(warp, "adj1", -180)
       const deg = startDeg + 360 * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textCirclePour" ? adjShare(warp, "adj2", 0.5, 0.15, 0.85) : 0.38
+      const thick = preset === "textCirclePour"
+        ? adjShare(warp, "adj2", 0.5, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.2, { minimum: 0.35, maximum: 0.8 })
       const r = lerp(0.5, 0.5 * (1 - thick), v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
@@ -291,7 +310,9 @@ const evaluateUnit = (warp: TextWarp, u: number, v: number): Point => {
     case "textButtonPour": {
       const deg = 180 + 180 * u
       const rad = deg * Math.PI / 180
-      const thick = preset === "textButtonPour" ? adjShare(warp, "adj2", 0.45, 0.15, 0.85) : 0.35
+      const thick = preset === "textButtonPour"
+        ? adjShare(warp, "adj2", 0.45, 0.15, 0.9)
+        : Num.clamp(textRatio * 1.2, { minimum: 0.35, maximum: 0.8 })
       const r = lerp(0.5, 0.5 * (1 - thick), v)
       return [0.5 + r * Math.cos(rad), 0.5 + r * Math.sin(rad)]
     }
@@ -306,10 +327,11 @@ export const makeWarpMap = (warp: TextWarp, source: Rect, room: Rect): WarpMap =
   const sh = Math.max(1, source.height)
   const rw = Math.max(1, room.width)
   const rh = Math.max(1, room.height)
+  const textRatio = sh / rh
   return (x, y) => {
     const u = (x - source.x) / sw
     const v = (y - source.y) / sh
-    const [nu, nv] = evaluateUnit(warp, u, v)
+    const [nu, nv] = evaluateUnit(warp, u, v, textRatio)
     return [nu * rw, nv * rh]
   }
 }
@@ -323,7 +345,42 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
   let curY = 0
   let startX = 0
   let startY = 0
-  const maxSeg = 4
+
+  const emitAdaptive = (
+    evalPt: (t: number) => readonly [number, number],
+    t0: number,
+    p0x: number,
+    p0y: number,
+    t1: number,
+    p1x: number,
+    p1y: number,
+    depth: number,
+    emitEnd: boolean
+  ) => {
+    if (depth >= 12) {
+      if (emitEnd) out.line(p1x, p1y)
+      return
+    }
+    const tm = (t0 + t1) * 0.5
+    const [pmx, pmy] = evalPt(tm)
+    let flat = Math.hypot(pmx - (p0x + p1x) * 0.5, pmy - (p0y + p1y) * 0.5) <= 0.15
+    if (flat && depth < 3) {
+      const probes = depth === 0 ? [0.125, 0.25, 0.375, 0.625, 0.75, 0.875] : [0.25, 0.75]
+      for (const f of probes) {
+        const [qx, qy] = evalPt(t0 + (t1 - t0) * f)
+        if (Math.hypot(qx - (p0x + (p1x - p0x) * f), qy - (p0y + (p1y - p0y) * f)) > 0.15) {
+          flat = false
+          break
+        }
+      }
+    }
+    if (flat) {
+      if (emitEnd) out.line(p1x, p1y)
+    } else {
+      emitAdaptive(evalPt, t0, p0x, p0y, tm, pmx, pmy, depth + 1, true)
+      emitAdaptive(evalPt, tm, pmx, pmy, t1, p1x, p1y, depth + 1, emitEnd)
+    }
+  }
 
   for (const cmd of commands) {
     if (cmd === moveTo) {
@@ -336,12 +393,11 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
     } else if (cmd === lineTo) {
       const tx = points[at++]!
       const ty = points[at++]!
-      const steps = Num.clamp(Math.ceil(Math.hypot(tx - curX, ty - curY) / maxSeg), { minimum: 1, maximum: 16 })
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps
-        const [nx, ny] = map(curX + (tx - curX) * t, curY + (ty - curY) * t)
-        out.line(nx, ny)
-      }
+      const [p0x, p0y] = map(curX, curY)
+      const [p1x, p1y] = map(tx, ty)
+      const sx = curX
+      const sy = curY
+      emitAdaptive((t) => map(sx + (tx - sx) * t, sy + (ty - sy) * t), 0, p0x, p0y, 1, p1x, p1y, 0, true)
       curX = tx
       curY = ty
     } else if (cmd === cubicTo) {
@@ -351,20 +407,52 @@ export const warpPath = (path: Path, map: WarpMap): Path => {
       const y2 = points[at++]!
       const x3 = points[at++]!
       const y3 = points[at++]!
+      const sx = curX
+      const sy = curY
+      const [nx0, ny0] = map(sx, sy)
       const [nx1, ny1] = map(x1, y1)
       const [nx2, ny2] = map(x2, y2)
       const [nx3, ny3] = map(x3, y3)
-      out.cubic(nx1, ny1, nx2, ny2, nx3, ny3)
+      const evalCubic = (p0: number, p1: number, p2: number, p3: number, t: number): number => {
+        const u = 1 - t
+        return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
+      }
+      let needsSubdiv = false
+      for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
+        const [wx, wy] = map(evalCubic(sx, x1, x2, x3, t), evalCubic(sy, y1, y2, y3, t))
+        const cx = evalCubic(nx0, nx1, nx2, nx3, t)
+        const cy = evalCubic(ny0, ny1, ny2, ny3, t)
+        if (Math.hypot(wx - cx, wy - cy) > 0.15) {
+          needsSubdiv = true
+          break
+        }
+      }
+      if (needsSubdiv) {
+        emitAdaptive(
+          (t) => map(evalCubic(sx, x1, x2, x3, t), evalCubic(sy, y1, y2, y3, t)),
+          0,
+          nx0,
+          ny0,
+          1,
+          nx3,
+          ny3,
+          0,
+          true
+        )
+      } else {
+        out.cubic(nx1, ny1, nx2, ny2, nx3, ny3)
+      }
       curX = x3
       curY = y3
     } else {
-      if (Math.hypot(startX - curX, startY - curY) > maxSeg) {
-        const steps = Math.min(16, Math.ceil(Math.hypot(startX - curX, startY - curY) / maxSeg))
-        for (let i = 1; i < steps; i++) {
-          const t = i / steps
-          const [nx, ny] = map(curX + (startX - curX) * t, curY + (startY - curY) * t)
-          out.line(nx, ny)
-        }
+      if (curX !== startX || curY !== startY) {
+        const [p0x, p0y] = map(curX, curY)
+        const [p1x, p1y] = map(startX, startY)
+        const sx = curX
+        const sy = curY
+        const ex = startX
+        const ey = startY
+        emitAdaptive((t) => map(sx + (ex - sx) * t, sy + (ey - sy) * t), 0, p0x, p0y, 1, p1x, p1y, 0, false)
       }
       out.close()
       curX = startX

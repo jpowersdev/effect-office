@@ -4,6 +4,7 @@
  * @internal
  */
 import * as Arr from "effect/Array"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import * as Num from "effect/Number"
@@ -198,9 +199,10 @@ const markerMarkup = (
   line: Line | undefined
 ): string => {
   if (symbol === "none") return ""
-  const r = Math.max(1.5, sizePt / 2)
+  const r = Math.max(0.5, sizePt / 2)
   const box: Rect = { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }
   const strokeOnly = (p: Path): string => {
+    if (line === undefined && fill._tag === "None") return ""
     const stroke = line ?? defaultLine(mainColor(fill) ?? { red: 68, green: 114, blue: 196, alpha: 1 }, 1.5)
     return strokeMarkup(canvas, p, stroke, box, 0)
   }
@@ -314,10 +316,19 @@ const curvePath = (pts: ReadonlyArray<readonly [number, number]>, smooth: boolea
 const mergeDataLabel = (
   plot: DataLabelSpec | undefined,
   series: DataLabelSpec | undefined,
-  point: DataLabelSpec | undefined
+  point: DataLabelSpec | undefined,
+  plotPoint?: DataLabelSpec
 ): DataLabelSpec | undefined => {
-  if (plot === undefined && series === undefined && point === undefined) return undefined
-  const pick = <K extends keyof DataLabelSpec>(key: K): DataLabelSpec[K] => point?.[key] ?? series?.[key] ?? plot?.[key]
+  if (plot === undefined && series === undefined && point === undefined && plotPoint === undefined) return undefined
+  const pick = <K extends keyof DataLabelSpec>(key: K): DataLabelSpec[K] =>
+    point?.[key] ?? series?.[key] ?? plotPoint?.[key] ?? plot?.[key]
+  const txSource = point?.rich !== undefined || point?.text !== undefined
+    ? point
+    : series?.rich !== undefined || series?.text !== undefined
+    ? series
+    : plotPoint?.rich !== undefined || plotPoint?.text !== undefined
+    ? plotPoint
+    : plot
   return {
     deleted: pick("deleted"),
     showVal: pick("showVal"),
@@ -332,7 +343,8 @@ const mergeDataLabel = (
     numFmt: pick("numFmt"),
     spPr: pick("spPr"),
     txPr: pick("txPr"),
-    rich: point?.rich ?? series?.rich ?? plot?.rich
+    rich: txSource?.rich,
+    text: txSource?.text
   }
 }
 
@@ -361,6 +373,7 @@ const formatDataLabelText = (
   }
 ): string | undefined => {
   if (spec.deleted === true) return undefined
+  if (spec.text !== undefined) return spec.text
   const parts: Array<string> = []
   if (spec.showSerName === true && info.seriesName !== "") parts.push(info.seriesName)
   if (spec.showCatName === true && info.category !== "") parts.push(info.category)
@@ -383,6 +396,59 @@ const formatDataLabelText = (
   return Arr.join(parts, spec.separator ?? ", ")
 }
 
+const formatSeriesCategory = (s: ChartSeries, idx: number, date1904: boolean): string => {
+  const numVal = s.categoryNumeric?.[idx]
+  if (numVal !== undefined && numVal !== null && Number.isFinite(numVal)) {
+    return formatNumber(numVal, s.categoryFormatCode ?? "General", date1904)
+  }
+  return s.categories[idx] ?? String(idx + 1)
+}
+
+const chartLabelContext = (
+  textCtx: TextContext,
+  spec: DataLabelSpec,
+  info: {
+    readonly seriesName: string
+    readonly category: string
+    readonly value: number | null
+    readonly percent?: number | undefined
+    readonly bubbleSize?: number | null | undefined
+    readonly cellRange?: string | undefined
+    readonly valueFormatCode?: string | undefined
+  },
+  date1904: boolean
+): TextContext => {
+  const valCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked
+    ? spec.numFmt.formatCode
+    : info.valueFormatCode ?? spec.numFmt?.formatCode ?? "General"
+  const pctCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked && Str.includes("%")(spec.numFmt.formatCode)
+    ? spec.numFmt.formatCode
+    : "0%"
+  return {
+    ...textCtx,
+    field: (type) => {
+      switch (type) {
+        case "VALUE":
+          return info.value === null ? "" : formatNumber(info.value, valCode, date1904)
+        case "CATEGORYNAME":
+          return info.category
+        case "SERIESNAME":
+          return info.seriesName
+        case "PERCENTAGE":
+          return info.percent === undefined ? "" : formatNumber(info.percent, pctCode, date1904)
+        case "BUBBLESIZE":
+          return info.bubbleSize === undefined || info.bubbleSize === null
+            ? ""
+            : formatNumber(info.bubbleSize, "General", date1904)
+        case "CELLRANGE":
+          return info.cellRange ?? ""
+        default:
+          return textCtx.field(type)
+      }
+    }
+  }
+}
+
 /** Draws a text body centered at `(cx, cy)`, optionally rotated by `angleDeg` degrees. */
 const drawAnchoredText = Effect.fnUntraced(function*(
   canvas: Canvas,
@@ -401,16 +467,19 @@ const drawAnchoredText = Effect.fnUntraced(function*(
   const h = Math.max(1, options.height)
   const ax = options.anchorX ?? "center"
   const ay = options.anchorY ?? "middle"
-  const bx = ax === "left" ? options.x : ax === "right" ? options.x - w : options.x - w / 2
-  const by = ay === "top" ? options.y : ay === "bottom" ? options.y - h : options.y - h / 2
   const angle = options.angle ?? 0
   if (Math.abs(angle) < 0.01) {
+    const bx = ax === "left" ? options.x : ax === "right" ? options.x - w : options.x - w / 2
+    const by = ay === "top" ? options.y : ay === "bottom" ? options.y - h : options.y - h / 2
     return yield* drawText(canvas, body, { x: bx, y: by, width: w, height: h }, 0)
   }
   const drawn = yield* drawText(canvas, body, { x: -w / 2, y: -h / 2, width: w, height: h }, angle)
   if (drawn === "") return ""
-  const cx = bx + w / 2
-  const cy = by + h / 2
+  const rad = Math.abs(angle) * Math.PI / 180
+  const rotW = w * Math.cos(rad) + h * Math.sin(rad)
+  const rotH = w * Math.sin(rad) + h * Math.cos(rad)
+  const cx = ax === "left" ? options.x + rotW / 2 : ax === "right" ? options.x - rotW / 2 : options.x
+  const cy = ay === "top" ? options.y + rotH / 2 : ay === "bottom" ? options.y - rotH / 2 : options.y
   return `<g transform="translate(${shown(cx)} ${shown(cy)}) rotate(${shown(angle)})">${drawn}</g>`
 })
 
@@ -426,8 +495,119 @@ const collectCategories = (plots: ReadonlyArray<PlotGroup>): ReadonlyArray<strin
     0,
     (m, plot) => Arr.reduce(plot.series, m, (sm, s) => Math.max(sm, s.values.length))
   )
-  return Arr.makeBy(maxLen, (i) => String(i + 1))
+  return maxLen <= 0 ? [] : Arr.makeBy(maxLen, (i) => String(i + 1))
 }
+
+const clampFinite = (v: number): number => Number.isFinite(v) ? v : (v > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE)
+
+/** Exact Dekker two-product `a * b = hi + lo` (106-bit precision in float64). */
+const twoProd = (a: number, b: number): readonly [number, number] => {
+  const hi = a * b
+  const c = 134217729 // 2^27 + 1
+  const ac = c * a
+  const aHi = ac - (ac - a)
+  const aLo = a - aHi
+  const bc = c * b
+  const bHi = bc - (bc - b)
+  const bLo = b - bHi
+  const lo = ((aHi * bHi - hi) + aHi * bLo + aLo * bHi) + aLo * bLo
+  return [hi, lo]
+}
+
+/** Clips a straight line segment to `[0, 1] x [0, 1]` using exact edge intersections (Cohen-Sutherland). */
+const clipUnitSegment = (
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): readonly [number, number, number, number] | undefined => {
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(bx) || !Number.isFinite(by)) {
+    return undefined
+  }
+  const code = (x: number, y: number): number => (x < 0 ? 1 : x > 1 ? 2 : 0) | (y < 0 ? 4 : y > 1 ? 8 : 0)
+  // Power-of-2 scaling is bit-exact (no rounding) and avoids overflow in twoProd
+  const mag = Math.max(Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by))
+  const scale = mag > 1 ? 2 ** -Math.min(900, Math.floor(Math.log2(mag))) : 1
+  const sx0 = ax * scale
+  const sy0 = ay * scale
+  const sx1 = bx * scale
+  const sy1 = by * scale
+  const sdx = sx1 - sx0
+  const sdy = sy1 - sy0
+  if (!Number.isFinite(sdx) || !Number.isFinite(sdy)) return undefined
+  const [pHi, pLo] = twoProd(sx0, sy1)
+  const [qHi, qLo] = twoProd(sx1, sy0)
+  const cross = ((pHi - qHi) + (pLo - qLo)) / scale
+  let x0 = ax
+  let y0 = ay
+  let x1 = bx
+  let y1 = by
+  let c0 = code(x0, y0)
+  let c1 = code(x1, y1)
+  for (let iter = 0; iter < 16; iter++) {
+    if ((c0 | c1) === 0) return [x0, y0, x1, y1]
+    if ((c0 & c1) !== 0) return undefined
+    const out = c0 !== 0 ? c0 : c1
+    const use0 = Math.max(Math.abs(x0), Math.abs(y0)) <= Math.max(Math.abs(x1), Math.abs(y1))
+    const rx = use0 ? x0 : x1
+    const ry = use0 ? y0 : y1
+    let nx: number
+    let ny: number
+    if ((out & 8) !== 0) {
+      ny = 1
+      nx = sdy === 0 || sdx === 0 ? rx : (cross + sdx) / sdy
+    } else if ((out & 4) !== 0) {
+      ny = 0
+      nx = sdy === 0 || sdx === 0 ? rx : cross / sdy
+    } else if ((out & 2) !== 0) {
+      nx = 1
+      ny = sdx === 0 || sdy === 0 ? ry : (-cross + sdy) / sdx
+    } else {
+      nx = 0
+      ny = sdx === 0 || sdy === 0 ? ry : -cross / sdx
+    }
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return undefined
+    if (out === c0) {
+      x0 = nx
+      y0 = ny
+      c0 = code(x0, y0)
+    } else {
+      x1 = nx
+      y1 = ny
+      c1 = code(x1, y1)
+    }
+  }
+  return (c0 | c1) === 0 ? [x0, y0, x1, y1] : undefined
+}
+
+const scaledShare = (raw: number, total: number, scale: number): number => {
+  if (total <= 0) return 0
+  return (raw / scale) / total
+}
+
+const scaledCatTotals = (
+  series: ReadonlyArray<ChartSeries>,
+  count: number
+): ReadonlyArray<readonly [number, number]> =>
+  count <= 0
+    ? []
+    : Arr.makeBy(count, (i) => {
+      let maxAbs = 0
+      for (const s of series) {
+        const v = s.values[i]
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          const a = Math.abs(v)
+          if (a > maxAbs) maxAbs = a
+        }
+      }
+      if (maxAbs === 0) return [0, 1] as const
+      let sum = 0
+      for (const s of series) {
+        const v = s.values[i]
+        if (v !== null && v !== undefined && Number.isFinite(v)) sum += Math.abs(v) / maxAbs
+      }
+      return [sum, maxAbs] as const
+    })
 
 /** Computes `[min, max]` of values for all plots sharing `axisId` on their value axis. */
 const valueBoundsFor = (
@@ -439,18 +619,45 @@ const valueBoundsFor = (
   readonly max: number
   readonly forceZero: boolean
   readonly percent: boolean
+  readonly stackScale: number
   readonly formatCode?: string | undefined
 } => {
   let min = Number.POSITIVE_INFINITY
   let max = Number.NEGATIVE_INFINITY
   let forceZero = false
   let percent = false
+  let stackScale = 1
   let formatCode: string | undefined
 
+  const axis = parsed.axes.get(axisId)
+  const isLogAxis = axis?.logBase !== undefined && axis.logBase > 1
   const push = (v: number | null | undefined) => {
     if (v === null || v === undefined || !Number.isFinite(v)) return
+    if (isLogAxis && v <= 0) return
     if (v < min) min = v
     if (v > max) max = v
+  }
+
+  // Pre-pass: check if any stacked plot on this axis would overflow Number.MAX_VALUE
+  for (const plot of plots) {
+    if (!plot.axIds.includes(axisId) || plot.grouping !== "stacked") continue
+    const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+    let needsScale = false
+    let maxValAbs = 0
+    for (let i = 0; i < count; i++) {
+      let pos = 0
+      let neg = 0
+      for (const s of plot.series) {
+        const v = s.values[i]
+        if (v === null || v === undefined || !Number.isFinite(v)) continue
+        const a = Math.abs(v)
+        if (a > maxValAbs) maxValAbs = a
+        if (v >= 0) pos += v
+        else neg += v
+      }
+      if (!Number.isFinite(pos) || !Number.isFinite(neg)) needsScale = true
+    }
+    if (needsScale && maxValAbs > stackScale) stackScale = maxValAbs
   }
 
   for (const plot of plots) {
@@ -461,11 +668,21 @@ const valueBoundsFor = (
     const isHorizontal = axis.pos === "b" || axis.pos === "t"
     const isScatterX = (plot.kind === "scatter" || plot.kind === "bubble") && isHorizontal
     if (plot.kind === "bar" || plot.kind === "area") forceZero = true
+    const otherAxisOpt = Arr.findFirst(plot.axIds, (id) => id !== axisId)
+    const otherAxis = otherAxisOpt._tag === "Some" ? parsed.axes.get(otherAxisOpt.value) : undefined
+    const otherIsLog = otherAxis?.logBase !== undefined && otherAxis.logBase > 1
 
     if (isScatterX) {
       for (const s of plot.series) {
         if (formatCode === undefined && s.xFormatCode !== undefined) formatCode = s.xFormatCode
-        for (const x of s.xValues ?? []) push(x)
+        const len = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+        for (let i = 0; i < len; i++) {
+          const rawY = s.values[i]
+          const y = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
+          if (y === null || y === undefined || (otherIsLog && y <= 0)) continue
+          if (plot.kind === "bubble" && !plot.showNegBubbles && (s.bubbleSizes?.[i] ?? 1) < 0) continue
+          push(s.xValues !== undefined ? s.xValues[i] : i + 1)
+        }
       }
       continue
     }
@@ -473,38 +690,104 @@ const valueBoundsFor = (
     if (plot.grouping === "percentStacked") {
       percent = true
       push(0)
-      push(1)
+      const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      const totals = scaledCatTotals(plot.series, count)
+      const signedSplit = plot.kind === "bar"
+      for (let i = 0; i < count; i++) {
+        const [total, scale] = totals[i]!
+        if (total === 0) continue
+        let posSum = 0
+        let negSum = 0
+        let cum = 0
+        for (const s of plot.series) {
+          const v = s.values[i]
+          if (v === null || v === undefined || !Number.isFinite(v)) continue
+          const share = (v / scale) / total
+          if (signedSplit) {
+            if (v >= 0) {
+              posSum += share
+              if (isLogAxis) push(posSum)
+            } else {
+              negSum += share
+            }
+          } else {
+            cum += share
+            push(cum)
+          }
+        }
+        if (signedSplit) {
+          push(posSum)
+          push(negSum)
+        }
+      }
       continue
     }
 
     if (plot.grouping === "stacked") {
       const count = Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
+      const signedSplit = plot.kind === "bar"
       for (let i = 0; i < count; i++) {
         let posSum = 0
         let negSum = 0
+        let cum = 0
         for (const s of plot.series) {
           if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
           const v = s.values[i]
           if (v === null || v === undefined || !Number.isFinite(v)) continue
-          if (v >= 0) posSum += v
-          else negSum += v
+          const sv = v / stackScale
+          if (signedSplit) {
+            if (v >= 0) {
+              posSum = clampFinite(posSum + sv)
+              if (isLogAxis) push(posSum)
+            } else {
+              negSum = clampFinite(negSum + sv)
+            }
+          } else {
+            cum = clampFinite(cum + sv)
+            push(cum)
+          }
         }
-        push(posSum)
-        push(negSum)
+        if (signedSplit) {
+          push(posSum)
+          push(negSum)
+        }
       }
       continue
     }
 
+    const plotCatCount = plot.kind === "scatter" || plot.kind === "bubble"
+      ? 0
+      : Arr.reduce(
+        plot.series,
+        0,
+        (m, s) => Math.max(m, s.categories.length, s.categoryNumeric?.length ?? 0, s.values.length)
+      )
     for (const s of plot.series) {
       if (formatCode === undefined && s.valueFormatCode !== undefined) formatCode = s.valueFormatCode
-      for (const v of s.values) push(v)
+      const isScatterOrBubble = plot.kind === "scatter" || plot.kind === "bubble"
+      const len = isScatterOrBubble
+        ? Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+        : Math.max(s.values.length, plotCatCount)
+      for (let i = 0; i < len; i++) {
+        const xVal = isScatterOrBubble ? (s.xValues !== undefined ? s.xValues[i] : i + 1) : 1
+        const hasX = !isScatterOrBubble ||
+          (xVal !== null && xVal !== undefined && (!otherIsLog || xVal > 0))
+        if (!hasX) continue
+        if (plot.kind === "bubble" && !plot.showNegBubbles && (s.bubbleSizes?.[i] ?? 1) < 0) continue
+        const v = s.values[i]
+        if (v !== null && v !== undefined) {
+          push(v / stackScale)
+        } else if (parsed.dispBlanksAs === "zero") {
+          push(0)
+        }
+      }
     }
   }
 
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    return { min: 0, max: 1, forceZero: true, percent, formatCode }
+    return { min: 0, max: 1, forceZero: true, percent, stackScale: 1, formatCode }
   }
-  return { min, max, forceZero, percent, formatCode }
+  return { min, max, forceZero, percent, stackScale, formatCode }
 }
 
 /** Polar slice SVG path (pie wedge or doughnut ring sector). */
@@ -569,12 +852,53 @@ const slicePath = (
   return p
 }
 
+const resolveMarkerStyle = (
+  seriesMarker: ChartSeries["marker"],
+  ptMarker: ChartSeries["marker"],
+  seriesFill: Fill,
+  seriesLine: Line | undefined,
+  cIdx: number,
+  drawing: DrawingContext
+): readonly [Fill, Line | undefined] => {
+  const fallbackLine = seriesLine ?? defaultLine(mainColor(seriesFill) ?? seriesColor(cIdx, drawing.scheme), 1.5)
+  const mFill = seriesMarker?.spPr !== undefined ? readSpFill(seriesMarker.spPr, drawing, seriesFill) : seriesFill
+  const mLine = seriesMarker?.spPr !== undefined ? readSpLine(seriesMarker.spPr, drawing, fallbackLine) : seriesLine
+  if (ptMarker?.spPr === undefined) return [mFill, mLine]
+  const seriesSuppressesLine = seriesMarker?.spPr !== undefined &&
+    child(child(seriesMarker.spPr, "a:ln"), "a:noFill") !== undefined
+  return [
+    readSpFill(ptMarker.spPr, drawing, mFill),
+    readSpLine(ptMarker.spPr, drawing, seriesSuppressesLine ? undefined : (mLine ?? fallbackLine))
+  ]
+}
+
+const resolveSeriesMarkerSymbol = (plot: PlotGroup, s: ChartSeries, cIdx: number): string | undefined => {
+  if (plot.kind === "radar" && plot.radarStyle !== "marker") return undefined
+  if (s.marker?.symbol === "none") return undefined
+  if (s.marker !== undefined) {
+    return s.marker.symbol === undefined || s.marker.symbol === "auto"
+      ? autoSymbols[cIdx % autoSymbols.length]!
+      : s.marker.symbol
+  }
+  if (plot.kind === "scatter") {
+    const scatterShows = Str.includes("Marker")(plot.scatterStyle) || plot.scatterStyle === "marker"
+    return scatterShows ? autoSymbols[cIdx % autoSymbols.length]! : undefined
+  }
+  if (plot.kind === "radar") return autoSymbols[cIdx % autoSymbols.length]!
+  if (plot.kind === "line") return plot.showMarkers ? autoSymbols[cIdx % autoSymbols.length]! : undefined
+  return undefined
+}
+
 interface LegendEntry {
   readonly label: string
   readonly kind: "box" | "line"
   readonly fill: Fill
   readonly line: Line | undefined
+  readonly showLine?: boolean | undefined
   readonly markerSymbol?: string | undefined
+  readonly markerSize?: number | undefined
+  readonly markerFill?: Fill | undefined
+  readonly markerLine?: Line | undefined
 }
 
 export const drawChart = (
@@ -658,7 +982,7 @@ export const drawChart = (
         for (let i = 0; i < count; i++) {
           if (parsed.legend.hiddenEntries.has(i)) continue
           legendEntries.push({
-            label: s.categories[i] || String(i + 1),
+            label: formatSeriesCategory(s, i, parsed.date1904) || String(i + 1),
             kind: "box",
             fill: resolveSeriesFill(s, i, i, drawing),
             line: resolveSeriesLine(s, i, i, drawing, undefined)
@@ -673,19 +997,26 @@ export const drawChart = (
             const cIdx = seriesColorIndex.get(s) ?? idx
             const isLine = plot.kind === "line" || plot.kind === "scatter" ||
               (plot.kind === "radar" && plot.radarStyle !== "filled")
-            const markerSym = isLine
-              ? s.marker?.symbol === "none"
-                ? undefined
-                : s.marker?.symbol === "auto" || s.marker?.symbol === undefined
-                ? (plot.kind === "scatter" || plot.showMarkers ? autoSymbols[cIdx % autoSymbols.length] : undefined)
-                : s.marker.symbol
-              : undefined
+            const markerSym = isLine ? resolveSeriesMarkerSymbol(plot, s, cIdx) : undefined
+            const hasNoFillLine = child(child(s.spPr, "a:ln"), "a:noFill") !== undefined
+            const scatterShowsLine = plot.kind === "scatter" && !hasNoFillLine &&
+              (Str.includes("line")(plot.scatterStyle) || Str.includes("smooth")(plot.scatterStyle) ||
+                child(s.spPr, "a:ln") !== undefined)
+            const showLine = plot.kind === "scatter" ? scatterShowsLine : !hasNoFillLine
+            const sFill = resolveSeriesFill(s, undefined, cIdx, drawing)
+            const sLine = resolveSeriesLine(s, undefined, cIdx, drawing, isLine && showLine ? 2 : undefined)
+            const [mFill, mLine] = resolveMarkerStyle(s.marker, undefined, sFill, sLine, cIdx, drawing)
+            const mSize = s.marker?.size !== undefined ? Math.min(8, s.marker.size) : 5
             legendEntries.push({
               label: s.name || `Series ${idx + 1}`,
               kind: isLine ? "line" : "box",
-              fill: resolveSeriesFill(s, undefined, cIdx, drawing),
-              line: resolveSeriesLine(s, undefined, cIdx, drawing, isLine ? 2 : undefined),
-              markerSymbol: markerSym
+              fill: sFill,
+              line: sLine,
+              showLine,
+              markerSymbol: markerSym,
+              markerSize: mSize,
+              markerFill: mFill,
+              markerLine: mLine
             })
           }
         }
@@ -883,8 +1214,10 @@ export const drawChart = (
         for (const item of row) {
           const midY = cy + rowH / 2
           if (item.entry.kind === "line") {
-            const ln = item.entry.line ?? defaultLine(mainColor(item.entry.fill) ?? seriesColor(0, scheme), 1.75)
-            out.push(lineSegment(canvas, cx, midY, cx + swatchW, midY, ln))
+            if (item.entry.showLine !== false) {
+              const ln = item.entry.line ?? defaultLine(mainColor(item.entry.fill) ?? seriesColor(0, scheme), 1.75)
+              out.push(lineSegment(canvas, cx, midY, cx + swatchW, midY, ln))
+            }
             if (item.entry.markerSymbol !== undefined) {
               out.push(
                 markerMarkup(
@@ -892,9 +1225,9 @@ export const drawChart = (
                   cx + swatchW / 2,
                   midY,
                   item.entry.markerSymbol,
-                  5,
-                  item.entry.fill,
-                  item.entry.line
+                  item.entry.markerSize ?? 5,
+                  item.entry.markerFill ?? item.entry.fill,
+                  item.entry.markerLine
                 )
               )
             }
@@ -964,7 +1297,12 @@ const drawPiePlots = Effect.fnUntraced(function*(
     const s = plot.series[sIdx]!
     const innerR = outerR * holeFrac + sIdx * ringThickness
     const ringOuterR = innerR + ringThickness
-    const total = Arr.reduce(s.values, 0, (sum, v) => sum + (v !== null && v > 0 ? v : 0))
+    let maxPos = 0
+    for (const v of s.values) {
+      if (v !== null && v > maxPos) maxPos = v
+    }
+    if (maxPos <= 0) continue
+    const total = Arr.reduce(s.values, 0, (sum, v) => sum + (v !== null && v > 0 ? v / maxPos : 0))
     if (total <= 0) continue
 
     let angle = plot.firstSliceAng
@@ -973,7 +1311,7 @@ const drawPiePlots = Effect.fnUntraced(function*(
     for (let i = 0; i < s.values.length; i++) {
       const v = s.values[i]
       if (v === null || v === undefined || v <= 0) continue
-      const share = v / total
+      const share = (v / maxPos) / total
       const sweep = share * 360
       const midDeg = angle + sweep / 2
       const midRad = (midDeg - 90) * Math.PI / 180
@@ -984,7 +1322,11 @@ const drawPiePlots = Effect.fnUntraced(function*(
 
       const fill = resolveSeriesFill(s, i, plot.varyColors ? i : sIdx, drawing)
       const explicitLine = resolveSeriesLine(s, i, plot.varyColors ? i : sIdx, drawing, undefined)
-      const sliceLine = explicitLine ?? (s.values.length > 1 ? bgBorder : undefined)
+      const ptLn = child(pt?.spPr, "a:ln")
+      const noBorder = ptLn !== undefined
+        ? child(ptLn, "a:noFill") !== undefined
+        : child(child(s.spPr, "a:ln"), "a:noFill") !== undefined
+      const sliceLine = noBorder ? undefined : explicitLine ?? (s.values.length > 1 ? bgBorder : undefined)
       const path = slicePath(sx, sy, ringOuterR, innerR, angle, sweep)
       const d = pathData(path)
       const sliceBox: Rect = { x: sx - ringOuterR, y: sy - ringOuterR, width: ringOuterR * 2, height: ringOuterR * 2 }
@@ -994,13 +1336,14 @@ const drawPiePlots = Effect.fnUntraced(function*(
       }${sliceLine === undefined ? "" : strokeMarkup(canvas, path, sliceLine, sliceBox, 0)}`
       out.push(withEffects(canvas, shapeMarkup, effects, sliceBox, 0))
 
-      const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+      const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
       if (lblSpec !== undefined && lblSpec.deleted !== true) {
+        const catText = formatSeriesCategory(s, i, parsed.date1904)
         const labelText = lblSpec.rich !== undefined
           ? undefined
           : formatDataLabelText(lblSpec, {
             seriesName: s.name,
-            category: s.categories[i] ?? String(i + 1),
+            category: catText,
             value: v,
             percent: share,
             valueFormatCode: s.valueFormatCode,
@@ -1019,13 +1362,26 @@ const drawPiePlots = Effect.fnUntraced(function*(
           const anchorX = isOutside
             ? Math.cos(midRad) > 0.25 ? "left" : Math.cos(midRad) < -0.25 ? "right" : "center"
             : "center"
+          const labelCtx = chartLabelContext(
+            textCtx,
+            lblSpec,
+            {
+              seriesName: s.name,
+              category: catText,
+              value: v,
+              percent: share,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: s.valueFormatCode
+            },
+            parsed.date1904
+          )
           labelDraws.push(() =>
             Effect.gen(function*() {
               const body = lblSpec.rich !== undefined
                 ? yield* buildRichText(
                   { rich: lblSpec.rich, txPr: lblSpec.txPr },
                   { size: 9, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
-                  textCtx
+                  labelCtx
                 )
                 : yield* buildPlainText(
                   labelText!,
@@ -1081,9 +1437,16 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   const { canvas } = drawing
   const out: Array<string> = []
   const categories = collectCategories(plots)
-  const n = categories.length
+  const n = Math.max(
+    categories.length,
+    Arr.reduce(plots, 0, (m, p) => Arr.reduce(p.series, m, (sm, s) => Math.max(sm, s.values.length)))
+  )
   if (n < 3) return ""
 
+  const catAxis = Arr.findFirst(
+    [...parsed.axes.values()],
+    (a) => a.kind !== "val" && Arr.some(plots, (p) => Arr.contains(p.axIds, a.id))
+  ).pipe((o) => (o._tag === "Some" ? o.value : undefined))
   const valAxis = Arr.findFirst([...parsed.axes.values()], (a) => a.kind === "val").pipe((o) =>
     o._tag === "Some" ? o.value : undefined
   )
@@ -1101,30 +1464,50 @@ const drawRadarPlots = Effect.fnUntraced(function*(
   const cx = plotRect.x + plotRect.width / 2
   const cy = plotRect.y + plotRect.height / 2
   const radius = Math.max(12, Math.min(plotRect.width, plotRect.height) / 2 - labelPad)
-  const angleOf = (i: number) => (i / n) * Math.PI * 2 - Math.PI / 2
-  const gridLine = defaultLine(chartGridColor(drawing.scheme), 0.75)
+  const dir = catAxis?.reversed === true ? -1 : 1
+  const angleOf = (i: number) => dir * (i / n) * Math.PI * 2 - Math.PI / 2
+  const defaultGrid = defaultLine(chartGridColor(drawing.scheme), 0.75)
+  const valGridLine = valAxis?.majorGridlines !== undefined
+    ? readSpLine(valAxis.majorGridlines.spPr, drawing, defaultGrid)
+    : defaultGrid
+  const catGridLine = catAxis?.majorGridlines !== undefined
+    ? readSpLine(catAxis.majorGridlines.spPr, drawing, defaultGrid)
+    : defaultGrid
 
   // Web gridlines
-  for (const tick of scale.ticks) {
-    const r = normalizeValue(tick, scale) * radius
-    if (r <= 0.5) continue
-    const p = new Path()
-    for (let i = 0; i < n; i++) {
-      const a = angleOf(i)
-      const px = cx + Math.cos(a) * r
-      const py = cy + Math.sin(a) * r
-      if (i === 0) p.move(px, py)
-      else p.line(px, py)
+  if (valGridLine !== undefined) {
+    for (const tick of scale.ticks) {
+      const r = normalizeValue(tick, scale) * radius
+      if (r <= 0.5) continue
+      const p = new Path()
+      for (let i = 0; i < n; i++) {
+        const a = angleOf(i)
+        const px = cx + Math.cos(a) * r
+        const py = cy + Math.sin(a) * r
+        if (i === 0) p.move(px, py)
+        else p.line(px, py)
+      }
+      p.close()
+      out.push(strokeMarkup(canvas, p, valGridLine, plotRect, 0))
     }
-    p.close()
-    out.push(strokeMarkup(canvas, p, gridLine, plotRect, 0))
   }
 
   // Spokes + category labels
+  const catSeries = Arr.findFirst(
+    Arr.flatMap(plots, (p) => p.series),
+    (s) => s.categories.length > 0 || (s.categoryNumeric?.length ?? 0) > 0
+  ).pipe((o) => (o._tag === "Some" ? o.value : undefined))
+  const showCatLabels = catAxis?.deleted !== true && catAxis?.tickLblPos !== "none"
   for (let i = 0; i < n; i++) {
     const a = angleOf(i)
-    out.push(lineSegment(canvas, cx, cy, cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, gridLine))
-    const cat = categories[i] ?? ""
+    if (catGridLine !== undefined) {
+      out.push(lineSegment(canvas, cx, cy, cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, catGridLine))
+    }
+    if (!showCatLabels) continue
+    const numCat = catSeries?.categoryNumeric?.[i]
+    const cat = numCat !== undefined && numCat !== null && Number.isFinite(numCat)
+      ? formatAxisNumber(numCat, catAxis, catSeries?.categoryFormatCode, parsed.date1904)
+      : categories[i] ?? String(i + 1)
     if (cat !== "") {
       const body = yield* buildPlainText(cat, { size: 9, align: "ctr", chartTxPr: parsed.txPr }, textCtx)
       const m = measureText(body)
@@ -1142,29 +1525,87 @@ const drawRadarPlots = Effect.fnUntraced(function*(
     }
   }
 
+  // Value-axis tick labels along the 12 o'clock spoke
+  const radarValueLabels: Array<string> = []
+  if (valAxis?.deleted !== true && valAxis?.tickLblPos !== "none") {
+    for (const tick of scale.ticks) {
+      const r = normalizeValue(tick, scale) * radius
+      const label = formatAxisNumber(tick, valAxis, bounds.formatCode, parsed.date1904)
+      if (label === "") continue
+      const body = yield* buildPlainText(
+        label,
+        { size: 8, align: "r", txPr: valAxis?.txPr, chartTxPr: parsed.txPr },
+        textCtx
+      )
+      const m = measureText(body)
+      const drawnTick = yield* drawAnchoredText(canvas, body, {
+        x: cx - 4,
+        y: cy - r,
+        width: m.width + 4,
+        height: m.height + 2,
+        anchorX: "right",
+        anchorY: "middle"
+      })
+      radarValueLabels.push(drawnTick)
+    }
+  }
+
   // Series polygons
+  const radarDataLabels: Array<string> = []
   for (const plot of plots) {
     for (const s of plot.series) {
       const cIdx = seriesColorIndex.get(s) ?? 0
       const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
       const line = resolveSeriesLine(s, undefined, cIdx, drawing, plot.radarStyle === "filled" ? undefined : 2)
       const p = new Path()
-      const pts: Array<readonly [number, number]> = []
+      const pts: Array<readonly [number, number] | undefined> = []
+      const populated: Array<readonly [number, number]> = []
       for (let i = 0; i < n; i++) {
-        const v = s.values[i] ?? 0
+        const rawV = s.values[i]
+        const v = (rawV === null || rawV === undefined)
+          ? (parsed.dispBlanksAs === "zero" ? 0 : undefined)
+          : rawV
+        if (v === undefined) {
+          pts.push(undefined)
+          continue
+        }
         const r = Num.clamp(normalizeValue(v, scale), { minimum: 0, maximum: 1 }) * radius
         const a = angleOf(i)
         const px = cx + Math.cos(a) * r
         const py = cy + Math.sin(a) * r
         pts.push([px, py])
-        if (i === 0) p.move(px, py)
-        else p.line(px, py)
+        populated.push([px, py])
       }
-      p.close()
-      if (plot.radarStyle === "filled" && fill._tag !== "None") {
-        out.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
+      const hasGaps = parsed.dispBlanksAs === "gap" && populated.length < n
+      if (hasGaps) {
+        // Draw contiguous runs around the circle (including wrap-around from n-1 to 0)
+        const firstGap = pts.indexOf(undefined)
+        let started = false
+        for (let step = 0; step < n; step++) {
+          const idx = (firstGap + 1 + step) % n
+          const pt = pts[idx]
+          if (pt === undefined) {
+            started = false
+          } else if (!started) {
+            p.move(pt[0], pt[1])
+            started = true
+          } else {
+            p.line(pt[0], pt[1])
+          }
+        }
+      } else if (populated.length > 0) {
+        p.move(populated[0]![0], populated[0]![1])
+        for (let i = 1; i < populated.length; i++) p.line(populated[i]![0], populated[i]![1])
+        if (populated.length >= 2) p.close()
       }
-      if (line !== undefined) out.push(strokeMarkup(canvas, p, line, plotRect, 0))
+      if (plot.radarStyle === "filled" && fill._tag !== "None" && populated.length >= 3) {
+        const fillPath = new Path()
+        fillPath.move(populated[0]![0], populated[0]![1])
+        for (let i = 1; i < populated.length; i++) fillPath.line(populated[i]![0], populated[i]![1])
+        fillPath.close()
+        out.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(fillPath)}"/>`)
+      }
+      if (line !== undefined && populated.length >= 2) out.push(strokeMarkup(canvas, p, line, plotRect, 0))
       if (plot.radarStyle === "marker") {
         const sym = s.marker?.symbol === "none"
           ? "none"
@@ -1172,11 +1613,79 @@ const drawRadarPlots = Effect.fnUntraced(function*(
           ? autoSymbols[cIdx % autoSymbols.length]!
           : s.marker.symbol
         const mSize = s.marker?.size ?? 5
-        for (const [px, py] of pts) out.push(markerMarkup(canvas, px, py, sym, mSize, fill, line))
+        for (let i = 0; i < pts.length; i++) {
+          const pt = pts[i]
+          if (pt === undefined) continue
+          const [px, py] = pt
+          const dPt = s.points.get(i)
+          const ptSym = dPt?.marker?.symbol ?? sym
+          if (ptSym === "none") continue
+          const resolvedSym = ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym
+          const [pFill, pLine] = resolveMarkerStyle(s.marker, dPt?.marker, fill, line, cIdx, drawing)
+          out.push(markerMarkup(canvas, px, py, resolvedSym, dPt?.marker?.size ?? mSize, pFill, pLine))
+        }
+      }
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i]
+        if (pt === undefined) continue
+        const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
+        if (lblSpec === undefined || lblSpec.deleted === true) continue
+        const rawV = s.values[i]
+        const v = (rawV === null || rawV === undefined) ? (parsed.dispBlanksAs === "zero" ? 0 : null) : rawV
+        const numCat = s.categoryNumeric?.[i] ?? catSeries?.categoryNumeric?.[i]
+        const catText = numCat !== undefined && numCat !== null && Number.isFinite(numCat)
+          ? formatAxisNumber(numCat, catAxis, s.categoryFormatCode ?? catSeries?.categoryFormatCode, parsed.date1904)
+          : s.categories[i] ?? categories[i] ?? String(i + 1)
+        const labelText = lblSpec.rich !== undefined
+          ? undefined
+          : formatDataLabelText(lblSpec, {
+            seriesName: s.name,
+            category: catText,
+            value: v,
+            valueFormatCode: s.valueFormatCode,
+            date1904: parsed.date1904
+          })
+        if (labelText === undefined && lblSpec.rich === undefined) continue
+        const labelCtx = chartLabelContext(
+          textCtx,
+          lblSpec,
+          {
+            seriesName: s.name,
+            category: catText,
+            value: v,
+            cellRange: s.cellRangeLabels?.[i],
+            valueFormatCode: s.valueFormatCode
+          },
+          parsed.date1904
+        )
+        const body = lblSpec.rich !== undefined
+          ? yield* buildRichText(
+            { rich: lblSpec.rich, txPr: lblSpec.txPr },
+            { size: 9, align: "ctr", wrap: false, chartTxPr: parsed.txPr },
+            labelCtx
+          )
+          : yield* buildPlainText(
+            labelText!,
+            { size: 9, align: "ctr", wrap: false, txPr: lblSpec.txPr, chartTxPr: parsed.txPr },
+            textCtx
+          )
+        if (body === undefined) continue
+        const m = measureText(body)
+        const drawnLbl = yield* drawAnchoredText(canvas, body, {
+          x: pt[0],
+          y: pt[1] - 6,
+          width: m.width + 4,
+          height: m.height + 2,
+          anchorX: "center",
+          anchorY: "bottom"
+        })
+        radarDataLabels.push(drawnLbl)
       }
     }
   }
 
+  for (const vl of radarValueLabels) out.push(vl)
+  for (const dl of radarDataLabels) out.push(dl)
   return Arr.join(out, "")
 })
 
@@ -1198,15 +1707,24 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   // Compute numeric scales for all value axes
   const scales = new Map<string, AxisScale>()
   const formatByAxis = new Map<string, string | undefined>()
+  const stackScaleByAxis = new Map<string, number>()
   for (const [id, axis] of parsed.axes) {
     if (axis.kind !== "val") continue
     const bounds = valueBoundsFor(plots, id, parsed)
+    stackScaleByAxis.set(id, bounds.stackScale)
     scales.set(
       id,
       computeScale({
         dataMin: bounds.min,
         dataMax: bounds.max,
-        axis,
+        axis: bounds.stackScale > 1
+          ? {
+            ...axis,
+            min: axis.min === undefined ? undefined : axis.min / bounds.stackScale,
+            max: axis.max === undefined ? undefined : axis.max / bounds.stackScale,
+            majorUnit: axis.majorUnit === undefined ? undefined : axis.majorUnit / bounds.stackScale
+          }
+          : axis,
         forceZero: bounds.forceZero,
         percent: bounds.percent
       })
@@ -1227,6 +1745,164 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   let marginT = 6
   let marginB = 6
 
+  const hasCat = (s: ChartSeries): boolean =>
+    s.categories.length > 0 || (s.categoryNumeric !== undefined && s.categoryNumeric.length > 0)
+  const globalCatSource: ChartSeries | undefined = (() => {
+    const found = Arr.findFirst(Arr.flatMap(plots, (p) => p.series), hasCat)
+    return found._tag === "Some" ? found.value : undefined
+  })()
+  const catSourceForAxis = (axisId: string | undefined): ChartSeries | undefined => {
+    if (axisId !== undefined) {
+      const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axisId))
+      if (scopedPlots.length > 0) {
+        const scoped = Arr.findFirst(Arr.flatMap(scopedPlots, (p) => p.series), hasCat)
+        return scoped._tag === "Some" ? scoped.value : undefined
+      }
+    }
+    return globalCatSource
+  }
+  const catCountForAxis = (axisId: string): number => {
+    const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axisId))
+    const src = catSourceForAxis(axisId)
+    const catLen = src !== undefined ? Math.max(src.categories.length, src.categoryNumeric?.length ?? 0) : 0
+    const valLen = Arr.reduce(
+      scopedPlots.length > 0 ? scopedPlots : plots,
+      0,
+      (m, p) => Arr.reduce(p.series, m, (sm, s) => Math.max(sm, s.values.length))
+    )
+    return Math.max(catLen, valLen, scopedPlots.length === 0 ? categories.length : 0)
+  }
+  const formatCategory = (i: number, axis: ChartAxis | undefined, series?: ChartSeries): string => {
+    const src = series !== undefined && hasCat(series) ? series : catSourceForAxis(axis?.id)
+    if (
+      src !== undefined &&
+      src.categoryNumeric !== undefined &&
+      (axis?.kind === "date" || axis?.numFmt !== undefined || src.categoryFormatCode !== undefined)
+    ) {
+      const v = src.categoryNumeric[i]
+      if (v !== null && v !== undefined) {
+        return formatAxisNumber(v, axis, src.categoryFormatCode, parsed.date1904)
+      }
+    }
+    if (src !== undefined && src.categories[i] !== undefined) return src.categories[i]!
+    const hasScopedPlot = axis !== undefined && Arr.some(plots, (p) => p.axIds.includes(axis.id))
+    return hasScopedPlot ? String(i + 1) : (categories[i] ?? String(i + 1))
+  }
+
+  const dateRangeByAxis = new Map<string, { readonly min: number; readonly max: number }>()
+  for (const axis of axesList) {
+    if (axis.kind !== "date") continue
+    let dataMin = Infinity
+    let dataMax = -Infinity
+    const scopedPlots = Arr.filter(plots, (p) => p.axIds.includes(axis.id))
+    const srcPlots = scopedPlots.length > 0 ? scopedPlots : plots
+    for (const p of srcPlots) {
+      for (const s of p.series) {
+        if (s.categoryNumeric === undefined) continue
+        for (const v of s.categoryNumeric) {
+          if (v !== null && Number.isFinite(v)) {
+            if (v < dataMin) dataMin = v
+            if (v > dataMax) dataMax = v
+          }
+        }
+      }
+    }
+    const dMin = axis.min !== undefined && Number.isFinite(axis.min) ? axis.min : dataMin
+    const dMax = axis.max !== undefined && Number.isFinite(axis.max) ? axis.max : dataMax
+    if (Number.isFinite(dMin) && Number.isFinite(dMax) && dMax > dMin) {
+      dateRangeByAxis.set(axis.id, { min: dMin, max: dMax })
+    }
+  }
+
+  const dateAxisTicks = (
+    axis: ChartAxis,
+    dateRange: { readonly min: number; readonly max: number },
+    crossBetween: "between" | "midCat"
+  ): ReadonlyArray<{ readonly frac: number; readonly serial: number }> => {
+    const outTicks: Array<{ readonly frac: number; readonly serial: number }> = []
+    const span = dateRange.max - dateRange.min
+    const halfSpan = dateRange.max * 0.5 - dateRange.min * 0.5
+    const slots = crossBetween === "midCat" ? span : span + 1
+    if (
+      (axis.majorTimeUnit === "months" || axis.majorTimeUnit === "years") &&
+      Number.isFinite(slots) && slots > 0 &&
+      Math.abs(dateRange.min) < 1e7 && Math.abs(dateRange.max) < 1e7
+    ) {
+      const epochMs = parsed.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
+      const serialToYmd = (serial: number): readonly [number, number, number] => {
+        const s = Math.round(serial)
+        if (!parsed.date1904 && s === 60) return [1900, 1, 29]
+        const adj = !parsed.date1904 && s < 60 ? s + 1 : s
+        const p = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs + adj * 86_400_000))
+        return [p.year, p.month - 1, p.day]
+      }
+      const ymdToSerial = (y: number, m: number, d: number): number => {
+        if (!parsed.date1904 && y === 1900 && m === 1 && d === 29) return 60
+        const raw = (Date.UTC(y, m, d) - epochMs) / 86_400_000
+        return !parsed.date1904 && raw <= 60 ? raw - 1 : raw
+      }
+      const dayFloor = Math.floor(dateRange.min)
+      const fracDay = dateRange.min - dayFloor
+      const [startY, startM, startD] = serialToYmd(dayFloor)
+      const step = Math.max(1, Math.round(axis.majorUnit !== undefined && axis.majorUnit > 0 ? axis.majorUnit : 1))
+      const limit = crossBetween === "midCat" ? dateRange.max + 1e-6 : dateRange.max + 1 + 1e-6
+      const [endY, endM] = serialToYmd(Math.ceil(limit))
+      const totalMonthsSpan = (endY - startY) * 12 + (endM - startM)
+      const totalUnits = axis.majorTimeUnit === "years"
+        ? Math.max(0, Math.ceil((endY - startY + 1) / step))
+        : Math.max(0, Math.ceil((totalMonthsSpan + 1) / step))
+      const stride = totalUnits > 500 ? Math.ceil(totalUnits / 500) : 1
+      const daysInMonth = (y: number, m: number): number =>
+        m === 1
+          ? ((!parsed.date1904 && y === 1900) || (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28)
+          : m === 3 || m === 5 || m === 8 || m === 10
+          ? 30
+          : 31
+      for (let iter = 0, k = 0; iter <= 500; iter++, k += stride) {
+        const totalM = axis.majorTimeUnit === "years"
+          ? (startY + k * step) * 12 + startM
+          : startY * 12 + startM + k * step
+        const ty = Math.floor(totalM / 12)
+        const tm = totalM - ty * 12
+        const td = Math.min(startD, daysInMonth(ty, tm))
+        const serial = ymdToSerial(ty, tm, td) + fracDay
+        if (serial > limit) break
+        const rawFrac = (serial - dateRange.min) / slots
+        if (Number.isFinite(rawFrac) && rawFrac >= -1e-6 && rawFrac <= 1 + 1e-6) {
+          outTicks.push({ frac: axis.reversed ? 1 - rawFrac : rawFrac, serial })
+        }
+      }
+      return outTicks
+    }
+    const rawStep = axis.majorUnit !== undefined && axis.majorUnit > 0
+      ? axis.majorUnit
+      : Number.isFinite(span)
+      ? Math.max(1, Math.ceil(span / 10))
+      : Math.max(1, halfSpan / 5)
+    const totalRaw = Number.isFinite(slots)
+      ? slots / rawStep
+      : (dateRange.max / rawStep - dateRange.min / rawStep)
+    const total = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.floor(totalRaw + 1e-6) : 0
+    const stride = total > 500 ? Math.ceil(total / 500) : 1
+    for (let iter = 0, k = 0; iter <= 500 && k <= total; iter++, k += stride) {
+      const rawFrac = Number.isFinite(slots) && slots > 0
+        ? (k * rawStep) / slots
+        : (k * (rawStep * 0.5)) / halfSpan
+      if (!Number.isFinite(rawFrac) || rawFrac > 1 + 1e-6) break
+      const serial = dateRange.min + k * rawStep
+      outTicks.push({ frac: axis.reversed ? 1 - rawFrac : rawFrac, serial })
+    }
+    return outTicks
+  }
+
+  let labelL = 0
+  let labelR = 0
+  let labelT = 0
+  let labelB = 0
+  let titleL = 0
+  let titleR = 0
+  let titleT = 0
+  let titleB = 0
   for (const axis of axesList) {
     if (axis.deleted) continue
     if (axis.title !== undefined) {
@@ -1240,16 +1916,73 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         axisTitleBodies.set(axis.id, { body: tb, w: m.width, h: m.height })
       }
     }
+    const titleInfo = axisTitleBodies.get(axis.id)
+    const titlePad = titleInfo !== undefined ? titleInfo.h + 8 : 0
+    if (axis.pos === "l") titleL = Math.max(titleL, titlePad)
+    else if (axis.pos === "r") titleR = Math.max(titleR, titlePad)
+    else if (axis.pos === "b") titleB = Math.max(titleB, titlePad)
+    else if (axis.pos === "t") titleT = Math.max(titleT, titlePad)
 
     if (axis.tickLblPos === "none") continue
     const rot = txPrRotation(axis.txPr)
     const rad = Math.abs(rot) * Math.PI / 180
+    const axisCatSource = catSourceForAxis(axis.id)
+    const axisCatCount = axis.kind === "val" ? 0 : catCountForAxis(axis.id)
+    const axisCategories = axisCatSource !== undefined && axisCatSource.categories.length > 0
+      ? axisCatSource.categories
+      : axisCatCount <= 0
+      ? []
+      : Arr.makeBy(axisCatCount, (i) => String(i + 1))
     const labels: Array<string> = axis.kind === "val"
+      ? (() => {
+        const ticks = scales.get(axis.id)?.ticks ?? []
+        const axisScale = stackScaleByAxis.get(axis.id) ?? 1
+        const formatTickVal = (t: number): string => {
+          if (axisScale > 1) {
+            if (t === 0) return "0"
+            const prod = t * axisScale
+            if (Number.isFinite(prod)) return formatAxisNumber(prod, axis, formatByAxis.get(axis.id), parsed.date1904)
+            const exp = Math.floor(Math.log10(axisScale))
+            const mant = t * (axisScale / 10 ** exp)
+            const shift = mant !== 0 ? Math.floor(Math.log10(Math.abs(mant))) : 0
+            const normMant = Number((mant / 10 ** shift).toPrecision(4))
+            const totalExp = exp + shift
+            return `${normMant}E${totalExp >= 0 ? "+" : ""}${totalExp}`
+          }
+          return formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
+        }
+        const formatted = Arr.map(ticks, formatTickVal)
+        const fmt = axis.numFmt !== undefined && !axis.numFmt.sourceLinked
+          ? axis.numFmt.formatCode
+          : formatByAxis.get(axis.id) ?? axis.numFmt?.formatCode ?? "General"
+        if (
+          axisScale === 1 && Str.toLowerCase(fmt) === "general" && ticks.length >= 2 &&
+          new Set(formatted).size < new Set(ticks).size
+        ) {
+          return Arr.map(ticks, (t) => String(t))
+        }
+        return formatted
+      })()
+      : axis.kind === "date" && dateRangeByAxis.has(axis.id)
+      ? (() => {
+        const dr = dateRangeByAxis.get(axis.id)!
+        const cb = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+        const dTicks = dateAxisTicks(axis, dr, cb)
+        return Arr.map(
+          cb === "midCat" ? dTicks : Arr.filter(dTicks, (t) => t.serial <= dr.max + 1e-6),
+          (t) => formatAxisNumber(t.serial, axis, axisCatSource?.categoryFormatCode, parsed.date1904)
+        )
+      })()
+      : axisCatSource !== undefined && axisCatSource.categoryNumeric !== undefined &&
+          (axis.kind === "date" || axis.numFmt !== undefined || axisCatSource.categoryFormatCode !== undefined)
       ? Arr.map(
-        scales.get(axis.id)?.ticks ?? [],
-        (t) => formatAxisNumber(t, axis, formatByAxis.get(axis.id), parsed.date1904)
+        axisCatSource.categoryNumeric,
+        (v, i) =>
+          v === null
+            ? (axisCategories[i] ?? "")
+            : formatAxisNumber(v, axis, axisCatSource.categoryFormatCode, parsed.date1904)
       )
-      : [...categories]
+      : [...axisCategories]
 
     const measured: Array<{ readonly label: string; readonly body: TextBody; readonly w: number; readonly h: number }> =
       []
@@ -1270,19 +2003,26 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     }
     axisTickLabels.set(axis.id, measured)
 
-    const titleInfo = axisTitleBodies.get(axis.id)
-    const titlePad = titleInfo !== undefined ? titleInfo.h + 8 : 0
     const tickPad = 6
-    if (axis.pos === "l") {
-      marginL = Math.max(marginL, Math.min(avail.width * 0.35, maxW + tickPad) + titlePad)
-    } else if (axis.pos === "r") {
-      marginR = Math.max(marginR, Math.min(avail.width * 0.35, maxW + tickPad) + titlePad)
-    } else if (axis.pos === "b") {
-      marginB = Math.max(marginB, Math.min(avail.height * 0.35, maxH + tickPad) + titlePad)
-    } else if (axis.pos === "t") {
-      marginT = Math.max(marginT, Math.min(avail.height * 0.35, maxH + tickPad) + titlePad)
+    const cappedW = Math.min(avail.width * 0.35, maxW + tickPad)
+    const cappedH = Math.min(avail.height * 0.35, maxH + tickPad)
+    const labelSide = axis.pos === "l" || axis.pos === "r"
+      ? (axis.tickLblPos === "high" ? "r" : axis.tickLblPos === "low" ? "l" : axis.pos)
+      : (axis.tickLblPos === "high" ? "t" : axis.tickLblPos === "low" ? "b" : axis.pos)
+    if (labelSide === "l") {
+      labelL = Math.max(labelL, cappedW)
+    } else if (labelSide === "r") {
+      labelR = Math.max(labelR, cappedW)
+    } else if (labelSide === "b") {
+      labelB = Math.max(labelB, cappedH)
+    } else if (labelSide === "t") {
+      labelT = Math.max(labelT, cappedH)
     }
   }
+  marginL = Math.max(marginL, labelL + titleL)
+  marginR = Math.max(marginR, labelR + titleR)
+  marginB = Math.max(marginB, labelB + titleB)
+  marginT = Math.max(marginT, labelT + titleT)
 
   const autoPlotRect: Rect = {
     x: avail.x + marginL,
@@ -1305,15 +2045,41 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
   const defaultGrid = defaultLine(gridColor, 0.75)
   const defaultAxisLine = defaultLine(gridColor, 0.75)
 
-  // Helper: map value on an axis to pixel X or Y inside plotRect
-  const mapValX = (v: number, scale: AxisScale): number => plotRect.x + normalizeValue(v, scale) * plotRect.width
-  const mapValY = (v: number, scale: AxisScale): number => plotRect.y + (1 - normalizeValue(v, scale)) * plotRect.height
+  // Helper: map value on an axis to pixel X or Y inside plotRect (clamped finite so clipped geometry stays valid)
+  const mapValX = (v: number, scale: AxisScale): number =>
+    plotRect.x + Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 }) * plotRect.width
+  const mapValY = (v: number, scale: AxisScale): number =>
+    plotRect.y + (1 - Num.clamp(normalizeValue(v, scale), { minimum: -1e6, maximum: 1e6 })) * plotRect.height
 
   // Helper: map category index to pixel coordinate along an axis
-  const catPos = (i: number, count: number, axis: ChartAxis | undefined, vertical: boolean): number => {
+  const catPos = (
+    i: number,
+    count: number,
+    axis: ChartAxis | undefined,
+    vertical: boolean,
+    series?: ChartSeries
+  ): number => {
     const rev = axis?.reversed ?? false
+    // DrawingML stores `crossBetween` on the crossing value axis
+    const crossBetween = (axis === undefined ? undefined : parsed.axes.get(axis.crossAx)?.crossBetween) ??
+      axis?.crossBetween
+    if (axis?.kind === "date") {
+      const range = dateRangeByAxis.get(axis.id)
+      const d = (series?.categoryNumeric ?? catSourceForAxis(axis.id)?.categoryNumeric)?.[i]
+      if (range !== undefined && d !== null && d !== undefined && Number.isFinite(d)) {
+        const span = range.max - range.min
+        const rawFrac = Number.isFinite(span)
+          ? (crossBetween === "midCat" ? (d - range.min) / span : (d - range.min + 0.5) / (span + 1))
+          : (d * 0.5 - range.min * 0.5) / (range.max * 0.5 - range.min * 0.5)
+        const clamped = Num.clamp(rawFrac, { minimum: -1e6, maximum: 1e6 })
+        const frac = rev ? 1 - clamped : clamped
+        return vertical
+          ? plotRect.y + (1 - frac) * plotRect.height
+          : plotRect.x + frac * plotRect.width
+      }
+    }
     const idx = rev ? count - 1 - i : i
-    const frac = axis?.crossBetween === "midCat" && count > 1
+    const frac = crossBetween === "midCat" && count > 1
       ? idx / (count - 1)
       : (idx + 0.5) / Math.max(1, count)
     return vertical
@@ -1321,8 +2087,69 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       : plotRect.x + frac * plotRect.width
   }
 
-  // Draw major gridlines first (behind data)
+  const minorTicksOf = (scale: AxisScale, axis: ChartAxis): ReadonlyArray<number> => {
+    const out: Array<number> = []
+    if (scale.logBase !== undefined && scale.logBase > 1) {
+      if (scale.min <= 0 || scale.max <= scale.min) return out
+      const subMax = Math.min(10, Math.floor(scale.logBase))
+      const eStart = Math.floor(Math.log(scale.min) / Math.log(scale.logBase) + 1e-9)
+      const eEnd = Math.floor(Math.log(scale.max) / Math.log(scale.logBase) + 1e-9)
+      if (!Number.isFinite(eStart) || !Number.isFinite(eEnd) || eEnd < eStart) return out
+      const eCount = eEnd - eStart + 1
+      const eStride = Math.max(1, eCount > 50 ? Math.ceil(eCount / 50) : 1)
+      for (let i = 0; i < 60 && out.length < 500; i++) {
+        const e = eStart + i * eStride
+        if (e > eEnd) break
+        const base = scale.logBase ** e
+        if (!Number.isFinite(base) || base <= 0) continue
+        for (let k = 2; k < subMax; k++) {
+          const v = base * k
+          if (Number.isFinite(v) && v > scale.min && v < scale.max) out.push(v)
+        }
+      }
+      return out
+    }
+    const axisDiv = stackScaleByAxis.get(axis.id) ?? 1
+    const mStep = axis.minorUnit !== undefined && axis.minorUnit > 0 ? axis.minorUnit / axisDiv : scale.step / 5
+    if (!(mStep > 0) || !Number.isFinite(mStep)) return out
+    const rawCount = Number.isFinite(scale.max - scale.min)
+      ? (scale.max - scale.min) / mStep
+      : scale.max / mStep - scale.min / mStep
+    if (!Number.isFinite(rawCount) || rawCount <= 0) return out
+    const total = Math.floor(rawCount + 1e-6)
+    const stride = total > 500 ? Math.ceil(total / 500) : 1
+    const majorSet = scale.ticks
+    for (let i = 1; i <= total && out.length < 500; i += stride) {
+      const direct = scale.min + i * mStep
+      const v = Number.isFinite(direct) ? direct : (scale.min * 0.5 + i * (mStep * 0.5)) * 2
+      if (!Number.isFinite(v) || v <= scale.min || v >= scale.max) continue
+      if (out.length > 0 && v <= out[out.length - 1]!) continue
+      const isMajor = Arr.some(majorSet, (mt) => Math.abs(mt - v) < mStep * 1e-3)
+      if (!isMajor) out.push(v)
+    }
+    return out
+  }
+
+  // Draw minor and major gridlines first (behind data)
   for (const axis of axesList) {
+    if (axis.minorGridlines !== undefined && axis.kind === "val") {
+      const scale = scales.get(axis.id)
+      if (scale !== undefined) {
+        const mLine = readSpLine(axis.minorGridlines.spPr, drawing, defaultGrid)
+        if (mLine !== undefined) {
+          const isVert = axis.pos === "l" || axis.pos === "r"
+          for (const mt of minorTicksOf(scale, axis)) {
+            if (isVert) {
+              const y = mapValY(mt, scale)
+              out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, mLine))
+            } else {
+              const x = mapValX(mt, scale)
+              out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, mLine))
+            }
+          }
+        }
+      }
+    }
     if (axis.majorGridlines === undefined) continue
     const glLine = readSpLine(axis.majorGridlines.spPr, drawing, defaultGrid)
     if (glLine === undefined) continue
@@ -1340,15 +2167,37 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         }
       }
     } else {
-      const count = categories.length
-      for (let i = 0; i <= count; i++) {
-        const frac = i / Math.max(1, count)
-        if (isVert) {
-          const y = plotRect.y + frac * plotRect.height
-          out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, glLine))
-        } else {
-          const x = plotRect.x + frac * plotRect.width
-          out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, glLine))
+      const count = catCountForAxis(axis.id)
+      const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+      const dateRange = axis.kind === "date" ? dateRangeByAxis.get(axis.id) : undefined
+      if (dateRange !== undefined) {
+        for (const tick of dateAxisTicks(axis, dateRange, crossBetween)) {
+          const pos = isVert ? plotRect.y + (1 - tick.frac) * plotRect.height : plotRect.x + tick.frac * plotRect.width
+          if (isVert) {
+            out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
+          } else {
+            out.push(lineSegment(canvas, pos, plotRect.y, pos, plotRect.y + plotRect.height, glLine))
+          }
+        }
+      } else if (crossBetween === "midCat") {
+        for (let i = 0; i < count; i++) {
+          const pos = catPos(i, count, axis, isVert)
+          if (isVert) {
+            out.push(lineSegment(canvas, plotRect.x, pos, plotRect.x + plotRect.width, pos, glLine))
+          } else {
+            out.push(lineSegment(canvas, pos, plotRect.y, pos, plotRect.y + plotRect.height, glLine))
+          }
+        }
+      } else {
+        for (let i = 0; i <= count; i++) {
+          const frac = i / Math.max(1, count)
+          if (isVert) {
+            const y = plotRect.y + frac * plotRect.height
+            out.push(lineSegment(canvas, plotRect.x, y, plotRect.x + plotRect.width, y, glLine))
+          } else {
+            const x = plotRect.x + frac * plotRect.width
+            out.push(lineSegment(canvas, x, plotRect.y, x, plotRect.y + plotRect.height, glLine))
+          }
         }
       }
     }
@@ -1388,32 +2237,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     if (text === undefined && spec.rich === undefined) return
     dataLabelDraws.push(() =>
       Effect.gen(function*() {
-        const valCode = spec.numFmt !== undefined && !spec.numFmt.sourceLinked
-          ? spec.numFmt.formatCode
-          : info.valueFormatCode ?? spec.numFmt?.formatCode ?? "General"
-        const labelCtx: TextContext = {
-          ...textCtx,
-          field: (type) => {
-            switch (type) {
-              case "VALUE":
-                return info.value === null ? "" : formatNumber(info.value, valCode, parsed.date1904)
-              case "CATEGORYNAME":
-                return info.category
-              case "SERIESNAME":
-                return info.seriesName
-              case "PERCENTAGE":
-                return info.percent === undefined ? "" : formatNumber(info.percent, "0%", parsed.date1904)
-              case "BUBBLESIZE":
-                return info.bubbleSize === undefined || info.bubbleSize === null
-                  ? ""
-                  : formatNumber(info.bubbleSize, "General", parsed.date1904)
-              case "CELLRANGE":
-                return info.cellRange ?? ""
-              default:
-                return textCtx.field(type)
-            }
-          }
-        }
+        const labelCtx = chartLabelContext(textCtx, spec, info, parsed.date1904)
         const body = spec.rich !== undefined
           ? yield* buildRichText(
             { rich: spec.rich, txPr: spec.txPr },
@@ -1458,14 +2282,16 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const valScale = (valAxis === undefined ? undefined : scales.get(valAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1, forceZero: true })
       const count = Math.max(
-        categories.length,
+        catAxis === undefined ? categories.length : catCountForAxis(catAxis.id),
         Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       )
       if (count === 0) continue
 
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
-      const bandSize = (horizontal ? plotRect.height : plotRect.width) / count
+      const dateRange = catAxis?.kind === "date" ? dateRangeByAxis.get(catAxis.id) : undefined
+      const slotCount = dateRange !== undefined ? Math.max(count, dateRange.max - dateRange.min + 1) : count
+      const bandSize = (horizontal ? plotRect.height : plotRect.width) / slotCount
       const sCount = Math.max(1, plot.series.length)
       const gapFrac = Math.max(0, plot.gapWidth) / 100
       const overlapFrac = isStacked ? 1 : Num.clamp(plot.overlap, { minimum: -100, maximum: 100 }) / 100
@@ -1476,11 +2302,8 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
 
       // Totals for percentStacked
-      const catTotals = Arr.makeBy(count, (i) =>
-        Arr.reduce(plot.series, 0, (sum, s) => {
-          const v = s.values[i]
-          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
-        }))
+      const catTotals = scaledCatTotals(plot.series, count)
+      const valDiv = valAxis === undefined ? 1 : (stackScaleByAxis.get(valAxis.id) ?? 1)
       const posStack = Arr.makeBy(count, () => 0)
       const negStack = Arr.makeBy(count, () => 0)
 
@@ -1490,18 +2313,19 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         for (let i = 0; i < count; i++) {
           const raw = s.values[i]
           if (raw === null || raw === undefined || !Number.isFinite(raw)) continue
-          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
+          const [catTotal, catScale] = catTotals[i]!
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / valDiv
 
           let v0: number
           let v1: number
           if (isStacked) {
             if (v >= 0) {
               v0 = posStack[i]!
-              v1 = v0 + v
+              v1 = clampFinite(v0 + v)
               posStack[i] = v1
             } else {
               v0 = negStack[i]!
-              v1 = v0 + v
+              v1 = clampFinite(v0 + v)
               negStack[i] = v1
             }
           } else {
@@ -1509,7 +2333,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
             v1 = v
           }
 
-          const center = catPos(i, count, catAxis, horizontal)
+          const center = catPos(i, count, catAxis, horizontal, s)
           const offset = isStacked
             ? -barWidth / 2
             : -clusterSpan / 2 + sIdx * barWidth * (1 - overlapFrac)
@@ -1547,42 +2371,44 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
           const effects = readEffects(child(pt?.spPr ?? s.spPr, "a:effectLst"), drawing)
           plotShapes.push(withEffects(canvas, solidBox(canvas, rect, fill, line), effects, rect, 0))
 
-          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i))
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             const pos = lblSpec.position ?? (isStacked ? "ctr" : "outEnd")
             let lx = rect.x + rect.width / 2
             let ly = rect.y + rect.height / 2
             let anchorX: "left" | "center" | "right" = "center"
             let anchorY: "top" | "middle" | "bottom" = "middle"
+            const goesPositive = valScale.reversed ? raw < 0 : raw >= 0
             if (horizontal) {
               if (pos === "outEnd") {
-                lx = raw >= 0 ? rect.x + rect.width + 4 : rect.x - 4
-                anchorX = raw >= 0 ? "left" : "right"
+                lx = goesPositive ? rect.x + rect.width + 4 : rect.x - 4
+                anchorX = goesPositive ? "left" : "right"
               } else if (pos === "inEnd") {
-                lx = raw >= 0 ? rect.x + rect.width - 4 : rect.x + 4
-                anchorX = raw >= 0 ? "right" : "left"
+                lx = goesPositive ? rect.x + rect.width - 4 : rect.x + 4
+                anchorX = goesPositive ? "right" : "left"
               } else if (pos === "inBase") {
-                lx = raw >= 0 ? rect.x + 4 : rect.x + rect.width - 4
-                anchorX = raw >= 0 ? "left" : "right"
+                lx = goesPositive ? rect.x + 4 : rect.x + rect.width - 4
+                anchorX = goesPositive ? "left" : "right"
               }
             } else {
               if (pos === "outEnd") {
-                ly = raw >= 0 ? rect.y - 3 : rect.y + rect.height + 3
-                anchorY = raw >= 0 ? "bottom" : "top"
+                ly = goesPositive ? rect.y - 3 : rect.y + rect.height + 3
+                anchorY = goesPositive ? "bottom" : "top"
               } else if (pos === "inEnd") {
-                ly = raw >= 0 ? rect.y + 3 : rect.y + rect.height - 3
-                anchorY = raw >= 0 ? "top" : "bottom"
+                ly = goesPositive ? rect.y + 3 : rect.y + rect.height - 3
+                anchorY = goesPositive ? "top" : "bottom"
               } else if (pos === "inBase") {
-                ly = raw >= 0 ? rect.y + rect.height - 3 : rect.y + 3
-                anchorY = raw >= 0 ? "bottom" : "top"
+                ly = goesPositive ? rect.y + rect.height - 3 : rect.y + 3
+                anchorY = goesPositive ? "bottom" : "top"
               }
             }
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: categories[i] ?? String(i + 1),
-              value: isPercent ? v : raw,
+              category: formatCategory(i, catAxis, s),
+              value: raw,
+              percent: isPercent ? v : undefined,
               cellRange: s.cellRangeLabels?.[i],
-              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              valueFormatCode: s.valueFormatCode,
               x: lx,
               y: ly,
               anchorX,
@@ -1595,7 +2421,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1, forceZero: true })
       const count = Math.max(
-        categories.length,
+        hAxis === undefined ? categories.length : catCountForAxis(hAxis.id),
         Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       )
       if (count === 0) continue
@@ -1603,57 +2429,85 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
       const baseVal = Num.clamp(0, { minimum: valScale.min, maximum: valScale.max })
-      const catTotals = Arr.makeBy(count, (i) =>
-        Arr.reduce(plot.series, 0, (sum, s) => {
-          const v = s.values[i]
-          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
-        }))
-      const prevTop = Arr.makeBy(count, () => baseVal)
+      const catTotals = scaledCatTotals(plot.series, count)
+      const areaDiv = vAxis === undefined ? 1 : (stackScaleByAxis.get(vAxis.id) ?? 1)
+      const prevTop = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
         const s = plot.series[sIdx]!
         const cIdx = seriesColorIndex.get(s) ?? sIdx
-        const upper: Array<readonly [number, number]> = []
-        const lower: Array<readonly [number, number]> = []
-        for (let i = 0; i < count; i++) {
-          const raw = s.values[i] ?? 0
-          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
-          const y0Val = isStacked ? prevTop[i]! : baseVal
-          const y1Val = isStacked ? y0Val + v : v
-          if (isStacked) prevTop[i] = y1Val
-          const x = catPos(i, count, hAxis, false)
-          upper.push([x, mapValY(y1Val, valScale)])
-          lower.push([x, mapValY(y0Val, valScale)])
-        }
-        if (upper.length >= 2) {
+        const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
+        const line = resolveSeriesLine(s, undefined, cIdx, drawing, undefined)
+        const emitAreaSeg = (
+          upper: ReadonlyArray<readonly [number, number]>,
+          lower: ReadonlyArray<readonly [number, number]>
+        ) => {
+          if (upper.length < 2) return
           const p = new Path()
           p.move(upper[0]![0], upper[0]![1])
           for (let i = 1; i < upper.length; i++) p.line(upper[i]![0], upper[i]![1])
           for (let i = lower.length - 1; i >= 0; i--) p.line(lower[i]![0], lower[i]![1])
           p.close()
-          const fill = resolveSeriesFill(s, undefined, cIdx, drawing)
-          const line = resolveSeriesLine(s, undefined, cIdx, drawing, undefined)
           if (fill._tag !== "None") {
             plotShapes.push(`<path${paintWith(canvas, "fill", fill, plotRect)} d="${pathData(p)}"/>`)
           }
           if (line !== undefined) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
         }
+        let upper: Array<readonly [number, number]> = []
+        let lower: Array<readonly [number, number]> = []
+        for (let i = 0; i < count; i++) {
+          const rawVal = s.values[i]
+          if (rawVal === null || rawVal === undefined) {
+            if (!isStacked && parsed.dispBlanksAs === "span") continue
+            if (!isStacked && parsed.dispBlanksAs === "gap") {
+              emitAreaSeg(upper, lower)
+              upper = []
+              lower = []
+              continue
+            }
+          }
+          const raw = rawVal ?? 0
+          const [catTotal, catScale] = catTotals[i]!
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / areaDiv
+          const y0Val = isStacked ? prevTop[i]! : baseVal
+          const y1Val = isStacked ? clampFinite(y0Val + v) : v
+          if (isStacked) prevTop[i] = y1Val
+          const x = catPos(i, count, hAxis, false, s)
+          const yUpper = mapValY(y1Val, valScale)
+          const yLower = mapValY(sIdx === 0 && isStacked ? Math.max(y0Val, baseVal) : y0Val, valScale)
+          upper.push([x, yUpper])
+          lower.push([x, yLower])
+
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
+          if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            enqueueLabel(lblSpec, {
+              seriesName: s.name,
+              category: formatCategory(i, hAxis, s),
+              value: raw,
+              percent: isPercent ? v : undefined,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: s.valueFormatCode,
+              x,
+              y: (yUpper + yLower) / 2,
+              anchorX: "center",
+              anchorY: "middle"
+            })
+          }
+        }
+        emitAreaSeg(upper, lower)
       }
     } else if (plot.kind === "line") {
       const valScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1 })
       const count = Math.max(
-        categories.length,
+        hAxis === undefined ? categories.length : catCountForAxis(hAxis.id),
         Arr.reduce(plot.series, 0, (m, s) => Math.max(m, s.values.length))
       )
       if (count === 0) continue
       const isStacked = plot.grouping === "stacked" || plot.grouping === "percentStacked"
       const isPercent = plot.grouping === "percentStacked"
-      const catTotals = Arr.makeBy(count, (i) =>
-        Arr.reduce(plot.series, 0, (sum, s) => {
-          const v = s.values[i]
-          return sum + (v !== null && v !== undefined && Number.isFinite(v) ? Math.abs(v) : 0)
-        }))
+      const catTotals = scaledCatTotals(plot.series, count)
+      const lineDiv = vAxis === undefined ? 1 : (stackScaleByAxis.get(vAxis.id) ?? 1)
       const stackAcc = Arr.makeBy(count, () => 0)
 
       for (let sIdx = 0; sIdx < plot.series.length; sIdx++) {
@@ -1665,8 +2519,13 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
 
         const segments: Array<Array<readonly [number, number]>> = []
         let current: Array<readonly [number, number]> = []
-        const allPoints: Array<{ readonly i: number; readonly x: number; readonly y: number; readonly val: number }> =
-          []
+        const allPoints: Array<{
+          readonly i: number
+          readonly x: number
+          readonly y: number
+          readonly val: number
+          readonly pct?: number | undefined
+        }> = []
 
         for (let i = 0; i < count; i++) {
           let raw = s.values[i]
@@ -1683,12 +2542,20 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               continue
             }
           }
-          const v = isPercent ? (catTotals[i]! === 0 ? 0 : raw / catTotals[i]!) : raw
-          const plotted = isStacked ? (stackAcc[i] = stackAcc[i]! + v) : v
-          const x = catPos(i, count, hAxis, false)
+          const [catTotal, catScale] = catTotals[i]!
+          const v = isPercent ? scaledShare(raw, catTotal, catScale) : raw / lineDiv
+          const plotted = isStacked ? (stackAcc[i] = clampFinite(stackAcc[i]! + v)) : v
+          if (valScale.logBase !== undefined && plotted <= 0) {
+            if (parsed.dispBlanksAs !== "span" && current.length > 0) {
+              segments.push(current)
+              current = []
+            }
+            continue
+          }
+          const x = catPos(i, count, hAxis, false, s)
           const y = mapValY(plotted, valScale)
           current.push([x, y])
-          allPoints.push({ i, x, y, val: isPercent ? v : raw })
+          allPoints.push({ i, x, y, val: raw, pct: isPercent ? v : undefined })
         }
         if (current.length > 0) segments.push(current)
 
@@ -1701,23 +2568,14 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         }
 
         // Markers
-        const sym = s.marker?.symbol === "none"
-          ? "none"
-          : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
-          ? s.marker.symbol
-          : plot.showMarkers && s.marker !== undefined
-          ? autoSymbols[cIdx % autoSymbols.length]!
-          : "none"
+        const sym = resolveSeriesMarkerSymbol(plot, s, cIdx) ?? "none"
         const mSize = s.marker?.size ?? 5
-        const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-        const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
 
         for (const pt of allPoints) {
           const dPt = s.points.get(pt.i)
           const ptSym = dPt?.marker?.symbol ?? sym
           if (ptSym !== "none") {
-            const pFill = dPt?.marker?.spPr === undefined ? mFill : readSpFill(dPt.marker.spPr, drawing, mFill)
-            const pLine = dPt?.marker?.spPr === undefined ? mLine : readSpLine(dPt.marker.spPr, drawing, mLine)
+            const [pFill, pLine] = resolveMarkerStyle(s.marker, dPt?.marker, fill, line, cIdx, drawing)
             plotShapes.push(
               markerMarkup(
                 canvas,
@@ -1730,21 +2588,22 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               )
             )
           }
-          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(pt.i))
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(pt.i), plot.pointLabels.get(pt.i))
           if (lblSpec !== undefined && lblSpec.deleted !== true) {
             const pos = lblSpec.position ?? "t"
-            const dy = pos === "b" ? 6 : pos === "ctr" ? 0 : -6
+            const dy = pos === "b" ? 6 : pos === "t" ? -6 : 0
             const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
             enqueueLabel(lblSpec, {
               seriesName: s.name,
-              category: categories[pt.i] ?? String(pt.i + 1),
+              category: formatCategory(pt.i, hAxis, s),
               value: pt.val,
+              percent: pt.pct,
               cellRange: s.cellRangeLabels?.[pt.i],
-              valueFormatCode: isPercent ? "0%" : s.valueFormatCode,
+              valueFormatCode: s.valueFormatCode,
               x: pt.x + dx,
               y: pt.y + dy,
               anchorX: pos === "l" ? "right" : pos === "r" ? "left" : "center",
-              anchorY: pos === "b" ? "top" : pos === "ctr" ? "middle" : "bottom"
+              anchorY: pos === "b" ? "top" : pos === "t" ? "bottom" : "middle"
             })
           }
         }
@@ -1755,11 +2614,25 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       const yScale = (vAxis === undefined ? undefined : scales.get(vAxis.id)) ??
         computeScale({ dataMin: 0, dataMax: 1 })
       const maxBubble = plot.kind === "bubble"
-        ? Arr.reduce(
-          plot.series,
-          0,
-          (m, s) => Arr.reduce(s.bubbleSizes ?? [], m, (sm, b) => (b !== null && b > sm ? b : sm))
-        )
+        ? Arr.reduce(plot.series, 0, (m, s) => {
+          const len = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
+          let sm = m
+          for (let i = 0; i < len; i++) {
+            const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
+            const rawY = s.values[i]
+            const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
+            if (
+              xVal === null || xVal === undefined || yVal === null || yVal === undefined ||
+              (xScale.logBase !== undefined && xVal <= 0) ||
+              (yScale.logBase !== undefined && yVal <= 0)
+            ) continue
+            const b = s.bubbleSizes?.[i] ?? 1
+            if (b < 0 && !plot.showNegBubbles) continue
+            const mag = Math.abs(b)
+            if (mag > sm) sm = mag
+          }
+          return sm
+        })
         : 0
       const maxR = Math.min(plotRect.width, plotRect.height) * 0.14 * (plot.bubbleScale / 100)
 
@@ -1776,46 +2649,145 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         const smooth = s.smooth ?? Str.includes("smooth")(plot.scatterStyle)
         const line = wantsLine ? resolveSeriesLine(s, undefined, cIdx, drawing, 1.75) : undefined
 
-        const pts: Array<readonly [number, number]> = []
+        const xDiv = hAxis === undefined ? 1 : (stackScaleByAxis.get(hAxis.id) ?? 1)
+        const yDiv = vAxis === undefined ? 1 : (stackScaleByAxis.get(vAxis.id) ?? 1)
+        const pts: Array<{ readonly i: number; readonly x: number; readonly y: number }> = []
+        const segments: Array<Array<readonly [number, number]>> = []
+        const normSegments: Array<Array<readonly [number, number]>> = []
+        let current: Array<readonly [number, number]> = []
+        let currentNorm: Array<readonly [number, number]> = []
         const count = Math.min(s.xValues?.length ?? s.values.length, s.values.length)
         for (let i = 0; i < count; i++) {
           const xVal = s.xValues !== undefined ? s.xValues[i] : i + 1
-          const yVal = s.values[i]
-          if (xVal === null || xVal === undefined || yVal === null || yVal === undefined) continue
-          const px = mapValX(xVal, xScale)
-          const py = mapValY(yVal, yScale)
-          pts.push([px, py])
+          const rawY = s.values[i]
+          const yVal = (rawY === null || rawY === undefined) && parsed.dispBlanksAs === "zero" ? 0 : rawY
+          if (
+            xVal === null || xVal === undefined || yVal === null || yVal === undefined ||
+            (xScale.logBase !== undefined && xVal <= 0) ||
+            (yScale.logBase !== undefined && yVal <= 0)
+          ) {
+            if (parsed.dispBlanksAs !== "span" && current.length > 0) {
+              segments.push(current)
+              normSegments.push(currentNorm)
+              current = []
+              currentNorm = []
+            }
+            continue
+          }
+          const nx = normalizeValue(xVal / xDiv, xScale)
+          const ny = normalizeValue(yVal / yDiv, yScale)
+          const px = mapValX(xVal / xDiv, xScale)
+          const py = mapValY(yVal / yDiv, yScale)
+          pts.push({ i, x: px, y: py })
+          current.push([px, py])
+          currentNorm.push([nx, ny])
 
+          const bVal = plot.kind === "bubble" ? (s.bubbleSizes?.[i] ?? 1) : undefined
           if (plot.kind === "bubble") {
-            const bVal = s.bubbleSizes?.[i] ?? 1
-            const ratio = maxBubble > 0 ? Math.max(0, bVal) / maxBubble : 0.5
-            const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
-            const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
-            const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
-            const bBox: Rect = { x: px - r, y: py - r, width: r * 2, height: r * 2 }
-            plotShapes.push(
-              `<circle cx="${shown(px)}" cy="${shown(py)}" r="${shown(r)}"${paintWith(canvas, "fill", ptFill, bBox)}${
-                ptLine === undefined
-                  ? ""
-                  : `${paintWith(canvas, "stroke", ptLine.fill, bBox)} stroke-width="${shown(ptLine.width)}"`
-              }/>`
-            )
+            if (bVal! < 0 && !plot.showNegBubbles) continue
+            const mag = Math.abs(bVal!)
+            if (mag > 0) {
+              const ratio = maxBubble > 0 ? mag / maxBubble : 0.5
+              const r = Math.max(2, (plot.sizeRepresents === "w" ? ratio : Math.sqrt(ratio)) * maxR)
+              const ptFill = resolveSeriesFill(s, i, cIdx, drawing)
+              const ptLine = resolveSeriesLine(s, i, cIdx, drawing, undefined)
+              const bBox: Rect = { x: px - r, y: py - r, width: r * 2, height: r * 2 }
+              plotShapes.push(
+                `<circle cx="${shown(px)}" cy="${shown(py)}" r="${shown(r)}"${paintWith(canvas, "fill", ptFill, bBox)}${
+                  ptLine === undefined
+                    ? ""
+                    : `${paintWith(canvas, "stroke", ptLine.fill, bBox)} stroke-width="${shown(ptLine.width)}"`
+                }/>`
+              )
+            }
+          }
+
+          const lblSpec = mergeDataLabel(plot.dLbls, s.dLbls, s.pointLabels.get(i), plot.pointLabels.get(i))
+          if (lblSpec !== undefined && lblSpec.deleted !== true) {
+            const pos = lblSpec.position ?? (plot.kind === "bubble" ? "ctr" : "r")
+            const dy = pos === "b" ? 6 : pos === "t" ? -6 : 0
+            const dx = pos === "l" ? -6 : pos === "r" ? 6 : 0
+            enqueueLabel(lblSpec, {
+              seriesName: s.name,
+              category: formatAxisNumber(xVal, hAxis, s.xFormatCode, parsed.date1904),
+              value: yVal,
+              bubbleSize: bVal,
+              cellRange: s.cellRangeLabels?.[i],
+              valueFormatCode: s.valueFormatCode,
+              x: px + dx,
+              y: py + dy,
+              anchorX: pos === "l" ? "right" : pos === "r" ? "left" : "center",
+              anchorY: pos === "b" ? "top" : pos === "t" ? "bottom" : "middle"
+            })
           }
         }
 
-        if (line !== undefined && pts.length >= 2) {
-          plotShapes.push(strokeMarkup(canvas, curvePath(pts, smooth), line, plotRect, 0))
+        if (current.length > 0) {
+          segments.push(current)
+          normSegments.push(currentNorm)
         }
-        if (wantsMarker) {
-          const sym = s.marker?.symbol === "none"
+        if (line !== undefined) {
+          if (smooth) {
+            for (const seg of segments) {
+              if (seg.length >= 2) {
+                plotShapes.push(strokeMarkup(canvas, curvePath(seg, true), line, plotRect, 0))
+              }
+            }
+          } else {
+            for (const nSeg of normSegments) {
+              if (nSeg.length < 2) continue
+              const p = new Path()
+              let hasSeg = false
+              let prevEnd: readonly [number, number] | undefined
+              for (let k = 0; k < nSeg.length - 1; k++) {
+                const [ax, ay] = nSeg[k]!
+                const [bx, by] = nSeg[k + 1]!
+                const clipped = clipUnitSegment(ax, ay, bx, by)
+                if (clipped === undefined) {
+                  prevEnd = undefined
+                  continue
+                }
+                const x0 = plotRect.x + clipped[0] * plotRect.width
+                const y0 = plotRect.y + (1 - clipped[1]) * plotRect.height
+                const x1 = plotRect.x + clipped[2] * plotRect.width
+                const y1 = plotRect.y + (1 - clipped[3]) * plotRect.height
+                if (prevEnd !== undefined && Math.abs(x0 - prevEnd[0]) < 1e-6 && Math.abs(y0 - prevEnd[1]) < 1e-6) {
+                  p.line(x1, y1)
+                } else {
+                  p.move(x0, y0)
+                  p.line(x1, y1)
+                }
+                prevEnd = [x1, y1]
+                hasSeg = true
+              }
+              if (hasSeg) plotShapes.push(strokeMarkup(canvas, p, line, plotRect, 0))
+            }
+          }
+        }
+        if (wantsMarker || (plot.kind === "scatter" && s.points.size > 0)) {
+          const sym = !wantsMarker || s.marker?.symbol === "none"
             ? "none"
             : s.marker?.symbol !== undefined && s.marker.symbol !== "auto"
             ? s.marker.symbol
             : autoSymbols[cIdx % autoSymbols.length]!
           const mSize = s.marker?.size ?? 5
-          const mFill = s.marker?.spPr === undefined ? fill : readSpFill(s.marker.spPr, drawing, fill)
-          const mLine = s.marker?.spPr === undefined ? undefined : readSpLine(s.marker.spPr, drawing, undefined)
-          for (const [px, py] of pts) plotShapes.push(markerMarkup(canvas, px, py, sym, mSize, mFill, mLine))
+          for (const pt of pts) {
+            const dPt = s.points.get(pt.i)
+            const ptSym = dPt?.marker?.symbol ?? sym
+            if (ptSym === "none") continue
+            const [pFill, pLine] = resolveMarkerStyle(s.marker, dPt?.marker, fill, line, cIdx, drawing)
+            plotShapes.push(
+              markerMarkup(
+                canvas,
+                pt.x,
+                pt.y,
+                ptSym === "auto" ? autoSymbols[cIdx % autoSymbols.length]! : ptSym,
+                dPt?.marker?.size ?? mSize,
+                pFill,
+                pLine
+              )
+            )
+          }
         }
       }
     }
@@ -1831,20 +2803,49 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
     const crossScale = crossAxis?.kind === "val" ? scales.get(crossAxis.id) : undefined
 
     // Where the axis line itself sits (e.g. at zero when crossing a value axis with negative values)
+    const crossDiv = crossAxis === undefined ? 1 : (stackScaleByAxis.get(crossAxis.id) ?? 1)
     let lineCoord: number
     if (isVert) {
-      if (crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0) {
+      if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
+        lineCoord = mapValX(crossAxis.crossesAt / crossDiv, crossScale)
+      } else if (crossAxis?.crosses === "max") {
+        lineCoord = crossScale !== undefined
+          ? mapValX(crossScale.max, crossScale)
+          : crossAxis.reversed
+          ? plotRect.x
+          : plotRect.x + plotRect.width
+      } else if (crossAxis?.crosses === "min") {
+        lineCoord = crossScale !== undefined
+          ? mapValX(crossScale.min, crossScale)
+          : crossAxis.reversed
+          ? plotRect.x + plotRect.width
+          : plotRect.x
+      } else if (
+        crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
+      ) {
         lineCoord = mapValX(0, crossScale)
-      } else if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
-        lineCoord = mapValX(crossAxis.crossesAt, crossScale)
       } else {
         lineCoord = axis.pos === "r" ? plotRect.x + plotRect.width : plotRect.x
       }
     } else {
-      if (crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0) {
+      if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
+        lineCoord = mapValY(crossAxis.crossesAt / crossDiv, crossScale)
+      } else if (crossAxis?.crosses === "max") {
+        lineCoord = crossScale !== undefined
+          ? mapValY(crossScale.max, crossScale)
+          : crossAxis.reversed
+          ? plotRect.y + plotRect.height
+          : plotRect.y
+      } else if (crossAxis?.crosses === "min") {
+        lineCoord = crossScale !== undefined
+          ? mapValY(crossScale.min, crossScale)
+          : crossAxis.reversed
+          ? plotRect.y
+          : plotRect.y + plotRect.height
+      } else if (
+        crossScale !== undefined && crossAxis?.crosses === "autoZero" && crossScale.min < 0 && crossScale.max > 0
+      ) {
         lineCoord = mapValY(0, crossScale)
-      } else if (crossScale !== undefined && crossAxis?.crossesAt !== undefined) {
-        lineCoord = mapValY(crossAxis.crossesAt, crossScale)
       } else {
         lineCoord = axis.pos === "t" ? plotRect.y : plotRect.y + plotRect.height
       }
@@ -1868,18 +2869,45 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
       ? (isVert ? "r" : "t")
       : axis.pos
 
-    const tickMarkRange = (side: "l" | "r" | "b" | "t"): readonly [number, number] | undefined => {
-      if (axis.majorTickMark === "none") return undefined
+    const tickMarkRange = (
+      side: "l" | "r" | "b" | "t",
+      kind: "in" | "out" | "cross" | "none",
+      len: number
+    ): readonly [number, number] | undefined => {
+      if (kind === "none") return undefined
       const dir = side === "l" || side === "t" ? -1 : 1
-      if (axis.majorTickMark === "out") return [0, dir * 3.5]
-      if (axis.majorTickMark === "in") return [0, -dir * 3.5]
-      return [-3, 3]
+      if (kind === "out") return [0, dir * len]
+      if (kind === "in") return [0, -dir * len]
+      return [-len * 0.85, len * 0.85]
     }
-    const tickRange = tickMarkRange(axis.pos)
+    const tickRange = tickMarkRange(axis.pos, axis.majorTickMark, 3.5)
+    const minorTickRange = tickMarkRange(axis.pos, axis.minorTickMark, 2)
+
+    const labelBaseX = axis.tickLblPos === "nextTo"
+      ? lineCoord
+      : labelSide === "r"
+      ? plotRect.x + plotRect.width
+      : plotRect.x
+    const labelBaseY = axis.tickLblPos === "nextTo"
+      ? lineCoord
+      : labelSide === "t"
+      ? plotRect.y
+      : plotRect.y + plotRect.height
 
     if (axis.kind === "val") {
       const scale = scales.get(axis.id)
       if (scale !== undefined) {
+        if (minorTickRange !== undefined && axLine !== undefined) {
+          for (const mt of minorTicksOf(scale, axis)) {
+            if (isVert) {
+              const y = mapValY(mt, scale)
+              out.push(lineSegment(canvas, lineCoord + minorTickRange[0], y, lineCoord + minorTickRange[1], y, axLine))
+            } else {
+              const x = mapValX(mt, scale)
+              out.push(lineSegment(canvas, x, lineCoord + minorTickRange[0], x, lineCoord + minorTickRange[1], axLine))
+            }
+          }
+        }
         for (let i = 0; i < scale.ticks.length; i++) {
           const t = scale.ticks[i]!
           const lbl = tickLabels[i]
@@ -1889,7 +2917,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               out.push(lineSegment(canvas, lineCoord + tickRange[0], y, lineCoord + tickRange[1], y, axLine))
             }
             if (lbl !== undefined && axis.tickLblPos !== "none") {
-              const lx = labelSide === "r" ? plotRect.x + plotRect.width + 5 : plotRect.x - 5
+              const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
               const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
                 x: lx,
                 y,
@@ -1907,7 +2935,7 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
               out.push(lineSegment(canvas, x, lineCoord + tickRange[0], x, lineCoord + tickRange[1], axLine))
             }
             if (lbl !== undefined && axis.tickLblPos !== "none") {
-              const ly = labelSide === "t" ? plotRect.y - 5 : plotRect.y + plotRect.height + 5
+              const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
               const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
                 x,
                 y: ly,
@@ -1923,37 +2951,124 @@ const drawCartesianPlots = Effect.fnUntraced(function*(
         }
       }
     } else {
-      const count = categories.length
+      const count = catCountForAxis(axis.id)
       const skip = Math.max(1, Math.round(axis.tickLblSkip ?? 1))
-      for (let i = 0; i < count; i += skip) {
-        const lbl = tickLabels[i]
-        if (lbl === undefined || axis.tickLblPos === "none") continue
-        if (isVert) {
-          const y = catPos(i, count, axis, true)
-          const lx = labelSide === "r" ? plotRect.x + plotRect.width + 5 : plotRect.x - 5
-          const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
-            x: lx,
-            y,
-            width: lbl.w + 4,
-            height: lbl.h + 2,
-            anchorX: labelSide === "r" ? "left" : "right",
-            anchorY: "middle",
-            angle: rot
-          })
-          out.push(drawnLbl)
+      const markSkip = Math.max(1, Math.round(axis.tickMarkSkip ?? 1))
+      const dateRange = axis.kind === "date" ? dateRangeByAxis.get(axis.id) : undefined
+      if (tickRange !== undefined && axLine !== undefined && count > 0) {
+        const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+        if (dateRange !== undefined) {
+          const dTicks = dateAxisTicks(axis, dateRange, crossBetween)
+          for (let idx = 0; idx < dTicks.length; idx += markSkip) {
+            const frac = dTicks[idx]!.frac
+            const pos = isVert ? plotRect.y + (1 - frac) * plotRect.height : plotRect.x + frac * plotRect.width
+            if (isVert) {
+              out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
+            } else {
+              out.push(lineSegment(canvas, pos, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], axLine))
+            }
+          }
+        } else if (crossBetween === "midCat") {
+          for (let i = 0; i < count; i += markSkip) {
+            const pos = catPos(i, count, axis, isVert)
+            if (isVert) {
+              out.push(lineSegment(canvas, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], pos, axLine))
+            } else {
+              out.push(lineSegment(canvas, pos, lineCoord + tickRange[0], pos, lineCoord + tickRange[1], axLine))
+            }
+          }
         } else {
-          const x = catPos(i, count, axis, false)
-          const ly = labelSide === "t" ? plotRect.y - 5 : plotRect.y + plotRect.height + 5
-          const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
-            x,
-            y: ly,
-            width: lbl.w + 4,
-            height: lbl.h + 2,
-            anchorX: rot !== 0 ? (rot < 0 ? "right" : "left") : "center",
-            anchorY: labelSide === "t" ? "bottom" : "top",
-            angle: rot
-          })
-          out.push(drawnLbl)
+          for (let i = 0; i <= count; i += markSkip) {
+            if (isVert) {
+              const frac = axis.reversed ? i / count : 1 - i / count
+              const y = plotRect.y + frac * plotRect.height
+              out.push(lineSegment(canvas, lineCoord + tickRange[0], y, lineCoord + tickRange[1], y, axLine))
+            } else {
+              const frac = axis.reversed ? 1 - i / count : i / count
+              const x = plotRect.x + frac * plotRect.width
+              out.push(lineSegment(canvas, x, lineCoord + tickRange[0], x, lineCoord + tickRange[1], axLine))
+            }
+          }
+        }
+      }
+      if (dateRange !== undefined) {
+        const crossBetween = parsed.axes.get(axis.crossAx)?.crossBetween ?? axis.crossBetween
+        const allTicks = dateAxisTicks(axis, dateRange, crossBetween)
+        const labelTicks = crossBetween === "midCat"
+          ? allTicks
+          : Arr.filter(allTicks, (t) => t.serial <= dateRange.max + 1e-6)
+        const span = dateRange.max - dateRange.min
+        for (let i = 0; i < labelTicks.length; i += skip) {
+          const lbl = tickLabels[i]
+          if (lbl === undefined || axis.tickLblPos === "none") continue
+          const tick = labelTicks[i]!
+          const rawFrac = crossBetween === "midCat"
+            ? (axis.reversed ? 1 - tick.frac : tick.frac)
+            : Number.isFinite(span)
+            ? (tick.serial - dateRange.min + 0.5) / (span + 1)
+            : (axis.reversed ? 1 - tick.frac : tick.frac)
+          const frac = axis.reversed ? 1 - rawFrac : rawFrac
+          if (isVert) {
+            const y = plotRect.y + (1 - frac) * plotRect.height
+            const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x: lx,
+              y,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: labelSide === "r" ? "left" : "right",
+              anchorY: "middle",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          } else {
+            const x = plotRect.x + frac * plotRect.width
+            const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
+            const diagRot = rot !== 0 && Math.abs(Math.abs(rot) - 90) >= 1
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x,
+              y: ly,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: diagRot ? ((rot < 0) === (labelSide === "t") ? "left" : "right") : "center",
+              anchorY: labelSide === "t" ? "bottom" : "top",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          }
+        }
+      } else {
+        for (let i = 0; i < count; i += skip) {
+          const lbl = tickLabels[i]
+          if (lbl === undefined || axis.tickLblPos === "none") continue
+          if (isVert) {
+            const y = catPos(i, count, axis, true)
+            const lx = labelSide === "r" ? labelBaseX + 5 : labelBaseX - 5
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x: lx,
+              y,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: labelSide === "r" ? "left" : "right",
+              anchorY: "middle",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          } else {
+            const x = catPos(i, count, axis, false)
+            const ly = labelSide === "t" ? labelBaseY - 5 : labelBaseY + 5
+            const diagRot = rot !== 0 && Math.abs(Math.abs(rot) - 90) >= 1
+            const drawnLbl = yield* drawAnchoredText(canvas, lbl.body, {
+              x,
+              y: ly,
+              width: lbl.w + 4,
+              height: lbl.h + 2,
+              anchorX: diagRot ? ((rot < 0) === (labelSide === "t") ? "left" : "right") : "center",
+              anchorY: labelSide === "t" ? "bottom" : "top",
+              angle: rot
+            })
+            out.push(drawnLbl)
+          }
         }
       }
     }

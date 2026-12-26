@@ -70,6 +70,8 @@ export interface ManualLayout {
   readonly layoutTarget?: "inner" | "outer" | undefined
   readonly xMode?: "edge" | "factor" | undefined
   readonly yMode?: "edge" | "factor" | undefined
+  readonly wMode?: "edge" | "factor" | undefined
+  readonly hMode?: "edge" | "factor" | undefined
   readonly x?: number | undefined
   readonly y?: number | undefined
   readonly w?: number | undefined
@@ -82,10 +84,14 @@ const readManualLayout = (layout: Xml.Element | undefined): ManualLayout | undef
   const target = valAttr(tag(manual, "layoutTarget"))
   const xMode = valAttr(tag(manual, "xMode"))
   const yMode = valAttr(tag(manual, "yMode"))
+  const wMode = valAttr(tag(manual, "wMode"))
+  const hMode = valAttr(tag(manual, "hMode"))
   return {
     layoutTarget: target === "inner" || target === "outer" ? target : undefined,
     xMode: xMode === "edge" || xMode === "factor" ? xMode : undefined,
     yMode: yMode === "edge" || yMode === "factor" ? yMode : undefined,
+    wMode: wMode === "edge" || wMode === "factor" ? wMode : undefined,
+    hMode: hMode === "edge" || hMode === "factor" ? hMode : undefined,
     x: numVal(tag(manual, "x")),
     y: numVal(tag(manual, "y")),
     w: numVal(tag(manual, "w")),
@@ -102,22 +108,26 @@ export interface ChartTitle {
   readonly layout?: ManualLayout | undefined
 }
 
+const maxCachePoints = 50_000
+
 const readStringCache = (cache: Xml.Element | undefined): ReadonlyArray<string> => {
   if (cache === undefined) return []
   const pts = tags(cache, "pt")
-  if (pts.length === 0) return []
   let maxIdx = -1
   const entries: Array<readonly [number, string]> = []
   for (const pt of pts) {
     const idx = Number(pt.attributes.idx)
-    if (!Number.isInteger(idx) || idx < 0) continue
+    if (!Number.isInteger(idx) || idx < 0 || idx >= maxCachePoints) continue
     if (idx > maxIdx) maxIdx = idx
     entries.push([idx, ownText(tag(pt, "v"))])
   }
   const declared = numVal(tag(cache, "ptCount"))
-  const count = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
-  const out = Arr.makeBy(count, () => "")
-  for (const [idx, text] of entries) out[idx] = text
+  const rawCount = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
+  const count = Math.min(rawCount, maxCachePoints)
+  const out = count <= 0 ? [] : Arr.makeBy(count, () => "")
+  for (const [idx, text] of entries) {
+    if (idx < count) out[idx] = text
+  }
   return out
 }
 
@@ -127,21 +137,23 @@ const readNumCache = (
   if (cache === undefined) return { values: [] }
   const formatCode = ownText(tag(cache, "formatCode")) || undefined
   const pts = tags(cache, "pt")
-  if (pts.length === 0) return { values: [], formatCode }
   let maxIdx = -1
   const entries: Array<readonly [number, number | null]> = []
   for (const pt of pts) {
     const idx = Number(pt.attributes.idx)
-    if (!Number.isInteger(idx) || idx < 0) continue
+    if (!Number.isInteger(idx) || idx < 0 || idx >= maxCachePoints) continue
     if (idx > maxIdx) maxIdx = idx
     const raw = Str.trim(ownText(tag(pt, "v")))
     const n = raw === "" ? Number.NaN : Number(raw)
     entries.push([idx, Number.isFinite(n) ? n : null])
   }
   const declared = numVal(tag(cache, "ptCount"))
-  const count = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
-  const values: Array<number | null> = Arr.makeBy(count, () => null)
-  for (const [idx, v] of entries) values[idx] = v
+  const rawCount = Math.max(maxIdx + 1, declared !== undefined && declared >= 0 ? declared : 0)
+  const count = Math.min(rawCount, maxCachePoints)
+  const values: Array<number | null> = count <= 0 ? [] : Arr.makeBy(count, () => null)
+  for (const [idx, v] of entries) {
+    if (idx < count) values[idx] = v
+  }
   return { values, formatCode }
 }
 
@@ -160,11 +172,13 @@ const readCategories = (
     const levels = Arr.map(tags(multi, "lvl"), (lvl) => readStringCache(lvl))
     const count = Arr.reduce(levels, 0, (m, l) => Math.max(m, l.length))
     // Combine levels from inner (first) to outer (last) with a space
-    const labels = Arr.makeBy(count, (i) =>
-      Arr.join(
-        Arr.filter(Arr.map(levels, (l) => l[i] ?? ""), (s) => s !== ""),
-        " "
-      ))
+    const labels = count <= 0
+      ? []
+      : Arr.makeBy(count, (i) =>
+        Arr.join(
+          Arr.filter(Arr.map(levels, (l) => l[i] ?? ""), (s) => s !== ""),
+          " "
+        ))
     return { labels }
   }
   const numCache = walk(cat, "numRef", "numCache") ?? tag(cat, "numLit")
@@ -243,6 +257,7 @@ export interface DataLabelSpec {
   readonly spPr?: Xml.Element | undefined
   readonly txPr?: Xml.Element | undefined
   readonly rich?: Xml.Element | undefined
+  readonly text?: string | undefined
 }
 
 const readNumFmt = (
@@ -262,6 +277,18 @@ const readDataLabels = (el: Xml.Element | undefined): DataLabelSpec | undefined 
   if (el === undefined) return undefined
   const sepEl = tag(el, "separator")
   const tx = tag(el, "tx")
+  const rich = tag(tx, "rich")
+  let text: string | undefined
+  if (rich === undefined && tx !== undefined) {
+    const strCache = walk(tx, "strRef", "strCache")
+    if (strCache !== undefined) {
+      const vals = readStringCache(strCache)
+      if (vals.length > 0) text = Arr.join(vals, " ")
+    } else {
+      const vEl = tag(tx, "v")
+      if (vEl !== undefined) text = ownText(vEl)
+    }
+  }
   return {
     deleted: boolVal(tag(el, "delete")),
     showVal: boolVal(tag(el, "showVal")),
@@ -276,7 +303,8 @@ const readDataLabels = (el: Xml.Element | undefined): DataLabelSpec | undefined 
     numFmt: readNumFmt(tag(el, "numFmt")),
     spPr: tag(el, "spPr"),
     txPr: tag(el, "txPr"),
-    rich: tag(tx, "rich")
+    rich,
+    text
   }
 }
 
@@ -351,12 +379,7 @@ const readSeries = (el: Xml.Element, fallbackIdx: number): ChartSeries => {
   }
 
   const dLblsEl = tag(el, "dLbls")
-  const pointLabels = new Map<number, DataLabelSpec>()
-  for (const dLbl of tags(dLblsEl, "dLbl")) {
-    const ptIdx = numVal(tag(dLbl, "idx"))
-    const spec = readDataLabels(dLbl)
-    if (ptIdx !== undefined && spec !== undefined) pointLabels.set(ptIdx, spec)
-  }
+  const pointLabels = readPointLabels(dLblsEl)
 
   const extLst = tag(el, "extLst")
   let cellRangeLabels: ReadonlyArray<string> | undefined
@@ -392,6 +415,16 @@ const readSeries = (el: Xml.Element, fallbackIdx: number): ChartSeries => {
   }
 }
 
+const readPointLabels = (dLblsEl: Xml.Element | undefined): ReadonlyMap<number, DataLabelSpec> => {
+  const pointLabels = new Map<number, DataLabelSpec>()
+  for (const dLbl of tags(dLblsEl, "dLbl")) {
+    const ptIdx = numVal(tag(dLbl, "idx"))
+    const spec = readDataLabels(dLbl)
+    if (ptIdx !== undefined && spec !== undefined) pointLabels.set(ptIdx, spec)
+  }
+  return pointLabels
+}
+
 export type PlotKind =
   | "bar"
   | "line"
@@ -416,10 +449,12 @@ export interface PlotGroup {
   readonly radarStyle: string
   readonly bubbleScale: number
   readonly sizeRepresents: "area" | "w"
+  readonly showNegBubbles: boolean
   readonly showMarkers: boolean
   readonly smooth: boolean
   readonly series: ReadonlyArray<ChartSeries>
   readonly dLbls?: DataLabelSpec | undefined
+  readonly pointLabels: ReadonlyMap<number, DataLabelSpec>
   readonly axIds: ReadonlyArray<string>
 }
 
@@ -432,7 +467,6 @@ const plotTagToKind: Readonly<Record<string, readonly [PlotKind, boolean]>> = {
   area3DChart: ["area", true],
   pieChart: ["pie", false],
   pie3DChart: ["pie", true],
-  ofPieChart: ["pie", false],
   doughnutChart: ["doughnut", false],
   scatterChart: ["scatter", false],
   bubbleChart: ["bubble", false],
@@ -473,10 +507,12 @@ const readPlotGroup = (el: Xml.Element, kind: PlotKind, is3D: boolean): PlotGrou
     radarStyle,
     bubbleScale: numVal(tag(el, "bubbleScale")) ?? 100,
     sizeRepresents: valAttr(tag(el, "sizeRepresents")) === "w" ? "w" : "area",
+    showNegBubbles: boolVal(tag(el, "showNegBubbles")) ?? false,
     showMarkers: boolVal(tag(el, "marker")) ?? true,
     smooth: boolVal(tag(el, "smooth")) ?? false,
     series,
     dLbls: readDataLabels(tag(el, "dLbls")),
+    pointLabels: readPointLabels(tag(el, "dLbls")),
     axIds: Arr.flatMap(tags(el, "axId"), (ax) => {
       const v = valAttr(ax)
       return v === undefined ? [] : [v]
@@ -496,6 +532,7 @@ export interface ChartAxis {
   readonly logBase?: number | undefined
   readonly majorUnit?: number | undefined
   readonly minorUnit?: number | undefined
+  readonly majorTimeUnit?: "days" | "months" | "years" | undefined
   readonly crosses: "autoZero" | "min" | "max"
   readonly crossesAt?: number | undefined
   readonly crossBetween: "between" | "midCat"
@@ -503,6 +540,7 @@ export interface ChartAxis {
   readonly majorTickMark: "in" | "out" | "cross" | "none"
   readonly minorTickMark: "in" | "out" | "cross" | "none"
   readonly tickLblSkip?: number | undefined
+  readonly tickMarkSkip?: number | undefined
   readonly numFmt?: { readonly formatCode: string; readonly sourceLinked: boolean } | undefined
   readonly majorGridlines?: { readonly spPr?: Xml.Element | undefined } | undefined
   readonly minorGridlines?: { readonly spPr?: Xml.Element | undefined } | undefined
@@ -523,6 +561,7 @@ const readAxis = (el: Xml.Element, kind: ChartAxis["kind"]): ChartAxis | undefin
   const minorTickVal = valAttr(tag(el, "minorTickMark"))
   const majorGl = tag(el, "majorGridlines")
   const minorGl = tag(el, "minorGridlines")
+  const majorTimeUnitVal = valAttr(tag(el, "majorTimeUnit"))
   return {
     id,
     kind,
@@ -535,6 +574,9 @@ const readAxis = (el: Xml.Element, kind: ChartAxis["kind"]): ChartAxis | undefin
     logBase: numVal(tag(scaling, "logBase")),
     majorUnit: numVal(tag(el, "majorUnit")),
     minorUnit: numVal(tag(el, "minorUnit")),
+    majorTimeUnit: majorTimeUnitVal === "days" || majorTimeUnitVal === "months" || majorTimeUnitVal === "years"
+      ? majorTimeUnitVal
+      : undefined,
     crosses: crossesVal === "min" || crossesVal === "max" ? crossesVal : "autoZero",
     crossesAt: numVal(tag(el, "crossesAt")),
     crossBetween: valAttr(tag(el, "crossBetween")) === "midCat" ? "midCat" : "between",
@@ -542,6 +584,7 @@ const readAxis = (el: Xml.Element, kind: ChartAxis["kind"]): ChartAxis | undefin
     majorTickMark: majorTickVal === "in" || majorTickVal === "cross" || majorTickVal === "none" ? majorTickVal : "out",
     minorTickMark: minorTickVal === "in" || minorTickVal === "out" || minorTickVal === "cross" ? minorTickVal : "none",
     tickLblSkip: numVal(tag(el, "tickLblSkip")),
+    tickMarkSkip: numVal(tag(el, "tickMarkSkip")),
     numFmt: readNumFmt(tag(el, "numFmt")),
     majorGridlines: majorGl === undefined ? undefined : { spPr: tag(majorGl, "spPr") },
     minorGridlines: minorGl === undefined ? undefined : { spPr: tag(minorGl, "spPr") },

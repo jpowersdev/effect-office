@@ -84,44 +84,97 @@ export const breakRanges = (
     if (paragraphEnd === paragraphStart) {
       out.push({ start: paragraphStart, end: paragraphStart, hyphen: false, last: true })
     } else {
-      const pending: Array<readonly [number, number]> = []
+      const segments: Array<readonly [number, number]> = []
       let segmentStart = paragraphStart
       for (const point of lineStarts(chars, paragraphStart, paragraphEnd)) {
-        pending.push([segmentStart, point])
+        segments.push([segmentStart, point])
         segmentStart = point
       }
-      pending.push([segmentStart, paragraphEnd])
-      let lineStart = paragraphStart
-      let lineEnd = paragraphStart
-      while (pending.length > 0) {
-        const [segStart, segEnd] = pending.shift()!
-        if (fits(lineStart, segEnd, true)) {
-          lineEnd = segEnd
+      segments.push([segmentStart, paragraphEnd])
+      let pIdx = 0
+      while (pIdx < segments.length) {
+        const [firstStart, firstEnd] = segments[pIdx]!
+        if (!fits(firstStart, firstEnd, true)) {
+          // The segment alone is too wide: split it inside the word with exponential + binary search
+          let cur = firstStart
+          while (cur < firstEnd) {
+            // Find the end of the first grapheme cluster (at least one cluster per line)
+            let minEnd = cur + 1
+            while (minEnd < firstEnd && joinsPrevious(chars, minEnd)) minEnd++
+            let fitEnd = minEnd
+            if (minEnd < firstEnd) {
+              // Exponential search for an upper bound that does not fit
+              let lo = minEnd
+              let hi = minEnd
+              let step = 1
+              while (hi < firstEnd) {
+                let next = Math.min(firstEnd, hi + step)
+                while (next < firstEnd && joinsPrevious(chars, next)) next++
+                if (fits(cur, next, false)) {
+                  lo = next
+                  hi = next
+                  step *= 2
+                } else {
+                  hi = next
+                  break
+                }
+              }
+              // Binary search between lo (fits) and hi (does not fit, or firstEnd)
+              if (lo < hi) {
+                let left = lo
+                let right = hi
+                while (left + 1 < right) {
+                  let mid = (left + right) >>> 1
+                  while (mid < right && joinsPrevious(chars, mid)) mid++
+                  if (mid >= right) {
+                    mid = (left + right) >>> 1
+                    while (mid > left && joinsPrevious(chars, mid)) mid--
+                    if (mid <= left) break
+                  }
+                  if (fits(cur, mid, false)) left = mid
+                  else right = mid
+                }
+                fitEnd = left
+              } else {
+                fitEnd = lo
+              }
+            }
+            const rest = fitEnd < firstEnd
+            if (!rest && cur > firstStart && pIdx + 1 < segments.length && fits(cur, firstEnd, true)) {
+              segments[pIdx] = [cur, firstEnd]
+              break
+            }
+            push(cur, fitEnd, false, !rest && pIdx + 1 === segments.length)
+            cur = fitEnd
+          }
+          if (segments[pIdx]![0] === firstStart) pIdx++
           continue
         }
-        if (lineEnd > lineStart) {
-          push(lineStart, lineEnd, true, false)
-          lineStart = segStart
-          lineEnd = segStart
-          pending.unshift([segStart, segEnd])
-          continue
+        // At least segments[pIdx] fits; gallop with `last = true` to find the furthest segment that fits.
+        let lo = pIdx
+        let hi = pIdx
+        let step = 1
+        while (hi + 1 < segments.length) {
+          const next = Math.min(segments.length - 1, hi + step)
+          if (fits(firstStart, segments[next]![1], true)) {
+            lo = next
+            hi = next
+            step *= 2
+          } else {
+            hi = next
+            break
+          }
         }
-        // The segment alone is too wide: split it inside the word, at least one character
-        let end = segStart + 1
-        while (end < segEnd && joinsPrevious(chars, end)) end++
-        let fitEnd = end
-        for (let i = end + 1; i <= segEnd; i++) {
-          if (i < segEnd && joinsPrevious(chars, i)) continue
-          if (!fits(segStart, i, false)) break
-          fitEnd = i
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >>> 1
+          if (fits(firstStart, segments[mid]![1], true)) lo = mid
+          else hi = mid
         }
-        const rest = fitEnd < segEnd
-        push(segStart, fitEnd, false, !rest && pending.length === 0)
-        lineStart = fitEnd
-        lineEnd = fitEnd
-        if (rest) pending.unshift([fitEnd, segEnd])
+        const endIdx = lo
+        const isLast = endIdx + 1 === segments.length
+        push(firstStart, segments[endIdx]![1], true, isLast)
+        pIdx = endIdx + 1
       }
-      if (lineEnd > lineStart) push(lineStart, lineEnd, true, true)
     }
     paragraphStart = paragraphEnd + 1
   }

@@ -4,7 +4,6 @@ Directions for `@jpowersdev/effect-office` and its companion CLI. Unscheduled an
 
 ## Next
 
-- **Slide rendering** — `Odp` slides as SVG.
 - **UI viewers (`@jpowersdev/effect-office/ui`)** — host-agnostic `effect/ui` viewers and editors for prose, workbooks, slides, email, calendars, and contacts on a tree-shakeable subpath export.
 
 ## Longer term

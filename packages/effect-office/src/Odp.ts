@@ -9,7 +9,10 @@ import * as Effect from "effect/Effect"
 import type * as Xml from "effect/encoding/Xml"
 import { dual } from "effect/Function"
 import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Str from "effect/String"
+import type { Font, MissingFont } from "./Font.ts"
+import { sourceBytes } from "./internal/fontSource.ts"
 import { inspectImage } from "./internal/images.ts"
 import {
   addOdfMedia,
@@ -27,8 +30,13 @@ import {
   replaceOdfText,
   writeOdfMetadata
 } from "./internal/odf.ts"
+import { drawOdpSlide, type OdpSlideDrawing } from "./internal/odpSvg.ts"
+import * as Fit from "./internal/pptxFit.ts"
+import type { FindFont } from "./internal/render/glyphs.ts"
+import type { RegisteredFace } from "./internal/slides/textFont.ts"
+import { readFontOrThrow } from "./internal/ttf.ts"
 import { child, childrenNamed, descendants, el, withChildren } from "./internal/xml.ts"
-import { OfficeError, Unsupported } from "./OfficeError.ts"
+import { NotFound, OfficeError, Unsupported } from "./OfficeError.ts"
 
 const mimeType = "application/vnd.oasis.opendocument.presentation"
 
@@ -141,11 +149,13 @@ export interface SlideNode {
 export interface Presentation extends Pipeable.Pipeable {
   readonly _tag: "OdpPresentation"
   readonly pkg: OdfPackage
+  readonly fonts?: ReadonlyArray<RegisteredFace> | undefined
 }
 
-const make = (pkg: OdfPackage): Presentation => ({
+const make = (pkg: OdfPackage, fonts?: ReadonlyArray<RegisteredFace>): Presentation => ({
   _tag: "OdpPresentation",
   pkg,
+  ...(fonts !== undefined && fonts.length > 0 ? { fonts } : {}),
   pipe() {
     return Pipeable.pipeArguments(this, arguments)
   }
@@ -379,7 +389,7 @@ export const setMetadata: {
   (self: Presentation, meta: Metadata): Presentation
 } = dual(
   2,
-  (self: Presentation, meta: Metadata): Presentation => make(writeOdfMetadata(self.pkg, meta))
+  (self: Presentation, meta: Metadata): Presentation => make(writeOdfMetadata(self.pkg, meta), self.fonts)
 )
 
 /**
@@ -468,7 +478,8 @@ export const setNotes: {
           })
         ),
       [notesEl]
-    )
+    ),
+    self.fonts
   )
 })
 
@@ -500,7 +511,8 @@ export const append: {
         children: [...body.children, ...rendered]
       }),
       rendered
-    )
+    ),
+    self.fonts
   )
 })
 
@@ -534,7 +546,8 @@ export const flatMap: {
           children: rendered
         }),
         rendered
-      )
+      ),
+      self.fonts
     )
   }
 )
@@ -552,7 +565,7 @@ export const replaceText: {
 } = dual(
   3,
   (self: Presentation, search: string, replacement: string): Presentation =>
-    make(mapBody(self.pkg, "office:presentation", (body) => replaceOdfText(body, search, replacement)))
+    make(mapBody(self.pkg, "office:presentation", (body) => replaceOdfText(body, search, replacement)), self.fonts)
 )
 
 /**
@@ -563,7 +576,7 @@ export const replaceText: {
  * @since 0.1.0
  */
 export const decode = (bytes: Uint8Array): Effect.Effect<Presentation, OfficeError> =>
-  Effect.map(decodeOdf(bytes, mimeType, "office:presentation"), make)
+  Effect.map(decodeOdf(bytes, mimeType, "office:presentation"), (pkg) => make(pkg))
 
 /**
  * Writes an OpenDocument Presentation (`.odp`) file.
@@ -573,3 +586,158 @@ export const decode = (bytes: Uint8Array): Effect.Effect<Presentation, OfficeErr
  * @since 0.1.0
  */
 export const encode = (self: Presentation): Effect.Effect<Uint8Array, OfficeError> => encodeOdf(self.pkg)
+
+/**
+ * Registers a font file for `svg` so text in that typeface renders with its own glyphs.
+ *
+ * @stability experimental
+ * @category rendering
+ * @since 0.14.0
+ */
+export const registerFont: {
+  (
+    typeface: string,
+    font: Uint8Array | Font,
+    options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
+  ): (self: Presentation) => Presentation
+  (
+    self: Presentation,
+    typeface: string,
+    font: Uint8Array | Font,
+    options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
+  ): Presentation
+} = dual(
+  (args) => Predicate.isTagged(args[0], "OdpPresentation"),
+  (
+    self: Presentation,
+    typeface: string,
+    font: Uint8Array | Font,
+    options?: { readonly bold?: boolean | undefined; readonly italic?: boolean | undefined }
+  ): Presentation => {
+    if (Str.trim(typeface).length === 0) {
+      throw OfficeError.make({
+        reason: Unsupported.make({ message: "A registered font needs the typeface slides name it by" })
+      })
+    }
+    const bytes = sourceBytes(font)
+    readFontOrThrow(bytes)
+    const face: RegisteredFace = { typeface, bold: options?.bold ?? false, italic: options?.italic ?? false, bytes }
+    const key = Fit.faceKey(face.typeface, face.bold, face.italic)
+    const others = Arr.filter(self.fonts ?? [], (one) => Fit.faceKey(one.typeface, one.bold, one.italic) !== key)
+    return make(self.pkg, [...others, face])
+  }
+)
+
+/**
+ * Options for `svg`: how to find fonts that are not registered, and fallback fonts for characters
+ * a font does not cover.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export interface SvgOptions<E = never, R = never> {
+  readonly findFont?: ((font: MissingFont) => Effect.Effect<Uint8Array | Font | undefined, E, R>) | undefined
+  readonly fallbackFonts?: ReadonlyArray<Uint8Array | Font> | undefined
+}
+
+/**
+ * An `.odp` slide drawn as SVG.
+ *
+ * **Details**
+ *
+ * `svg` is a whole SVG document, `width` and `height` pixels large as browsers count them, 96 to
+ * the inch. `problems` says what could not be drawn as LibreOffice Impress shows it, such as a font
+ * there is no file of or an unsupported shape or fill. It is empty for a slide drawn in full.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export interface SlideSvg {
+  readonly svg: string
+  readonly width: number
+  readonly height: number
+  readonly problems: ReadonlyArray<string>
+}
+
+/**
+ * Draws an `.odp` slide as an SVG document, for previews, thumbnails and pages that show a deck.
+ *
+ * **When to use**
+ *
+ * Use to show OpenDocument slides without LibreOffice. Pictures are embedded and text is drawn as
+ * glyph outlines so the SVG renders the same everywhere.
+ *
+ * **Details**
+ *
+ * Draws the master page background and shapes, slide background, frames (text boxes, images, and
+ * tables), geometric shapes, lines, paths, and groups. Fails with an `OfficeError` (`NotFound`)
+ * when `slide` is not in the presentation.
+ *
+ * **Example** (Drawing an ODP slide)
+ *
+ * ```ts import.meta.vitest
+ * import { Effect } from "effect"
+ * import { Odp } from "@jpowersdev/effect-office"
+ *
+ * const deck = Odp.empty.pipe(
+ *   Odp.append([Odp.slide({ title: "Quarterly Update", body: ["On track"] })])
+ * )
+ * const drawn = await Effect.runPromise(Odp.svg(deck, Odp.nodes(deck)[0]!))
+ * drawn.svg.startsWith("<svg ") // => true
+ * drawn.problems // => []
+ * ```
+ *
+ * @see registerFont to draw text in its own font
+ * @stability experimental
+ * @category rendering
+ * @since 0.14.0
+ */
+export const svg: {
+  <E = never, R = never>(
+    slide: SlideNode,
+    options?: SvgOptions<E, R>
+  ): (self: Presentation) => Effect.Effect<SlideSvg, OfficeError | E, R>
+  <E = never, R = never>(
+    self: Presentation,
+    slide: SlideNode,
+    options?: SvgOptions<E, R>
+  ): Effect.Effect<SlideSvg, OfficeError | E, R>
+} = dual(
+  (args) => Predicate.isTagged(args[0], "OdpPresentation"),
+  Effect.fnUntraced(function*<E, R>(self: Presentation, slide: SlideNode, options?: SvgOptions<E, R>) {
+    const body = getBody(self.pkg, "office:presentation")
+    const pages = childrenNamed(body, "draw:page")
+    const found = Arr.findFirst(pages, (p) => p === slide.element).pipe(
+      (direct) =>
+        direct._tag === "Some"
+          ? direct
+          : Arr.findFirst(
+            pages,
+            (p) => p.attributes["draw:name"] !== undefined && p.attributes["draw:name"] === slide.name
+          )
+    )
+    if (found._tag === "None") {
+      return yield* OfficeError.make({
+        reason: NotFound.make({ message: `The presentation has no slide ${slide.name}` })
+      })
+    }
+    const context = yield* Effect.context<R>()
+    const look = options?.findFont
+    const drawing: Effect.Effect<OdpSlideDrawing, OfficeError | E> = drawOdpSlide(self.pkg, found.value, {
+      registered: self.fonts ?? [],
+      findFont: look === undefined
+        ? undefined
+        : ((font: MissingFont) => Effect.provideContext(look(font), context)) as FindFont,
+      fallbacks: options?.fallbackFonts ?? []
+    })
+    const drawn = yield* drawing
+    return {
+      svg: drawn.svg,
+      width: Math.round(drawn.width * 4 / 3),
+      height: Math.round(drawn.height * 4 / 3),
+      problems: drawn.problems
+    }
+  })
+)
