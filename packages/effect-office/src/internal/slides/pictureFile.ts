@@ -1962,6 +1962,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       "\\u{1eeab}-\\u{1eebb}]",
     "u"
   )
+  const bidiUnassignedRe = /\p{Cn}/u
+  const bidiDefIgnOrNonCharRe = /[\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}]/u
+  const bidiMissingRtlRe =
+    /[\u0590-\u08ff\ufb1d-\ufdcf\ufdf0-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+  const bidiMissingEtRe = /[\u20a0-\u20cf]/u
   const ltrBaseRe = /[\p{L}\p{Nl}\p{Mc}]/u
   const ltrExtraRe = new RegExp(
     "[" +
@@ -1970,57 +1975,78 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       "\\u0c84\\u0cbf\\u0cc6\\u0ce6-\\u0cef\\u0d4f\\u0d58-\\u0d5e\\u0d66-\\u0d79\\u0de6-\\u0def\\u0df4" +
       "\\u0e4f-\\u0e5b\\u0ed0-\\u0ed9\\u0f01-\\u0f17\\u0f1a-\\u0f34\\u0f36\\u0f38\\u0f85\\u0fbe-\\u0fc5" +
       "\\u0fc7-\\u0fcc\\u0fce-\\u0fda\\u1040-\\u104f\\u1090-\\u1099\\u109e\\u109f\\u10fb\\u1360-\\u137c" +
-      "\\u166d\\u166e\\u16eb-\\u16ed\\u1735\\u1736\\u17d4-\\u17d6\\u17d8-\\u17da\\u17e0-\\u17e9\\u1810-\\u1819" +
-      "\\u1946-\\u194f\\u19d0-\\u19da\\u1a1e\\u1a1f\\u1a80-\\u1a89\\u1a90-\\u1a99\\u1aa0-\\u1aa6\\u1aa8-\\u1aad" +
-      "\\u1b4e-\\u1b6a\\u1b74-\\u1b7f\\u1bb0-\\u1bb9\\u1bfc-\\u1bff\\u1c3b-\\u1c49\\u1c50-\\u1c59\\u1c7e\\u1c7f" +
-      "\\u1cc0-\\u1cc7\\u1cd3\\u200e\\u214f\\u2336-\\u237a\\u2395\\u249c-\\u24e9\\u26ac\\u2800-\\u28ff\\u2d70" +
-      "\\u3190-\\u319f\\u3200-\\u321c\\u3220-\\u324f\\u3260-\\u327b\\u327f-\\u32b0\\u32c0-\\u32cb\\u32d0-\\u3376" +
-      "\\u337b-\\u33dd\\u33e0-\\u33fe\\ua4fe\\ua4ff\\ua620-\\ua629\\ua6f2-\\ua6f7\\ua789\\ua78a\\ua830-\\ua837" +
-      "\\ua8ce-\\ua8d9\\ua8f8-\\ua8fa\\ua8fc\\ua900-\\ua909\\ua92e\\ua92f\\ua95f\\ua9c1-\\ua9cd\\ua9d0-\\ua9d9" +
-      "\\ua9de\\ua9df\\ua9f0-\\ua9f9\\uaa50-\\uaa59\\uaa5c-\\uaa5f\\uaa77-\\uaa79\\uaade\\uaadf\\uaaf0\\uaaf1" +
-      "\\uab5b\\uabeb\\uabf0-\\uabf9\\ue000-\\uf8ff\\u{10100}\\u{10102}\\u{10107}-\\u{10133}\\u{10137}-\\u{1013f}" +
-      "\\u{1018d}\\u{1018e}\\u{101d0}-\\u{101fc}\\u{10320}-\\u{10323}\\u{1039f}\\u{103d0}\\u{104a0}-\\u{104a9}" +
-      "\\u{1056f}\\u{11047}-\\u{1104d}\\u{11066}-\\u{1106f}\\u{110bb}-\\u{110c1}\\u{110cd}\\u{110f0}-\\u{110f9}" +
-      "\\u{11136}-\\u{11143}\\u{11174}\\u{11175}\\u{111c5}-\\u{111c8}\\u{111cd}\\u{111d0}-\\u{111d9}\\u{111db}" +
-      "\\u{111dd}-\\u{111df}\\u{111e1}-\\u{111f4}\\u{11238}-\\u{1123d}\\u{112a9}\\u{112f0}-\\u{112f9}\\u{113d4}" +
-      "\\u{113d5}\\u{113d7}\\u{113d8}\\u{1144b}-\\u{1145b}\\u{1145d}\\u{114c6}\\u{114d0}-\\u{114d9}" +
-      "\\u{115c1}-\\u{115d7}\\u{11641}-\\u{11643}\\u{11650}-\\u{11659}\\u{116b9}\\u{116c0}-\\u{116c9}" +
-      "\\u{116d0}-\\u{116e3}\\u{11730}-\\u{1173f}\\u{1183b}\\u{118e0}-\\u{118f2}\\u{11944}-\\u{11946}" +
-      "\\u{11950}-\\u{11959}\\u{119e2}\\u{11a07}\\u{11a08}\\u{11a3f}-\\u{11a46}\\u{11a9a}-\\u{11a9c}" +
-      "\\u{11a9e}-\\u{11aa2}\\u{11b00}-\\u{11b09}\\u{11be1}\\u{11bf0}-\\u{11bf9}\\u{11c3f}\\u{11c41}-\\u{11c45}" +
-      "\\u{11c50}-\\u{11c6c}\\u{11c70}\\u{11c71}\\u{11d50}-\\u{11d59}\\u{11da0}-\\u{11da9}\\u{11ef7}\\u{11ef8}" +
-      "\\u{11f43}-\\u{11f59}\\u{11fc0}-\\u{11fd4}\\u{11fff}\\u{12470}-\\u{12474}\\u{12ff1}\\u{12ff2}" +
-      "\\u{13430}-\\u{1343f}\\u{16130}-\\u{16139}\\u{16a60}-\\u{16a69}\\u{16a6e}\\u{16a6f}\\u{16ac0}-\\u{16ac9}" +
-      "\\u{16af5}\\u{16b37}-\\u{16b3f}\\u{16b44}\\u{16b45}\\u{16b50}-\\u{16b59}\\u{16b5b}-\\u{16b61}" +
-      "\\u{16d6d}-\\u{16d79}\\u{16e80}-\\u{16e9a}\\u{1bc9c}\\u{1bc9f}\\u{1ccd6}-\\u{1ccef}\\u{1cf50}-\\u{1cfc3}" +
-      "\\u{1d000}-\\u{1d0f5}\\u{1d100}-\\u{1d126}\\u{1d129}-\\u{1d164}\\u{1d16a}-\\u{1d16c}\\u{1d183}\\u{1d184}" +
-      "\\u{1d18c}-\\u{1d1a9}\\u{1d1ae}-\\u{1d1e8}\\u{1d2c0}-\\u{1d2d3}\\u{1d2e0}-\\u{1d2f3}\\u{1d360}-\\u{1d378}" +
-      "\\u{1d800}-\\u{1d9ff}\\u{1da37}-\\u{1da3a}\\u{1da6d}-\\u{1da74}\\u{1da76}-\\u{1da83}\\u{1da85}-\\u{1da8b}" +
-      "\\u{1e140}-\\u{1e149}\\u{1e14f}\\u{1e2f0}-\\u{1e2f9}\\u{1e4f0}-\\u{1e4f9}\\u{1e5f1}-\\u{1e5fa}\\u{1e5ff}" +
-      "\\u{1f110}-\\u{1f12e}\\u{1f130}-\\u{1f169}\\u{1f170}-\\u{1f1ac}\\u{1f1e6}-\\u{1f202}\\u{1f210}-\\u{1f23b}" +
-      "\\u{1f240}-\\u{1f248}\\u{1f250}\\u{1f251}\\u{f0000}-\\u{ffffd}\\u{100000}-\\u{10fffd}]",
+      "\\u166d\\u166e\\u16eb-\\u16ed\\u1735\\u1736\\u17d4-\\u17d6\\u17d8-\\u17da\\u17e0-\\u17e9" +
+      "\\u1810-\\u1819\\u1946-\\u194f\\u19d0-\\u19da\\u1a1e\\u1a1f\\u1a80-\\u1a89\\u1a90-\\u1a99" +
+      "\\u1aa0-\\u1aa6\\u1aa8-\\u1aad\\u1acf-\\u1add\\u1ae0-\\u1aeb\\u1b4e-\\u1b6a\\u1b74-\\u1b7f" +
+      "\\u1bb0-\\u1bb9\\u1bfc-\\u1bff\\u1c3b-\\u1c49\\u1c50-\\u1c59\\u1c7e\\u1c7f\\u1cc0-\\u1cc7\\u1cd3" +
+      "\\u200e\\u214f\\u2336-\\u237a\\u2395\\u249c-\\u24e9\\u26ac\\u2800-\\u28ff\\u2b96\\u2d70" +
+      "\\u3190-\\u319f\\u3200-\\u321c\\u3220-\\u324f\\u3260-\\u327b\\u327f-\\u32b0\\u32c0-\\u32cb" +
+      "\\u32d0-\\u3376\\u337b-\\u33dd\\u33e0-\\u33fe\\ua4fe\\ua4ff\\ua620-\\ua629\\ua6f2-\\ua6f7" +
+      "\\ua789\\ua78a\\ua830-\\ua837\\ua8ce-\\ua8d9\\ua8f8-\\ua8fa\\ua8fc\\ua900-\\ua909\\ua92e\\ua92f" +
+      "\\ua95f\\ua9c1-\\ua9cd\\ua9d0-\\ua9d9\\ua9de\\ua9df\\ua9f0-\\ua9f9\\uaa50-\\uaa59\\uaa5c-\\uaa5f" +
+      "\\uaa77-\\uaa79\\uaade\\uaadf\\uaaf0\\uaaf1\\uab5b\\uabeb\\uabf0-\\uabf9\\ue000-\\uf8ff" +
+      "\\u{10100}\\u{10102}\\u{10107}-\\u{10133}\\u{10137}-\\u{1013f}\\u{1018d}\\u{1018e}" +
+      "\\u{101d0}-\\u{101fc}\\u{10320}-\\u{10323}\\u{1039f}\\u{103d0}\\u{104a0}-\\u{104a9}\\u{1056f}" +
+      "\\u{11047}-\\u{1104d}\\u{11066}-\\u{1106f}\\u{110bb}-\\u{110c1}\\u{110cd}\\u{110f0}-\\u{110f9}" +
+      "\\u{11136}-\\u{11143}\\u{11174}\\u{11175}\\u{111c5}-\\u{111c8}\\u{111cd}\\u{111d0}-\\u{111d9}" +
+      "\\u{111db}\\u{111dd}-\\u{111df}\\u{111e1}-\\u{111f4}\\u{11238}-\\u{1123d}\\u{112a9}" +
+      "\\u{112f0}-\\u{112f9}\\u{113d4}\\u{113d5}\\u{113d7}\\u{113d8}\\u{1144b}-\\u{1145b}\\u{1145d}" +
+      "\\u{114c6}\\u{114d0}-\\u{114d9}\\u{115c1}-\\u{115d7}\\u{11641}-\\u{11643}\\u{11650}-\\u{11659}" +
+      "\\u{116b9}\\u{116c0}-\\u{116c9}\\u{116d0}-\\u{116e3}\\u{11730}-\\u{1173f}\\u{1183b}" +
+      "\\u{118e0}-\\u{118f2}\\u{11944}-\\u{11946}\\u{11950}-\\u{11959}\\u{119e2}\\u{11a07}\\u{11a08}" +
+      "\\u{11a3f}-\\u{11a46}\\u{11a9a}-\\u{11a9c}\\u{11a9e}-\\u{11aa2}\\u{11b00}-\\u{11b09}\\u{11b60}" +
+      "\\u{11b62}-\\u{11b64}\\u{11b66}\\u{11be1}\\u{11bf0}-\\u{11bf9}\\u{11c3f}\\u{11c41}-\\u{11c45}" +
+      "\\u{11c50}-\\u{11c6c}\\u{11c70}\\u{11c71}\\u{11d50}-\\u{11d59}\\u{11da0}-\\u{11da9}" +
+      "\\u{11de0}-\\u{11de9}\\u{11ef7}\\u{11ef8}\\u{11f43}-\\u{11f59}\\u{11fc0}-\\u{11fd4}\\u{11fff}" +
+      "\\u{12470}-\\u{12474}\\u{12ff1}\\u{12ff2}\\u{13430}-\\u{1343f}\\u{16130}-\\u{16139}" +
+      "\\u{16a60}-\\u{16a69}\\u{16a6e}\\u{16a6f}\\u{16ac0}-\\u{16ac9}\\u{16af5}\\u{16b37}-\\u{16b3f}" +
+      "\\u{16b44}\\u{16b45}\\u{16b50}-\\u{16b59}\\u{16b5b}-\\u{16b61}\\u{16d6d}-\\u{16d79}" +
+      "\\u{16e80}-\\u{16e9a}\\u{1bc9c}\\u{1bc9f}\\u{1ccd6}-\\u{1ccef}\\u{1ccfa}-\\u{1ccfc}" +
+      "\\u{1ceba}-\\u{1ced0}\\u{1cee0}-\\u{1cef0}\\u{1cf50}-\\u{1cfc3}\\u{1d000}-\\u{1d0f5}" +
+      "\\u{1d100}-\\u{1d126}\\u{1d129}-\\u{1d164}\\u{1d16a}-\\u{1d16c}\\u{1d183}\\u{1d184}" +
+      "\\u{1d18c}-\\u{1d1a9}\\u{1d1ae}-\\u{1d1e8}\\u{1d2c0}-\\u{1d2d3}\\u{1d2e0}-\\u{1d2f3}" +
+      "\\u{1d360}-\\u{1d378}\\u{1d800}-\\u{1d9ff}\\u{1da37}-\\u{1da3a}\\u{1da6d}-\\u{1da74}" +
+      "\\u{1da76}-\\u{1da83}\\u{1da85}-\\u{1da8b}\\u{1e140}-\\u{1e149}\\u{1e14f}\\u{1e2f0}-\\u{1e2f9}" +
+      "\\u{1e4f0}-\\u{1e4f9}\\u{1e5f1}-\\u{1e5fa}\\u{1e5ff}\\u{1e6e3}\\u{1e6e6}\\u{1e6ee}\\u{1e6ef}" +
+      "\\u{1e6f5}\\u{1f110}-\\u{1f12e}\\u{1f130}-\\u{1f169}\\u{1f170}-\\u{1f1ac}\\u{1f1e6}-\\u{1f202}" +
+      "\\u{1f210}-\\u{1f23b}\\u{1f240}-\\u{1f248}\\u{1f250}\\u{1f251}\\u{1f6d8}\\u{1f777}-\\u{1f77a}" +
+      "\\u{1f8d0}-\\u{1f8d8}\\u{1fa54}-\\u{1fa57}\\u{1fa8a}\\u{1fa8e}\\u{1fac8}\\u{1facd}\\u{1faea}" +
+      "\\u{1faef}\\u{1fbfa}\\u{f0000}-\\u{ffffd}\\u{100000}-\\u{10fffd}]",
     "u"
   )
   const ltrExcludeRe = new RegExp(
     "[" +
-      "\\u02b9\\u02ba\\u02c6-\\u02cf\\u02ec\\u0374\\u088f\\u0c5c\\u0cdc\\u2e2f\\ua67f\\ua717-\\ua71f\\ua788" +
-      "\\ua7ce\\ua7cf\\ua7d2\\ua7d4\\ua7f1\\u{10140}-\\u{10174}\\u{10940}-\\u{10959}\\u{10ec5}-\\u{10ec7}" +
-      "\\u{11b61}\\u{11b65}\\u{11b67}\\u{11db0}-\\u{11ddb}\\u{16ea0}-\\u{16eb8}\\u{16ebb}-\\u{16ed3}" +
-      "\\u{16ff2}-\\u{16ff6}\\u{187f8}-\\u{187ff}\\u{18d09}-\\u{18d1e}\\u{18d80}-\\u{18df2}" +
-      "\\u{1e6c0}-\\u{1e6de}\\u{1e6e0}-\\u{1e6e2}\\u{1e6e4}\\u{1e6e5}\\u{1e6e7}-\\u{1e6ed}\\u{1e6f0}-\\u{1e6f4}" +
-      "\\u{1e6fe}\\u{1e6ff}\\u{2b73a}-\\u{2b73f}\\u{2cea2}-\\u{2cead}\\u{323b0}-\\u{33479}]",
+      "\\u02b9\\u02ba\\u02c6-\\u02cf\\u02ec\\u0374\\u2e2f\\ua67f\\ua717-\\ua71f\\ua788" +
+      "\\u{10140}-\\u{10174}]",
     "u"
   )
   const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
     for (const ch of text) {
+      if (bidiUnassignedRe.test(ch) && !bidiDefIgnOrNonCharRe.test(ch)) {
+        if (bidiMissingRtlRe.test(ch)) return "rtl"
+        if (!bidiMissingEtRe.test(ch)) return "ltr"
+        continue
+      }
       if (rtlStrongRe.test(ch)) return "rtl"
       if ((ltrBaseRe.test(ch) && !ltrExcludeRe.test(ch)) || ltrExtraRe.test(ch)) return "ltr"
     }
     return undefined
   }
+  const autoDirInputTypes: ReadonlySet<string> = new Set([
+    "text",
+    "search",
+    "tel",
+    "url",
+    "email",
+    "submit",
+    "reset",
+    "button"
+  ])
   const resolveAutoDir = (node: SvgDomNode, isRoot = true): "ltr" | "rtl" | undefined => {
     if (isRoot && node.ns === "http://www.w3.org/1999/xhtml" && node.tag === "input") {
-      const val = sanitizeHtmlInputValue(node, getHtmlInputType(node))
+      const iType = getHtmlInputType(node)
+      if (!autoDirInputTypes.has(iType)) return undefined
+      const val = sanitizeHtmlInputValue(node, iType)
       return val !== "" ? findFirstStrongDir(val) : undefined
     }
     for (const item of node.dirItems) {
