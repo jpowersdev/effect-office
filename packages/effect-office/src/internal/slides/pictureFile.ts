@@ -1008,6 +1008,10 @@ const evalCssMathPx = (
         }
         return undefined
       }
+      if (node.name === "round") {
+        const lmRound = evalLogMag(node)
+        return lmRound !== undefined ? lmRound.sign : undefined
+      }
       if (node.name === "mod" || node.name === "rem") {
         const fb = evalFloatChild(node.args[1]!)
         if (Number.isFinite(fb) && fb !== 0) {
@@ -1258,6 +1262,44 @@ const evalCssMathPx = (
         }
         return { logMag: base.logMag * expV, sign: 1 }
       }
+      if (node.name === "round") {
+        const lmA = evalLogMag(node.args[0]!)
+        const lmB: LogMag | undefined = node.args[1] !== undefined
+          ? evalLogMag(node.args[1]!)
+          : { logMag: 0, sign: 1, scaleRat: [1n, 1n], expPart: 0 }
+        if (lmA !== undefined && lmB !== undefined) {
+          if (
+            lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
+            lmA.expPart === lmB.expPart
+          ) {
+            const er = evalExactV4("round", node.strategy, [lmA.scaleRat, lmB.scaleRat])
+            if (er !== undefined) return makeRatLogMag(er, lmA.expPart)
+          }
+          const diffLm = lmA.logMag - lmB.logMag
+          if (diffLm < -50) {
+            if (lmA.sign > 0 && node.strategy === "up") return { ...lmB, sign: 1 }
+            if (lmA.sign < 0 && node.strategy === "down") return { ...lmB, sign: -1 }
+            return undefined
+          }
+          if (diffLm >= 50) {
+            return { logMag: lmA.logMag, sign: lmA.sign }
+          }
+          if (diffLm < 50) {
+            const q = evalLogMagRatio(lmA, { ...lmB, sign: 1 })
+            const rounded = node.strategy === "up"
+              ? Math.ceil(q)
+              : node.strategy === "down"
+              ? Math.floor(q)
+              : node.strategy === "to-zero"
+              ? Math.trunc(q)
+              : Math.round(q)
+            if (rounded !== 0 && Number.isFinite(rounded)) {
+              return { logMag: lmB.logMag + Math.log(Math.abs(rounded)), sign: rounded > 0 ? 1 : -1 }
+            }
+          }
+        }
+        return undefined
+      }
       if (node.name === "mod" || node.name === "rem") {
         const lmA = evalLogMag(node.args[0]!)
         const lmB = evalLogMag(node.args[1]!)
@@ -1361,7 +1403,12 @@ const evalCssMathPx = (
           const lmStep = node.args[1] !== undefined && (step === 0 || Math.abs(step) < minNormal)
             ? evalLogMag(node.args[1]!)
             : undefined
-          if (step === 0 && lmStep !== undefined && Number.isFinite(v0) && v0 !== 0) return v0
+          if (step === 0 && lmStep !== undefined && Number.isFinite(v0)) {
+            if (v0 !== 0) return v0
+            const lmRes = evalLogMag(node)
+            if (lmRes !== undefined) return lmRes.sign * Math.exp(lmRes.logMag)
+            return v0
+          }
           if (
             step === 0 || Number.isNaN(v0) || Number.isNaN(step) || (!Number.isFinite(v0) && !Number.isFinite(step))
           ) {
@@ -1382,6 +1429,10 @@ const evalCssMathPx = (
           }
           const q = v0 / absStep
           if (!Number.isFinite(q)) return v0
+          if (q === 0 && v0 !== 0) {
+            if (v0 > 0) return node.strategy === "up" ? absStep : 0
+            return node.strategy === "down" ? -absStep : -0
+          }
           const rounded = node.strategy === "up"
             ? Math.ceil(q)
             : node.strategy === "down"
@@ -1415,6 +1466,9 @@ const evalCssMathPx = (
                 if (lmA.logMag >= lmB.logMag && lmA.logMag - lmB.logMag < 50) {
                   const q = evalLogMagRatio(lmA, lmB)
                   if (q === Math.floor(q)) return lmB.sign < 0 ? -0 : 0
+                }
+                if (Number.isFinite(v0) && (b === 0 || !Number.isFinite(v0 / b))) {
+                  return lmB.sign < 0 ? -0 : 0
                 }
               }
             }
@@ -1457,6 +1511,9 @@ const evalCssMathPx = (
                 if (lmA.logMag >= lmB.logMag && lmA.logMag - lmB.logMag < 50) {
                   const q = evalLogMagRatio(lmA, lmB)
                   if (Number.isInteger(q)) return lmA.sign < 0 ? -0 : 0
+                }
+                if (Number.isFinite(v0) && (b === 0 || !Number.isFinite(v0 / b))) {
+                  return v0 < 0 || Object.is(v0, -0) ? -0 : 0
                 }
               }
             }
