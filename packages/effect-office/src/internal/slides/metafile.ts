@@ -89,6 +89,7 @@ interface DcState {
   metaClips: ReadonlyArray<{
     readonly clipId: string | undefined
     readonly maskId: string | undefined
+    readonly clipRect: readonly [number, number, number, number] | undefined
     readonly offX: number
     readonly offY: number
   }>
@@ -369,6 +370,154 @@ const rectBackdropEntries = (
     }
   }
   return out
+}
+
+const clipBackdropEntry = (
+  entry: BackdropEntry,
+  clip: readonly [number, number, number, number] | undefined,
+  coordKey: string,
+  clipKey: string
+): BackdropEntry | undefined => {
+  if (clip === undefined) return entry
+  const [cl, ct, cr, cb] = clip
+  if (cl >= cr || ct >= cb) return undefined
+  if (entry._tag === "unknown" && entry.x1 === undefined) {
+    return { _tag: "unknown", x1: cl, y1: ct, x2: cr, y2: cb, coordKey, clipKey }
+  }
+  const x1 = Math.max(entry.x1!, cl)
+  const y1 = Math.max(entry.y1!, ct)
+  const x2 = Math.min(entry.x2!, cr)
+  const y2 = Math.min(entry.y2!, cb)
+  if (x1 >= x2 || y1 >= y2) return undefined
+  return { ...entry, x1, y1, x2, y2 }
+}
+
+const effectiveClipRect = (state: DcState): readonly [number, number, number, number] | undefined => {
+  let rect = state.clipOffX === 0 && state.clipOffY === 0 ? state.clipRect : undefined
+  for (const mc of state.metaClips) {
+    if (mc.clipRect !== undefined && mc.offX === 0 && mc.offY === 0) {
+      rect = rect === undefined
+        ? mc.clipRect
+        : [
+          Math.max(rect[0], mc.clipRect[0]),
+          Math.max(rect[1], mc.clipRect[1]),
+          Math.min(rect[2], mc.clipRect[2]),
+          Math.min(rect[3], mc.clipRect[3])
+        ]
+    }
+  }
+  return rect
+}
+
+const svgElementBounds = (
+  el: string
+): { readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number } | undefined => {
+  if (Str.includes("transform=")(el)) return undefined
+  let pad = 0
+  if (!Str.includes(`stroke="none"`)(el)) {
+    const swm = /stroke-width="([^"]+)"/.exec(el)
+    const sw = swm !== null ? Number(swm[1]) : 0
+    if (Number.isFinite(sw) && sw > 0) {
+      if (Str.includes(`stroke-linejoin="miter"`)(el)) {
+        const mlm = /stroke-miterlimit="([^"]+)"/.exec(el)
+        const ml = mlm !== null ? Number(mlm[1]) : 4
+        pad = (sw / 2) * Math.max(1, Number.isFinite(ml) ? ml : 4)
+      } else {
+        pad = sw
+      }
+    }
+  }
+  const numAttr = (name: string): number | undefined => {
+    const m = new RegExp(` ${name}="([^"]+)"`).exec(el)
+    if (m === null) return undefined
+    const v = Number(m[1])
+    return Number.isFinite(v) ? v : undefined
+  }
+  if (Str.startsWith("<line ")(el)) {
+    const x1 = numAttr("x1")
+    const y1 = numAttr("y1")
+    const x2 = numAttr("x2")
+    const y2 = numAttr("y2")
+    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) return undefined
+    return {
+      x1: Math.min(x1, x2) - pad,
+      y1: Math.min(y1, y2) - pad,
+      x2: Math.max(x1, x2) + pad,
+      y2: Math.max(y1, y2) + pad
+    }
+  }
+  if (Str.startsWith("<rect ")(el) || Str.startsWith("<image ")(el)) {
+    const x = numAttr("x")
+    const y = numAttr("y")
+    const w = numAttr("width")
+    const h = numAttr("height")
+    if (x === undefined || y === undefined || w === undefined || h === undefined) return undefined
+    const p = Str.startsWith("<image ")(el) ? 0 : pad
+    return { x1: x - p, y1: y - p, x2: x + w + p, y2: y + h + p }
+  }
+  if (Str.startsWith("<ellipse ")(el)) {
+    const cx = numAttr("cx")
+    const cy = numAttr("cy")
+    const rx = numAttr("rx")
+    const ry = numAttr("ry")
+    if (cx === undefined || cy === undefined || rx === undefined || ry === undefined) return undefined
+    return { x1: cx - rx - pad, y1: cy - ry - pad, x2: cx + rx + pad, y2: cy + ry + pad }
+  }
+  if (Str.startsWith("<polyline ")(el) || Str.startsWith("<polygon ")(el)) {
+    const pm = / points="([^"]+)"/.exec(el)
+    if (pm === null) return undefined
+    const numRe = /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    let m: RegExpExecArray | null
+    let parity = 0
+    while ((m = numRe.exec(pm[1]!)) !== null) {
+      const v = Number(m[0])
+      if (!Number.isFinite(v)) return undefined
+      if (parity === 0) {
+        if (v < minX) minX = v
+        if (v > maxX) maxX = v
+        parity = 1
+      } else {
+        if (v < minY) minY = v
+        if (v > maxY) maxY = v
+        parity = 0
+      }
+    }
+    if (parity !== 0 || !Number.isFinite(minX)) return undefined
+    return { x1: minX - pad, y1: minY - pad, x2: maxX + pad, y2: maxY + pad }
+  }
+  if (Str.startsWith("<path ")(el)) {
+    const dm = / d="([^"]+)"/.exec(el)
+    if (dm === null) return undefined
+    const d = dm[1]!
+    if (/[AaHhVvmlcqst]/.test(d)) return undefined
+    const numRe = /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    let m: RegExpExecArray | null
+    let parity = 0
+    while ((m = numRe.exec(d)) !== null) {
+      const v = Number(m[0])
+      if (!Number.isFinite(v)) return undefined
+      if (parity === 0) {
+        if (v < minX) minX = v
+        if (v > maxX) maxX = v
+        parity = 1
+      } else {
+        if (v < minY) minY = v
+        if (v > maxY) maxY = v
+        parity = 0
+      }
+    }
+    if (parity !== 0 || !Number.isFinite(minX)) return undefined
+    return { x1: minX - pad, y1: minY - pad, x2: maxX + pad, y2: maxY + pad }
+  }
+  return undefined
 }
 
 const resolveBackdropRgb = (
@@ -995,11 +1144,21 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       out = applyClipLayer(out, mc.clipId, mc.maskId, mc.offX, mc.offY)
     }
     body.push(out)
+    const clipRect = effectiveClipRect(state)
+    const clipKey = emfClipKey()
+    const pushEntry = (entry: BackdropEntry) => {
+      const clipped = clipBackdropEntry(entry, clipRect, "", clipKey)
+      if (clipped !== undefined) emfBackdrops.push(clipped)
+    }
     if (backdrop === undefined) {
-      emfBackdrops.push({ _tag: "unknown" })
+      const b = svgElementBounds(el)
+      pushEntry(
+        b !== undefined
+          ? { _tag: "unknown", x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, coordKey: "", clipKey }
+          : { _tag: "unknown" }
+      )
     } else if ("x1" in backdrop) {
-      const clipKey = emfClipKey()
-      emfBackdrops.push(
+      pushEntry(
         backdrop.rgb !== undefined
           ? {
             _tag: "rect",
@@ -1022,7 +1181,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
       )
     } else {
-      for (const b of backdrop) emfBackdrops.push(b)
+      for (const b of backdrop) pushEntry(b)
     }
   }
 
@@ -3794,7 +3953,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (state.clipId !== undefined || state.maskId !== undefined) {
           state.metaClips = [
             ...state.metaClips,
-            { clipId: state.clipId, maskId: state.maskId, offX: state.clipOffX, offY: state.clipOffY }
+            {
+              clipId: state.clipId,
+              maskId: state.maskId,
+              clipRect: state.clipRect,
+              offX: state.clipOffX,
+              offY: state.clipOffY
+            }
           ]
           state.clipId = undefined
           state.maskId = undefined
@@ -4410,12 +4575,21 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       if (win !== undefined) lastWin = win
       else hasUnwindowedDraw = true
       body.push({ el, win, org: [state.wx, state.wy], clipId: state.clipId })
+      const coordKey = wmfCoordKey()
+      const clipKey = wmfClipKey()
+      const pushEntry = (entry: BackdropEntry) => {
+        const clipped = clipBackdropEntry(entry, state.clipRect, coordKey, clipKey)
+        if (clipped !== undefined) wmfBackdrops.push(clipped)
+      }
       if (backdrop === undefined) {
-        wmfBackdrops.push({ _tag: "unknown" })
+        const b = svgElementBounds(el)
+        pushEntry(
+          b !== undefined
+            ? { _tag: "unknown", x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, coordKey, clipKey }
+            : { _tag: "unknown" }
+        )
       } else if ("x1" in backdrop) {
-        const coordKey = wmfCoordKey()
-        const clipKey = wmfClipKey()
-        wmfBackdrops.push(
+        pushEntry(
           backdrop.rgb !== undefined
             ? {
               _tag: "rect",
@@ -4438,7 +4612,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
         )
       } else {
-        for (const b of backdrop) wmfBackdrops.push(b)
+        for (const b of backdrop) pushEntry(b)
       }
     }
   }
@@ -4485,12 +4659,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         if (rsize >= 10) {
           state.wy = view.getInt16(p, true)
           state.wx = view.getInt16(p + 2, true)
+          state.clipRect = undefined
         }
         break
       case 0x0211: // META_OFFSETWINDOWORG
         if (rsize >= 10) {
           state.wy += view.getInt16(p, true)
           state.wx += view.getInt16(p + 2, true)
+          state.clipRect = undefined
         }
         break
       case 0x020c: // META_SETWINDOWEXT
@@ -4500,6 +4676,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.vey = state.wey
           state.vex = state.wex
           state.hasWindowExt = true
+          state.clipRect = undefined
         }
         break
       case 0x0410: // META_SCALEWINDOWEXT
@@ -4513,6 +4690,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.wey = Math.trunc(state.wey * yn / yd)
             state.vex = state.wex
             state.vey = state.wey
+            state.clipRect = undefined
           }
         }
         break
@@ -4711,6 +4889,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const id = `c${clipCount++}`
           wmfClips.push({ id, prevId: state.clipId, l, t, r, b, win, org: [state.wx, state.wy] })
           state.clipId = id
+          state.clipRect = state.clipRect === undefined
+            ? [l, t, r, b]
+            : [
+              Math.max(state.clipRect[0], l),
+              Math.max(state.clipRect[1], t),
+              Math.min(state.clipRect[2], r),
+              Math.min(state.clipRect[3], b)
+            ]
         }
         break
       case 0x061d: // META_PATBLT
