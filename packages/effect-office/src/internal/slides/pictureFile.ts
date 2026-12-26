@@ -710,26 +710,33 @@ const evalCssMathPx = (
   const exactLogRat = (a: Rat, b: Rat): Rat | undefined => {
     if (a[0] <= 0n || b[0] <= 0n || (b[0] === 1n && b[1] === 1n)) return undefined
     if (a[0] === 1n && a[1] === 1n) return [0n, 1n]
-    // Check if a = b^(k) or a = (b^(1/q))^k for small integer q (1..4) and |k| <= 64
-    for (let q = 1n; q <= 4n; q++) {
-      const bn = irootExact(b[0], q)
-      const bd = irootExact(b[1], q)
-      if (bn === undefined || bd === undefined) continue
-      const base: Rat = [bn, bd]
-      const invBase: Rat = [bd, bn]
-      let curPos: Rat = [1n, 1n]
-      let curNeg: Rat = [1n, 1n]
-      for (let k = 1n; k <= 64n; k++) {
-        const np = mulRat(curPos, base)
-        if (np !== undefined) {
-          curPos = np
-          if (curPos[0] === a[0] && curPos[1] === a[1]) return reduceRat(k, q)
-        }
-        const nn = mulRat(curNeg, invBase)
-        if (nn !== undefined) {
-          curNeg = nn
-          if (curNeg[0] === a[0] && curNeg[1] === a[1]) return reduceRat(-k, q)
-        }
+    const bGt1 = b[0] > b[1]
+    const aGt1 = a[0] > a[1]
+    let x: Rat = bGt1 ? b : [b[1], b[0]]
+    let y: Rat = aGt1 ? a : [a[1], a[0]]
+    // Track x = B^u1 * A^v1, y = B^u2 * A^v2 where B = x_0, A = y_0 (both > 1)
+    let u1 = 1n
+    let v1 = 0n
+    let u2 = 0n
+    let v2 = 1n
+    for (let step = 0; step < 256; step++) {
+      const c = cmpRat(x, y)
+      if (c === 0) {
+        // B^(u1 - u2) * A^(v1 - v2) = 1 => log_B(A) = (u1 - u2) / (v2 - v1)
+        const num = (bGt1 === aGt1 ? 1n : -1n) * (u1 - u2)
+        const den = v2 - v1
+        return reduceRat(num, den)
+      }
+      if (c > 0) {
+        if (x[0] % y[0] !== 0n || x[1] % y[1] !== 0n) return undefined
+        x = [x[0] / y[0], x[1] / y[1]]
+        u1 -= u2
+        v1 -= v2
+      } else {
+        if (y[0] % x[0] !== 0n || y[1] % x[1] !== 0n) return undefined
+        y = [y[0] / x[0], y[1] / x[1]]
+        u2 -= u1
+        v2 -= v1
       }
     }
     return undefined
@@ -768,12 +775,11 @@ const evalCssMathPx = (
       let baseN = a[0]
       let baseD = a[1]
       if (b[1] > 1n) {
-        const neg = baseN < 0n
-        if (neg && (b[1] & 1n) === 0n) return undefined
-        const rn = irootExact(neg ? -baseN : baseN, b[1])
+        if (baseN < 0n) return undefined
+        const rn = irootExact(baseN, b[1])
         const rd = irootExact(baseD, b[1])
         if (rn === undefined || rd === undefined) return undefined
-        baseN = neg ? -rn : rn
+        baseN = rn
         baseD = rd
       }
       const k = b[0]
