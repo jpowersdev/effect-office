@@ -5124,6 +5124,16 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           }
         }
         break
+      case 0x041f: // META_SETPIXEL
+        if (rsize >= 14) {
+          const color = colorRef(view.getUint32(p, true))
+          const py = view.getInt16(p + 4, true)
+          const px = view.getInt16(p + 6, true)
+          wmfMap(px, py)
+          wmfMap(px + 1, py + 1)
+          emit(`<rect x="${shown(px)}" y="${shown(py)}" width="1" height="1" fill="${color}" stroke="none"/>`)
+        }
+        break
       case 0x0521: // META_TEXTOUT
         if (rsize >= 12) {
           const len = view.getUint16(p, true)
