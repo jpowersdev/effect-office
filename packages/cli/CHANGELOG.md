@@ -1,5 +1,16 @@
 # @jpowersdev/effect-office-cli
 
+## 0.5.0
+
+### Minor Changes
+
+- [#67](https://github.com/jpowersdev/effect-office/pull/67) [`b92f89d`](https://github.com/jpowersdev/effect-office/commit/b92f89dea355789c82f40ca1bb8abd557d0664f1) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Extend `office render` to draw PPTX and ODP slides as `.svg` files (supporting `--pages` selection and numbered output files for multi-slide exports).
+
+### Patch Changes
+
+- Updated dependencies [[`5d22828`](https://github.com/jpowersdev/effect-office/commit/5d22828399973b174991d262ed41128a72aea091), [`453e697`](https://github.com/jpowersdev/effect-office/commit/453e69774b794533596b05cbdaead72bb310164a)]:
+  - @jpowersdev/effect-office@0.14.0
+
 ## 0.4.2
 
 ### Patch Changes
