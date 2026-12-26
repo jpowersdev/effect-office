@@ -1935,25 +1935,27 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     return i === n ? Str.toLowerCase(id.ident) : undefined
   }
   const bidiSkipMarkRe = /[\p{Mn}\p{Me}]/u
-  const rtlExplicitRe = /[\u05be\u05c0\u05c3\u05c6\u0608\u060b\u060d\u061b\u061c\u061e\u061f\u066d\u06d4\u200f]/u
+  const rtlExplicitRe = /[\u05be\u05c0\u05c3\u05c6\u0608\u060b\u060d\u061b\u061c\u061e\u061f\u0640\u066d\u06d4\u200f]/u
   const rtlScriptRe =
     /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Yezidi}\p{Script=Cypriot}\p{Script=Imperial_Aramaic}\p{Script=Phoenician}\p{Script=Lydian}\p{Script=Meroitic_Hieroglyphs}\p{Script=Meroitic_Cursive}\p{Script=Kharoshthi}\p{Script=Old_South_Arabian}\p{Script=Old_North_Arabian}\p{Script=Manichaean}\p{Script=Avestan}\p{Script=Inscriptional_Parthian}\p{Script=Inscriptional_Pahlavi}\p{Script=Psalter_Pahlavi}\p{Script=Old_Turkic}\p{Script=Old_Hungarian}\p{Script=Old_Sogdian}\p{Script=Sogdian}\p{Script=Chorasmian}\p{Script=Elymaic}\p{Script=Nabataean}\p{Script=Palmyrene}\p{Script=Hatran}\p{Script=Mende_Kikakui}]/u
   const rtlNonStrongRe =
-    /[\p{Nd}\p{Cf}\u0600-\u0607\u0609\u060a\u060c\u066a-\u066c\u06dd-\u06e4\u06e7-\u06ed\u06f0-\u06f9\ufd3e\ufd3f]/u
+    /[\p{Cf}\u0600-\u0607\u0609\u060a\u060c\u0660-\u066c\u06dd-\u06e4\u06e7-\u06ed\u06f0-\u06f9\ufd3e\ufd3f]/u
   const ltrStrongRe = /[\u200e\p{L}\p{Nl}\u24b6-\u24e9]/u
+  const nonLtrDigitRe = /[0-9\u0660-\u0669\u06f0-\u06f9\uff10-\uff19\u{1d7ce}-\u{1d7ff}]/u
+  const digitNdRe = /\p{Nd}/u
   const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
     for (const ch of text) {
       if (bidiSkipMarkRe.test(ch)) continue
       if (rtlExplicitRe.test(ch)) return "rtl"
       if (rtlScriptRe.test(ch) && !rtlNonStrongRe.test(ch)) return "rtl"
-      if (ltrStrongRe.test(ch)) return "ltr"
+      if (ltrStrongRe.test(ch) || (digitNdRe.test(ch) && !nonLtrDigitRe.test(ch))) return "ltr"
     }
     return undefined
   }
   const resolveAutoDir = (node: SvgDomNode, isRoot = true): "ltr" | "rtl" | undefined => {
     if (isRoot && node.ns === "http://www.w3.org/1999/xhtml" && node.tag === "input") {
-      const val = node.attrs.get("value")
-      return val !== undefined ? findFirstStrongDir(val) : undefined
+      const val = sanitizeHtmlInputValue(node, getHtmlInputType(node))
+      return val !== "" ? findFirstStrongDir(val) : undefined
     }
     for (const item of node.dirItems) {
       if (item === "ltr" || item === "rtl") return item
@@ -2072,9 +2074,16 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const fracPart = m[3] ?? m[4] ?? ""
     const expPart = m[5] !== undefined ? Number.parseInt(m[5], 10) : 0
     if (!Number.isSafeInteger(expPart)) return undefined
-    const digits = `${intPart}${fracPart}`
+    let digits = `${intPart}${fracPart}`
+    let exp = expPart - fracPart.length
+    let end = digits.length
+    while (end > 1 && digits[end - 1] === "0") {
+      end--
+      exp++
+    }
+    if (end < digits.length) digits = Str.slice(0, end)(digits)
     const mantissa = BigInt(digits) * (neg ? -1n : 1n)
-    return { mantissa, exp: expPart - fracPart.length }
+    return { mantissa, exp: mantissa === 0n ? 0 : exp }
   }
   const isExactDecimalStepMatch = (valStr: string, baseStr: string, stepStr: string): boolean => {
     const vd = parseDecimalSci(valStr)
@@ -2174,24 +2183,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return undefined
   }
+  const getHtmlInputType = (el: SvgDomNode): string => {
+    const raw = asciiLower(el.attrs.get("type") ?? "text")
+    return knownHtmlInputTypes.has(raw) ? raw : "text"
+  }
+  const sanitizeHtmlInputValue = (el: SvgDomNode, iType: string): string => {
+    const raw = el.attrs.get("value") ?? ""
+    if (iType === "number") return htmlFloatRe.test(raw) && Number.isFinite(Number(raw)) ? raw : ""
+    if (iType === "email" || iType === "url") return trimCssSep(Str.replace(/[\r\n]/g, "")(raw))
+    if (iType === "text" || iType === "search" || iType === "tel" || iType === "password") {
+      return Str.replace(/[\r\n]/g, "")(raw)
+    }
+    if (iType === "date" || iType === "month" || iType === "week" || iType === "time" || iType === "datetime-local") {
+      return parseTemporalVal(iType, raw) !== undefined ? raw : ""
+    }
+    return raw
+  }
   const evalXhtmlFormPseudo = (node: SvgDomNode, pName: string): "match" | "nomatch" | "unknown" => {
     const xhtml = "http://www.w3.org/1999/xhtml"
-    const getInputType = (el: SvgDomNode): string => {
-      const raw = asciiLower(el.attrs.get("type") ?? "text")
-      return knownHtmlInputTypes.has(raw) ? raw : "text"
-    }
-    const sanitizeInputValue = (el: SvgDomNode, iType: string): string => {
-      const raw = el.attrs.get("value") ?? ""
-      if (iType === "number") return htmlFloatRe.test(raw) && Number.isFinite(Number(raw)) ? raw : ""
-      if (iType === "email" || iType === "url") return trimCssSep(Str.replace(/[\r\n]/g, "")(raw))
-      if (iType === "text" || iType === "search" || iType === "tel" || iType === "password") {
-        return Str.replace(/[\r\n]/g, "")(raw)
-      }
-      if (iType === "date" || iType === "month" || iType === "week" || iType === "time" || iType === "datetime-local") {
-        return parseTemporalVal(iType, raw) !== undefined ? raw : ""
-      }
-      return raw
-    }
+    const getInputType = getHtmlInputType
+    const sanitizeInputValue = sanitizeHtmlInputValue
     const collectSubtree = (root: SvgDomNode, out: Array<SvgDomNode>): void => {
       for (const ch of root.children) {
         out.push(ch)
@@ -2306,7 +2317,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     const isSubmitButton = (el: SvgDomNode): boolean => {
       if (el.tag === "button") {
-        const bt = asciiLower(trimCssSep(el.attrs.get("type") ?? "submit"))
+        const bt = asciiLower(el.attrs.get("type") ?? "submit")
         return bt === "" || bt === "submit" || (bt !== "button" && bt !== "reset")
       }
       if (el.tag === "input") {
@@ -2367,8 +2378,17 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const sizeStr = el.attrs.get("size")
         const sizeNum = sizeStr !== undefined ? Number.parseInt(sizeStr, 10) : 1
         const displaySize = Number.isFinite(sizeNum) && sizeNum > 0 ? sizeNum : 1
-        const isFirstChildOpt = el.children[0] === selectedOpt
-        if (displaySize <= 1 && isFirstChildOpt) {
+        const allOpts: Array<SvgDomNode> = []
+        collectSubtree(el, allOpts)
+        let firstOpt: SvgDomNode | undefined
+        for (const cand of allOpts) {
+          if (cand.ns === xhtml && cand.tag === "option" && findAncestorTag(cand, "select") === el) {
+            firstOpt = cand
+            break
+          }
+        }
+        const isPlaceholderOpt = firstOpt === selectedOpt && firstOpt.parent === el
+        if (displaySize <= 1 && isPlaceholderOpt) {
           const optVal = selectedOpt.attrs.has("value")
             ? (selectedOpt.attrs.get("value") ?? "")
             : (hasNonWsTextInSubtree(selectedOpt, true) ? "x" : "")
