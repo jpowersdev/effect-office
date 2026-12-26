@@ -1,10 +1,16 @@
 import { assert, describe, it } from "@effect/vitest"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import { Locator, Scene } from "effect/ui/testing"
 import * as Document from "../src/Document.ts"
+import * as Eml from "../src/Eml.ts"
+import * as Ical from "../src/Ical.ts"
 import * as Odp from "../src/Odp.ts"
+import * as Ods from "../src/Ods.ts"
 import * as Pptx from "../src/Pptx.ts"
 import * as Ui from "../src/ui.ts"
+import * as Vcard from "../src/Vcard.ts"
+import * as Xlsx from "../src/Xlsx.ts"
 
 describe("ui", () => {
   describe("isSafeUrl", () => {
@@ -136,6 +142,155 @@ describe("ui", () => {
         const s = yield* Scene.make(Ui.SlideViewer, { slides: [] })
         s.expect(Locator.attr("data-office-slide-counter", "true")).toHaveText("0 / 0")
         s.expect(Locator.attr("data-office-slide-empty", "true")).toHaveText("No slides")
+      }).pipe(Effect.scoped))
+  })
+
+  describe("WorkbookViewer", () => {
+    it.effect("renders XLSX and ODS sheets, formula bar, and emits selection events", () =>
+      Effect.gen(function*() {
+        const wb = Xlsx.empty.pipe(
+          Xlsx.addSheet("Sales", [
+            ["Item", "Qty"],
+            ["Widget", Xlsx.formula("SUM(1,2)")]
+          ]),
+          Xlsx.addSheet("Notes", [["Hello"]])
+        )
+        const sheets = Ui.sheetsFromXlsx(wb)
+        assert.strictEqual(sheets.length, 2)
+
+        const ods = Ods.empty.pipe(
+          Ods.addSheet("Budget", [["Q1", 100]])
+        )
+        const odsSheets = Ui.sheetsFromOds(ods)
+        assert.strictEqual(odsSheets.length, 1)
+        assert.strictEqual(odsSheets[0]!.name, "Budget")
+
+        const s = yield* Scene.make(Ui.WorkbookViewer, { sheets })
+        s.expect(Locator.attr("role", "grid")).toExist()
+        s.click(Locator.and(Locator.tag("td"), Locator.text("Widget")))
+          .emitted(Ui.WorkbookViewerEvents.SelectedCell({
+            sheet: "Sales",
+            address: "A2",
+            row: 1,
+            col: 0,
+            display: "Widget"
+          }))
+        s.expect(Locator.attr("data-office-cell-address", "true")).toHaveText("A2")
+
+        s.click(Locator.and(Locator.tag("button"), Locator.text("Notes")))
+          .emitted(Ui.WorkbookViewerEvents.SelectedSheet({ index: 1, name: "Notes" }))
+        s.expect(Locator.and(Locator.tag("td"), Locator.text("Hello"))).toExist()
+      }).pipe(Effect.scoped))
+  })
+
+  describe("EmailViewer", () => {
+    it.effect("renders EML/Mbox messages with safe HTML bodies and attachment events", () =>
+      Effect.gen(function*() {
+        const msg1 = Eml.make({
+          from: "ada@example.com",
+          to: "grace@example.com",
+          subject: "Kickoff",
+          html: `<p>See <a href="https://example.com">notes</a></p>`,
+          attachments: [
+            { filename: "spec.pdf", contentType: "application/pdf", bytes: new Uint8Array([1, 2, 3]) }
+          ]
+        })
+        const msg2 = Eml.make({
+          from: "grace@example.com",
+          to: "ada@example.com",
+          subject: "Follow-up",
+          text: "Sounds good!"
+        })
+        const messages = Ui.emailsFromMbox([msg1, msg2])
+        assert.strictEqual(messages.length, 2)
+
+        const s = yield* Scene.make(Ui.EmailViewer, { messages })
+        s.expect(Locator.attr("data-office-email-subject", "true")).toHaveText("Kickoff")
+        s.click(Locator.text("notes"))
+          .emitted(Ui.EmailViewerEvents.ClickedLink({ url: "https://example.com" }))
+
+        s.click(Locator.text("spec.pdf (3 B)"))
+          .emitted(Ui.EmailViewerEvents.SelectedAttachment({
+            messageIndex: 0,
+            attachmentIndex: 0,
+            filename: "spec.pdf"
+          }))
+
+        s.click(Locator.and(Locator.tag("button"), Locator.text("Follow-up")))
+          .emitted(Ui.EmailViewerEvents.SelectedMessage({ index: 1, id: messages[1]!.id }))
+        s.expect(Locator.attr("data-office-email-text", "true")).toHaveText("Sounds good!")
+      }).pipe(Effect.scoped))
+  })
+
+  describe("CalendarViewer", () => {
+    it.effect("renders iCalendar events and tasks and supports selection", () =>
+      Effect.gen(function*() {
+        const cal = Ical.empty.pipe(
+          Ical.append([
+            Ical.event({
+              uid: "ev-1",
+              summary: "Standup",
+              start: DateTime.makeUnsafe("2026-01-10T09:00:00Z"),
+              end: DateTime.makeUnsafe("2026-01-10T09:30:00Z"),
+              location: "Room A"
+            }),
+            Ical.event({
+              uid: "ev-2",
+              summary: "Design Review",
+              start: DateTime.makeUnsafe("2026-01-10T14:00:00Z")
+            }),
+            Ical.todo({
+              uid: "td-1",
+              summary: "Publish release"
+            })
+          ])
+        )
+        const data = Ui.calendarFromIcal(cal)
+        assert.strictEqual(data.events.length, 2)
+        assert.strictEqual(data.todos.length, 1)
+
+        const s = yield* Scene.make(Ui.CalendarViewer, data)
+        s.expect(Locator.attr("data-office-event-location", "true")).toHaveText("Room A")
+        s.expect(Locator.attr("data-office-calendar-todos", "true")).toExist()
+
+        s.click(Locator.and(Locator.tag("button"), Locator.text("Design Review")))
+          .emitted(Ui.CalendarViewerEvents.SelectedEvent({ index: 1, id: "ev-2", summary: "Design Review" }))
+      }).pipe(Effect.scoped))
+  })
+
+  describe("ContactViewer", () => {
+    it.effect("renders vCard contacts, selects entries, and emits link events", () =>
+      Effect.gen(function*() {
+        const book = Vcard.empty.pipe(
+          Vcard.append([
+            Vcard.contact({
+              uid: "c-1",
+              fullName: "Ada Lovelace",
+              title: "Mathematician",
+              organization: "Analytical Engine",
+              emails: [{ value: "ada@example.com", type: "WORK" }],
+              phones: [{ value: "+1-555-0100", type: "CELL" }]
+            }),
+            Vcard.contact({
+              uid: "c-2",
+              fullName: "Grace Hopper",
+              organization: "Compiler Lab"
+            })
+          ])
+        )
+        const contacts = Ui.contactsFromVcard(book)
+        assert.strictEqual(contacts.length, 2)
+
+        const s = yield* Scene.make(Ui.ContactViewer, { contacts })
+        s.expect(Locator.attr("data-office-contact-name", "true")).toHaveText("Ada Lovelace")
+        s.expect(Locator.attr("data-office-contact-org", "true")).toHaveText("Analytical Engine")
+
+        s.click(Locator.text("ada@example.com"))
+          .emitted(Ui.ContactViewerEvents.ClickedLink({ url: "mailto:ada@example.com" }))
+
+        s.click(Locator.and(Locator.tag("button"), Locator.text("Grace Hopper")))
+          .emitted(Ui.ContactViewerEvents.SelectedContact({ index: 1, id: "c-2", fullName: "Grace Hopper" }))
+        s.expect(Locator.attr("data-office-contact-org", "true")).toHaveText("Compiler Lab")
       }).pipe(Effect.scoped))
   })
 })

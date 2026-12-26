@@ -1,11 +1,11 @@
 /**
- * Host-agnostic `effect/ui` viewers for `@jpowersdev/effect-office` documents
- * and presentations, exported on the tree-shakeable `@jpowersdev/effect-office/ui`
- * subpath.
+ * Host-agnostic `effect/ui` viewers for `@jpowersdev/effect-office` prose
+ * documents, presentations, workbooks, emails, calendars, and contacts,
+ * exported on the tree-shakeable `@jpowersdev/effect-office/ui` subpath.
  *
  * **Details**
  *
- * Components and view helpers in this module build pure `effect/ui` `View.Node`
+ * Components and view helpers in this module build pure `effect/ui` `View.Content`
  * trees using host-agnostic element builders (`h.el`), semantic HTML/SVG tags,
  * ARIA attributes, and `data-office-*` hooks so applications can style them
  * freely and run them in the browser (`effect/ui/html`), on the server
@@ -15,6 +15,7 @@
  * @since 0.14.0
  */
 import * as Arr from "effect/Array"
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
 import type * as Xml from "effect/encoding/Xml"
@@ -28,13 +29,21 @@ import * as Str from "effect/String"
 import * as Component from "effect/ui/Component"
 import * as UiSchema from "effect/ui/UiSchema"
 import type * as View from "effect/ui/View"
+import * as Convert from "./Convert.ts"
 import * as Document from "./Document.ts"
+import * as Eml from "./Eml.ts"
+import * as Ical from "./Ical.ts"
+import { columnName, formatAddress, tryParseAddress } from "./internal/cells.ts"
 import { mathText } from "./internal/math.ts"
 import { utf8Encode } from "./internal/text.ts"
 import { parse as parseXml } from "./internal/xml.ts"
+import type * as Mbox from "./Mbox.ts"
 import * as Odp from "./Odp.ts"
+import * as Ods from "./Ods.ts"
 import type { OfficeError } from "./OfficeError.ts"
 import * as Pptx from "./Pptx.ts"
+import * as Vcard from "./Vcard.ts"
+import * as Xlsx from "./Xlsx.ts"
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -733,5 +742,1103 @@ export const SlideViewer = Component.define({
           )
           : undefined
       )
+  }
+})
+
+// ---------------------------------------------------------------------------
+// WorkbookViewer
+// ---------------------------------------------------------------------------
+
+/**
+ * Schema for one cell in a {@link WorkbookSheet}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const WorkbookCellSchema = Schema.Struct({
+  display: Schema.String,
+  formula: Schema.optional(Schema.String),
+  type: Schema.optional(Schema.Literals(["string", "number", "boolean", "date", "error", "empty"]))
+})
+
+/**
+ * One cell entry rendered by {@link WorkbookViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type WorkbookCell = typeof WorkbookCellSchema.Type
+
+/**
+ * Schema for one worksheet passed to {@link WorkbookViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const WorkbookSheetSchema = Schema.Struct({
+  name: Schema.String,
+  rows: WorkbookCellSchema.pipe(Schema.Array, Schema.Array),
+  merged: Schema.String.pipe(Schema.Array, Schema.optional)
+})
+
+/**
+ * One worksheet entry consumed by {@link WorkbookViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type WorkbookSheet = typeof WorkbookSheetSchema.Type
+
+const classifyCellValue = (value: unknown): WorkbookCell => {
+  if (value === null || value === undefined) return { display: "", type: "empty" }
+  if (typeof value === "string") return { display: value, type: "string" }
+  if (typeof value === "number") return { display: String(value), type: "number" }
+  if (typeof value === "boolean") return { display: value ? "TRUE" : "FALSE", type: "boolean" }
+  if (value instanceof Date) return { display: value.toISOString(), type: "date" }
+  if (typeof value === "object" && "_tag" in value && value._tag === "CellError" && "code" in value) {
+    return { display: typeof value.code === "string" ? value.code : "#ERROR", type: "error" }
+  }
+  return { display: "", type: "empty" }
+}
+
+/**
+ * Extracts {@link WorkbookSheet} entries from an Excel ({@link Xlsx.Workbook})
+ * for {@link WorkbookViewer}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.14.0
+ */
+export const sheetsFromXlsx = (workbook: Xlsx.Workbook): ReadonlyArray<WorkbookSheet> =>
+  workbook.pipe(
+    Xlsx.sheetNames,
+    Arr.map((name) => {
+      const rawRows = Xlsx.rows(workbook, name)
+      const formulaMap = new Map<string, string>()
+      for (const c of Xlsx.cells(workbook, name)) {
+        if (c.formula !== undefined) formulaMap.set(c.address, c.formula)
+      }
+      const maxCols = Arr.reduce(rawRows, 0, (acc, row) => Math.max(acc, row.length))
+      const rows: Array<ReadonlyArray<WorkbookCell>> = Arr.map(rawRows, (row, rIdx) => {
+        const out: Array<WorkbookCell> = []
+        for (let cIdx = 0; cIdx < maxCols; cIdx++) {
+          const addr = formatAddress(cIdx + 1, rIdx + 1)
+          const base = classifyCellValue(row[cIdx])
+          const f = formulaMap.get(addr)
+          const formatted = Xlsx.text(workbook, name, addr)
+          out.push({
+            ...base,
+            display: formatted ?? base.display,
+            ...(f !== undefined ? { formula: f } : {})
+          })
+        }
+        return out
+      })
+      const merged = Xlsx.mergedCells(workbook, name)
+      return {
+        name,
+        rows,
+        ...(merged.length > 0 ? { merged } : {})
+      }
+    })
+  )
+
+/**
+ * Extracts {@link WorkbookSheet} entries from an OpenDocument Spreadsheet
+ * ({@link Ods.Workbook}) for {@link WorkbookViewer}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.14.0
+ */
+export const sheetsFromOds = (workbook: Ods.Workbook): ReadonlyArray<WorkbookSheet> =>
+  workbook.pipe(
+    Ods.sheetNames,
+    Arr.map((name) => {
+      const rawRows = Ods.rows(workbook, name)
+      const formulaMap = new Map<string, string>()
+      for (const entry of Ods.formulas(workbook, name)) {
+        formulaMap.set(formatAddress(entry.col, entry.row), entry.formula)
+      }
+      const maxCols = Arr.reduce(rawRows, 0, (acc, row) => Math.max(acc, row.length))
+      const rows: Array<ReadonlyArray<WorkbookCell>> = Arr.map(rawRows, (row, rIdx) => {
+        const out: Array<WorkbookCell> = []
+        for (let cIdx = 0; cIdx < maxCols; cIdx++) {
+          const addr = formatAddress(cIdx + 1, rIdx + 1)
+          const base = classifyCellValue(row[cIdx])
+          const f = formulaMap.get(addr)
+          out.push({
+            ...base,
+            ...(f !== undefined ? { formula: f } : {})
+          })
+        }
+        return out
+      })
+      const merged = Ods.mergedCells(workbook, name)
+      return {
+        name,
+        rows,
+        ...(merged.length > 0 ? { merged } : {})
+      }
+    })
+  )
+
+const parseMergeRanges = (merged: ReadonlyArray<string> | undefined) => {
+  const topLeft = new Map<string, { readonly rowSpan: number; readonly colSpan: number }>()
+  const covered = new Set<string>()
+  for (const ref of merged ?? []) {
+    const parts = Str.split(":")(ref)
+    if (parts.length !== 2) continue
+    const start = tryParseAddress(parts[0]!)
+    const end = tryParseAddress(parts[1]!)
+    if (start === undefined || end === undefined) continue
+    const r0 = Math.min(start.row, end.row) - 1
+    const r1 = Math.max(start.row, end.row) - 1
+    const c0 = Math.min(start.column, end.column) - 1
+    const c1 = Math.max(start.column, end.column) - 1
+    topLeft.set(`${r0}:${c0}`, { rowSpan: r1 - r0 + 1, colSpan: c1 - c0 + 1 })
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        if (r !== r0 || c !== c0) covered.add(`${r}:${c}`)
+      }
+    }
+  }
+  return { topLeft, covered }
+}
+
+/**
+ * Messages handled by {@link WorkbookViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const WorkbookViewerMessage = UiSchema.TaggedEnum({
+  SelectSheet: { index: Schema.Finite },
+  SelectCell: { row: Schema.Finite, col: Schema.Finite }
+})
+
+/**
+ * Events emitted by {@link WorkbookViewer} to its parent component.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const WorkbookViewerEvents = UiSchema.TaggedEnum({
+  SelectedSheet: { index: Schema.Finite, name: Schema.String },
+  SelectedCell: {
+    sheet: Schema.String,
+    address: Schema.String,
+    row: Schema.Finite,
+    col: Schema.Finite,
+    display: Schema.String,
+    formula: Schema.optional(Schema.String)
+  }
+})
+
+/**
+ * Host-agnostic `effect/ui` viewer component for spreadsheets
+ * ({@link sheetsFromXlsx} or {@link sheetsFromOds}).
+ *
+ * **Details**
+ *
+ * Renders sheet tabs, an active-cell formula/value bar, and a semantic grid
+ * with column letters, row numbers, and merged cell spans. Emits
+ * `SelectedSheet` when switching sheets and `SelectedCell` when activating a
+ * cell.
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const WorkbookViewer = Component.define({
+  name: "WorkbookViewer",
+  props: Schema.Struct({
+    sheets: Schema.Array(WorkbookSheetSchema),
+    initialSheet: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    sheetIndex: Schema.Finite,
+    activeRow: Schema.NullOr(Schema.Finite),
+    activeCol: Schema.NullOr(Schema.Finite)
+  }),
+  message: WorkbookViewerMessage,
+  events: WorkbookViewerEvents
+}).make({
+  init: ($) => ({
+    sheetIndex: clampSlideIndex($.props.initialSheet ?? 0, $.props.sheets.length),
+    activeRow: null,
+    activeCol: null
+  }),
+  update: ($, message) =>
+    WorkbookViewerMessage.match(message, {
+      SelectSheet: ({ index }) => {
+        const next = clampSlideIndex(index, $.props.sheets.length)
+        const sheet = $.props.sheets[next]
+        if (sheet === undefined) return $.model
+        return $.set({ sheetIndex: next, activeRow: null, activeCol: null }).emit(
+          WorkbookViewerEvents.SelectedSheet({ index: next, name: sheet.name })
+        )
+      },
+      SelectCell: ({ col, row }) => {
+        const sheet = $.props.sheets[clampSlideIndex($.model.sheetIndex, $.props.sheets.length)]
+        if (sheet === undefined) return $.model
+        const cell = sheet.rows[row]?.[col] ?? { display: "", type: "empty" as const }
+        const address = formatAddress(col + 1, row + 1)
+        return $.set({ ...$.model, activeRow: row, activeCol: col }).emit(
+          WorkbookViewerEvents.SelectedCell({
+            sheet: sheet.name,
+            address,
+            row,
+            col,
+            display: cell.display,
+            ...(cell.formula !== undefined ? { formula: cell.formula } : {})
+          })
+        )
+      }
+    }),
+  view: (h, model) => {
+    const sheets = h.props.sheets
+    const sheetIndex = clampSlideIndex(model.sheetIndex, sheets.length)
+    const sheet = sheets[sheetIndex]
+    const colCount = sheet === undefined ? 0 : Arr.reduce(sheet.rows, 0, (acc, r) => Math.max(acc, r.length))
+    const activeCell = sheet !== undefined && model.activeRow !== null && model.activeCol !== null
+      ? sheet.rows[model.activeRow]?.[model.activeCol]
+      : undefined
+    const activeAddress = model.activeRow !== null && model.activeCol !== null
+      ? formatAddress(model.activeCol + 1, model.activeRow + 1)
+      : undefined
+    const merges = parseMergeRanges(sheet?.merged)
+    const colHeaders: Array<View.Content<typeof WorkbookViewerMessage.Type>> = [
+      h.el("th").attr("scope", "col").attr("data-office-corner", "true")
+    ]
+    for (let c = 0; c < colCount; c++) {
+      colHeaders.push(h.el("th").key(`col-${c}`).attr("scope", "col").children(columnName(c + 1)))
+    }
+    return h.el("section").attr("data-office-workbook-viewer", "true").attr("aria-label", "Workbook viewer").children(
+      sheets.length > 0
+        ? h.el("div").attr("role", "tablist").attr("data-office-sheet-tabs", "true").children(
+          Arr.map(sheets, (s, i) => {
+            const active = i === sheetIndex
+            return h.el("button")
+              .key(`sheet-${i}`)
+              .attr("type", "button")
+              .attr("role", "tab")
+              .attr("aria-selected", active ? "true" : "false")
+              .attr("data-active", active ? "true" : undefined)
+              .on("click", WorkbookViewerMessage.SelectSheet({ index: i }))
+              .children(s.name)
+          })
+        )
+        : undefined,
+      activeAddress !== undefined
+        ? h.el("div").attr("data-office-formula-bar", "true").children(
+          h.el("span").attr("data-office-cell-address", "true").children(activeAddress),
+          h.el("code").attr("data-office-cell-formula", "true").children(
+            activeCell?.formula !== undefined ? `=${activeCell.formula}` : (activeCell?.display ?? "")
+          )
+        )
+        : undefined,
+      sheet !== undefined && sheet.rows.length > 0
+        ? h.el("table").attr("role", "grid").attr("data-office-workbook-grid", "true").children(
+          h.el("thead").children(h.el("tr").children(colHeaders)),
+          h.el("tbody").children(
+            Arr.map(sheet.rows, (row, rIdx) => {
+              const cells: Array<View.Content<typeof WorkbookViewerMessage.Type>> = [
+                h.el("th").attr("scope", "row").children(String(rIdx + 1))
+              ]
+              for (let cIdx = 0; cIdx < colCount; cIdx++) {
+                const key = `${rIdx}:${cIdx}`
+                if (merges.covered.has(key)) continue
+                const span = merges.topLeft.get(key)
+                const cell = row[cIdx] ?? { display: "", type: "empty" as const }
+                const active = model.activeRow === rIdx && model.activeCol === cIdx
+                cells.push(
+                  h.el("td")
+                    .key(`cell-${rIdx}-${cIdx}`)
+                    .attr("colspan", span !== undefined && span.colSpan > 1 ? String(span.colSpan) : undefined)
+                    .attr("rowspan", span !== undefined && span.rowSpan > 1 ? String(span.rowSpan) : undefined)
+                    .attr("data-cell-type", cell.type)
+                    .attr("aria-selected", active ? "true" : undefined)
+                    .attr("data-active", active ? "true" : undefined)
+                    .on("click", WorkbookViewerMessage.SelectCell({ row: rIdx, col: cIdx }))
+                    .children(cell.display)
+                )
+              }
+              return h.el("tr").key(`row-${rIdx}`).children(cells)
+            })
+          )
+        )
+        : h.el("p").attr("data-office-workbook-empty", "true").children("No sheets")
+    )
+  }
+})
+
+// ---------------------------------------------------------------------------
+// EmailViewer
+// ---------------------------------------------------------------------------
+
+/**
+ * Schema for an email attachment summary in {@link EmailEntry}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const EmailAttachmentSchema = Schema.Struct({
+  filename: Schema.String,
+  contentType: Schema.String,
+  size: Schema.Finite
+})
+
+/**
+ * Attachment metadata displayed by {@link EmailViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type EmailAttachment = typeof EmailAttachmentSchema.Type
+
+/**
+ * Schema for one email message passed to {@link EmailViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const EmailEntrySchema = Schema.Struct({
+  id: Schema.String,
+  subject: Schema.String,
+  from: Schema.optional(Schema.String),
+  to: Schema.optional(Schema.String),
+  cc: Schema.optional(Schema.String),
+  date: Schema.optional(Schema.String),
+  text: Schema.optional(Schema.String),
+  htmlDocument: Schema.optional(DocumentSchema),
+  attachments: EmailAttachmentSchema.pipe(Schema.Array, Schema.optional),
+  isSigned: Schema.optional(Schema.Boolean),
+  isEncrypted: Schema.optional(Schema.Boolean)
+})
+
+/**
+ * One email message entry consumed by {@link EmailViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type EmailEntry = typeof EmailEntrySchema.Type
+
+/**
+ * Extracts an {@link EmailEntry} from an {@link Eml.Email} for {@link EmailViewer}.
+ *
+ * **Details**
+ *
+ * Converts HTML email bodies safely into a {@link Document.Document} via
+ * `Convert.htmlToDocument` so they render without `innerHTML`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.14.0
+ */
+export const emailFromEml = (email: Eml.Email, id?: string): EmailEntry => {
+  const from = Eml.from(email)
+  const to = Eml.to(email)
+  const cc = Eml.header(email, "Cc")
+  const dt = Eml.date(email)
+  const dateStr = dt !== undefined ? DateTime.formatIso(dt) : Eml.header(email, "Date")
+  const textBody = Eml.text(email)
+  const htmlBody = Eml.html(email)
+  const atts = email.pipe(
+    Eml.attachments,
+    Arr.map((a) => ({
+      filename: a.filename,
+      contentType: a.contentType,
+      size: a.bytes.length
+    }))
+  )
+  const signed = Eml.isSigned(email)
+  const encrypted = Eml.isEncrypted(email)
+  return {
+    id: id ?? Eml.messageId(email) ?? "message-1",
+    subject: Eml.subject(email) ?? "(No subject)",
+    ...(from !== undefined ? { from } : {}),
+    ...(to !== undefined ? { to } : {}),
+    ...(cc !== undefined ? { cc } : {}),
+    ...(dateStr !== undefined ? { date: dateStr } : {}),
+    ...(textBody !== undefined ? { text: textBody } : {}),
+    ...(htmlBody !== undefined ? { htmlDocument: Convert.htmlToDocument(htmlBody) } : {}),
+    ...(atts.length > 0 ? { attachments: atts } : {}),
+    ...(signed ? { isSigned: true } : {}),
+    ...(encrypted ? { isEncrypted: true } : {})
+  }
+}
+
+/**
+ * Extracts {@link EmailEntry} items from an array of {@link Mbox.Entry} or
+ * {@link Eml.Email} values for {@link EmailViewer}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.14.0
+ */
+export const emailsFromMbox = (
+  entries: ReadonlyArray<Mbox.Entry | Eml.Email>
+): ReadonlyArray<EmailEntry> =>
+  Arr.map(entries, (entry, i) => {
+    const email = "email" in entry ? entry.email : entry
+    return emailFromEml(email, Eml.messageId(email) ?? `message-${i + 1}`)
+  })
+
+/**
+ * Messages handled by {@link EmailViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const EmailViewerMessage = UiSchema.TaggedEnum({
+  SelectMessage: { index: Schema.Finite },
+  SelectAttachment: { attachmentIndex: Schema.Finite, filename: Schema.String },
+  ClickedLink: { url: Schema.String }
+})
+
+/**
+ * Events emitted by {@link EmailViewer} to its parent component.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const EmailViewerEvents = UiSchema.TaggedEnum({
+  SelectedMessage: { index: Schema.Finite, id: Schema.String },
+  SelectedAttachment: { messageIndex: Schema.Finite, attachmentIndex: Schema.Finite, filename: Schema.String },
+  ClickedLink: { url: Schema.String }
+})
+
+/**
+ * Host-agnostic `effect/ui` viewer component for email messages and mailboxes
+ * ({@link emailFromEml} or {@link emailsFromMbox}).
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const EmailViewer = Component.define({
+  name: "EmailViewer",
+  props: Schema.Struct({
+    messages: Schema.Array(EmailEntrySchema),
+    initialMessage: Schema.optional(Schema.Finite),
+    showList: Schema.optional(Schema.Boolean)
+  }),
+  model: Schema.Struct({
+    index: Schema.Finite
+  }),
+  message: EmailViewerMessage,
+  events: EmailViewerEvents
+}).make({
+  init: ($) => ({
+    index: clampSlideIndex($.props.initialMessage ?? 0, $.props.messages.length)
+  }),
+  update: ($, message) =>
+    EmailViewerMessage.match(message, {
+      SelectMessage: ({ index }) => {
+        const next = clampSlideIndex(index, $.props.messages.length)
+        const item = $.props.messages[next]
+        if (item === undefined) return $.model
+        return $.set({ index: next }).emit(EmailViewerEvents.SelectedMessage({ index: next, id: item.id }))
+      },
+      SelectAttachment: ({ attachmentIndex, filename }) =>
+        $.emit(EmailViewerEvents.SelectedAttachment({
+          messageIndex: clampSlideIndex($.model.index, $.props.messages.length),
+          attachmentIndex,
+          filename
+        })),
+      ClickedLink: ({ url }) => $.emit(EmailViewerEvents.ClickedLink({ url }))
+    }),
+  view: (h, model) => {
+    const messages = h.props.messages
+    const index = clampSlideIndex(model.index, messages.length)
+    const current = messages[index]
+    const showList = (h.props.showList ?? messages.length > 1) && messages.length > 0
+    return h.el("section").attr("data-office-email-viewer", "true").attr("aria-label", "Email viewer").children(
+      showList
+        ? h.el("nav").attr("aria-label", "Messages").attr("data-office-email-list", "true").children(
+          Arr.map(messages, (msg, i) => {
+            const active = i === index
+            return h.el("button")
+              .key(msg.id)
+              .attr("type", "button")
+              .attr("aria-current", active ? "true" : undefined)
+              .attr("data-active", active ? "true" : undefined)
+              .on("click", EmailViewerMessage.SelectMessage({ index: i }))
+              .children(msg.subject)
+          })
+        )
+        : undefined,
+      current !== undefined
+        ? h.el("article").attr("data-office-email-message", "true").children(
+          h.el("header").attr("data-office-email-headers", "true").children(
+            h.el("h2").attr("data-office-email-subject", "true").children(current.subject),
+            current.from !== undefined
+              ? h.el("p").attr("data-office-email-from", "true").children(`From: ${current.from}`)
+              : undefined,
+            current.to !== undefined
+              ? h.el("p").attr("data-office-email-to", "true").children(`To: ${current.to}`)
+              : undefined,
+            current.cc !== undefined
+              ? h.el("p").attr("data-office-email-cc", "true").children(`Cc: ${current.cc}`)
+              : undefined,
+            current.date !== undefined
+              ? h.el("time").attr("data-office-email-date", "true").children(current.date)
+              : undefined,
+            current.isSigned === true
+              ? h.el("span").attr("data-office-email-signed", "true").children("Signed")
+              : undefined,
+            current.isEncrypted === true
+              ? h.el("span").attr("data-office-email-encrypted", "true").children("Encrypted")
+              : undefined
+          ),
+          h.el("div").attr("data-office-email-body", "true").children(
+            current.htmlDocument !== undefined
+              ? viewDocument(h, current.htmlDocument, {
+                onLinkClick: (url) => EmailViewerMessage.ClickedLink({ url })
+              })
+              : current.text !== undefined
+              ? h.el("pre").attr("data-office-email-text", "true").children(current.text)
+              : undefined
+          ),
+          current.attachments !== undefined && current.attachments.length > 0
+            ? h.el("section").attr("data-office-email-attachments", "true").attr("aria-label", "Attachments").children(
+              Arr.map(current.attachments, (att, aIdx) =>
+                h.el("button")
+                  .key(`att-${aIdx}`)
+                  .attr("type", "button")
+                  .attr("data-content-type", att.contentType)
+                  .on("click", EmailViewerMessage.SelectAttachment({ attachmentIndex: aIdx, filename: att.filename }))
+                  .children(`${att.filename} (${att.size} B)`))
+            )
+            : undefined
+        )
+        : h.el("p").attr("data-office-email-empty", "true").children("No messages")
+    )
+  }
+})
+
+// ---------------------------------------------------------------------------
+// CalendarViewer
+// ---------------------------------------------------------------------------
+
+/**
+ * Schema for one calendar event passed to {@link CalendarViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const CalendarEventSchema = Schema.Struct({
+  id: Schema.String,
+  summary: Schema.String,
+  start: Schema.optional(Schema.String),
+  end: Schema.optional(Schema.String),
+  location: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
+  rrule: Schema.optional(Schema.String),
+  organizer: Schema.optional(Schema.String),
+  attendees: Schema.String.pipe(Schema.Array, Schema.optional)
+})
+
+/**
+ * One calendar event entry consumed by {@link CalendarViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type CalendarEvent = typeof CalendarEventSchema.Type
+
+/**
+ * Schema for one calendar task (`VTODO`) passed to {@link CalendarViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const CalendarTodoSchema = Schema.Struct({
+  id: Schema.String,
+  summary: Schema.String,
+  due: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
+  priority: Schema.optional(Schema.Finite),
+  percentComplete: Schema.optional(Schema.Finite),
+  description: Schema.optional(Schema.String)
+})
+
+/**
+ * One calendar task entry consumed by {@link CalendarViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type CalendarTodo = typeof CalendarTodoSchema.Type
+
+/**
+ * Extracts events and tasks from an iCalendar ({@link Ical.Calendar}) for
+ * {@link CalendarViewer}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.14.0
+ */
+export const calendarFromIcal = (
+  calendar: Ical.Calendar
+): {
+  readonly events: ReadonlyArray<CalendarEvent>
+  readonly todos: ReadonlyArray<CalendarTodo>
+} => ({
+  events: calendar.pipe(
+    Ical.events,
+    Arr.map((ev, i) => {
+      const org = Ical.organizer(ev)
+      const atts = Arr.map(Ical.attendees(ev), (a) => (a.name !== undefined ? `${a.name} <${a.email}>` : a.email))
+      return {
+        id: ev.uid ?? `event-${i + 1}`,
+        summary: ev.summary ?? "(Untitled event)",
+        ...(ev.start !== undefined ? { start: DateTime.formatIso(ev.start) } : {}),
+        ...(ev.end !== undefined ? { end: DateTime.formatIso(ev.end) } : {}),
+        ...(ev.location !== undefined ? { location: ev.location } : {}),
+        ...(ev.description !== undefined ? { description: ev.description } : {}),
+        ...(ev.status !== undefined ? { status: ev.status } : {}),
+        ...(ev.rrule !== undefined ? { rrule: ev.rrule } : {}),
+        ...(org !== undefined ? { organizer: org.name !== undefined ? `${org.name} <${org.email}>` : org.email } : {}),
+        ...(atts.length > 0 ? { attendees: atts } : {})
+      }
+    })
+  ),
+  todos: calendar.pipe(
+    Ical.todos,
+    Arr.map((td, i) => ({
+      id: td.uid ?? `todo-${i + 1}`,
+      summary: td.summary ?? "(Untitled task)",
+      ...(td.due !== undefined ? { due: DateTime.formatIso(td.due) } : {}),
+      ...(td.status !== undefined ? { status: td.status } : {}),
+      ...(td.priority !== undefined ? { priority: td.priority } : {}),
+      ...(td.percentComplete !== undefined ? { percentComplete: td.percentComplete } : {}),
+      ...(td.description !== undefined ? { description: td.description } : {})
+    }))
+  )
+})
+
+/**
+ * Messages handled by {@link CalendarViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const CalendarViewerMessage = UiSchema.TaggedEnum({
+  SelectEvent: { index: Schema.Finite },
+  SetQuery: { query: Schema.String }
+})
+
+/**
+ * Events emitted by {@link CalendarViewer} to its parent component.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const CalendarViewerEvents = UiSchema.TaggedEnum({
+  SelectedEvent: { index: Schema.Finite, id: Schema.String, summary: Schema.String }
+})
+
+/**
+ * Host-agnostic `effect/ui` viewer component for iCalendar schedules and tasks
+ * ({@link calendarFromIcal}).
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const CalendarViewer = Component.define({
+  name: "CalendarViewer",
+  props: Schema.Struct({
+    events: Schema.Array(CalendarEventSchema),
+    todos: CalendarTodoSchema.pipe(Schema.Array, Schema.optional),
+    initialEvent: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    selectedEventIndex: Schema.NullOr(Schema.Finite),
+    query: Schema.String
+  }),
+  message: CalendarViewerMessage,
+  events: CalendarViewerEvents
+}).make({
+  init: ($) => ({
+    selectedEventIndex: $.props.events.length > 0
+      ? clampSlideIndex($.props.initialEvent ?? 0, $.props.events.length)
+      : null,
+    query: ""
+  }),
+  update: ($, message) =>
+    CalendarViewerMessage.match(message, {
+      SelectEvent: ({ index }) => {
+        const ev = $.props.events[index]
+        if (ev === undefined) return $.model
+        return $.set({ ...$.model, selectedEventIndex: index }).emit(
+          CalendarViewerEvents.SelectedEvent({ index, id: ev.id, summary: ev.summary })
+        )
+      },
+      SetQuery: ({ query }) => ({ ...$.model, query })
+    }),
+  view: (h, model) => {
+    const q = Str.toLowerCase(Str.trim(model.query))
+    const filtered = Arr.filter(
+      Arr.map(h.props.events, (event, index) => ({ event, index })),
+      ({ event }) =>
+        q.length === 0 ||
+        Str.includes(q)(Str.toLowerCase(event.summary)) ||
+        (event.location !== undefined && Str.includes(q)(Str.toLowerCase(event.location))) ||
+        (event.description !== undefined && Str.includes(q)(Str.toLowerCase(event.description)))
+    )
+    const selected = model.selectedEventIndex !== null ? h.props.events[model.selectedEventIndex] : undefined
+    const todos = h.props.todos ?? []
+    return h.el("section").attr("data-office-calendar-viewer", "true").attr("aria-label", "Calendar viewer").children(
+      h.el("input")
+        .attr("type", "search")
+        .attr("aria-label", "Filter events")
+        .attr("data-office-calendar-search", "true")
+        .attr("value", model.query)
+        .on(
+          "input",
+          (e: unknown) =>
+            typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+              ? CalendarViewerMessage.SetQuery({ query: e.value })
+              : undefined
+        ),
+      filtered.length > 0
+        ? h.el("ul").attr("data-office-calendar-events", "true").children(
+          Arr.map(filtered, ({ event, index }) => {
+            const active = model.selectedEventIndex === index
+            return h.el("li").key(event.id).children(
+              h.el("button")
+                .attr("type", "button")
+                .attr("aria-current", active ? "true" : undefined)
+                .attr("data-active", active ? "true" : undefined)
+                .on("click", CalendarViewerMessage.SelectEvent({ index }))
+                .children(event.summary)
+            )
+          })
+        )
+        : h.el("p").attr("data-office-calendar-empty", "true").children("No events"),
+      selected !== undefined
+        ? h.el("aside").attr("data-office-calendar-detail", "true").attr("aria-label", "Event details").children(
+          h.el("h2").children(selected.summary),
+          selected.start !== undefined
+            ? h.el("p").attr("data-office-event-time", "true").children(
+              selected.end !== undefined ? `${selected.start} – ${selected.end}` : selected.start
+            )
+            : undefined,
+          selected.location !== undefined
+            ? h.el("p").attr("data-office-event-location", "true").children(selected.location)
+            : undefined,
+          selected.status !== undefined
+            ? h.el("p").attr("data-office-event-status", "true").children(selected.status)
+            : undefined,
+          selected.rrule !== undefined
+            ? h.el("p").attr("data-office-event-rrule", "true").children(selected.rrule)
+            : undefined,
+          selected.organizer !== undefined
+            ? h.el("p").attr("data-office-event-organizer", "true").children(selected.organizer)
+            : undefined,
+          selected.attendees !== undefined && selected.attendees.length > 0
+            ? h.el("ul").attr("data-office-event-attendees", "true").children(
+              Arr.map(selected.attendees, (a, i) => h.el("li").key(`att-${i}`).children(a))
+            )
+            : undefined,
+          selected.description !== undefined
+            ? h.el("p").attr("data-office-event-description", "true").children(selected.description)
+            : undefined
+        )
+        : undefined,
+      todos.length > 0
+        ? h.el("section").attr("data-office-calendar-todos", "true").attr("aria-label", "Tasks").children(
+          h.el("ul").children(
+            Arr.map(todos, (td) =>
+              h.el("li")
+                .key(td.id)
+                .attr("data-status", td.status)
+                .children(td.summary))
+          )
+        )
+        : undefined
+    )
+  }
+})
+
+// ---------------------------------------------------------------------------
+// ContactViewer
+// ---------------------------------------------------------------------------
+
+/**
+ * Schema for a typed contact field (email or phone) in {@link ContactEntry}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const ContactFieldSchema = Schema.Struct({
+  value: Schema.String,
+  type: Schema.optional(Schema.String)
+})
+
+/**
+ * A typed email or phone field rendered by {@link ContactViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type ContactField = typeof ContactFieldSchema.Type
+
+/**
+ * Schema for one contact card passed to {@link ContactViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const ContactEntrySchema = Schema.Struct({
+  id: Schema.String,
+  fullName: Schema.String,
+  organization: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  emails: ContactFieldSchema.pipe(Schema.Array, Schema.optional),
+  phones: ContactFieldSchema.pipe(Schema.Array, Schema.optional),
+  addresses: Schema.String.pipe(Schema.Array, Schema.optional),
+  url: Schema.optional(Schema.String),
+  birthday: Schema.optional(Schema.String),
+  note: Schema.optional(Schema.String),
+  categories: Schema.String.pipe(Schema.Array, Schema.optional)
+})
+
+/**
+ * One contact card entry consumed by {@link ContactViewer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.14.0
+ */
+export type ContactEntry = typeof ContactEntrySchema.Type
+
+const formatVcardAddress = (addr: Vcard.Address): string =>
+  Arr.join(
+    Arr.filter(
+      [addr.street, addr.extended, addr.city, addr.region, addr.postalCode, addr.country],
+      (part): part is string => part !== undefined && part.length > 0
+    ),
+    ", "
+  )
+
+/**
+ * Extracts {@link ContactEntry} cards from a vCard ({@link Vcard.AddressBook})
+ * for {@link ContactViewer}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.14.0
+ */
+export const contactsFromVcard = (book: Vcard.AddressBook): ReadonlyArray<ContactEntry> =>
+  book.pipe(
+    Vcard.contacts,
+    Arr.map((c, i) => {
+      const emails = Arr.map(c.emails, (e) => ({
+        value: e.value,
+        ...(e.type !== undefined ? { type: e.type } : {})
+      }))
+      const phones = Arr.map(c.phones, (p) => ({
+        value: p.value,
+        ...(p.type !== undefined ? { type: p.type } : {})
+      }))
+      const addresses = Arr.filter(Arr.map(c.addresses, formatVcardAddress), (s) => s.length > 0)
+      return {
+        id: c.uid ?? `contact-${i + 1}`,
+        fullName: c.fullName ?? "(Unnamed contact)",
+        ...(c.organization !== undefined ? { organization: c.organization } : {}),
+        ...(c.title !== undefined ? { title: c.title } : {}),
+        ...(emails.length > 0 ? { emails } : {}),
+        ...(phones.length > 0 ? { phones } : {}),
+        ...(addresses.length > 0 ? { addresses } : {}),
+        ...(c.url !== undefined ? { url: c.url } : {}),
+        ...(c.birthday !== undefined ? { birthday: c.birthday } : {}),
+        ...(c.note !== undefined ? { note: c.note } : {}),
+        ...(c.categories.length > 0 ? { categories: c.categories } : {})
+      }
+    })
+  )
+
+/**
+ * Messages handled by {@link ContactViewer}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const ContactViewerMessage = UiSchema.TaggedEnum({
+  SelectContact: { index: Schema.Finite },
+  SetQuery: { query: Schema.String },
+  ClickedLink: { url: Schema.String }
+})
+
+/**
+ * Events emitted by {@link ContactViewer} to its parent component.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.14.0
+ */
+export const ContactViewerEvents = UiSchema.TaggedEnum({
+  SelectedContact: { index: Schema.Finite, id: Schema.String, fullName: Schema.String },
+  ClickedLink: { url: Schema.String }
+})
+
+/**
+ * Host-agnostic `effect/ui` viewer component for vCard address books
+ * ({@link contactsFromVcard}).
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const ContactViewer = Component.define({
+  name: "ContactViewer",
+  props: Schema.Struct({
+    contacts: Schema.Array(ContactEntrySchema),
+    initialContact: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    selectedIndex: Schema.Finite,
+    query: Schema.String
+  }),
+  message: ContactViewerMessage,
+  events: ContactViewerEvents
+}).make({
+  init: ($) => ({
+    selectedIndex: clampSlideIndex($.props.initialContact ?? 0, $.props.contacts.length),
+    query: ""
+  }),
+  update: ($, message) =>
+    ContactViewerMessage.match(message, {
+      SelectContact: ({ index }) => {
+        const contact = $.props.contacts[index]
+        if (contact === undefined) return $.model
+        return $.set({ ...$.model, selectedIndex: index }).emit(
+          ContactViewerEvents.SelectedContact({ index, id: contact.id, fullName: contact.fullName })
+        )
+      },
+      SetQuery: ({ query }) => ({ ...$.model, query }),
+      ClickedLink: ({ url }) => $.emit(ContactViewerEvents.ClickedLink({ url }))
+    }),
+  view: (h, model) => {
+    const q = Str.toLowerCase(Str.trim(model.query))
+    const filtered = Arr.filter(
+      Arr.map(h.props.contacts, (contact, index) => ({ contact, index })),
+      ({ contact }) =>
+        q.length === 0 ||
+        Str.includes(q)(Str.toLowerCase(contact.fullName)) ||
+        (contact.organization !== undefined && Str.includes(q)(Str.toLowerCase(contact.organization))) ||
+        (contact.title !== undefined && Str.includes(q)(Str.toLowerCase(contact.title))) ||
+        Arr.some(contact.emails ?? [], (e) => Str.includes(q)(Str.toLowerCase(e.value)))
+    )
+    const selected = h.props.contacts[clampSlideIndex(model.selectedIndex, h.props.contacts.length)]
+    return h.el("section").attr("data-office-contact-viewer", "true").attr("aria-label", "Contact viewer").children(
+      h.el("input")
+        .attr("type", "search")
+        .attr("aria-label", "Filter contacts")
+        .attr("data-office-contact-search", "true")
+        .attr("value", model.query)
+        .on(
+          "input",
+          (e: unknown) =>
+            typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+              ? ContactViewerMessage.SetQuery({ query: e.value })
+              : undefined
+        ),
+      filtered.length > 0
+        ? h.el("nav").attr("aria-label", "Contacts").attr("data-office-contact-list", "true").children(
+          Arr.map(filtered, ({ contact, index }) => {
+            const active = index === model.selectedIndex
+            return h.el("button")
+              .key(contact.id)
+              .attr("type", "button")
+              .attr("aria-current", active ? "true" : undefined)
+              .attr("data-active", active ? "true" : undefined)
+              .on("click", ContactViewerMessage.SelectContact({ index }))
+              .children(contact.fullName)
+          })
+        )
+        : h.el("p").attr("data-office-contact-empty", "true").children("No contacts"),
+      selected !== undefined
+        ? h.el("article").attr("data-office-contact-card", "true").children(
+          h.el("h2").attr("data-office-contact-name", "true").children(selected.fullName),
+          selected.title !== undefined
+            ? h.el("p").attr("data-office-contact-title", "true").children(selected.title)
+            : undefined,
+          selected.organization !== undefined
+            ? h.el("p").attr("data-office-contact-org", "true").children(selected.organization)
+            : undefined,
+          selected.emails !== undefined && selected.emails.length > 0
+            ? h.el("ul").attr("data-office-contact-emails", "true").children(
+              Arr.map(selected.emails, (e, i) =>
+                h.el("li").key(`email-${i}`).attr("data-field-type", e.type).children(
+                  h.el("a")
+                    .attr("href", `mailto:${e.value}`)
+                    .on("click", ContactViewerMessage.ClickedLink({ url: `mailto:${e.value}` }), {
+                      preventDefault: true
+                    })
+                    .children(e.value)
+                ))
+            )
+            : undefined,
+          selected.phones !== undefined && selected.phones.length > 0
+            ? h.el("ul").attr("data-office-contact-phones", "true").children(
+              Arr.map(selected.phones, (p, i) =>
+                h.el("li").key(`phone-${i}`).attr("data-field-type", p.type).children(
+                  h.el("a")
+                    .attr("href", `tel:${p.value}`)
+                    .on("click", ContactViewerMessage.ClickedLink({ url: `tel:${p.value}` }), { preventDefault: true })
+                    .children(p.value)
+                ))
+            )
+            : undefined,
+          selected.addresses !== undefined && selected.addresses.length > 0
+            ? h.el("ul").attr("data-office-contact-addresses", "true").children(
+              Arr.map(selected.addresses, (a, i) => h.el("li").key(`addr-${i}`).children(a))
+            )
+            : undefined,
+          selected.url !== undefined && isSafeUrl(selected.url)
+            ? h.el("a")
+              .attr("data-office-contact-url", "true")
+              .attr("href", selected.url)
+              .on("click", ContactViewerMessage.ClickedLink({ url: selected.url }), { preventDefault: true })
+              .children(selected.url)
+            : undefined,
+          selected.birthday !== undefined
+            ? h.el("p").attr("data-office-contact-birthday", "true").children(selected.birthday)
+            : undefined,
+          selected.note !== undefined
+            ? h.el("p").attr("data-office-contact-note", "true").children(selected.note)
+            : undefined
+        )
+        : undefined
+    )
   }
 })
