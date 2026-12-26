@@ -1023,6 +1023,50 @@ const evalCssMathPx = (
     }
     return undefined
   }
+  const evalLogMag = (node: MathAst): { readonly logMag: number; readonly sign: -1 | 1 } | undefined => {
+    const ec = evalConst(node)
+    if (ec !== undefined) {
+      if (ec[0] === 0n) return undefined
+      const neg = ec[0] < 0n
+      return { logMag: ratLn([neg ? -ec[0] : ec[0], ec[1]]), sign: neg ? -1 : 1 }
+    }
+    if (node._tag === "bin" && (node.op === "*" || node.op === "/")) {
+      const l = evalLogMag(node.left)
+      const r = evalLogMag(node.right)
+      if (l === undefined || r === undefined) return undefined
+      const lm = node.op === "*" ? l.logMag + r.logMag : l.logMag - r.logMag
+      if (!Number.isFinite(lm)) return undefined
+      return { logMag: lm, sign: (l.sign * r.sign) as -1 | 1 }
+    }
+    if (node._tag === "v4fn") {
+      if (node.name === "exp") {
+        const fv = evalFloatChild(node.args[0]!)
+        if (!Number.isFinite(fv)) return undefined
+        return { logMag: fv, sign: 1 }
+      }
+      if (node.name === "abs") {
+        const inner = evalLogMag(node.args[0]!)
+        return inner === undefined ? undefined : { logMag: inner.logMag, sign: 1 }
+      }
+      if (node.name === "sqrt") {
+        const inner = evalLogMag(node.args[0]!)
+        return inner !== undefined && inner.sign > 0 ? { logMag: inner.logMag * 0.5, sign: 1 } : undefined
+      }
+      if (node.name === "pow") {
+        const base = evalLogMag(node.args[0]!)
+        const expV = evalFloatChild(node.args[1]!)
+        if (base === undefined || !Number.isFinite(expV)) return undefined
+        if (base.sign < 0) {
+          const eb = evalConst(node.args[1]!)
+          if (eb !== undefined ? eb[1] !== 1n : !Number.isInteger(expV)) return undefined
+          const isOdd = eb !== undefined ? (eb[0] & 1n) === 1n : Math.abs(expV % 2) === 1
+          return { logMag: base.logMag * expV, sign: isOdd ? -1 : 1 }
+        }
+        return { logMag: base.logMag * expV, sign: 1 }
+      }
+    }
+    return undefined
+  }
   const minNormal = 2.2250738585072014e-308
   const evalFloatUncached = (node: MathAst): number => {
     if (node._tag === "num") return node.negZero === true ? -0 : ratToSignedNumber(node.rat)
@@ -1033,7 +1077,12 @@ const evalCssMathPx = (
     if (node._tag === "bin") {
       const l = evalFloatChild(node.left)
       const r = evalFloatChild(node.right)
-      return node.op === "+" ? l + r : node.op === "-" ? l - r : node.op === "*" ? l * r : l / r
+      const res = node.op === "+" ? l + r : node.op === "-" ? l - r : node.op === "*" ? l * r : l / r
+      if ((node.op === "*" || node.op === "/") && (!Number.isFinite(res) || Math.abs(res) < minNormal)) {
+        const lm = evalLogMag(node)
+        if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
+      }
+      return res
     }
     if (node._tag === "fn") {
       let best = evalFloatChild(node.args[0]!)
@@ -1134,6 +1183,13 @@ const evalCssMathPx = (
             const sameSign = (v0 > 0 || Object.is(v0, 0)) ? b > 0 : b < 0
             return sameSign ? v0 : NaN
           }
+          if (v0 === 0) {
+            const es0 = exactSign(node.args[0]!)
+            if (es0 !== undefined && es0 !== 0) {
+              if ((es0 > 0) !== (b > 0)) return b
+              return b < 0 ? -0 : 0
+            }
+          }
           const r = v0 - b * Math.floor(v0 / b)
           return r === 0 ? (b < 0 ? -0 : 0) : r
         }
@@ -1154,9 +1210,10 @@ const evalCssMathPx = (
               const absDiff1 = diff1 < 0n ? -diff1 : diff1
               const nearOne = diff1 !== 0n && absDiff1 * 2n < absR[1]
               if (Math.abs(v0) < minNormal || !Number.isFinite(v0) || nearOne) {
-                if (negBase && (eb === undefined || eb[1] !== 1n)) return NaN
+                if (negBase && (eb !== undefined ? eb[1] !== 1n : !Number.isInteger(expVal))) return NaN
+                const isOdd = eb !== undefined ? (eb[0] & 1n) === 1n : Math.abs(expVal % 2) === 1
                 const mag = nearOne ? Math.exp(ratLn(absR) * expVal) : Math.pow(2, ratLog2(absR) * expVal)
-                return negBase && eb !== undefined && (eb[0] & 1n) === 1n ? -mag : mag
+                return negBase && isOdd ? -mag : mag
               }
             }
           }
