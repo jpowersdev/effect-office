@@ -1934,27 +1934,87 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     skipWsComm()
     return i === n ? Str.toLowerCase(id.ident) : undefined
   }
-  const bidiSkipMarkRe = /[\p{Mn}\p{Me}]/u
-  const rtlExplicitRe = /[\u05be\u05c0\u05c3\u05c6\u0608\u060b\u060d\u061b\u061c\u061e\u061f\u0640\u066d\u06d4\u200f]/u
-  const rtlScriptRe =
-    /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Yezidi}\p{Script=Cypriot}\p{Script=Imperial_Aramaic}\p{Script=Phoenician}\p{Script=Lydian}\p{Script=Meroitic_Hieroglyphs}\p{Script=Meroitic_Cursive}\p{Script=Kharoshthi}\p{Script=Old_South_Arabian}\p{Script=Old_North_Arabian}\p{Script=Manichaean}\p{Script=Avestan}\p{Script=Inscriptional_Parthian}\p{Script=Inscriptional_Pahlavi}\p{Script=Psalter_Pahlavi}\p{Script=Old_Turkic}\p{Script=Old_Hungarian}\p{Script=Old_Sogdian}\p{Script=Sogdian}\p{Script=Chorasmian}\p{Script=Elymaic}\p{Script=Nabataean}\p{Script=Palmyrene}\p{Script=Hatran}\p{Script=Mende_Kikakui}\u{10d40}-\u{10d8f}]/u
-  const rtlNonStrongRe =
-    /[\p{Cf}\u0600-\u0607\u0609\u060a\u060c\u0660-\u066c\u06dd-\u06e4\u06e7-\u06ed\u06f0-\u06f9\u07f6-\u07f9\ufd3e\ufd3f\u{10d30}-\u{10d39}]/u
-  const ltrStrongRe = /[\u200e\p{L}\p{Nl}\u24b6-\u24e9\u{1f110}-\u{1f12e}\u{1f130}-\u{1f1ac}\u{1f1e6}-\u{1f1ff}]/u
-  const ltrNonStrongLetterRe = /[\u02b9\u02ba\u02c6-\u02cf\u02ec\u0374\u2e2f\ua67f\ua717-\ua71a]/u
-  const nonLtrDigitRe = /[0-9\u0660-\u0669\u06f0-\u06f9\uff10-\uff19\u{1d7ce}-\u{1d7ff}\u{1fbf0}-\u{1fbf9}]/u
-  const digitNdRe = /\p{Nd}/u
+  // Exact Unicode 16.0.0 DerivedBidiClass (R/AL and L)
+  const rtlStrongRe = new RegExp(
+    "[" +
+      "\\u05be\\u05c0\\u05c3\\u05c6\\u05d0-\\u05ea\\u05ef-\\u05f4\\u0608\\u060b\\u060d\\u061b-\\u064a" +
+      "\\u066d-\\u066f\\u0671-\\u06d5\\u06e5\\u06e6\\u06ee\\u06ef\\u06fa-\\u070d\\u070f\\u0710\\u0712-\\u072f" +
+      "\\u074d-\\u07a5\\u07b1\\u07c0-\\u07ea\\u07f4\\u07f5\\u07fa\\u07fe-\\u0815\\u081a\\u0824\\u0828" +
+      "\\u0830-\\u083e\\u0840-\\u0858\\u085e\\u0860-\\u086a\\u0870-\\u088e\\u08a0-\\u08c9\\u200f\\ufb1d" +
+      "\\ufb1f-\\ufb28\\ufb2a-\\ufb36\\ufb38-\\ufb3c\\ufb3e\\ufb40\\ufb41\\ufb43\\ufb44\\ufb46-\\ufbc2" +
+      "\\ufbd3-\\ufd3d\\ufd50-\\ufd8f\\ufd92-\\ufdc7\\ufdf0-\\ufdfc\\ufe70-\\ufe74\\ufe76-\\ufefc" +
+      "\\u{10800}-\\u{10805}\\u{10808}\\u{1080a}-\\u{10835}\\u{10837}\\u{10838}\\u{1083c}\\u{1083f}-\\u{10855}" +
+      "\\u{10857}-\\u{1089e}\\u{108a7}-\\u{108af}\\u{108e0}-\\u{108f2}\\u{108f4}\\u{108f5}\\u{108fb}-\\u{1091b}" +
+      "\\u{10920}-\\u{10939}\\u{1093f}\\u{10980}-\\u{109b7}\\u{109bc}-\\u{109cf}\\u{109d2}-\\u{10a00}" +
+      "\\u{10a10}-\\u{10a13}\\u{10a15}-\\u{10a17}\\u{10a19}-\\u{10a35}\\u{10a40}-\\u{10a48}\\u{10a50}-\\u{10a58}" +
+      "\\u{10a60}-\\u{10a9f}\\u{10ac0}-\\u{10ae4}\\u{10aeb}-\\u{10af6}\\u{10b00}-\\u{10b35}\\u{10b40}-\\u{10b55}" +
+      "\\u{10b58}-\\u{10b72}\\u{10b78}-\\u{10b91}\\u{10b99}-\\u{10b9c}\\u{10ba9}-\\u{10baf}\\u{10c00}-\\u{10c48}" +
+      "\\u{10c80}-\\u{10cb2}\\u{10cc0}-\\u{10cf2}\\u{10cfa}-\\u{10d23}\\u{10d4a}-\\u{10d65}\\u{10d6f}-\\u{10d85}" +
+      "\\u{10d8e}\\u{10d8f}\\u{10e80}-\\u{10ea9}\\u{10ead}\\u{10eb0}\\u{10eb1}\\u{10ec2}-\\u{10ec4}" +
+      "\\u{10f00}-\\u{10f27}\\u{10f30}-\\u{10f45}\\u{10f51}-\\u{10f59}\\u{10f70}-\\u{10f81}\\u{10f86}-\\u{10f89}" +
+      "\\u{10fb0}-\\u{10fcb}\\u{10fe0}-\\u{10ff6}\\u{1e800}-\\u{1e8c4}\\u{1e8c7}-\\u{1e8cf}\\u{1e900}-\\u{1e943}" +
+      "\\u{1e94b}\\u{1e950}-\\u{1e959}\\u{1e95e}\\u{1e95f}\\u{1ec71}-\\u{1ecb4}\\u{1ed01}-\\u{1ed3d}" +
+      "\\u{1ee00}-\\u{1ee03}\\u{1ee05}-\\u{1ee1f}\\u{1ee21}\\u{1ee22}\\u{1ee24}\\u{1ee27}\\u{1ee29}-\\u{1ee32}" +
+      "\\u{1ee34}-\\u{1ee37}\\u{1ee39}\\u{1ee3b}\\u{1ee42}\\u{1ee47}\\u{1ee49}\\u{1ee4b}\\u{1ee4d}-\\u{1ee4f}" +
+      "\\u{1ee51}\\u{1ee52}\\u{1ee54}\\u{1ee57}\\u{1ee59}\\u{1ee5b}\\u{1ee5d}\\u{1ee5f}\\u{1ee61}\\u{1ee62}" +
+      "\\u{1ee64}\\u{1ee67}-\\u{1ee6a}\\u{1ee6c}-\\u{1ee72}\\u{1ee74}-\\u{1ee77}\\u{1ee79}-\\u{1ee7c}" +
+      "\\u{1ee7e}\\u{1ee80}-\\u{1ee89}\\u{1ee8b}-\\u{1ee9b}\\u{1eea1}-\\u{1eea3}\\u{1eea5}-\\u{1eea9}" +
+      "\\u{1eeab}-\\u{1eebb}]",
+    "u"
+  )
+  const ltrBaseRe = /[\p{L}\p{Nl}\p{Mc}]/u
+  const ltrExtraRe = new RegExp(
+    "[" +
+      "\\u0482\\u055a-\\u055f\\u0589\\u0964-\\u0970\\u09e6-\\u09ef\\u09f4-\\u09fa\\u09fd\\u0a66-\\u0a6f" +
+      "\\u0a76\\u0ae6-\\u0af0\\u0b66-\\u0b70\\u0b72-\\u0b77\\u0be6-\\u0bf2\\u0c66-\\u0c6f\\u0c77\\u0c7f" +
+      "\\u0c84\\u0cbf\\u0cc6\\u0ce6-\\u0cef\\u0d4f\\u0d58-\\u0d5e\\u0d66-\\u0d79\\u0de6-\\u0def\\u0df4" +
+      "\\u0e4f-\\u0e5b\\u0ed0-\\u0ed9\\u0f01-\\u0f17\\u0f1a-\\u0f34\\u0f36\\u0f38\\u0f85\\u0fbe-\\u0fc5" +
+      "\\u0fc7-\\u0fcc\\u0fce-\\u0fda\\u1040-\\u104f\\u1090-\\u1099\\u109e\\u109f\\u10fb\\u1360-\\u137c" +
+      "\\u166d\\u166e\\u16eb-\\u16ed\\u1735\\u1736\\u17d4-\\u17d6\\u17d8-\\u17da\\u17e0-\\u17e9\\u1810-\\u1819" +
+      "\\u1946-\\u194f\\u19d0-\\u19da\\u1a1e\\u1a1f\\u1a80-\\u1a89\\u1a90-\\u1a99\\u1aa0-\\u1aa6\\u1aa8-\\u1aad" +
+      "\\u1b4e-\\u1b6a\\u1b74-\\u1b7f\\u1bb0-\\u1bb9\\u1bfc-\\u1bff\\u1c3b-\\u1c49\\u1c50-\\u1c59\\u1c7e\\u1c7f" +
+      "\\u1cc0-\\u1cc7\\u1cd3\\u200e\\u214f\\u2336-\\u237a\\u2395\\u249c-\\u24e9\\u26ac\\u2800-\\u28ff\\u2d70" +
+      "\\u3190-\\u319f\\u3200-\\u321c\\u3220-\\u324f\\u3260-\\u327b\\u327f-\\u32b0\\u32c0-\\u32cb\\u32d0-\\u3376" +
+      "\\u337b-\\u33dd\\u33e0-\\u33fe\\ua4fe\\ua4ff\\ua620-\\ua629\\ua6f2-\\ua6f7\\ua789\\ua78a\\ua830-\\ua837" +
+      "\\ua8ce-\\ua8d9\\ua8f8-\\ua8fa\\ua8fc\\ua900-\\ua909\\ua92e\\ua92f\\ua95f\\ua9c1-\\ua9cd\\ua9d0-\\ua9d9" +
+      "\\ua9de\\ua9df\\ua9f0-\\ua9f9\\uaa50-\\uaa59\\uaa5c-\\uaa5f\\uaa77-\\uaa79\\uaade\\uaadf\\uaaf0\\uaaf1" +
+      "\\uab5b\\uabeb\\uabf0-\\uabf9\\ue000-\\uf8ff\\u{10100}\\u{10102}\\u{10107}-\\u{10133}\\u{10137}-\\u{1013f}" +
+      "\\u{1018d}\\u{1018e}\\u{101d0}-\\u{101fc}\\u{10320}-\\u{10323}\\u{1039f}\\u{103d0}\\u{104a0}-\\u{104a9}" +
+      "\\u{1056f}\\u{11047}-\\u{1104d}\\u{11066}-\\u{1106f}\\u{110bb}-\\u{110c1}\\u{110cd}\\u{110f0}-\\u{110f9}" +
+      "\\u{11136}-\\u{11143}\\u{11174}\\u{11175}\\u{111c5}-\\u{111c8}\\u{111cd}\\u{111d0}-\\u{111d9}\\u{111db}" +
+      "\\u{111dd}-\\u{111df}\\u{111e1}-\\u{111f4}\\u{11238}-\\u{1123d}\\u{112a9}\\u{112f0}-\\u{112f9}\\u{113d4}" +
+      "\\u{113d5}\\u{113d7}\\u{113d8}\\u{1144b}-\\u{1145b}\\u{1145d}\\u{114c6}\\u{114d0}-\\u{114d9}" +
+      "\\u{115c1}-\\u{115d7}\\u{11641}-\\u{11643}\\u{11650}-\\u{11659}\\u{116b9}\\u{116c0}-\\u{116c9}" +
+      "\\u{116d0}-\\u{116e3}\\u{11730}-\\u{1173f}\\u{1183b}\\u{118e0}-\\u{118f2}\\u{11944}-\\u{11946}" +
+      "\\u{11950}-\\u{11959}\\u{119e2}\\u{11a07}\\u{11a08}\\u{11a3f}-\\u{11a46}\\u{11a9a}-\\u{11a9c}" +
+      "\\u{11a9e}-\\u{11aa2}\\u{11b00}-\\u{11b09}\\u{11be1}\\u{11bf0}-\\u{11bf9}\\u{11c3f}\\u{11c41}-\\u{11c45}" +
+      "\\u{11c50}-\\u{11c6c}\\u{11c70}\\u{11c71}\\u{11d50}-\\u{11d59}\\u{11da0}-\\u{11da9}\\u{11ef7}\\u{11ef8}" +
+      "\\u{11f43}-\\u{11f59}\\u{11fc0}-\\u{11fd4}\\u{11fff}\\u{12470}-\\u{12474}\\u{12ff1}\\u{12ff2}" +
+      "\\u{13430}-\\u{1343f}\\u{16130}-\\u{16139}\\u{16a60}-\\u{16a69}\\u{16a6e}\\u{16a6f}\\u{16ac0}-\\u{16ac9}" +
+      "\\u{16af5}\\u{16b37}-\\u{16b3f}\\u{16b44}\\u{16b45}\\u{16b50}-\\u{16b59}\\u{16b5b}-\\u{16b61}" +
+      "\\u{16d6d}-\\u{16d79}\\u{16e80}-\\u{16e9a}\\u{1bc9c}\\u{1bc9f}\\u{1ccd6}-\\u{1ccef}\\u{1cf50}-\\u{1cfc3}" +
+      "\\u{1d000}-\\u{1d0f5}\\u{1d100}-\\u{1d126}\\u{1d129}-\\u{1d164}\\u{1d16a}-\\u{1d16c}\\u{1d183}\\u{1d184}" +
+      "\\u{1d18c}-\\u{1d1a9}\\u{1d1ae}-\\u{1d1e8}\\u{1d2c0}-\\u{1d2d3}\\u{1d2e0}-\\u{1d2f3}\\u{1d360}-\\u{1d378}" +
+      "\\u{1d800}-\\u{1d9ff}\\u{1da37}-\\u{1da3a}\\u{1da6d}-\\u{1da74}\\u{1da76}-\\u{1da83}\\u{1da85}-\\u{1da8b}" +
+      "\\u{1e140}-\\u{1e149}\\u{1e14f}\\u{1e2f0}-\\u{1e2f9}\\u{1e4f0}-\\u{1e4f9}\\u{1e5f1}-\\u{1e5fa}\\u{1e5ff}" +
+      "\\u{1f110}-\\u{1f12e}\\u{1f130}-\\u{1f169}\\u{1f170}-\\u{1f1ac}\\u{1f1e6}-\\u{1f202}\\u{1f210}-\\u{1f23b}" +
+      "\\u{1f240}-\\u{1f248}\\u{1f250}\\u{1f251}\\u{f0000}-\\u{ffffd}\\u{100000}-\\u{10fffd}]",
+    "u"
+  )
+  const ltrExcludeRe = new RegExp(
+    "[" +
+      "\\u02b9\\u02ba\\u02c6-\\u02cf\\u02ec\\u0374\\u088f\\u0c5c\\u0cdc\\u2e2f\\ua67f\\ua717-\\ua71f\\ua788" +
+      "\\ua7ce\\ua7cf\\ua7d2\\ua7d4\\ua7f1\\u{10140}-\\u{10174}\\u{10940}-\\u{10959}\\u{10ec5}-\\u{10ec7}" +
+      "\\u{11b61}\\u{11b65}\\u{11b67}\\u{11db0}-\\u{11ddb}\\u{16ea0}-\\u{16eb8}\\u{16ebb}-\\u{16ed3}" +
+      "\\u{16ff2}-\\u{16ff6}\\u{187f8}-\\u{187ff}\\u{18d09}-\\u{18d1e}\\u{18d80}-\\u{18df2}" +
+      "\\u{1e6c0}-\\u{1e6de}\\u{1e6e0}-\\u{1e6e2}\\u{1e6e4}\\u{1e6e5}\\u{1e6e7}-\\u{1e6ed}\\u{1e6f0}-\\u{1e6f4}" +
+      "\\u{1e6fe}\\u{1e6ff}\\u{2b73a}-\\u{2b73f}\\u{2cea2}-\\u{2cead}\\u{323b0}-\\u{33479}]",
+    "u"
+  )
   const findFirstStrongDir = (text: string): "ltr" | "rtl" | undefined => {
     for (const ch of text) {
-      if (bidiSkipMarkRe.test(ch)) continue
-      if (rtlExplicitRe.test(ch)) return "rtl"
-      if (rtlScriptRe.test(ch) && !rtlNonStrongRe.test(ch)) return "rtl"
-      if (
-        (ltrStrongRe.test(ch) && !ltrNonStrongLetterRe.test(ch)) ||
-        (digitNdRe.test(ch) && !nonLtrDigitRe.test(ch))
-      ) {
-        return "ltr"
-      }
+      if (rtlStrongRe.test(ch)) return "rtl"
+      if ((ltrBaseRe.test(ch) && !ltrExcludeRe.test(ch)) || ltrExtraRe.test(ch)) return "ltr"
     }
     return undefined
   }
@@ -2334,7 +2394,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const bt = hasType ? asciiLower(el.attrs.get("type")!) : ""
         if (bt === "submit") return true
         if (bt === "button" || bt === "reset") return false
-        return !(el.attrs.has("commandfor") && el.attrs.has("command"))
+        if (el.attrs.has("commandfor") || el.attrs.has("command")) return false
+        if (el.parent !== undefined && el.parent.ns === xhtml && el.parent.tag === "select") return false
+        return true
       }
       if (el.tag === "input") {
         const it = getInputType(el)
