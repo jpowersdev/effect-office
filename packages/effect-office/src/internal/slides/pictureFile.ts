@@ -691,6 +691,17 @@ const evalCssMathPx = (
     const rem = p - fl * q
     return rem * 2n >= q ? fl + 1n : fl
   }
+  const isqrtExact = (v: bigint): bigint | undefined => {
+    if (v < 0n) return undefined
+    if (v < 2n) return v
+    const bits = v.toString(2).length
+    let x = 1n << BigInt((bits + 1) >> 1)
+    while (true) {
+      const next = (x + v / x) >> 1n
+      if (next >= x) return x * x === v ? x : undefined
+      x = next
+    }
+  }
   const evalExactV4 = (
     name: string,
     strategy: string | undefined,
@@ -699,6 +710,35 @@ const evalCssMathPx = (
     const a = args[0]!
     if (name === "abs") return [a[0] < 0n ? -a[0] : a[0], a[1]]
     if (name === "sign") return a[0] > 0n ? [1n, 1n] : a[0] < 0n ? [-1n, 1n] : [0n, 1n]
+    if (name === "sqrt") {
+      if (a[0] < 0n) return undefined
+      const sn = isqrtExact(a[0])
+      const sd = isqrtExact(a[1])
+      return sn !== undefined && sd !== undefined ? reduceRat(sn, sd) : undefined
+    }
+    if (name === "hypot") {
+      let sum: Rat = [0n, 1n]
+      for (const arg of args) {
+        const sq = mulRat(arg, arg)
+        if (sq === undefined) return undefined
+        const next = addRat(sum, sq)
+        if (next === undefined) return undefined
+        sum = next
+      }
+      const sn = isqrtExact(sum[0])
+      const sd = isqrtExact(sum[1])
+      return sn !== undefined && sd !== undefined ? reduceRat(sn, sd) : undefined
+    }
+    if (name === "pow") {
+      const b = args[1]!
+      if (b[1] !== 1n || b[0] < -64n || b[0] > 64n) return undefined
+      const k = b[0]
+      if (k === 0n) return [1n, 1n]
+      if (k > 0n) return reduceRat(a[0] ** k, a[1] ** k)
+      if (a[0] === 0n) return undefined
+      const pk = -k
+      return reduceRat(a[1] ** pk, a[0] ** pk)
+    }
     if (name === "round" || name === "mod" || name === "rem") {
       const b: Rat = args[1] ?? [1n, 1n]
       if (b[0] === 0n) return undefined
@@ -896,6 +936,22 @@ const evalCssMathPx = (
           exactArgs.push(ea)
         }
         return evalExactV4(node.name, node.strategy, exactArgs)
+      }
+      if (node.name === "hypot" || node.name === "sqrt" || node.name === "pow") {
+        const exactArgs: Array<Rat> = []
+        let allExact = true
+        for (const a of node.args) {
+          const ea = evalConst(a)
+          if (ea === undefined) {
+            allExact = false
+            break
+          }
+          exactArgs.push(ea)
+        }
+        if (allExact) {
+          const exact = evalExactV4(node.name, node.strategy, exactArgs)
+          if (exact !== undefined) return exact
+        }
       }
       const fv = evalFloat(node)
       if (!Number.isFinite(fv)) return undefined
