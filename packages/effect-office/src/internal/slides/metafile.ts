@@ -4602,6 +4602,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const body: Array<
     {
       readonly el: string
+      readonly pixel?: { readonly x: number; readonly y: number; readonly color: string }
       readonly win: WmfWin | undefined
       readonly org: readonly [number, number]
       readonly vorg: readonly [number, number]
@@ -5139,16 +5140,31 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             : 1
           const pw = Math.abs(1 / sx)
           const ph = Math.abs(1 / sy)
-          const rx = sx < 0 ? px - pw : px
-          const ry = sy < 0 ? py - ph : py
-          const fmtPx = (v: number): string => String(Number(v.toPrecision(12)))
-          wmfMap(rx, ry)
-          wmfMap(rx + pw, ry + ph)
-          emit(
-            `<rect x="${fmtPx(rx)}" y="${fmtPx(ry)}" width="${fmtPx(pw)}" height="${
-              fmtPx(ph)
-            }" fill="${color}" stroke="none"/>`
-          )
+          wmfMap(px, py)
+          wmfMap(px + (sx < 0 ? -pw : pw), py + (sy < 0 ? -ph : ph))
+          const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
+            ? {
+              wx: state.wx,
+              wy: state.wy,
+              wex: state.wex,
+              wey: state.wey,
+              vx: state.vx,
+              vy: state.vy,
+              vex: state.vex,
+              vey: state.vey
+            }
+            : undefined
+          if (win !== undefined) lastWin = win
+          else hasUnwindowedDraw = true
+          body.push({
+            el: "",
+            pixel: { x: px, y: py, color },
+            win,
+            org: [state.wx, state.wy],
+            vorg: [state.vx, state.vy],
+            clipId: state.clipId
+          })
+          wmfBackdrops.push({ _tag: "unknown" })
         }
         break
       case 0x0521: // META_TEXTOUT
@@ -5606,9 +5622,18 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   }
   const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
   const content = Arr.join(
-    Arr.map(body, ({ clipId, el, org, vorg, win: itemWin }) => {
+    Arr.map(body, ({ clipId, el, org, pixel, vorg, win: itemWin }) => {
       let drawn = el
-      if (itemWin !== undefined) {
+      if (pixel !== undefined) {
+        const [sx, sy, tx, ty] = itemWin !== undefined
+          ? wmfWinScale(itemWin)
+          : [1, 1, vorg[0] - org[0], vorg[1] - org[1]]
+        const dx = pixel.x * sx + tx
+        const dy = pixel.y * sy + ty
+        drawn = `<rect x="${fmtCoord(dx)}" y="${
+          fmtCoord(dy)
+        }" width="1" height="1" fill="${pixel.color}" stroke="none"/>`
+      } else if (itemWin !== undefined) {
         const [sx, sy, tx, ty] = wmfWinScale(itemWin)
         if (!(Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6)) {
           drawn = `<g transform="translate(${fmtCoord(tx)} ${fmtCoord(ty)}) scale(${fmtScale(sx)} ${

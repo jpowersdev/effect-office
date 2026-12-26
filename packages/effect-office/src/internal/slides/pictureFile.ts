@@ -1158,6 +1158,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let styleAttr: string | undefined
   let idAttr: string | undefined
   let classAttr: string | undefined
+  let fontSizeAttr: string | undefined
   const svgAttrs = new Map<string, string>()
   const attrRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
   let m: RegExpExecArray | null
@@ -1171,6 +1172,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     else if (name === "style") styleAttr = val
     else if (name === "id") idAttr = val
     else if (name === "class") classAttr = val
+    else if (name === "font-size") fontSizeAttr = val
   }
   const svgId = decodeXmlChars(idAttr)
   const svgClasses = new Set<string>()
@@ -1197,8 +1199,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   }
   let styleW: number | "auto" | undefined
   let styleH: number | "auto" | undefined
+  let styleWRaw: string | undefined
+  let styleHRaw: string | undefined
+  let styleFontSize: number | "unknown" | undefined
   let styleWPrio: CssPrio | undefined
   let styleHPrio: CssPrio | undefined
+  let styleFontSizePrio: CssPrio | undefined
   let declOrder = 0
   const applyCssDeclBlock = (
     cssBlock: string,
@@ -1211,7 +1217,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const propRaw = unescapeCssIdent(trimCssSep(Str.slice(0, colon.value)(decl)))
       if (propRaw === undefined) continue
       const prop = Str.toLowerCase(propRaw)
-      if (prop !== "width" && prop !== "height" && prop !== "all") continue
+      if (prop !== "width" && prop !== "height" && prop !== "all" && prop !== "font-size") continue
       const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
       const bang = Str.indexOf("!")(rawVal)
       let imp = 0
@@ -1229,11 +1235,17 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" || kw === "revert-layer") {
           if (prioGe(prio, styleWPrio)) {
             styleW = "auto"
+            styleWRaw = undefined
             styleWPrio = prio
           }
           if (prioGe(prio, styleHPrio)) {
             styleH = "auto"
+            styleHRaw = undefined
             styleHPrio = prio
+          }
+          if (prioGe(prio, styleFontSizePrio)) {
+            styleFontSize = "unknown"
+            styleFontSizePrio = prio
           }
         }
         continue
@@ -1251,6 +1263,25 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           }
         }
       }
+      if (prop === "font-size") {
+        const parsedFs: number | "unknown" | undefined =
+          isRelative || kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" ||
+            kw === "revert-layer" || kw === "smaller" || kw === "larger" || kw === "xx-small" || kw === "x-small" ||
+            kw === "small" || kw === "medium" || kw === "large" || kw === "x-large" || kw === "xx-large" ||
+            kw === "xxx-large"
+            ? "unknown"
+            : (() => {
+              const direct = svgLengthPx(valStr)
+              if (direct !== undefined) return direct
+              const math = evalCssMathPx(valStr)
+              return typeof math === "number" ? math : math === "auto" ? "unknown" : undefined
+            })()
+        if (parsedFs !== undefined && prioGe(prio, styleFontSizePrio)) {
+          styleFontSize = parsedFs
+          styleFontSizePrio = prio
+        }
+        continue
+      }
       const parsedVal: number | "auto" | undefined =
         isRelative || kw === "auto" || kw === "initial" || kw === "unset" || kw === "inherit" ||
           kw === "revert" || kw === "revert-layer"
@@ -1260,10 +1291,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (prop === "width") {
         if (prioGe(prio, styleWPrio)) {
           styleW = parsedVal
+          styleWRaw = parsedVal === "auto" ? valStr : undefined
           styleWPrio = prio
         }
       } else if (prioGe(prio, styleHPrio)) {
         styleH = parsedVal
+        styleHRaw = parsedVal === "auto" ? valStr : undefined
         styleHPrio = prio
       }
     }
@@ -4550,17 +4583,54 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return Arr.join(out, "")
   }
-  const parseAttrLength = (raw: string | undefined): number | undefined => {
+  const parseAttrLength = (raw: string | undefined, emPt?: number): number | undefined => {
     const decoded = decodeXmlChars(raw)
     if (decoded === undefined) return undefined
     const cleaned = trimCssSep(stripAttrComments(decoded))
     const direct = svgLengthPx(cleaned)
     if (direct !== undefined) return direct
+    if (emPt !== undefined) {
+      const emMatch = /^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(r?em)$/i.exec(cleaned)
+      if (emMatch !== null) {
+        const v = Number(emMatch[1]) * emPt
+        return Number.isFinite(v) && v > 0 ? v : undefined
+      }
+    }
     const math = evalCssMathPx(cleaned)
     return typeof math === "number" ? math : undefined
   }
-  const w = styleW === "auto" ? undefined : styleW ?? parseAttrLength(wAttr)
-  const h = styleH === "auto" ? undefined : styleH ?? parseAttrLength(hAttr)
+  const rootFontSizePt = styleFontSize === "unknown"
+    ? undefined
+    : styleFontSize ?? parseAttrLength(fontSizeAttr)
+  const resolveEmLength = (raw: string | undefined): number | undefined => {
+    if (raw === undefined || rootFontSizePt === undefined) return undefined
+    const emMatch = /^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(r?em)$/i.exec(raw)
+    if (emMatch !== null) {
+      const v = Number(emMatch[1]) * rootFontSizePt
+      return Number.isFinite(v) && v > 0 ? v : undefined
+    }
+    const subParts: Array<string> = []
+    let last = 0
+    const emRe = /(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(r?em)(?![a-zA-Z0-9_-])/gi
+    let emM: RegExpExecArray | null
+    let replaced = false
+    while ((emM = emRe.exec(raw)) !== null) {
+      subParts.push(Str.slice(last, emM.index)(raw))
+      const v = Number(emM[1]) * rootFontSizePt
+      if (!Number.isFinite(v)) return undefined
+      subParts.push(`${v}pt`)
+      last = emM.index + emM[0].length
+      replaced = true
+    }
+    if (!replaced) return undefined
+    subParts.push(Str.slice(last)(raw))
+    const math = evalCssMathPx(Arr.join(subParts, ""))
+    return typeof math === "number" ? math : undefined
+  }
+  const resolvedStyleW = styleW === "auto" ? resolveEmLength(styleWRaw) : styleW
+  const resolvedStyleH = styleH === "auto" ? resolveEmLength(styleHRaw) : styleH
+  const w = styleW === "auto" ? resolvedStyleW : resolvedStyleW ?? parseAttrLength(wAttr, rootFontSizePt)
+  const h = styleH === "auto" ? resolvedStyleH : resolvedStyleH ?? parseAttrLength(hAttr, rootFontSizePt)
   if (w !== undefined && h !== undefined) return [w, h]
   const vbDecoded = decodeXmlChars(vb)
   if (vbDecoded !== undefined) {
