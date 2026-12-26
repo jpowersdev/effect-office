@@ -695,6 +695,7 @@ const evalCssMathPx = (
     if (q <= 0n || v < 0n) return undefined
     if (q === 1n || v < 2n) return v
     const bits = v.toString(2).length
+    if (q > BigInt(bits)) return undefined
     const shift = Math.ceil(bits / Number(q))
     let lo = 1n
     let hi = 1n << BigInt(shift)
@@ -719,24 +720,53 @@ const evalCssMathPx = (
     let v1 = 0n
     let u2 = 0n
     let v2 = 1n
+    const divPowerExact = (
+      big: Rat,
+      small: Rat
+    ): { readonly rem: Rat; readonly count: bigint } | undefined => {
+      if (big[0] % small[0] !== 0n || big[1] % small[1] !== 0n) return undefined
+      const pows: Array<readonly [Rat, bigint]> = [[small, 1n]]
+      while (true) {
+        const prev = pows[pows.length - 1]!
+        const sqN = prev[0][0] * prev[0][0]
+        const sqD = prev[0][1] * prev[0][1]
+        if (sqN > big[0] || sqD > big[1]) break
+        pows.push([[sqN, sqD], prev[1] * 2n])
+      }
+      let rem: Rat = big
+      let count = 0n
+      for (let pi = pows.length - 1; pi >= 0; pi--) {
+        const [pk, mult] = pows[pi]!
+        if (rem[0] >= pk[0] && rem[1] >= pk[1] && rem[0] % pk[0] === 0n && rem[1] % pk[1] === 0n) {
+          rem = [rem[0] / pk[0], rem[1] / pk[1]]
+          count += mult
+        }
+      }
+      return count > 0n ? { rem, count } : undefined
+    }
     for (let step = 0; step < 256; step++) {
+      if (x[0] === 1n && x[1] === 1n) {
+        return reduceRat((bGt1 === aGt1 ? 1n : -1n) * u1, -v1)
+      }
+      if (y[0] === 1n && y[1] === 1n) {
+        return reduceRat((bGt1 === aGt1 ? 1n : -1n) * u2, -v2)
+      }
       const c = cmpRat(x, y)
       if (c === 0) {
-        // B^(u1 - u2) * A^(v1 - v2) = 1 => log_B(A) = (u1 - u2) / (v2 - v1)
-        const num = (bGt1 === aGt1 ? 1n : -1n) * (u1 - u2)
-        const den = v2 - v1
-        return reduceRat(num, den)
+        return reduceRat((bGt1 === aGt1 ? 1n : -1n) * (u1 - u2), v2 - v1)
       }
       if (c > 0) {
-        if (x[0] % y[0] !== 0n || x[1] % y[1] !== 0n) return undefined
-        x = [x[0] / y[0], x[1] / y[1]]
-        u1 -= u2
-        v1 -= v2
+        const d = divPowerExact(x, y)
+        if (d === undefined) return undefined
+        x = d.rem
+        u1 -= d.count * u2
+        v1 -= d.count * v2
       } else {
-        if (y[0] % x[0] !== 0n || y[1] % x[1] !== 0n) return undefined
-        y = [y[0] / x[0], y[1] / x[1]]
-        u2 -= u1
-        v2 -= v1
+        const d = divPowerExact(y, x)
+        if (d === undefined) return undefined
+        y = d.rem
+        u2 -= d.count * u1
+        v2 -= d.count * v1
       }
     }
     return undefined
@@ -771,7 +801,6 @@ const evalCssMathPx = (
     if (name === "pow") {
       const b = args[1]!
       if (b[0] === 0n) return [1n, 1n]
-      if (b[1] > 16n || b[0] < -64n || b[0] > 64n) return undefined
       let baseN = a[0]
       let baseD = a[1]
       if (b[1] > 1n) {
@@ -783,10 +812,12 @@ const evalCssMathPx = (
         baseD = rd
       }
       const k = b[0]
+      const absK = k < 0n ? -k : k
+      const maxBits = Math.max((baseN < 0n ? -baseN : baseN).toString(2).length, baseD.toString(2).length)
+      if (absK * BigInt(maxBits) > 65536n) return undefined
       if (k > 0n) return reduceRat(baseN ** k, baseD ** k)
       if (baseN === 0n) return undefined
-      const pk = -k
-      return reduceRat(baseD ** pk, baseN ** pk)
+      return reduceRat(baseD ** absK, baseN ** absK)
     }
     if (name === "log" && args.length === 2) {
       return exactLogRat(a, args[1]!)
@@ -939,8 +970,14 @@ const evalCssMathPx = (
         }
         case "rem":
           return v0 % v1!
-        case "pow":
-          return Number.isNaN(v0) || Number.isNaN(v1!) ? NaN : Math.pow(v0, v1!)
+        case "pow": {
+          if (Number.isNaN(v0) || Number.isNaN(v1!)) return NaN
+          if (v0 < 0) {
+            const eb = evalConst(node.args[1]!)
+            if (eb !== undefined && eb[1] !== 1n) return NaN
+          }
+          return Math.pow(v0, v1!)
+        }
         case "sqrt":
           return Math.sqrt(v0)
         case "log":
