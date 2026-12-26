@@ -1138,7 +1138,20 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
 
   const emfBackdrops: Array<BackdropEntry> = []
   const emfClipKey = (): string => {
-    if (state.clipId === undefined && state.maskId === undefined && state.metaClips.length === 0) return ""
+    const activeExact = (state.clipId === undefined && state.maskId === undefined) ||
+      (state.clipRect !== undefined && state.maskId === undefined && state.clipOffX === 0 && state.clipOffY === 0)
+    let allExact = activeExact
+    if (allExact) {
+      for (const mc of state.metaClips) {
+        const mcExact = (mc.clipId === undefined && mc.maskId === undefined) ||
+          (mc.clipRect !== undefined && mc.maskId === undefined && mc.offX === 0 && mc.offY === 0)
+        if (!mcExact) {
+          allExact = false
+          break
+        }
+      }
+    }
+    if (allExact) return ""
     const parts: Array<string> = [
       `${state.clipId ?? ""}:${state.maskId ?? ""}:${state.clipOffX},${state.clipOffY}`
     ]
@@ -4578,7 +4591,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   const wmfBackdrops: Array<BackdropEntry> = []
   const wmfCoordKey = (): string =>
     state.hasWindowExt ? `${state.wx},${state.wy},${state.wex},${state.wey}` : `${state.wx},${state.wy}`
-  const wmfClipKey = (): string => state.clipId ?? ""
+  const wmfClipKey = (): string => (state.clipId === undefined || state.clipRect !== undefined ? "" : state.clipId)
 
   const emit = (el: string, backdrop?: SolidRect | ReadonlyArray<BackdropEntry>) => {
     if (el !== "") {

@@ -1257,6 +1257,47 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
   }
+  const stripCssComments = (s: string, replacement: string): string => {
+    const out: Array<string> = []
+    let i = 0
+    const n = s.length
+    while (i < n) {
+      const ch = s[i]!
+      if (ch === "/" && i + 1 < n && s[i + 1] === "*") {
+        const end = findAfter(s, "*/", i + 2)
+        if (end < 0) break
+        if (replacement !== "") out.push(replacement)
+        i = end
+      } else if (ch === "\"" || ch === "'") {
+        const q = ch
+        out.push(q)
+        i++
+        while (i < n) {
+          const c = s[i]!
+          out.push(c)
+          i++
+          if (c === "\\" && i < n) {
+            out.push(s[i]!)
+            i++
+          } else if (c === q) break
+        }
+      } else {
+        out.push(ch)
+        i++
+      }
+    }
+    return Arr.join(out, "")
+  }
+  const matchesCssMedia = (mediaRaw: string): boolean => {
+    const cleaned = trimCssSep(stripCssComments(mediaRaw, " "))
+    if (cleaned === "") return true
+    for (const part of Str.split(",")(cleaned)) {
+      const q = Str.replace(/[ \t\r\n\f]+/g, " ")(Str.toLowerCase(trimCssSep(part)))
+      if (q === "" || q === "all" || q === "only all" || q === "screen" || q === "only screen") return true
+      if (q === "not print" || q === "not speech") return true
+    }
+    return false
+  }
   const matchRootSelector = (selRaw: string): readonly [number, number, number] | undefined => {
     const sel = trimCssSep(selRaw)
     if (sel === "") return undefined
@@ -1268,6 +1309,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let matchedAny = false
     while (i < n) {
       const ch = sel[i]!
+      if (ch === "/" && i + 1 < n && sel[i + 1] === "*") {
+        const end = findAfter(sel, "*/", i + 2)
+        if (end < 0) return undefined
+        i = end
+        continue
+      }
       if (ch === "*") {
         if (i + 1 < n && sel[i + 1] === "|") {
           i += 2
@@ -1303,63 +1350,32 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return matchedAny ? [ids, cls, types] : undefined
   }
-  const parseStyleSheet = (cssRaw: string): void => {
-    const clean: Array<string> = []
-    let i = 0
-    const n = cssRaw.length
-    while (i < n) {
-      const ch = cssRaw[i]!
-      if (ch === "/" && i + 1 < n && cssRaw[i + 1] === "*") {
-        const end = findAfter(cssRaw, "*/", i + 2)
-        if (end < 0) break
-        clean.push(" ")
-        i = end
-      } else if (ch === "\"" || ch === "'") {
-        const q = ch
-        clean.push(q)
-        i++
-        while (i < n) {
-          const c = cssRaw[i]!
-          clean.push(c)
-          i++
-          if (c === "\\" && i < n) {
-            clean.push(cssRaw[i]!)
-            i++
-          } else if (c === q) break
-        }
-      } else {
-        clean.push(ch)
-        i++
-      }
-    }
-    const css = Arr.join(clean, "")
+  const parseStyleSheet = (css: string, nesting = 0): void => {
+    if (nesting > 16) return
     let pos = 0
     const len = css.length
-    while (pos < len) {
-      while (pos < len && isCssWs(css[pos]!)) pos++
-      if (pos >= len) break
-      if (css[pos] === "@") {
-        let depth = 0
-        while (pos < len) {
-          const c = css[pos]!
+    const skipWsAndComments = (): void => {
+      while (pos < len) {
+        if (isCssWs(css[pos]!)) {
           pos++
-          if (c === "{") depth++
-          else if (c === "}") {
-            depth--
-            if (depth <= 0) break
-          } else if (c === ";" && depth === 0) break
+        } else if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
+          const end = findAfter(css, "*/", pos + 2)
+          pos = end < 0 ? len : end
+        } else {
+          break
         }
-        continue
       }
-      const selStart = pos
-      while (pos < len && css[pos] !== "{") pos++
-      if (pos >= len) break
-      const selText = Str.slice(selStart, pos)(css)
-      pos++ // skip '{'
-      const bodyStart = pos
+    }
+    const readBlock = (): string => {
+      const start = pos
       let depth = 1
       while (pos < len && depth > 0) {
         const c = css[pos]!
+        if (c === "/" && pos + 1 < len && css[pos + 1] === "*") {
+          const end = findAfter(css, "*/", pos + 2)
+          pos = end < 0 ? len : end
+          continue
+        }
         if (c === "\"" || c === "'") {
           const q = c
           pos++
@@ -1375,8 +1391,60 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         else if (c === "}") depth--
         if (depth > 0) pos++
       }
-      const bodyText = Str.slice(bodyStart, pos)(css)
+      const text = Str.slice(start, pos)(css)
       if (pos < len && css[pos] === "}") pos++
+      return text
+    }
+    while (pos < len) {
+      skipWsAndComments()
+      if (pos >= len) break
+      if (css[pos] === "@") {
+        const atId = readCssIdent(css, pos + 1)
+        const atName = atId !== undefined ? Str.toLowerCase(atId.ident) : ""
+        pos = atId !== undefined ? atId.end : pos + 1
+        const preludeStart = pos
+        while (pos < len && css[pos] !== "{" && css[pos] !== ";") {
+          if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
+            const end = findAfter(css, "*/", pos + 2)
+            pos = end < 0 ? len : end
+          } else {
+            pos++
+          }
+        }
+        const prelude = Str.slice(preludeStart, pos)(css)
+        if (pos < len && css[pos] === ";") {
+          pos++
+        } else if (pos < len && css[pos] === "{") {
+          pos++
+          const inner = readBlock()
+          if (atName === "media" && matchesCssMedia(prelude)) {
+            parseStyleSheet(inner, nesting + 1)
+          }
+        }
+        continue
+      }
+      const selStart = pos
+      while (pos < len && css[pos] !== "{") {
+        if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
+          const end = findAfter(css, "*/", pos + 2)
+          pos = end < 0 ? len : end
+        } else if (css[pos] === "\"" || css[pos] === "'") {
+          const q = css[pos]!
+          pos++
+          while (pos < len) {
+            const sc = css[pos]!
+            pos++
+            if (sc === "\\" && pos < len) pos++
+            else if (sc === q) break
+          }
+        } else {
+          pos++
+        }
+      }
+      if (pos >= len) break
+      const selText = Str.slice(selStart, pos)(css)
+      pos++ // skip '{'
+      const bodyText = readBlock()
       let bestSpec: readonly [number, number, number] | undefined
       for (const part of Str.split(",")(selText)) {
         const sp = matchRootSelector(part)
@@ -1392,7 +1460,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (bestSpec !== undefined) applyCssDeclBlock(bodyText, 0, bestSpec)
     }
   }
-  const styleTagRe = /<!--[\s\S]*?-->|<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi
+  const styleTagRe = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi
   let sm: RegExpExecArray | null
   while ((sm = styleTagRe.exec(head)) !== null) {
     if (sm[1] === undefined) continue
@@ -1400,6 +1468,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const typeM = /(?:^|[ \t\r\n])type[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
     const styleType = typeM !== null ? Str.toLowerCase(trimCssSep(typeM[1] ?? typeM[2] ?? "")) : ""
     if (styleType !== "" && styleType !== "text/css" && !Str.startsWith("text/css;")(styleType)) continue
+    const mediaM = /(?:^|[ \t\r\n])media[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
+    if (mediaM !== null) {
+      const mediaVal = decodeXmlChars(mediaM[1] ?? mediaM[2]) ?? ""
+      if (!matchesCssMedia(mediaVal)) continue
+    }
     const rawBody = sm[2] ?? ""
     const bodyParts: Array<string> = []
     let bPos = 0
