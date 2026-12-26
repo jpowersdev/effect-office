@@ -986,6 +986,22 @@ const evalCssMathPx = (
               return (eb[0] & 1n) === 1n ? -mag : mag
             }
           }
+          if ((v0 === 0 || !Number.isFinite(v0)) && Number.isFinite(expVal)) {
+            const ea = evalConst(node.args[0]!)
+            if (ea !== undefined && ea[0] !== 0n) {
+              const negBase = ea[0] < 0n
+              if (negBase && (eb === undefined || eb[1] !== 1n)) return NaN
+              const absN = negBase ? -ea[0] : ea[0]
+              const absD = ea[1]
+              const exp2 = absN.toString(2).length - absD.toString(2).length
+              const shift = 54 - exp2
+              const scaled = shift >= 0 ? (absN << BigInt(shift)) / absD : absN / (absD << BigInt(-shift))
+              const mant = Number(scaled) * Math.pow(2, -54)
+              const log2Mag = (Math.log2(mant) + exp2) * expVal
+              const mag = Math.pow(2, log2Mag)
+              return negBase && eb !== undefined && (eb[0] & 1n) === 1n ? -mag : mag
+            }
+          }
           return Math.pow(v0, expVal)
         }
         case "sqrt":
@@ -1076,13 +1092,22 @@ const evalCssMathPx = (
       return divRat(l, r)
     }
     if (node._tag === "fn") {
-      let best = evalConst(node.args[0]!)
-      if (best === undefined) return undefined
-      for (let i = 1; i < node.args.length; i++) {
-        const cur = evalConst(node.args[i]!)
-        if (cur === undefined) return undefined
-        const c = cmpRat(cur, best)
-        if (node.name === "min" ? c < 0 : c > 0) best = cur
+      let best: Rat | undefined
+      for (let i = 0; i < node.args.length; i++) {
+        const arg = node.args[i]!
+        const cur = evalConst(arg)
+        if (cur === undefined) {
+          const fv = evalFloat(arg)
+          if (node.name === "min" && fv === Infinity) continue
+          if (node.name === "max" && fv === -Infinity) continue
+          return undefined
+        }
+        if (best === undefined) {
+          best = cur
+        } else {
+          const c = cmpRat(cur, best)
+          if (node.name === "min" ? c < 0 : c > 0) best = cur
+        }
       }
       return best
     }
@@ -1091,13 +1116,19 @@ const evalCssMathPx = (
     let res = v
     if (node.max !== undefined) {
       const hi = evalConst(node.max)
-      if (hi === undefined) return undefined
-      if (cmpRat(hi, res) < 0) res = hi
+      if (hi === undefined) {
+        if (evalFloat(node.max) !== Infinity) return undefined
+      } else if (cmpRat(hi, res) < 0) {
+        res = hi
+      }
     }
     if (node.min !== undefined) {
       const lo = evalConst(node.min)
-      if (lo === undefined) return undefined
-      if (cmpRat(lo, res) > 0) res = lo
+      if (lo === undefined) {
+        if (evalFloat(node.min) !== -Infinity) return undefined
+      } else if (cmpRat(lo, res) > 0) {
+        res = lo
+      }
     }
     return res
   }
