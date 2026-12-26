@@ -1105,9 +1105,9 @@ const evalCssMathPx = (
     if (num === 0n || den === 0n) return undefined
     const ratioBits = Math.max(0, num.toString(2).length - den.toString(2).length)
     const intBits = Math.ceil(absD / Math.LN2) + ratioBits + 64
-    const k = Math.max(1, Math.ceil(Math.log2(absD * 256)))
+    const k = Math.max(1, Math.ceil(Math.log2(absD * 65536)))
     const sNum = intBits + k + 64
-    if (sNum > 16384) return undefined
+    if (sNum > 65536) return undefined
     const S = BigInt(sNum)
     const one = 1n << S
     const shiftT = S - BigInt(k)
@@ -1274,6 +1274,7 @@ const evalCssMathPx = (
         const lms: Array<number> = []
         const rats: Array<Rat> = []
         let commonExp: number | undefined
+        let commonExpRat: Rat | undefined
         let allSameExp = true
         for (const a of node.args) {
           const lm = evalLogMag(a)
@@ -1281,8 +1282,16 @@ const evalCssMathPx = (
           if (lm === undefined) return undefined
           lms.push(lm.logMag)
           if (allSameExp && lm.scaleRat !== undefined && lm.expPart !== undefined) {
-            if (commonExp === undefined) commonExp = lm.expPart
-            else if (commonExp !== lm.expPart) allSameExp = false
+            if (commonExp === undefined) {
+              commonExp = lm.expPart
+              commonExpRat = lm.expRat
+            } else if (
+              commonExpRat !== undefined && lm.expRat !== undefined
+                ? commonExpRat[0] * lm.expRat[1] !== lm.expRat[0] * commonExpRat[1]
+                : commonExp !== lm.expPart
+            ) {
+              allSameExp = false
+            }
             rats.push(lm.scaleRat)
           } else {
             allSameExp = false
@@ -1292,7 +1301,7 @@ const evalCssMathPx = (
         if (allSameExp && commonExp !== undefined && rats.length > 0) {
           const sr = evalExactV4("hypot", undefined, rats)
           if (sr !== undefined) {
-            const res = makeRatLogMag(sr, commonExp)
+            const res = makeRatLogMag(sr, commonExp, commonExpRat)
             if (res !== undefined) return res
           }
         }
@@ -1330,14 +1339,13 @@ const evalCssMathPx = (
         const lmA = evalLogMag(node.args[0]!)
         const lmB: LogMag | undefined = node.args[1] !== undefined
           ? evalLogMag(node.args[1]!)
-          : { logMag: 0, sign: 1, scaleRat: [1n, 1n], expPart: 0 }
+          : { logMag: 0, sign: 1, scaleRat: [1n, 1n], expPart: 0, expRat: zeroRat }
         if (lmA !== undefined && lmB !== undefined) {
           if (
-            lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
-            lmA.expPart === lmB.expPart
+            lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined && sameExp(lmA, lmB)
           ) {
             const er = evalExactV4("round", node.strategy, [lmA.scaleRat, lmB.scaleRat])
-            if (er !== undefined) return makeRatLogMag(er, lmA.expPart)
+            if (er !== undefined) return makeRatLogMag(er, lmA.expPart, lmA.expRat ?? lmB.expRat)
           }
           const diffLm = lmA.logMag - lmB.logMag
           if (diffLm < -50) {
@@ -1533,10 +1541,7 @@ const evalCssMathPx = (
         }
         case "mod": {
           const b = v1!
-          if (
-            b === 0 || Math.abs(v0) < minNormal || Math.abs(b) < minNormal || !Number.isFinite(v0) ||
-            !Number.isFinite(b) || Math.abs(v0 / b) > 1e6
-          ) {
+          if (!Number.isNaN(v0) && !Number.isNaN(b)) {
             const lmB = evalLogMag(node.args[1]!)
             if (lmB !== undefined) {
               const lmA = evalLogMag(node.args[0]!)
@@ -1546,7 +1551,7 @@ const evalCssMathPx = (
                 if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
                 if (
                   lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
-                  lmA.expPart === lmB.expPart
+                  sameExp(lmA, lmB)
                 ) {
                   const er = evalExactV4("mod", undefined, [lmA.scaleRat, lmB.scaleRat])
                   if (er !== undefined && er[0] === 0n) return lmB.sign < 0 ? -0 : 0
@@ -1578,10 +1583,7 @@ const evalCssMathPx = (
         }
         case "rem": {
           const b = v1!
-          if (
-            b === 0 || Math.abs(v0) < minNormal || Math.abs(b) < minNormal || !Number.isFinite(v0) ||
-            !Number.isFinite(b) || Math.abs(v0 / b) > 1e6
-          ) {
+          if (!Number.isNaN(v0) && !Number.isNaN(b)) {
             const lmB = evalLogMag(node.args[1]!)
             if (lmB !== undefined) {
               const lmA = evalLogMag(node.args[0]!)
@@ -1591,7 +1593,7 @@ const evalCssMathPx = (
                 if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
                 if (
                   lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
-                  lmA.expPart === lmB.expPart
+                  sameExp(lmA, lmB)
                 ) {
                   const er = evalExactV4("rem", undefined, [lmA.scaleRat, lmB.scaleRat])
                   if (er !== undefined && er[0] === 0n) return lmA.sign < 0 ? -0 : 0
@@ -1771,6 +1773,7 @@ const evalCssMathPx = (
           const exact = evalExactV4(node.name, node.strategy, exactArgs)
           if (exact !== undefined) return exact
         }
+        return undefined
       }
       if (node.name === "exp") {
         const ea = evalConst(node.args[0]!)
