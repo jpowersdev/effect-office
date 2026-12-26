@@ -1378,7 +1378,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let depth = 0
     while (i < n) {
       const ch = selText[i]!
-      if (ch === "/" && i + 1 < n && selText[i + 1] === "*") {
+      if (ch === "\\" && i + 1 < n) {
+        i += 2
+      } else if (ch === "/" && i + 1 < n && selText[i + 1] === "*") {
         const end = findAfter(selText, "*/", i + 2)
         if (end < 0) break
         i = end + 2
@@ -1429,6 +1431,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       let depth = 1
       while (pos < len && depth > 0) {
         const c = css[pos]!
+        if (c === "\\" && pos + 1 < len) {
+          pos += 2
+          continue
+        }
         if (c === "/" && pos + 1 < len && css[pos + 1] === "*") {
           const end = findAfter(css, "*/", pos + 2)
           pos = end < 0 ? len : end + 2
@@ -1462,7 +1468,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         pos = atId !== undefined ? atId.end : pos + 1
         const preludeStart = pos
         while (pos < len && css[pos] !== "{" && css[pos] !== ";") {
-          if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
+          if (css[pos] === "\\" && pos + 1 < len) {
+            pos += 2
+          } else if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
             const end = findAfter(css, "*/", pos + 2)
             pos = end < 0 ? len : end + 2
           } else {
@@ -1483,7 +1491,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       const selStart = pos
       while (pos < len && css[pos] !== "{") {
-        if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
+        if (css[pos] === "\\" && pos + 1 < len) {
+          pos += 2
+        } else if (css[pos] === "/" && pos + 1 < len && css[pos + 1] === "*") {
           const end = findAfter(css, "*/", pos + 2)
           pos = end < 0 ? len : end + 2
         } else if (css[pos] === "\"" || css[pos] === "'") {
@@ -1592,22 +1602,42 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         textStart = scanPos
         continue
       }
-      const closeMatch = /^<\/style[ \t\r\n]*>/i.exec(Str.slice(nextLt, nextLt + 32)(head))
-      if (closeMatch !== null) {
+      if (Str.startsWith("<?", nextLt)(head)) {
         if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
-        scanPos = nextLt + closeMatch[0].length
-        foundClose = true
-        break
+        const cEnd = findAfter(head, "?>", nextLt + 2)
+        scanPos = cEnd < 0 ? headLen : cEnd + 2
+        textStart = scanPos
+        continue
+      }
+      if (Str.toLowerCase(Str.slice(nextLt, nextLt + 7)(head)) === "</style") {
+        let closeEnd = nextLt + 7
+        while (closeEnd < headLen && isCssWs(head[closeEnd]!)) closeEnd++
+        if (closeEnd < headLen && head[closeEnd] === ">") {
+          if (nextLt > textStart) bodyParts.push(decodeXmlChars(Str.slice(textStart, nextLt)(head)) ?? "")
+          scanPos = closeEnd + 1
+          foundClose = true
+          break
+        }
       }
       scanPos = nextLt + 1
     }
     if (!foundClose) break
-    const typeM = /(?:^|[ \t\r\n])type[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
-    const styleType = typeM !== null ? Str.toLowerCase(trimCssSep(typeM[1] ?? typeM[2] ?? "")) : ""
-    if (styleType !== "" && styleType !== "text/css" && !Str.startsWith("text/css;")(styleType)) continue
-    const mediaM = /(?:^|[ \t\r\n])media[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
-    if (mediaM !== null) {
-      const mediaVal = decodeXmlChars(mediaM[1] ?? mediaM[2]) ?? ""
+    let styleTypeAttr: string | undefined
+    let styleMediaAttr: string | undefined
+    const sAttrRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
+    let am: RegExpExecArray | null
+    while ((am = sAttrRe.exec(attrs)) !== null) {
+      const aName = Str.toLowerCase(am[1]!)
+      const aVal = am[2] ?? am[3]
+      if (aName === "type") styleTypeAttr = aVal
+      else if (aName === "media") styleMediaAttr = aVal
+    }
+    if (styleTypeAttr !== undefined) {
+      const styleType = Str.toLowerCase(trimCssSep(decodeXmlChars(styleTypeAttr) ?? ""))
+      if (styleType !== "" && styleType !== "text/css" && !/^text\/css[ \t\r\n\f]*;/.test(styleType)) continue
+    }
+    if (styleMediaAttr !== undefined) {
+      const mediaVal = decodeXmlChars(styleMediaAttr) ?? ""
       if (!matchesCssMedia(mediaVal)) continue
     }
     parseStyleSheet(Arr.join(bodyParts, ""))
