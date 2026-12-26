@@ -1039,16 +1039,19 @@ const evalCssMathPx = (
     const lm = evalLogMag(node)
     return lm !== undefined ? lm.sign : undefined
   }
-  type LogMag = { readonly logMag: number; readonly sign: -1 | 1; readonly scale?: number; readonly expPart?: number }
-  const makeLogMag = (scale: number, expPart: number): LogMag | undefined => {
-    if (!Number.isFinite(scale) || !Number.isFinite(expPart) || scale === 0) return undefined
-    const sign: -1 | 1 = scale > 0 ? 1 : -1
-    const absS = Math.abs(scale)
-    const logMag = Math.log(absS) + expPart
+  type LogMag = {
+    readonly logMag: number
+    readonly sign: -1 | 1
+    readonly scaleRat?: Rat
+    readonly expPart?: number
+  }
+  const makeRatLogMag = (scaleRat: Rat, expPart: number): LogMag | undefined => {
+    if (scaleRat[0] === 0n || !Number.isFinite(expPart)) return undefined
+    const neg = scaleRat[0] < 0n
+    const absR: Rat = [neg ? -scaleRat[0] : scaleRat[0], scaleRat[1]]
+    const logMag = ratLn(absR) + expPart
     if (!Number.isFinite(logMag)) return undefined
-    return Num.between({ minimum: 1e-100, maximum: 1e100 })(absS)
-      ? { logMag, sign, scale: absS, expPart }
-      : { logMag, sign }
+    return { logMag, sign: neg ? -1 : 1, scaleRat, expPart }
   }
   const cmpLogMag = (a: LogMag, b: LogMag): number =>
     a.sign !== b.sign
@@ -1059,33 +1062,30 @@ const evalCssMathPx = (
       ? a.sign
       : -a.sign
   const evalLogMagRatio = (a: LogMag, b: LogMag): number => {
-    if (a.scale !== undefined && b.scale !== undefined && a.expPart === b.expPart) {
-      return (a.sign * a.scale) / (b.sign * b.scale)
+    if (a.scaleRat !== undefined && b.scaleRat !== undefined && a.expPart === b.expPart) {
+      const q = divRat(a.scaleRat, b.scaleRat)
+      if (q !== undefined) return ratToSignedNumber(q)
     }
     return a.sign * b.sign * Math.exp(a.logMag - b.logMag)
   }
   const evalLogMag = (node: MathAst): LogMag | undefined => {
     const ec = evalConst(node)
     if (ec !== undefined) {
-      if (ec[0] === 0n) return undefined
-      const neg = ec[0] < 0n
-      const absR: Rat = [neg ? -ec[0] : ec[0], ec[1]]
-      const fv = ratToNumber(absR[0], absR[1])
-      if (Num.between({ minimum: 1e-100, maximum: 1e100 })(fv)) {
-        return { logMag: ratLn(absR), sign: neg ? -1 : 1, scale: fv, expPart: 0 }
-      }
-      return { logMag: ratLn(absR), sign: neg ? -1 : 1 }
+      return makeRatLogMag(ec, 0)
     }
     if (node._tag === "bin") {
       if (node.op === "*" || node.op === "/") {
         const l = evalLogMag(node.left)
         const r = evalLogMag(node.right)
         if (l === undefined || r === undefined) return undefined
-        if (l.scale !== undefined && r.scale !== undefined && l.expPart !== undefined && r.expPart !== undefined) {
-          const s = node.op === "*" ? l.scale * r.scale : l.scale / r.scale
-          const e = node.op === "*" ? l.expPart + r.expPart : l.expPart - r.expPart
-          const res = makeLogMag(l.sign * r.sign * s, e)
-          if (res !== undefined) return res
+        if (
+          l.scaleRat !== undefined && r.scaleRat !== undefined && l.expPart !== undefined && r.expPart !== undefined
+        ) {
+          const sr = node.op === "*" ? mulRat(l.scaleRat, r.scaleRat) : divRat(l.scaleRat, r.scaleRat)
+          if (sr !== undefined) {
+            const res = makeRatLogMag(sr, node.op === "*" ? l.expPart + r.expPart : l.expPart - r.expPart)
+            if (res !== undefined) return res
+          }
         }
         const lm = node.op === "*" ? l.logMag + r.logMag : l.logMag - r.logMag
         if (!Number.isFinite(lm)) return undefined
@@ -1096,10 +1096,18 @@ const evalCssMathPx = (
       const l = evalLogMag(node.left)
       const r = evalLogMag(node.right)
       if (l === undefined && el !== undefined && el[0] === 0n) {
-        return r === undefined ? undefined : { ...r, sign: node.op === "+" ? r.sign : (-r.sign as -1 | 1) }
+        if (r === undefined) return undefined
+        if (node.op === "+") return r
+        return r.scaleRat !== undefined && r.expPart !== undefined
+          ? makeRatLogMag([-r.scaleRat[0], r.scaleRat[1]], r.expPart)
+          : { logMag: r.logMag, sign: -r.sign as -1 | 1 }
       }
       if (r === undefined && er !== undefined && er[0] === 0n) return l
       if (l === undefined || r === undefined) return undefined
+      if (l.scaleRat !== undefined && r.scaleRat !== undefined && l.expPart !== undefined && l.expPart === r.expPart) {
+        const sr = node.op === "+" ? addRat(l.scaleRat, r.scaleRat) : subRat(l.scaleRat, r.scaleRat)
+        if (sr !== undefined) return makeRatLogMag(sr, l.expPart)
+      }
       const rSign: -1 | 1 = node.op === "+" ? r.sign : (-r.sign as -1 | 1)
       if (l.sign === rSign) {
         const hi = Math.max(l.logMag, r.logMag)
@@ -1174,11 +1182,17 @@ const evalCssMathPx = (
       if (node.name === "exp") {
         const fv = evalFloatChild(node.args[0]!)
         if (!Number.isFinite(fv)) return undefined
-        return { logMag: fv, sign: 1, scale: 1, expPart: fv }
+        return { logMag: fv, sign: 1, scaleRat: [1n, 1n], expPart: fv }
       }
       if (node.name === "abs") {
         const inner = evalLogMag(node.args[0]!)
-        return inner === undefined ? undefined : { ...inner, sign: 1 }
+        if (inner === undefined) return undefined
+        return inner.scaleRat !== undefined && inner.expPart !== undefined
+          ? makeRatLogMag(
+            [inner.scaleRat[0] < 0n ? -inner.scaleRat[0] : inner.scaleRat[0], inner.scaleRat[1]],
+            inner.expPart
+          )
+          : { logMag: inner.logMag, sign: 1 }
       }
       if (node.name === "sqrt") {
         const inner = evalLogMag(node.args[0]!)
@@ -1220,6 +1234,13 @@ const evalCssMathPx = (
         const lmA = evalLogMag(node.args[0]!)
         const lmB = evalLogMag(node.args[1]!)
         if (lmA !== undefined && lmB !== undefined) {
+          if (
+            lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
+            lmA.expPart === lmB.expPart
+          ) {
+            const exactRem = evalExactV4(node.name, undefined, [lmA.scaleRat, lmB.scaleRat])
+            if (exactRem !== undefined) return makeRatLogMag(exactRem, lmA.expPart)
+          }
           if (lmA.logMag < lmB.logMag) {
             if (node.name === "rem" || lmA.sign === lmB.sign) return lmA
             return { logMag: lmB.logMag + Math.log1p(-Math.exp(lmA.logMag - lmB.logMag)), sign: lmB.sign }
@@ -1359,14 +1380,25 @@ const evalCssMathPx = (
             b === 0 || Math.abs(v0) < minNormal || Math.abs(b) < minNormal || !Number.isFinite(v0) ||
             !Number.isFinite(b)
           ) {
-            const lmA = evalLogMag(node.args[0]!)
             const lmB = evalLogMag(node.args[1]!)
-            if (lmA !== undefined && lmB !== undefined) {
-              const lm = evalLogMag(node)
-              if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
-              if (lmA.logMag >= lmB.logMag && lmA.logMag - lmB.logMag < 50) {
-                const q = evalLogMagRatio(lmA, lmB)
-                if (q === Math.floor(q)) return lmB.sign < 0 ? -0 : 0
+            if (lmB !== undefined) {
+              const ea0 = evalConst(node.args[0]!)
+              if (ea0 !== undefined && ea0[0] === 0n) return lmB.sign < 0 ? -0 : 0
+              const lmA = evalLogMag(node.args[0]!)
+              if (lmA !== undefined) {
+                const lm = evalLogMag(node)
+                if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
+                if (
+                  lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
+                  lmA.expPart === lmB.expPart
+                ) {
+                  const er = evalExactV4("mod", undefined, [lmA.scaleRat, lmB.scaleRat])
+                  if (er !== undefined && er[0] === 0n) return lmB.sign < 0 ? -0 : 0
+                }
+                if (lmA.logMag >= lmB.logMag && lmA.logMag - lmB.logMag < 50) {
+                  const q = evalLogMagRatio(lmA, lmB)
+                  if (q === Math.floor(q)) return lmB.sign < 0 ? -0 : 0
+                }
               }
             }
           }
@@ -1391,14 +1423,25 @@ const evalCssMathPx = (
             b === 0 || Math.abs(v0) < minNormal || Math.abs(b) < minNormal || !Number.isFinite(v0) ||
             !Number.isFinite(b)
           ) {
-            const lmA = evalLogMag(node.args[0]!)
             const lmB = evalLogMag(node.args[1]!)
-            if (lmA !== undefined && lmB !== undefined) {
-              const lm = evalLogMag(node)
-              if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
-              if (lmA.logMag >= lmB.logMag && lmA.logMag - lmB.logMag < 50) {
-                const q = evalLogMagRatio(lmA, lmB)
-                if (Number.isInteger(q)) return lmA.sign < 0 ? -0 : 0
+            if (lmB !== undefined) {
+              const ea0 = evalConst(node.args[0]!)
+              if (ea0 !== undefined && ea0[0] === 0n) return Object.is(v0, -0) ? -0 : 0
+              const lmA = evalLogMag(node.args[0]!)
+              if (lmA !== undefined) {
+                const lm = evalLogMag(node)
+                if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
+                if (
+                  lmA.scaleRat !== undefined && lmB.scaleRat !== undefined && lmA.expPart !== undefined &&
+                  lmA.expPart === lmB.expPart
+                ) {
+                  const er = evalExactV4("rem", undefined, [lmA.scaleRat, lmB.scaleRat])
+                  if (er !== undefined && er[0] === 0n) return lmA.sign < 0 ? -0 : 0
+                }
+                if (lmA.logMag >= lmB.logMag && lmA.logMag - lmB.logMag < 50) {
+                  const q = evalLogMagRatio(lmA, lmB)
+                  if (Number.isInteger(q)) return lmA.sign < 0 ? -0 : 0
+                }
               }
             }
           }
