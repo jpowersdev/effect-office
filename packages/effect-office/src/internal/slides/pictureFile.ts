@@ -1111,14 +1111,30 @@ const evalCssMathPx = (
       let cur = evalLogMag(node.val)
       if (cur === undefined) return undefined
       if (node.max !== undefined) {
-        const hi = evalLogMag(node.max)
-        if (hi === undefined) return undefined
-        if (cmpLogMag(hi, cur) < 0) cur = hi
+        const eMax = evalConst(node.max)
+        if (eMax !== undefined && eMax[0] === 0n) {
+          if (cur.sign > 0) return undefined
+        } else {
+          const hi = evalLogMag(node.max)
+          if (hi === undefined) {
+            if (evalFloatChild(node.max) !== Infinity) return undefined
+          } else if (cmpLogMag(hi, cur) < 0) {
+            cur = hi
+          }
+        }
       }
       if (node.min !== undefined) {
-        const lo = evalLogMag(node.min)
-        if (lo === undefined) return undefined
-        if (cmpLogMag(lo, cur) > 0) cur = lo
+        const eMin = evalConst(node.min)
+        if (eMin !== undefined && eMin[0] === 0n) {
+          if (cur.sign < 0) return undefined
+        } else {
+          const lo = evalLogMag(node.min)
+          if (lo === undefined) {
+            if (evalFloatChild(node.min) !== -Infinity) return undefined
+          } else if (cmpLogMag(lo, cur) > 0) {
+            cur = lo
+          }
+        }
       }
       return cur
     }
@@ -1171,9 +1187,20 @@ const evalCssMathPx = (
       if (node.name === "mod" || node.name === "rem") {
         const lmA = evalLogMag(node.args[0]!)
         const lmB = evalLogMag(node.args[1]!)
-        if (lmA !== undefined && lmB !== undefined && lmA.logMag < lmB.logMag) {
-          if (node.name === "rem" || lmA.sign === lmB.sign) return lmA
-          return { logMag: lmB.logMag + Math.log1p(-Math.exp(lmA.logMag - lmB.logMag)), sign: lmB.sign }
+        if (lmA !== undefined && lmB !== undefined) {
+          if (lmA.logMag < lmB.logMag) {
+            if (node.name === "rem" || lmA.sign === lmB.sign) return lmA
+            return { logMag: lmB.logMag + Math.log1p(-Math.exp(lmA.logMag - lmB.logMag)), sign: lmB.sign }
+          }
+          const diffLm = lmA.logMag - lmB.logMag
+          if (diffLm < 50) {
+            const sA = lmA.sign * Math.exp(diffLm)
+            const sB = lmB.sign
+            const r = node.name === "rem" ? sA % sB : sA - sB * Math.floor(sA / sB)
+            if (r !== 0 && Number.isFinite(r)) {
+              return { logMag: lmB.logMag + Math.log(Math.abs(r)), sign: r > 0 ? 1 : -1 }
+            }
+          }
         }
         return undefined
       }
@@ -1408,8 +1435,8 @@ const evalCssMathPx = (
           return (Math.atan(v0) * 180) / Math.PI
         case "atan2": {
           if (
-            (Math.abs(v0) < minNormal || !Number.isFinite(v0)) &&
-            (Math.abs(v1!) < minNormal || !Number.isFinite(v1!))
+            Math.abs(v0) < minNormal || !Number.isFinite(v0) ||
+            Math.abs(v1!) < minNormal || !Number.isFinite(v1!)
           ) {
             const lmY = evalLogMag(node.args[0]!)
             const lmX = evalLogMag(node.args[1]!)
@@ -1419,6 +1446,12 @@ const evalCssMathPx = (
                 lmY.sign * Math.exp(lmY.logMag - scale),
                 lmX.sign * Math.exp(lmX.logMag - scale)
               ) * 180) / Math.PI
+            }
+            if (lmY !== undefined && v1! === 0) {
+              return (Math.atan2(lmY.sign, v1!) * 180) / Math.PI
+            }
+            if (lmX !== undefined && v0 === 0) {
+              return (Math.atan2(v0, lmX.sign) * 180) / Math.PI
             }
           }
           return (Math.atan2(v0, v1!) * 180) / Math.PI
