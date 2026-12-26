@@ -1147,6 +1147,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let hAttr: string | undefined
   let vb: string | undefined
   let styleAttr: string | undefined
+  let idAttr: string | undefined
+  let classAttr: string | undefined
   const attrRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
   let m: RegExpExecArray | null
   while ((m = attrRe.exec(tag)) !== null) {
@@ -1156,14 +1158,43 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     else if (name === "height") hAttr = val
     else if (name === "viewBox") vb = val
     else if (name === "style") styleAttr = val
+    else if (name === "id") idAttr = val
+    else if (name === "class") classAttr = val
+  }
+  const svgId = decodeXmlChars(idAttr)
+  const svgClasses = new Set<string>()
+  const classDecoded = decodeXmlChars(classAttr)
+  if (classDecoded !== undefined) {
+    for (const part of Str.split(/[ \t\r\n\f]+/)(classDecoded)) {
+      if (part !== "") svgClasses.add(part)
+    }
+  }
+  type CssPrio = readonly [
+    imp: number,
+    inline: number,
+    ids: number,
+    cls: number,
+    types: number,
+    order: number
+  ]
+  const prioGe = (a: CssPrio, b: CssPrio | undefined): boolean => {
+    if (b === undefined) return true
+    for (let i = 0; i < 6; i++) {
+      if (a[i]! !== b[i]!) return a[i]! > b[i]!
+    }
+    return true
   }
   let styleW: number | "auto" | undefined
   let styleH: number | "auto" | undefined
-  let styleWImp = false
-  let styleHImp = false
-  const styleDecoded = decodeXmlChars(styleAttr)
-  if (styleDecoded !== undefined) {
-    for (const decl of splitCssDeclarations(styleDecoded)) {
+  let styleWPrio: CssPrio | undefined
+  let styleHPrio: CssPrio | undefined
+  let declOrder = 0
+  const applyCssDeclBlock = (
+    cssBlock: string,
+    inline: number,
+    spec: readonly [ids: number, cls: number, types: number]
+  ): void => {
+    for (const decl of splitCssDeclarations(cssBlock)) {
       const colon = Str.indexOf(":")(decl)
       if (Option.isNone(colon)) continue
       const propRaw = unescapeCssIdent(trimCssSep(Str.slice(0, colon.value)(decl)))
@@ -1172,25 +1203,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (prop !== "width" && prop !== "height" && prop !== "all") continue
       const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
       const bang = Str.indexOf("!")(rawVal)
-      let imp = false
+      let imp = 0
       let valStr = rawVal
       if (Option.isSome(bang)) {
         const impRaw = unescapeCssIdent(trimCssSep(Str.slice(bang.value + 1)(rawVal)))
         if (impRaw === undefined || Str.toLowerCase(impRaw) !== "important") continue
-        imp = true
+        imp = 1
         valStr = trimCssSep(Str.slice(0, bang.value)(rawVal))
       }
       const kwId = readCssIdent(valStr, 0)
       const kw = kwId !== undefined && kwId.end === valStr.length ? Str.toLowerCase(kwId.ident) : ""
+      const prio: CssPrio = [imp, inline, spec[0], spec[1], spec[2], declOrder++]
       if (prop === "all") {
         if (kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" || kw === "revert-layer") {
-          if (imp || !styleWImp) {
+          if (prioGe(prio, styleWPrio)) {
             styleW = "auto"
-            if (imp) styleWImp = true
+            styleWPrio = prio
           }
-          if (imp || !styleHImp) {
+          if (prioGe(prio, styleHPrio)) {
             styleH = "auto"
-            if (imp) styleHImp = true
+            styleHPrio = prio
           }
         }
         continue
@@ -1215,16 +1247,182 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           : svgLengthPx(valStr) ?? evalCssMathPx(valStr)
       if (parsedVal === undefined) continue
       if (prop === "width") {
-        if (imp || !styleWImp) {
+        if (prioGe(prio, styleWPrio)) {
           styleW = parsedVal
-          if (imp) styleWImp = true
+          styleWPrio = prio
         }
-      } else if (imp || !styleHImp) {
+      } else if (prioGe(prio, styleHPrio)) {
         styleH = parsedVal
-        if (imp) styleHImp = true
+        styleHPrio = prio
       }
     }
   }
+  const matchRootSelector = (selRaw: string): readonly [number, number, number] | undefined => {
+    const sel = trimCssSep(selRaw)
+    if (sel === "") return undefined
+    let i = 0
+    const n = sel.length
+    let ids = 0
+    let cls = 0
+    let types = 0
+    let matchedAny = false
+    while (i < n) {
+      const ch = sel[i]!
+      if (ch === "*") {
+        if (i + 1 < n && sel[i + 1] === "|") {
+          i += 2
+          continue
+        }
+        i++
+        matchedAny = true
+      } else if (ch === "#") {
+        const id = readCssIdent(sel, i + 1)
+        if (id === undefined || svgId === undefined || id.ident !== svgId) return undefined
+        ids++
+        i = id.end
+        matchedAny = true
+      } else if (ch === ".") {
+        const c = readCssIdent(sel, i + 1)
+        if (c === undefined || !svgClasses.has(c.ident)) return undefined
+        cls++
+        i = c.end
+        matchedAny = true
+      } else if (ch === ":") {
+        const p = readCssIdent(sel, i + 1)
+        if (p === undefined || Str.toLowerCase(p.ident) !== "root") return undefined
+        cls++
+        i = p.end
+        matchedAny = true
+      } else {
+        const t = readCssIdent(sel, i)
+        if (t === undefined || Str.toLowerCase(t.ident) !== "svg") return undefined
+        types++
+        i = t.end
+        matchedAny = true
+      }
+    }
+    return matchedAny ? [ids, cls, types] : undefined
+  }
+  const parseStyleSheet = (cssRaw: string): void => {
+    const clean: Array<string> = []
+    let i = 0
+    const n = cssRaw.length
+    while (i < n) {
+      const ch = cssRaw[i]!
+      if (ch === "/" && i + 1 < n && cssRaw[i + 1] === "*") {
+        const end = findAfter(cssRaw, "*/", i + 2)
+        if (end < 0) break
+        clean.push(" ")
+        i = end
+      } else if (ch === "\"" || ch === "'") {
+        const q = ch
+        clean.push(q)
+        i++
+        while (i < n) {
+          const c = cssRaw[i]!
+          clean.push(c)
+          i++
+          if (c === "\\" && i < n) {
+            clean.push(cssRaw[i]!)
+            i++
+          } else if (c === q) break
+        }
+      } else {
+        clean.push(ch)
+        i++
+      }
+    }
+    const css = Arr.join(clean, "")
+    let pos = 0
+    const len = css.length
+    while (pos < len) {
+      while (pos < len && isCssWs(css[pos]!)) pos++
+      if (pos >= len) break
+      if (css[pos] === "@") {
+        let depth = 0
+        while (pos < len) {
+          const c = css[pos]!
+          pos++
+          if (c === "{") depth++
+          else if (c === "}") {
+            depth--
+            if (depth <= 0) break
+          } else if (c === ";" && depth === 0) break
+        }
+        continue
+      }
+      const selStart = pos
+      while (pos < len && css[pos] !== "{") pos++
+      if (pos >= len) break
+      const selText = Str.slice(selStart, pos)(css)
+      pos++ // skip '{'
+      const bodyStart = pos
+      let depth = 1
+      while (pos < len && depth > 0) {
+        const c = css[pos]!
+        if (c === "\"" || c === "'") {
+          const q = c
+          pos++
+          while (pos < len) {
+            const sc = css[pos]!
+            pos++
+            if (sc === "\\" && pos < len) pos++
+            else if (sc === q) break
+          }
+          continue
+        }
+        if (c === "{") depth++
+        else if (c === "}") depth--
+        if (depth > 0) pos++
+      }
+      const bodyText = Str.slice(bodyStart, pos)(css)
+      if (pos < len && css[pos] === "}") pos++
+      let bestSpec: readonly [number, number, number] | undefined
+      for (const part of Str.split(",")(selText)) {
+        const sp = matchRootSelector(part)
+        if (
+          sp !== undefined && (
+            bestSpec === undefined || sp[0] > bestSpec[0] ||
+            (sp[0] === bestSpec[0] && (sp[1] > bestSpec[1] || (sp[1] === bestSpec[1] && sp[2] >= bestSpec[2])))
+          )
+        ) {
+          bestSpec = sp
+        }
+      }
+      if (bestSpec !== undefined) applyCssDeclBlock(bodyText, 0, bestSpec)
+    }
+  }
+  const styleTagRe = /<!--[\s\S]*?-->|<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi
+  let sm: RegExpExecArray | null
+  while ((sm = styleTagRe.exec(head)) !== null) {
+    if (sm[1] === undefined) continue
+    const attrs = sm[1]
+    const typeM = /(?:^|[ \t\r\n])type[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
+    const styleType = typeM !== null ? Str.toLowerCase(trimCssSep(typeM[1] ?? typeM[2] ?? "")) : ""
+    if (styleType !== "" && styleType !== "text/css" && !Str.startsWith("text/css;")(styleType)) continue
+    const rawBody = sm[2] ?? ""
+    const bodyParts: Array<string> = []
+    let bPos = 0
+    while (bPos < rawBody.length) {
+      const cAfter = findAfter(rawBody, "<![CDATA[", bPos)
+      if (cAfter < 0) {
+        bodyParts.push(decodeXmlChars(Str.slice(bPos)(rawBody)) ?? "")
+        break
+      }
+      const cStart = cAfter - 9
+      if (cStart > bPos) bodyParts.push(decodeXmlChars(Str.slice(bPos, cStart)(rawBody)) ?? "")
+      const cEnd = findAfter(rawBody, "]]>", cAfter)
+      if (cEnd < 0) {
+        bodyParts.push(Str.slice(cAfter)(rawBody))
+        break
+      }
+      bodyParts.push(Str.slice(cAfter, cEnd - 3)(rawBody))
+      bPos = cEnd
+    }
+    parseStyleSheet(Arr.join(bodyParts, ""))
+  }
+  const styleDecoded = decodeXmlChars(styleAttr)
+  if (styleDecoded !== undefined) applyCssDeclBlock(styleDecoded, 1, [0, 0, 0])
   const stripAttrComments = (s: string): string => {
     const out: Array<string> = []
     let i = 0

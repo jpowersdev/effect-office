@@ -248,13 +248,15 @@ const evaluateUnit = (warp: TextWarp, u: number, v: number, textRatio: number): 
     }
     case "textDoubleWave1": {
       const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const shift = adjShare(warp, "adj2", 0, -0.4, 0.4)
       const wave = a * Math.sin(4 * Math.PI * u)
-      return envelope(a + wave, 1 - a + wave)
+      return envelope(a + wave, 1 - a + wave, Num.clamp(u + shift * (v - 0.5), { minimum: 0, maximum: 1 }))
     }
     case "textWave4": {
       const a = adjShare(warp, "adj1", 0.125, 0, 0.35)
+      const shift = adjShare(warp, "adj2", 0, -0.4, 0.4)
       const wave = -a * Math.sin(4 * Math.PI * u)
-      return envelope(a + wave, 1 - a + wave)
+      return envelope(a + wave, 1 - a + wave, Num.clamp(u + shift * (v - 0.5), { minimum: 0, maximum: 1 }))
     }
     case "textArchUp":
     case "textArchUpPour": {

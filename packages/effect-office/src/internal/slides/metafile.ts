@@ -527,20 +527,32 @@ const resolveBackdropRgb = (
   x2: number,
   y2: number,
   coordKey: string,
-  clipKey: string
+  clipKey: string,
+  clipRect?: readonly [number, number, number, number]
 ): number | undefined => {
+  let qx1 = x1
+  let qy1 = y1
+  let qx2 = x2
+  let qy2 = y2
+  if (clipRect !== undefined) {
+    qx1 = Math.max(qx1, clipRect[0])
+    qy1 = Math.max(qy1, clipRect[1])
+    qx2 = Math.min(qx2, clipRect[2])
+    qy2 = Math.min(qy2, clipRect[3])
+    if (qx1 >= qx2 || qy1 >= qy2) return undefined
+  }
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!
     if (e._tag === "unknown") {
       if (e.x1 === undefined || e.y1 === undefined || e.x2 === undefined || e.y2 === undefined) return undefined
       if (e.coordKey !== coordKey) return undefined
-      if (e.x2 <= x1 || e.x1 >= x2 || e.y2 <= y1 || e.y1 >= y2) continue
+      if (e.x2 <= qx1 || e.x1 >= qx2 || e.y2 <= qy1 || e.y1 >= qy2) continue
       return undefined
     }
     if (e.coordKey !== coordKey) return undefined
-    if (e.x2 <= x1 || e.x1 >= x2 || e.y2 <= y1 || e.y1 >= y2) continue
+    if (e.x2 <= qx1 || e.x1 >= qx2 || e.y2 <= qy1 || e.y1 >= qy2) continue
     if (e.clipKey !== "" && e.clipKey !== clipKey) return undefined
-    if (e.x1 <= x1 && e.y1 <= y1 && e.x2 >= x2 && e.y2 >= y2) return e.rgb
+    if (e.x1 <= qx1 && e.y1 <= qy1 && e.x2 >= qx2 && e.y2 >= qy2) return e.rgb
     return undefined
   }
   return undefined
@@ -4188,7 +4200,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               Math.max(ox, x2),
               Math.max(oy, y2),
               "",
-              emfClipKey()
+              emfClipKey(),
+              effectiveClipRect(state)
             )
             : undefined
           const ropFill = ropFillResult(dwRop, state, stretchBackdrop)
@@ -4281,7 +4294,7 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             }
           }
           const blitBackdrop = !rotated
-            ? resolveBackdropRgb(emfBackdrops, rx, ry, rx + rw, ry + rh, "", emfClipKey())
+            ? resolveBackdropRgb(emfBackdrops, rx, ry, rx + rw, ry + rh, "", emfClipKey(), effectiveClipRect(state))
             : undefined
           const ropFill = ropFillResult(dwRop, state, blitBackdrop)
           if (ropFill !== undefined) {
@@ -4913,7 +4926,16 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             const ry1 = Math.min(y, y + h)
             const rx2 = Math.max(x, x + w)
             const ry2 = Math.max(y, y + h)
-            const backdrop = resolveBackdropRgb(wmfBackdrops, rx1, ry1, rx2, ry2, wmfCoordKey(), wmfClipKey())
+            const backdrop = resolveBackdropRgb(
+              wmfBackdrops,
+              rx1,
+              ry1,
+              rx2,
+              ry2,
+              wmfCoordKey(),
+              wmfClipKey(),
+              state.clipRect
+            )
             const res = ropFillResult(dwRop, state, backdrop) ?? {
               fillAttr: fillAttrs(state),
               rgb: state.brush.style === 1 ? undefined : parseHexRgb(state.brush.color)
@@ -5132,7 +5154,16 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const ry1 = Math.min(dy, dy + dh)
           const rx2 = Math.max(dx, dx + dw)
           const ry2 = Math.max(dy, dy + dh)
-          const wmfBackdrop = resolveBackdropRgb(wmfBackdrops, rx1, ry1, rx2, ry2, wmfCoordKey(), wmfClipKey())
+          const wmfBackdrop = resolveBackdropRgb(
+            wmfBackdrops,
+            rx1,
+            ry1,
+            rx2,
+            ry2,
+            wmfCoordKey(),
+            wmfClipKey(),
+            state.clipRect
+          )
           const ropFill = ropFillResult(dwRop, state, wmfBackdrop)
           if (ropFill !== undefined) {
             wmfMap(dx, dy)
