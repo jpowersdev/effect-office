@@ -911,11 +911,59 @@ const evalCssMathPx = (
   const exactSign = (node: MathAst): -1 | 0 | 1 | undefined => {
     const ec = evalConst(node)
     if (ec !== undefined) return ec[0] > 0n ? 1 : ec[0] < 0n ? -1 : 0
-    if (node._tag === "bin" && (node.op === "*" || node.op === "/")) {
+    if (node._tag === "bin") {
       const sl = exactSign(node.left)
       const sr = exactSign(node.right)
-      if (sl !== undefined && sr !== undefined && sl !== 0 && sr !== 0) return (sl * sr) as -1 | 1
+      if (node.op === "*" || node.op === "/") {
+        if (sl !== undefined && sr !== undefined && sl !== 0 && sr !== 0) return (sl * sr) as -1 | 1
+        return undefined
+      }
+      const effR: -1 | 0 | 1 | undefined = node.op === "+" ? sr : sr === undefined ? undefined : (-sr as -1 | 0 | 1)
+      if (sl === effR) return sl
+      if (sl === 0) return effR
+      if (effR === 0) return sl
       return undefined
+    }
+    if (node._tag === "fn") {
+      let hasPos = false
+      let hasZero = false
+      let hasNeg = false
+      let allKnown = true
+      for (const a of node.args) {
+        if (Number.isNaN(evalFloatChild(a))) return undefined
+        const s = exactSign(a)
+        if (s === 1) hasPos = true
+        else if (s === 0) hasZero = true
+        else if (s === -1) hasNeg = true
+        else allKnown = false
+      }
+      if (node.name === "max") {
+        if (hasPos) return 1
+        if (allKnown) return hasZero ? 0 : hasNeg ? -1 : undefined
+      } else {
+        if (hasNeg) return -1
+        if (allKnown) return hasZero ? 0 : hasPos ? 1 : undefined
+      }
+      return undefined
+    }
+    if (node._tag === "clamp") {
+      if (
+        Number.isNaN(evalFloatChild(node.val)) ||
+        (node.min !== undefined && Number.isNaN(evalFloatChild(node.min))) ||
+        (node.max !== undefined && Number.isNaN(evalFloatChild(node.max)))
+      ) return undefined
+      let s = exactSign(node.val)
+      if (node.max !== undefined) {
+        const smax = exactSign(node.max)
+        if (smax === -1) s = -1
+        else if (smax === 0 && s === 1) s = 0
+      }
+      if (node.min !== undefined) {
+        const smin = exactSign(node.min)
+        if (smin === 1) s = 1
+        else if (smin === 0 && s === -1) s = 0
+      }
+      return s
     }
     if (node._tag === "v4fn") {
       if (node.name === "abs") {
@@ -1056,12 +1104,17 @@ const evalCssMathPx = (
             return NaN
           }
           if (!Number.isFinite(v0)) return v0
-          const isNeg = v0 < 0 || Object.is(v0, -0)
+          const es0 = v0 === 0 ? exactSign(node.args[0]!) : undefined
+          const isNeg = es0 !== undefined && es0 !== 0 ? es0 < 0 : (v0 < 0 || Object.is(v0, -0))
           const absStep = Math.abs(step)
           if (!Number.isFinite(absStep)) {
-            if (node.strategy === "up") return v0 > 0 ? Infinity : isNeg ? -0 : 0
-            if (node.strategy === "down") return v0 < 0 ? -Infinity : isNeg ? -0 : 0
+            if (node.strategy === "up") return v0 > 0 || es0 === 1 ? Infinity : isNeg ? -0 : 0
+            if (node.strategy === "down") return v0 < 0 || es0 === -1 ? -Infinity : isNeg ? -0 : 0
             return isNeg ? -0 : 0
+          }
+          if (v0 === 0 && es0 !== undefined && es0 !== 0) {
+            if (es0 === 1) return node.strategy === "up" ? absStep : 0
+            return node.strategy === "down" ? -absStep : -0
           }
           const q = v0 / absStep
           const rounded = node.strategy === "up"
@@ -1092,14 +1145,19 @@ const evalCssMathPx = (
           const expVal = v1! === 0 && eb !== undefined && eb[0] !== 0n
             ? (eb[0] > 0n ? Number.MIN_VALUE : -Number.MIN_VALUE)
             : v1!
-          if ((Math.abs(v0) < minNormal || !Number.isFinite(v0)) && Number.isFinite(expVal)) {
+          if (Number.isFinite(expVal)) {
             const ea = evalConst(node.args[0]!)
             if (ea !== undefined && ea[0] !== 0n) {
               const negBase = ea[0] < 0n
-              if (negBase && (eb === undefined || eb[1] !== 1n)) return NaN
               const absR: Rat = [negBase ? -ea[0] : ea[0], ea[1]]
-              const mag = Math.pow(2, ratLog2(absR) * expVal)
-              return negBase && eb !== undefined && (eb[0] & 1n) === 1n ? -mag : mag
+              const diff1 = absR[0] - absR[1]
+              const absDiff1 = diff1 < 0n ? -diff1 : diff1
+              const nearOne = diff1 !== 0n && absDiff1 * 2n < absR[1]
+              if (Math.abs(v0) < minNormal || !Number.isFinite(v0) || nearOne) {
+                if (negBase && (eb === undefined || eb[1] !== 1n)) return NaN
+                const mag = nearOne ? Math.exp(ratLn(absR) * expVal) : Math.pow(2, ratLog2(absR) * expVal)
+                return negBase && eb !== undefined && (eb[0] & 1n) === 1n ? -mag : mag
+              }
             }
           }
           if (v0 < 0 || Object.is(v0, -0)) {
