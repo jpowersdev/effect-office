@@ -72,6 +72,8 @@ const cssRelativeLengthUnits: ReadonlySet<string> = new Set([
 
 const isCssWs = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f"
 
+const isCssSep = (ch: string): boolean => ch === "\u0000" || isCssWs(ch)
+
 const trimCssSep = (s: string): string => {
   let start = 0
   let end = s.length
@@ -1271,6 +1273,168 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const math = evalCssMathPx(valStr, true)
     return typeof math === "number" ? math : math === "auto" ? "unknown" : undefined
   }
+  const genericFontFamilies: ReadonlySet<string> = new Set([
+    "serif",
+    "sans-serif",
+    "cursive",
+    "fantasy",
+    "monospace",
+    "system-ui",
+    "math"
+  ])
+  const classifyCssMathType = (raw: string): "num" | "angle" | "length" | undefined => {
+    const expr = trimCssSep(raw)
+    const n = expr.length
+    let pos = 0
+    const skipSep = (): void => {
+      while (pos < n) {
+        if (isCssSep(expr[pos]!)) {
+          pos++
+        } else if (expr[pos] === "/" && pos + 1 < n && expr[pos + 1] === "*") {
+          const end = findAfter(expr, "*/", pos + 2)
+          pos = end < 0 ? n : end + 2
+        } else {
+          break
+        }
+      }
+    }
+    type MType = "num" | "angle" | "length"
+    const parseSum = (depth: number): MType | undefined => {
+      if (depth > 32) return undefined
+      let left = parseProduct(depth)
+      if (left === undefined) return undefined
+      while (true) {
+        const beforeWs = pos
+        skipSep()
+        if (pos >= n) break
+        const op = expr[pos]!
+        if ((op === "+" || op === "-") && pos > beforeWs && pos + 1 < n && isCssSep(expr[pos + 1]!)) {
+          pos++
+          skipSep()
+          const right = parseProduct(depth)
+          if (right === undefined || right !== left) return undefined
+        } else {
+          break
+        }
+      }
+      return left
+    }
+    const parseProduct = (depth: number): MType | undefined => {
+      let left = parseVal(depth)
+      if (left === undefined) return undefined
+      while (true) {
+        const saved = pos
+        skipSep()
+        if (pos >= n) {
+          pos = saved
+          break
+        }
+        const op = expr[pos]!
+        if (op === "*" || op === "/") {
+          pos++
+          skipSep()
+          const right = parseVal(depth)
+          if (right === undefined) return undefined
+          if (op === "*") {
+            if (left === "num") left = right
+            else if (right !== "num") return undefined
+          } else {
+            if (right !== "num") return undefined
+          }
+        } else {
+          pos = saved
+          break
+        }
+      }
+      return left
+    }
+    const parseVal = (depth: number): MType | undefined => {
+      skipSep()
+      if (pos >= n) return undefined
+      if (expr[pos] === "(") {
+        pos++
+        const inner = parseSum(depth + 1)
+        skipSep()
+        if (inner === undefined || pos >= n || expr[pos] !== ")") return undefined
+        pos++
+        return inner
+      }
+      const ch = expr[pos]!
+      if (
+        (ch >= "0" && ch <= "9") ||
+        ((ch === "." || ch === "+" || ch === "-") && pos + 1 < n &&
+          ((expr[pos + 1]! >= "0" && expr[pos + 1]! <= "9") ||
+            (expr[pos + 1] === "." && pos + 2 < n && expr[pos + 2]! >= "0" && expr[pos + 2]! <= "9")))
+      ) {
+        const nm = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(Str.slice(pos)(expr))
+        if (nm === null) return undefined
+        pos += nm[0].length
+        if (pos < n && expr[pos] === "%") {
+          pos++
+          return "length"
+        }
+        const uId = pos < n ? readCssIdent(expr, pos) : undefined
+        if (uId !== undefined) {
+          pos = uId.end
+          const u = Str.toLowerCase(uId.ident)
+          if (u === "deg" || u === "rad" || u === "grad" || u === "turn") return "angle"
+          if (cssRelativeLengthUnits.has(u) || cssUnitToPtRat(u) !== undefined) return "length"
+          return undefined
+        }
+        return "num"
+      }
+      const id = readCssIdent(expr, pos)
+      if (id === undefined) return undefined
+      const low = Str.toLowerCase(id.ident)
+      if (id.end < n && expr[id.end] === "(") {
+        if (low !== "calc" && low !== "min" && low !== "max" && low !== "clamp") return undefined
+        pos = id.end + 1
+        let argType: MType | undefined
+        let argCount = 0
+        while (true) {
+          skipSep()
+          let cur: MType | "none" | undefined
+          if (low === "clamp" && (argCount === 0 || argCount === 2)) {
+            const noneId = readCssIdent(expr, pos)
+            if (noneId !== undefined && Str.toLowerCase(noneId.ident) === "none") {
+              pos = noneId.end
+              cur = "none"
+            }
+          }
+          if (cur === undefined) cur = parseSum(depth + 1)
+          if (cur === undefined) return undefined
+          if (cur !== "none") {
+            if (argType === undefined) argType = cur
+            else if (argType !== cur) return undefined
+          }
+          argCount++
+          skipSep()
+          if (pos >= n) return undefined
+          if (expr[pos] === ")") {
+            pos++
+            break
+          }
+          if (expr[pos] === "," && low !== "calc") {
+            pos++
+            continue
+          }
+          return undefined
+        }
+        if (low === "clamp" && argCount !== 3) return undefined
+        return argType
+      }
+      if (low === "pi" || low === "e" || low === "infinity" || low === "-infinity" || low === "nan") {
+        pos = id.end
+        return "num"
+      }
+      return undefined
+    }
+    const id = readCssIdent(expr, 0)
+    if (id === undefined || id.end >= n || expr[id.end] !== "(") return undefined
+    const res = parseVal(0)
+    skipSep()
+    return pos === n ? res : undefined
+  }
   const parseFontShorthandSize = (valStr: string): number | "unknown" | undefined => {
     type FontTok =
       | { readonly kind: "string"; readonly raw: string }
@@ -1284,7 +1448,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let i = 0
     const n = valStr.length
     while (i < n) {
-      if (isCssWs(valStr[i]!)) {
+      if (isCssSep(valStr[i]!)) {
         i++
         continue
       }
@@ -1405,7 +1569,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           idx++
           if (low === "oblique" && idx < tokens.length) {
             const angTok = tokens[idx]!
-            if (angTok.kind === "other") {
+            if (angTok.kind === "fn") {
+              if (classifyCssMathType(angTok.raw) === "angle") idx++
+            } else if (angTok.kind === "other") {
               const angRaw = angTok.raw
               const angNum = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(angRaw)
               if (angNum !== null) {
@@ -1461,6 +1627,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         }
         break
       }
+      if (tok.kind === "fn" && idx + 1 < tokens.length && classifyCssMathType(tok.raw) === "num") {
+        if (hasWeight) return undefined
+        hasWeight = true
+        idx++
+        continue
+      }
       break
     }
     const usedSlots = (hasStyle ? 1 : 0) + (hasVariant ? 1 : 0) + (hasWeight ? 1 : 0) + (hasStretch ? 1 : 0) +
@@ -1479,7 +1651,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         ? Str.toLowerCase(lhTok.ident) === "normal"
         : lhTok.kind === "num"
         ? Number.isFinite(lhTok.value) && lhTok.value >= 0
-        : lhTok.kind === "other" || lhTok.kind === "fn"
+        : lhTok.kind === "fn"
+        ? (() => {
+          const mt = classifyCssMathType(lhTok.raw)
+          return mt === "num" || mt === "length"
+        })()
+        : lhTok.kind === "other"
         ? parseFontSizeVal(lhTok.raw, true, false) !== undefined
         : false
       if (!lhValid) return undefined
@@ -1492,9 +1669,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let firstIdent = ""
     const finishSeg = (): boolean => {
       if (segLen === 0) return false
-      if (segKind === "ident" && segLen === 1) {
+      if (segKind === "ident") {
         const low = Str.toLowerCase(firstIdent)
-        if (cssWideKeywords.has(low) || low === "default") return false
+        if (segLen === 1 && (cssWideKeywords.has(low) || low === "default")) return false
+        if (segLen > 1 && genericFontFamilies.has(low)) return false
       }
       segLen = 0
       segKind = undefined
