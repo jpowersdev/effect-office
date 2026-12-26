@@ -778,7 +778,11 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           return v0 === 0 || Number.isNaN(v0) ? v0 : v0 > 0 ? 1 : -1
         case "round": {
           const step = v1 ?? 1
-          if (step === 0 || Number.isNaN(v0) || Number.isNaN(step)) return NaN
+          if (
+            step === 0 || Number.isNaN(v0) || Number.isNaN(step) || (!Number.isFinite(v0) && !Number.isFinite(step))
+          ) {
+            return NaN
+          }
           if (!Number.isFinite(v0)) return v0
           const isNeg = v0 < 0 || Object.is(v0, -0)
           const absStep = Math.abs(step)
@@ -801,7 +805,10 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         case "mod": {
           const b = v1!
           if (b === 0 || Number.isNaN(v0) || Number.isNaN(b) || !Number.isFinite(v0)) return NaN
-          if (!Number.isFinite(b)) return (v0 > 0 && b > 0) || (v0 < 0 && b < 0) ? v0 : NaN
+          if (!Number.isFinite(b)) {
+            const sameSign = (v0 > 0 || Object.is(v0, 0)) ? b > 0 : b < 0
+            return sameSign ? v0 : NaN
+          }
           return v0 - b * Math.floor(v0 / b)
         }
         case "rem":
@@ -811,7 +818,9 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
         case "sqrt":
           return Math.sqrt(v0)
         case "log":
-          return v1 === undefined ? Math.log(v0) : Math.log(v0) / Math.log(v1)
+          if (v1 === undefined) return Math.log(v0)
+          if (v1 <= 0 || v1 === 1 || !Number.isFinite(v1)) return NaN
+          return Math.log(v0) / Math.log(v1)
         case "exp":
           return Math.exp(v0)
         case "sin":
@@ -921,7 +930,13 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
     if (!containsFloat(node)) return node
     if (!containsRel(node)) {
       const exact = evalConst(node)
-      if (exact !== undefined) return { _tag: "num", rat: exact }
+      if (exact !== undefined) {
+        return {
+          _tag: "num",
+          rat: exact,
+          ...(exact[0] === 0n && Object.is(evalFloat(node), -0) ? { negZero: true } : {})
+        }
+      }
       const fv = evalFloat(node)
       if (!Number.isFinite(fv)) return undefined
       const r = parseDecimalRat(fv.toString(), false)
@@ -969,13 +984,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   skipSep()
   if (parsed === undefined || !isLenDim(parsed.dim) || pos !== n) return undefined
   let rootAst: MathAst = parsed.ast
-  if (hasFloatNode) {
-    if (relUnits.size === 0) {
-      const fv = evalFloat(rootAst)
-      if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
-      if (fv <= 0) return allowNonPositive ? 0 : undefined
-      return fv
-    }
+  if (hasFloatNode && relUnits.size > 0) {
     const folded = foldConstFloatSubtrees(rootAst)
     if (folded === undefined) return "auto"
     rootAst = folded
@@ -984,7 +993,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
   const baseVal = evalConst(rootAst)
   if (baseVal === undefined) {
     if (relUnits.size > 0) return "auto"
-    // Fall back to IEEE-754 float evaluation for expressions with ±Infinity (e.g. min(20px, 1px / 0)).
+    // Fall back to IEEE-754 float evaluation for expressions with ±Infinity or NaN.
     const fv = evalFloat(rootAst)
     if (!Number.isFinite(fv)) return Number.isNaN(fv) && allowNonPositive ? 0 : undefined
     if (fv <= 0) return allowNonPositive ? 0 : undefined
