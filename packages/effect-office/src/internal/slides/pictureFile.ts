@@ -898,6 +898,16 @@ const evalCssMathPx = (
     const mant = Number(scaled) * Math.pow(2, -54)
     return Math.log2(mant) + exp2
   }
+  const ratLn = (r: Rat): number => {
+    const diff = r[0] - r[1]
+    if (diff === 0n) return 0
+    const absDiff = diff < 0n ? -diff : diff
+    if (absDiff * 2n < r[1]) {
+      const delta = diff < 0n ? -ratToNumber(absDiff, r[1]) : ratToNumber(absDiff, r[1])
+      return Math.log1p(delta)
+    }
+    return ratLog2(r) * Math.LN2
+  }
   const exactSign = (node: MathAst): -1 | 0 | 1 | undefined => {
     const ec = evalConst(node)
     if (ec !== undefined) return ec[0] > 0n ? 1 : ec[0] < 0n ? -1 : 0
@@ -935,12 +945,12 @@ const evalCssMathPx = (
         return anyNonZero ? 1 : 0
       }
       if (node.name === "pow") {
-        const ea = evalConst(node.args[0]!)
+        const sa = exactSign(node.args[0]!)
         const eb = evalConst(node.args[1]!)
         const fv1 = evalFloatChild(node.args[1]!)
         if (Number.isNaN(fv1)) return undefined
-        if (ea !== undefined && ea[0] !== 0n && Number.isFinite(fv1)) {
-          if (ea[0] > 0n) return 1
+        if (sa !== undefined && sa !== 0 && Number.isFinite(fv1)) {
+          if (sa > 0) return 1
           if (eb !== undefined) {
             if (eb[1] !== 1n) return undefined
             return (eb[0] & 1n) === 1n ? -1 : 1
@@ -1109,6 +1119,7 @@ const evalCssMathPx = (
           return Math.sqrt(v0)
         }
         case "log": {
+          const ea = evalConst(node.args[0]!)
           const eb = node.args[1] !== undefined ? evalConst(node.args[1]!) : undefined
           if (v1 !== undefined) {
             if (eb !== undefined) {
@@ -1117,15 +1128,11 @@ const evalCssMathPx = (
               return NaN
             }
           }
-          if (v0 < minNormal || !Number.isFinite(v0)) {
-            const ea = evalConst(node.args[0]!)
-            if (ea !== undefined && ea[0] > 0n) {
-              if (ea[0] === 1n && ea[1] === 1n) return 0
-              const log2A = ratLog2(ea)
-              if (v1 === undefined) return log2A * Math.LN2
-              const log2B = eb !== undefined ? ratLog2(eb) : Math.log2(v1)
-              return log2A / log2B
-            }
+          if (ea !== undefined && ea[0] > 0n) {
+            const lnA = ratLn(ea)
+            if (v1 === undefined) return lnA
+            const lnB = eb !== undefined ? ratLn(eb) : Math.log(v1)
+            return lnA / lnB
           }
           if (v0 < 0 || Number.isNaN(v0)) return NaN
           const baseLt1 = v1 !== undefined && (eb !== undefined ? eb[0] < eb[1] : v1 < 1)
@@ -1133,9 +1140,7 @@ const evalCssMathPx = (
           if (v0 === 1) return 0
           if (v0 === Infinity) return baseLt1 ? -Infinity : Infinity
           if (v1 === undefined) return Math.log(v0)
-          const lnB = eb !== undefined && (v1 < minNormal || !Number.isFinite(v1))
-            ? ratLog2(eb) * Math.LN2
-            : Math.log(v1)
+          const lnB = eb !== undefined ? ratLn(eb) : Math.log(v1)
           return Math.log(v0) / lnB
         }
         case "exp":
@@ -1211,9 +1216,9 @@ const evalCssMathPx = (
       const fv = evalFloat(node)
       if (!Number.isFinite(fv)) return undefined
       if (fv === 0) {
-        if (node.name === "hypot" && Arr.some(node.args, (a) => (evalConst(a)?.[0] ?? 0n) !== 0n)) return undefined
-        if (node.name === "sqrt" && (evalConst(node.args[0]!)?.[0] ?? 0n) > 0n) return undefined
-        if (node.name === "pow" && (evalConst(node.args[0]!)?.[0] ?? 0n) !== 0n) return undefined
+        if (node.name === "hypot" && Arr.some(node.args, (a) => exactSign(a) !== 0)) return undefined
+        if (node.name === "sqrt" && exactSign(node.args[0]!) !== 0) return undefined
+        if (node.name === "pow" && exactSign(node.args[0]!) !== 0) return undefined
         if (node.name === "exp" && Number.isFinite(evalFloat(node.args[0]!))) return undefined
         if (node.name === "log") {
           const ea = evalConst(node.args[0]!)
