@@ -812,11 +812,13 @@ const evalCssMathPx = (
         baseD = rd
       }
       const k = b[0]
+      if (baseN === 0n) return k > 0n ? [0n, 1n] : undefined
+      if (baseN === 1n && baseD === 1n) return [1n, 1n]
+      if (baseN === -1n && baseD === 1n) return (k & 1n) === 0n ? [1n, 1n] : [-1n, 1n]
       const absK = k < 0n ? -k : k
       const maxBits = Math.max((baseN < 0n ? -baseN : baseN).toString(2).length, baseD.toString(2).length)
       if (absK * BigInt(maxBits) > 65536n) return undefined
       if (k > 0n) return reduceRat(baseN ** k, baseD ** k)
-      if (baseN === 0n) return undefined
       return reduceRat(baseD ** absK, baseN ** absK)
     }
     if (name === "log" && args.length === 2) {
@@ -972,7 +974,7 @@ const evalCssMathPx = (
           return v0 % v1!
         case "pow": {
           if (Number.isNaN(v0) || Number.isNaN(v1!)) return NaN
-          if (v0 < 0) {
+          if (v0 < 0 && Number.isFinite(v0)) {
             const eb = evalConst(node.args[1]!)
             if (eb !== undefined && eb[1] !== 1n) return NaN
           }
