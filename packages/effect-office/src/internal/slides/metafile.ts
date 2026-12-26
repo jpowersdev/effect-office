@@ -5011,6 +5011,44 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             ]
         }
         break
+      case 0x0220: // META_OFFSETCLIPRGN
+        if (rsize >= 10 && state.clipId !== undefined && state.clipRect !== undefined) {
+          const dy = view.getInt16(p, true)
+          const dx = view.getInt16(p + 2, true)
+          if (dx !== 0 || dy !== 0) {
+            const l = state.clipRect[0] + dx
+            const t = state.clipRect[1] + dy
+            const r = state.clipRect[2] + dx
+            const b = state.clipRect[3] + dy
+            state.clipRect = [l, t, r, b]
+            const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
+              ? {
+                wx: state.wx,
+                wy: state.wy,
+                wex: state.wex,
+                wey: state.wey,
+                vx: state.vx,
+                vy: state.vy,
+                vex: state.vex,
+                vey: state.vey
+              }
+              : undefined
+            const id = `c${clipCount++}`
+            wmfClips.push({
+              id,
+              prevId: undefined,
+              l,
+              t,
+              r,
+              b,
+              win,
+              org: [state.wx, state.wy],
+              vorg: [state.vx, state.vy]
+            })
+            state.clipId = id
+          }
+        }
+        break
       case 0x061d: // META_PATBLT
         if (rsize >= 18) {
           const dwRop = view.getUint32(p, true)

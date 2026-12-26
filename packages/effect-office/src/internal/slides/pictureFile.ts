@@ -1324,6 +1324,15 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     skipWsAndComments()
     if (i >= n) return undefined
+    const skipCommentsFrom = (k: number): number => {
+      let j = k
+      while (j + 1 < n && selRaw[j] === "/" && selRaw[j + 1] === "*") {
+        const end = findAfter(selRaw, "*/", j + 2)
+        if (end < 0) return n
+        j = end + 2
+      }
+      return j
+    }
     let ids = 0
     let cls = 0
     let types = 0
@@ -1344,9 +1353,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         continue
       }
       if (ch === "*") {
-        if (i + 1 < n && selRaw[i + 1] === "|") {
+        const afterStar = skipCommentsFrom(i + 1)
+        if (afterStar < n && selRaw[afterStar] === "|") {
           hasExplicitNs = true
-          i += 2
+          i = skipCommentsFrom(afterStar + 1)
           if (i < n && selRaw[i] === "*") {
             i++
             matchedAny = true
@@ -1385,10 +1395,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       } else {
         const t = readCssIdent(selRaw, i)
         if (t === undefined) return undefined
-        if (t.end < n && selRaw[t.end] === "|") {
+        const afterIdent = skipCommentsFrom(t.end)
+        if (afterIdent < n && selRaw[afterIdent] === "|") {
           if (cssNsPrefixes.get(t.ident) !== svgNs) return undefined
           hasExplicitNs = true
-          i = t.end + 1
+          i = skipCommentsFrom(afterIdent + 1)
           if (i < n && selRaw[i] === "*") {
             i++
             matchedAny = true
@@ -1414,12 +1425,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const hasUndeclaredCssNsPrefix = (selRaw: string, cssNsPrefixes: ReadonlyMap<string, string>): boolean => {
     let i = 0
     const n = selRaw.length
-    let depth = 0
     while (i < n) {
       const ch = selRaw[i]!
-      if (ch === "\\" && i + 1 < n) {
-        i += 2
-      } else if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
+      if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
         const end = findAfter(selRaw, "*/", i + 2)
         if (end < 0) break
         i = end + 2
@@ -1432,18 +1440,21 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (sc === "\\" && i < n) i++
           else if (sc === q) break
         }
-      } else if (ch === "[" || ch === "(") {
-        depth++
-        i++
-      } else if (ch === "]" || ch === ")") {
-        if (depth > 0) depth--
-        i++
-      } else if (depth === 0 && (/[a-zA-Z_-]/.test(ch) || ch === "\\")) {
+      } else if (/[a-zA-Z_-]/.test(ch) || ch === "\\") {
         const id = readCssIdent(selRaw, i)
         if (id !== undefined) {
-          if (id.end < n && selRaw[id.end] === "|" && selRaw[id.end + 1] !== "=") {
+          let j = id.end
+          while (j + 1 < n && selRaw[j] === "/" && selRaw[j + 1] === "*") {
+            const end = findAfter(selRaw, "*/", j + 2)
+            if (end < 0) {
+              j = n
+              break
+            }
+            j = end + 2
+          }
+          if (j < n && selRaw[j] === "|" && selRaw[j + 1] !== "=") {
             if (!cssNsPrefixes.has(id.ident)) return true
-            i = id.end + 1
+            i = j + 1
             continue
           }
           i = id.end
