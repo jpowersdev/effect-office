@@ -1376,6 +1376,7 @@ const evalCssMathPx = (
       }
       const fv = evalFloat(node)
       if (!Number.isFinite(fv)) return undefined
+      if (fv !== 0 && Math.abs(fv) < minNormal) return undefined
       if (fv === 0) {
         if (node.name === "hypot" && Arr.some(node.args, (a) => exactSign(a) !== 0)) return undefined
         if (node.name === "sqrt" && exactSign(node.args[0]!) !== 0) return undefined
