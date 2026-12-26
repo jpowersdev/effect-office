@@ -201,14 +201,19 @@ const penDash = (s: DcState, w: number): string => {
   return ""
 }
 
-const strokeAttrs = (s: DcState, minWidth: number): string => {
-  if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return ` stroke="none"`
+const strokeWidthOf = (s: DcState, minWidth: number): number => {
+  if ((s.pen.style & 0x0f) === 5 || s.pen.color === "none") return 0
   const scaled = scaleLen(s, s.pen.width)
-  const w = s.pen.cosmetic === true || s.pen.width === 0
+  return s.pen.cosmetic === true || s.pen.width === 0
     ? s.pen.width > 0 ? s.pen.width : 1
     : scaled > 0
     ? scaled
     : minWidth
+}
+
+const strokeAttrs = (s: DcState, minWidth: number): string => {
+  const w = strokeWidthOf(s, minWidth)
+  if (w === 0) return ` stroke="none"`
   const capBits = s.pen.style & 0x00000f00
   const cap = capBits === 0x00000200 ? "butt" : capBits === 0x00000100 ? "square" : "round"
   const joinBits = s.pen.style & 0x0000f000
@@ -238,12 +243,98 @@ type SolidRect = {
   readonly y1: number
   readonly x2: number
   readonly y2: number
-  readonly rgb: number
+  readonly rgb?: number
 }
 
 type BackdropEntry =
-  | (SolidRect & { readonly _tag: "rect"; readonly key: string })
-  | { readonly _tag: "unknown" }
+  | {
+    readonly _tag: "rect"
+    readonly x1: number
+    readonly y1: number
+    readonly x2: number
+    readonly y2: number
+    readonly rgb: number
+    readonly key: string
+  }
+  | {
+    readonly _tag: "unknown"
+    readonly x1?: number
+    readonly y1?: number
+    readonly x2?: number
+    readonly y2?: number
+    readonly key?: string
+  }
+
+const rectBackdropEntries = (
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number,
+  sw: number,
+  state: DcState,
+  key: string
+): ReadonlyArray<BackdropEntry> => {
+  const fillRgb = state.brush.style === 1 ? undefined : parseHexRgb(state.brush.color)
+  if (sw <= 0) {
+    return fillRgb !== undefined
+      ? [{ _tag: "rect", x1: lx, y1: ly, x2: lx + lw, y2: ly + lh, rgb: fillRgb, key }]
+      : []
+  }
+  const half = sw / 2
+  const out: Array<BackdropEntry> = [{
+    _tag: "unknown",
+    x1: lx - half,
+    y1: ly - half,
+    x2: lx + lw + half,
+    y2: ly + lh + half,
+    key
+  }]
+  if (fillRgb !== undefined && lw > sw && lh > sw) {
+    out.push({
+      _tag: "rect",
+      x1: lx + half,
+      y1: ly + half,
+      x2: lx + lw - half,
+      y2: ly + lh - half,
+      rgb: fillRgb,
+      key
+    })
+  }
+  if ((state.pen.style & 0x0f) === 0) {
+    const penRgb = parseHexRgb(state.pen.color)
+    if (penRgb !== undefined) {
+      if (lh > sw) {
+        out.push(
+          { _tag: "rect", x1: lx - half, y1: ly + half, x2: lx + half, y2: ly + lh - half, rgb: penRgb, key },
+          {
+            _tag: "rect",
+            x1: lx + lw - half,
+            y1: ly + half,
+            x2: lx + lw + half,
+            y2: ly + lh - half,
+            rgb: penRgb,
+            key
+          }
+        )
+      }
+      if (lw > sw) {
+        out.push(
+          { _tag: "rect", x1: lx + half, y1: ly - half, x2: lx + lw - half, y2: ly + half, rgb: penRgb, key },
+          {
+            _tag: "rect",
+            x1: lx + half,
+            y1: ly + lh - half,
+            x2: lx + lw - half,
+            y2: ly + lh + half,
+            rgb: penRgb,
+            key
+          }
+        )
+      }
+    }
+  }
+  return out
+}
 
 const resolveBackdropRgb = (
   entries: ReadonlyArray<BackdropEntry>,
@@ -255,7 +346,12 @@ const resolveBackdropRgb = (
 ): number | undefined => {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!
-    if (e._tag === "unknown") return undefined
+    if (e._tag === "unknown") {
+      if (e.x1 === undefined || e.y1 === undefined || e.x2 === undefined || e.y2 === undefined) return undefined
+      if (e.key !== key) return undefined
+      if (e.x2 <= x1 || e.x1 >= x2 || e.y2 <= y1 || e.y1 >= y2) continue
+      return undefined
+    }
     if (e.key !== key) return undefined
     if (e.x2 <= x1 || e.x1 >= x2 || e.y2 <= y1 || e.y1 >= y2) continue
     if (e.x1 <= x1 && e.y1 <= y1 && e.x2 >= x2 && e.y2 >= y2) return e.rgb
@@ -843,9 +939,17 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   }
 
   const emfBackdrops: Array<BackdropEntry> = []
-  const emfBackdropKey = (): string => `${state.clipId ?? ""}|${state.maskId ?? ""}|${state.metaClips.length}`
+  const emfBackdropKey = (): string => {
+    const parts: Array<string> = [
+      `${state.clipId ?? ""}:${state.maskId ?? ""}:${state.clipOffX},${state.clipOffY}`
+    ]
+    for (const mc of state.metaClips) {
+      parts.push(`${mc.clipId ?? ""}:${mc.maskId ?? ""}:${mc.offX},${mc.offY}`)
+    }
+    return Arr.join(parts, "|")
+  }
 
-  const emit = (el: string, solid?: SolidRect) => {
+  const emit = (el: string, backdrop?: SolidRect | ReadonlyArray<BackdropEntry>) => {
     if (el === "") return
     let out = applyClipLayer(el, state.clipId, state.maskId, state.clipOffX, state.clipOffY)
     for (let i = state.metaClips.length - 1; i >= 0; i--) {
@@ -853,7 +957,18 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       out = applyClipLayer(out, mc.clipId, mc.maskId, mc.offX, mc.offY)
     }
     body.push(out)
-    emfBackdrops.push(solid !== undefined ? { _tag: "rect", ...solid, key: emfBackdropKey() } : { _tag: "unknown" })
+    if (backdrop === undefined) {
+      emfBackdrops.push({ _tag: "unknown" })
+    } else if ("x1" in backdrop) {
+      const key = emfBackdropKey()
+      emfBackdrops.push(
+        backdrop.rgb !== undefined
+          ? { _tag: "rect", x1: backdrop.x1, y1: backdrop.y1, x2: backdrop.x2, y2: backdrop.y2, rgb: backdrop.rgb, key }
+          : { _tag: "unknown", x1: backdrop.x1, y1: backdrop.y1, x2: backdrop.x2, y2: backdrop.y2, key }
+      )
+    } else {
+      for (const b of backdrop) emfBackdrops.push(b)
+    }
   }
 
   const resetMaskBounds = () => {
@@ -1565,10 +1680,12 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               }
             }
           } else if (rtype === 42) {
+            const halfSw = strokeWidthOf(state, minStroke) / 2
             emit(
               `<ellipse cx="${shown(lx + lw / 2)}" cy="${shown(ly + lh / 2)}" rx="${shown(lw / 2)}" ry="${
                 shown(lh / 2)
-              }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`
+              }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`,
+              { x1: lx - halfSw, y1: ly - halfSw, x2: lx + lw + halfSw, y2: ly + lh + halfSw }
             )
           } else {
             const sxAxis = Math.abs(state.m11 * (state.vex / (state.wex || 1)))
@@ -1580,14 +1697,15 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               ? Math.min(lh / 2, Math.abs(view.getInt32(off + 28, true)) * syAxis / 2)
               : 0
             const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
-            const solidRgb = rx === 0 && ry === 0 && state.brush.style !== 1
-              ? parseHexRgb(state.brush.color)
-              : undefined
+            const sw = strokeWidthOf(state, minStroke)
+            const backdrop = rx === 0 && ry === 0
+              ? rectBackdropEntries(lx, ly, lw, lh, sw, state, emfBackdropKey())
+              : { x1: lx - sw / 2, y1: ly - sw / 2, x2: lx + lw + sw / 2, y2: ly + lh + sw / 2 }
             emit(
               `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
                 fillAttrs(state)
               }${strokeAttrs(state, minStroke)}/>`,
-              solidRgb !== undefined ? { x1: lx, y1: ly, x2: lx + lw, y2: ly + lh, rgb: solidRgb } : undefined
+              backdrop
             )
           }
         }
@@ -4229,7 +4347,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       state.hasWindowExt ? `${state.wx},${state.wy},${state.wex},${state.wey}` : `${state.wx},${state.wy}`
     }`
 
-  const emit = (el: string, solid?: SolidRect) => {
+  const emit = (el: string, backdrop?: SolidRect | ReadonlyArray<BackdropEntry>) => {
     if (el !== "") {
       const win = state.hasWindowExt && state.wex !== 0 && state.wey !== 0
         ? { wx: state.wx, wy: state.wy, wex: state.wex, wey: state.wey }
@@ -4237,7 +4355,26 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
       if (win !== undefined) lastWin = win
       else hasUnwindowedDraw = true
       body.push({ el, win, org: [state.wx, state.wy], clipId: state.clipId })
-      wmfBackdrops.push(solid !== undefined ? { _tag: "rect", ...solid, key: wmfBackdropKey() } : { _tag: "unknown" })
+      if (backdrop === undefined) {
+        wmfBackdrops.push({ _tag: "unknown" })
+      } else if ("x1" in backdrop) {
+        const key = wmfBackdropKey()
+        wmfBackdrops.push(
+          backdrop.rgb !== undefined
+            ? {
+              _tag: "rect",
+              x1: backdrop.x1,
+              y1: backdrop.y1,
+              x2: backdrop.x2,
+              y2: backdrop.y2,
+              rgb: backdrop.rgb,
+              key
+            }
+            : { _tag: "unknown", x1: backdrop.x1, y1: backdrop.y1, x2: backdrop.x2, y2: backdrop.y2, key }
+        )
+      } else {
+        for (const b of backdrop) wmfBackdrops.push(b)
+      }
     }
   }
 
@@ -4452,21 +4589,24 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const lw = Math.abs(x2 - x1)
           const lh = Math.abs(y2 - y1)
           if (rfunc === 0x0418) {
+            const halfSw = strokeWidthOf(state, minStroke) / 2
             emit(
               `<ellipse cx="${shown(lx + lw / 2)}" cy="${shown(ly + lh / 2)}" rx="${shown(lw / 2)}" ry="${
                 shown(lh / 2)
-              }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`
+              }"${fillAttrs(state)}${strokeAttrs(state, minStroke)}/>`,
+              { x1: lx - halfSw, y1: ly - halfSw, x2: lx + lw + halfSw, y2: ly + lh + halfSw }
             )
           } else {
             const round = rx > 0 || ry > 0 ? ` rx="${shown(rx)}" ry="${shown(ry)}"` : ""
-            const solidRgb = rx === 0 && ry === 0 && state.brush.style !== 1
-              ? parseHexRgb(state.brush.color)
-              : undefined
+            const sw = strokeWidthOf(state, minStroke)
+            const backdrop = rx === 0 && ry === 0
+              ? rectBackdropEntries(lx, ly, lw, lh, sw, state, wmfBackdropKey())
+              : { x1: lx - sw / 2, y1: ly - sw / 2, x2: lx + lw + sw / 2, y2: ly + lh + sw / 2 }
             emit(
               `<rect x="${shown(lx)}" y="${shown(ly)}" width="${shown(lw)}" height="${shown(lh)}"${round}${
                 fillAttrs(state)
               }${strokeAttrs(state, minStroke)}/>`,
-              solidRgb !== undefined ? { x1: lx, y1: ly, x2: lx + lw, y2: ly + lh, rgb: solidRgb } : undefined
+              backdrop
             )
           }
         }
