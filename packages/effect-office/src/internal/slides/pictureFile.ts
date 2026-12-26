@@ -1342,6 +1342,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (depth !== 0) return undefined
     return { inner: Str.slice(openIdx + 1, j - 1)(s), end: j }
   }
+  const svgDirectChildTags = new Set<string>()
+  const svgDescendantTags = new Set<string>()
   const asciiLower = (s: string): string => {
     const out: Array<string> = []
     for (let k = 0; k < s.length; k++) {
@@ -1362,14 +1364,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         } else break
       }
     }
+    const skipCommentsOnly = (): void => {
+      while (i + 1 < n && raw[i] === "/" && raw[i + 1] === "*") {
+        const end = findAfter(raw, "*/", i + 2)
+        i = end < 0 ? n : end + 2
+      }
+    }
     const readUnsignedInt = (): number | undefined => {
       const m = /^\d+/.exec(Str.slice(i)(raw))
       if (m === null) return undefined
       i += m[0].length
       return Number(m[0])
     }
-    const parseTrailingB = (a: number): readonly [number, number] | undefined => {
+    const parseTrailingB = (a: number, pendingSign?: number): readonly [number, number] | undefined => {
       skip()
+      if (pendingSign !== undefined) {
+        const bVal = readUnsignedInt()
+        if (bVal === undefined) return undefined
+        skip()
+        return i === n ? [a, pendingSign * bVal] : undefined
+      }
       if (i === n) return [a, 0]
       const signCh = raw[i]!
       if (signCh !== "+" && signCh !== "-") return undefined
@@ -1384,7 +1398,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     skip()
     if (i >= n) return undefined
     const ch = raw[i]!
-    // Leading ident (odd, even, n, -n, n-B, -n-B, or escaped e.g. \6f dd)
+    // Leading ident (odd, even, n, -n, n-, -n-, n-B, -n-B, or escaped e.g. \6f dd)
     if (/[a-zA-Z_-]/.test(ch) || ch === "\\" || ch > "\u007f") {
       if (ch === "-" && i + 1 < n && raw[i + 1]! >= "0" && raw[i + 1]! <= "9") {
         // Signed negative integer or -An+B (handled below)
@@ -1403,6 +1417,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         }
         if (low === "n") return parseTrailingB(1)
         if (low === "-n") return parseTrailingB(-1)
+        if (low === "n-") return parseTrailingB(1, -1)
+        if (low === "-n-") return parseTrailingB(-1, -1)
         const nDash = /^(-?)n-(\d+)$/.exec(low)
         if (nDash !== null) {
           skip()
@@ -1411,21 +1427,28 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         return undefined
       }
     }
-    // Leading '+' followed directly by 'n' or escaped '\6e'
-    if (ch === "+" && i + 1 < n && (/[a-zA-Z_]/.test(raw[i + 1]!) || raw[i + 1] === "\\")) {
-      const id = readCssIdent(raw, i + 1)
-      if (id === undefined) return undefined
-      i = id.end
-      const low = Str.toLowerCase(id.ident)
-      if (low === "n") return parseTrailingB(1)
-      const nDash = /^n-(\d+)$/.exec(low)
-      if (nDash !== null) {
-        skip()
-        return i === n ? [1, -Number(nDash[1]!)] : undefined
+    // Leading '+' followed directly (or after comments) by 'n' or escaped '\6e'
+    if (ch === "+") {
+      const saved = i
+      i++
+      skipCommentsOnly()
+      if (i < n && (/[a-zA-Z_]/.test(raw[i]!) || raw[i] === "\\")) {
+        const id = readCssIdent(raw, i)
+        if (id === undefined) return undefined
+        i = id.end
+        const low = Str.toLowerCase(id.ident)
+        if (low === "n") return parseTrailingB(1)
+        if (low === "n-") return parseTrailingB(1, -1)
+        const nDash = /^n-(\d+)$/.exec(low)
+        if (nDash !== null) {
+          skip()
+          return i === n ? [1, -Number(nDash[1]!)] : undefined
+        }
+        return undefined
       }
-      return undefined
+      i = saved
     }
-    // Signed integer or dimension <signed-int>n / <signed-int>n-<uint>
+    // Signed integer or dimension <signed-int>n / <signed-int>n- / <signed-int>n-<uint>
     let sign = 1
     if (ch === "+" || ch === "-") {
       sign = ch === "-" ? -1 : 1
@@ -1439,6 +1462,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       i = unitId.end
       const uLow = Str.toLowerCase(unitId.ident)
       if (uLow === "n") return parseTrailingB(sign * num)
+      if (uLow === "n-") return parseTrailingB(sign * num, -1)
       const nDash = /^n-(\d+)$/.exec(uLow)
       if (nDash !== null) {
         skip()
@@ -1458,21 +1482,31 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   const splitNthOf = (inner: string): { readonly anb: string; readonly ofSel: string | undefined } => {
     let i = 0
     const n = inner.length
+    let afterSep = false
     while (i < n) {
       const ch = inner[i]!
       if (ch === "/" && i + 1 < n && inner[i + 1] === "*") {
         const end = findAfter(inner, "*/", i + 2)
         i = end < 0 ? n : end + 2
+        afterSep = true
       } else if (isCssWs(ch)) {
-        const wsStart = i
-        while (i < n && isCssWs(inner[i]!)) i++
+        i++
+        afterSep = true
+      } else if (afterSep && (/[a-zA-Z_-]/.test(ch) || ch === "\\")) {
+        const id = readCssIdent(inner, i)
         if (
-          i + 2 <= n && Str.toLowerCase(Str.slice(i, i + 2)(inner)) === "of" && (i + 2 === n || isCssWs(inner[i + 2]!))
+          id !== undefined && Str.toLowerCase(id.ident) === "of" && (
+            id.end === n || isCssWs(inner[id.end]!) ||
+            (id.end + 1 < n && inner[id.end] === "/" && inner[id.end + 1] === "*")
+          )
         ) {
-          return { anb: Str.slice(0, wsStart)(inner), ofSel: Str.slice(i + 2)(inner) }
+          return { anb: Str.slice(0, i)(inner), ofSel: Str.slice(id.end)(inner) }
         }
+        i = id !== undefined ? id.end : i + 1
+        afterSep = false
       } else {
         i++
+        afterSep = false
       }
     }
     return { anb: inner, ofSel: undefined }
@@ -1910,6 +1944,43 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           hasSub = true
           i = paren.end
           matchedAny = true
+        } else if (pName === "has" && isFunc) {
+          const paren = readBalancedParens(selRaw, p.end)
+          if (paren === undefined) return { _tag: "nomatch" }
+          let maxValidSpec: readonly [number, number, number] = [0, 0, 0]
+          let anyMatch = false
+          let anyUnknown = false
+          for (const arg of splitCssSelectors(paren.inner)) {
+            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, true, true, true)
+            if (argSpec === undefined) return { _tag: "nomatch" }
+            if (
+              argSpec[0] > maxValidSpec[0] ||
+              (argSpec[0] === maxValidSpec[0] &&
+                (argSpec[1] > maxValidSpec[1] || (argSpec[1] === maxValidSpec[1] && argSpec[2] > maxValidSpec[2])))
+            ) {
+              maxValidSpec = argSpec
+            }
+            const trimmed = trimCssSep(stripCssComments(arg, " "))
+            const directM = /^>[ \t\r\n\f]*([a-zA-Z_][a-zA-Z0-9_-]*)$/.exec(trimmed)
+            const descM = /^([a-zA-Z_][a-zA-Z0-9_-]*)$/.exec(trimmed)
+            if (directM !== null) {
+              if (svgDirectChildTags.has(directM[1]!)) anyMatch = true
+            } else if (descM !== null) {
+              if (svgDescendantTags.has(descM[1]!)) anyMatch = true
+            } else {
+              anyUnknown = true
+            }
+          }
+          if (!anyMatch) {
+            if (anyUnknown) hasUnknown = true
+            else return { _tag: "nomatch" }
+          }
+          ids += maxValidSpec[0]
+          cls += maxValidSpec[1]
+          types += maxValidSpec[2]
+          hasSub = true
+          i = paren.end
+          matchedAny = true
         } else if (isFunc) {
           const paren = readBalancedParens(selRaw, p.end)
           if (paren === undefined) return { _tag: "nomatch" }
@@ -2186,7 +2257,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             if (ofSel !== undefined) {
               let maxS: readonly [number, number, number] = [0, 0, 0]
               for (const arg of splitCssSelectors(ofSel)) {
-                const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, inHas)
+                const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, inHas, true)
                 if (s === undefined) return undefined
                 if (
                   s[0] > maxS[0] || (s[0] === maxS[0] && (s[1] > maxS[1] || (s[1] === maxS[1] && s[2] > maxS[2])))
@@ -2595,6 +2666,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return { defaultNs, prefixes: prefixes ?? parent.prefixes }
   }
+  const collectedStyles: Array<string> = []
   let scanPos = 0
   const headLen = head.length
   while (scanPos < headLen) {
@@ -2644,6 +2716,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let k = tagEnd - 1
     while (k > lt && isCssWs(head[k]!)) k--
     const selfClosing = k > lt && head[k] === "/"
+    const elemNameMatch = /^<(?:[^ \t\r\n/>"'<:]+:)?([^ \t\r\n/>"'<:]+)/.exec(openTagStr)
+    if (elemNameMatch !== null) {
+      const localName = elemNameMatch[1]!
+      if (nsStack.length === 2) svgDirectChildTags.add(localName)
+      if (nsStack.length >= 2) svgDescendantTags.add(localName)
+    }
     if (openMatch === null) {
       if (!selfClosing) {
         const spIdx = /[ \t\r\n/>]/.exec(Str.slice(1)(openTagStr))
@@ -2730,8 +2808,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const mediaVal = decodeXmlChars(styleMediaAttr) ?? ""
       if (!matchesCssMedia(mediaVal)) continue
     }
-    parseStyleSheet(Arr.join(bodyParts, ""))
+    collectedStyles.push(Arr.join(bodyParts, ""))
   }
+  for (const sheet of collectedStyles) parseStyleSheet(sheet)
   const styleDecoded = decodeXmlChars(styleAttr)
   if (styleDecoded !== undefined) applyCssDeclBlock(styleDecoded, 1, [0, 0, 0])
   const stripAttrComments = (s: string): string => {

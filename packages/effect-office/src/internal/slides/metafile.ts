@@ -5421,11 +5421,22 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   if (body.length === 0) return undefined
   const resolvedWmfClips = new Map<string, readonly [number, number, number, number]>()
   const wmfMaskIds = new Set<string>()
-  const maskPad = Math.max(vbW, vbH, 100) * 4
-  const mX = vbX - maskPad
-  const mY = vbY - maskPad
-  const mW = vbW + maskPad * 2
-  const mH = vbH + maskPad * 2
+  let totalOffX = 0
+  let totalOffY = 0
+  for (const clip of wmfClips) {
+    if (clip.kind === "offset") {
+      const sx = clip.win !== undefined ? (hasViewportTransform ? clip.win.vex / clip.win.wex : vbW / clip.win.wex) : 1
+      const sy = clip.win !== undefined ? (hasViewportTransform ? clip.win.vey / clip.win.wey : vbH / clip.win.wey) : 1
+      totalOffX += Math.abs(clip.dx * sx)
+      totalOffY += Math.abs(clip.dy * sy)
+    }
+  }
+  const maskPadX = Math.max(vbW, vbH, 100) * 4 + totalOffX * 2
+  const maskPadY = Math.max(vbW, vbH, 100) * 4 + totalOffY * 2
+  const mX = vbX - maskPadX
+  const mY = vbY - maskPadY
+  const mW = vbW + maskPadX * 2
+  const mH = vbH + maskPadY * 2
   const mapWmfClipRect = (
     l: number,
     t: number,
