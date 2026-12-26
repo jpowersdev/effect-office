@@ -4676,24 +4676,23 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     oldVx: number,
     oldVy: number,
     oldVex: number,
-    oldVey: number,
-    oldHasViewport: boolean
+    oldVey: number
   ): void => {
     if (state.clipRect === undefined) return
     if (oldWex === 0 || oldWey === 0 || state.wex === 0 || state.wey === 0) {
       state.clipRect = undefined
       return
     }
-    const oldSx = oldHasViewport ? oldVex / oldWex : 1 / oldWex
-    const oldSy = oldHasViewport ? oldVey / oldWey : 1 / oldWey
+    const oldSx = hasViewportTransform ? oldVex / oldWex : 1 / oldWex
+    const oldSy = hasViewportTransform ? oldVey / oldWey : 1 / oldWey
     const newSx = hasViewportTransform ? state.vex / state.wex : 1 / state.wex
     const newSy = hasViewportTransform ? state.vey / state.wey : 1 / state.wey
     if (oldSx === 0 || oldSy === 0 || newSx === 0 || newSy === 0) {
       state.clipRect = undefined
       return
     }
-    const oVx = oldHasViewport ? oldVx : 0
-    const oVy = oldHasViewport ? oldVy : 0
+    const oVx = hasViewportTransform ? oldVx : 0
+    const oVy = hasViewportTransform ? oldVy : 0
     const nVx = hasViewportTransform ? state.vx : 0
     const nVy = hasViewportTransform ? state.vy : 0
     const mapX = (x: number): number => ((x - oldWx) * oldSx + oVx - nVx) / newSx + state.wx
@@ -4748,7 +4747,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wy = view.getInt16(p, true)
           state.wx = view.getInt16(p + 2, true)
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, hasViewportTransform)
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020f: // META_OFFSETWINDOWORG
@@ -4756,7 +4755,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wy += view.getInt16(p, true)
           state.wx += view.getInt16(p + 2, true)
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, hasViewportTransform)
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020c: // META_SETWINDOWEXT
@@ -4769,38 +4768,35 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.vex = state.wex
           }
           state.hasWindowExt = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, hasViewportTransform)
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020d: // META_SETVIEWPORTORG
         if (rsize >= 10) {
           const { vex, vey, vx, vy, wex, wey, wx, wy } = state
-          const oldHv = hasViewportTransform
           state.vy = view.getInt16(p, true)
           state.vx = view.getInt16(p + 2, true)
           hasViewportTransform = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, oldHv)
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x0211: // META_OFFSETVIEWPORTORG
         if (rsize >= 10) {
           const { vex, vey, vx, vy, wex, wey, wx, wy } = state
-          const oldHv = hasViewportTransform
           state.vy += view.getInt16(p, true)
           state.vx += view.getInt16(p + 2, true)
           hasViewportTransform = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, oldHv)
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020e: // META_SETVIEWPORTEXT
         if (rsize >= 10) {
           const { vex, vey, vx, vy, wex, wey, wx, wy } = state
-          const oldHv = hasViewportTransform
           state.vey = view.getInt16(p, true)
           state.vex = view.getInt16(p + 2, true)
           state.hasViewportExt = true
           hasViewportTransform = true
-          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, oldHv)
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x0412: // META_SCALEVIEWPORTEXT
@@ -4811,12 +4807,11 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const xn = view.getInt16(p + 6, true)
           if (xd !== 0 && yd !== 0) {
             const { vex, vey, vx, vy, wex, wey, wx, wy } = state
-            const oldHv = hasViewportTransform
             state.vex = Math.trunc(state.vex * xn / xd)
             state.vey = Math.trunc(state.vey * yn / yd)
             state.hasViewportExt = true
             hasViewportTransform = true
-            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, oldHv)
+            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
           }
         }
         break
@@ -4834,7 +4829,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
               state.vex = state.wex
               state.vey = state.wey
             }
-            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey, hasViewportTransform)
+            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
           }
         }
         break
