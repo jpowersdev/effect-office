@@ -293,4 +293,78 @@ describe("ui", () => {
         s.expect(Locator.attr("data-office-contact-org", "true")).toHaveText("Compiler Lab")
       }).pipe(Effect.scoped))
   })
+
+  describe("opt-in editors", () => {
+    it.effect("edits slide notes, workbook cells, email replies, calendar todos, and contacts", () =>
+      Effect.gen(function*() {
+        // SlideViewer notes editor
+        const slideScene = yield* Scene.make(Ui.SlideViewer, {
+          slides: [{ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>`, width: 10, height: 10 }],
+          editableNotes: true
+        })
+        slideScene.click("Show notes")
+          .fire(Locator.attr("data-office-slide-notes-editor", "true"), "input", { value: "Updated notes" })
+          .click("Save notes")
+          .emitted(Ui.SlideViewerEvents.EditedNotes({ index: 0, notes: "Updated notes" }))
+
+        // WorkbookViewer formula bar editor
+        const wbScene = yield* Scene.make(Ui.WorkbookViewer, {
+          sheets: [{ name: "Sheet1", rows: [[{ display: "10", type: "number" }]] }],
+          editable: true
+        })
+        wbScene.click(Locator.and(Locator.tag("td"), Locator.text("10")))
+          .emitted(Ui.WorkbookViewerEvents.SelectedCell({
+            sheet: "Sheet1",
+            address: "A1",
+            row: 0,
+            col: 0,
+            display: "10"
+          }))
+          .fire(Locator.attr("data-office-cell-editor", "true"), "input", { value: "=SUM(1,2)" })
+          .click("Apply")
+          .emitted(Ui.WorkbookViewerEvents.EditedCell({
+            sheet: "Sheet1",
+            address: "A1",
+            row: 0,
+            col: 0,
+            value: "=SUM(1,2)"
+          }))
+
+        // EmailViewer reply composer
+        const emailScene = yield* Scene.make(Ui.EmailViewer, {
+          messages: [{ id: "m-1", subject: "Hello", text: "Hi" }],
+          allowReply: true
+        })
+        emailScene.click("Reply")
+          .fire(Locator.attr("data-office-email-reply-input", "true"), "input", { value: "Thanks!" })
+          .click("Send reply")
+          .emitted(Ui.EmailViewerEvents.SentReply({ messageIndex: 0, id: "m-1", body: "Thanks!" }))
+
+        // CalendarViewer todo toggle
+        const calScene = yield* Scene.make(Ui.CalendarViewer, {
+          events: [],
+          todos: [{ id: "t-1", summary: "Ship 0.14.0", status: "NEEDS-ACTION" }],
+          editable: true
+        })
+        calScene.click(Locator.attr("data-office-todo-toggle", "t-1"))
+          .emitted(Ui.CalendarViewerEvents.ToggledTodo({ index: 0, id: "t-1", completed: true }))
+
+        // ContactViewer inline editor
+        const contactScene = yield* Scene.make(Ui.ContactViewer, {
+          contacts: [{ id: "c-1", fullName: "Ada", title: "Engineer", organization: "Lab" }],
+          editable: true
+        })
+        contactScene.click("Edit contact")
+          .fire(Locator.attr("data-office-contact-edit-title", "true"), "input", { value: "Lead Engineer" })
+          .click("Save contact")
+          .emitted(Ui.ContactViewerEvents.EditedContact({
+            index: 0,
+            id: "c-1",
+            fullName: "Ada",
+            title: "Lead Engineer",
+            organization: "Lab",
+            note: ""
+          }))
+      }).pipe(Effect.scoped))
+  })
 })
