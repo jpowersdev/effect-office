@@ -898,6 +898,73 @@ const evalCssMathPx = (
     const mant = Number(scaled) * Math.pow(2, -54)
     return Math.log2(mant) + exp2
   }
+  const exactSign = (node: MathAst): -1 | 0 | 1 | undefined => {
+    const ec = evalConst(node)
+    if (ec !== undefined) return ec[0] > 0n ? 1 : ec[0] < 0n ? -1 : 0
+    if (node._tag === "bin" && (node.op === "*" || node.op === "/")) {
+      const sl = exactSign(node.left)
+      const sr = exactSign(node.right)
+      if (sl !== undefined && sr !== undefined && sl !== 0 && sr !== 0) return (sl * sr) as -1 | 1
+      return undefined
+    }
+    if (node._tag === "v4fn") {
+      if (node.name === "abs") {
+        const s = exactSign(node.args[0]!)
+        return s === undefined ? undefined : s === 0 ? 0 : 1
+      }
+      if (node.name === "exp") {
+        const fv = evalFloatChild(node.args[0]!)
+        return Number.isNaN(fv) ? undefined : fv === -Infinity ? 0 : 1
+      }
+      if (node.name === "sqrt") {
+        const s = exactSign(node.args[0]!)
+        return s === 1 ? 1 : s === 0 ? 0 : undefined
+      }
+      if (node.name === "hypot") {
+        let anyNonZero = false
+        for (const ha of node.args) {
+          const s = exactSign(ha)
+          if (s === undefined) {
+            const fv = evalFloatChild(ha)
+            if (Number.isNaN(fv)) return undefined
+            if (fv !== 0) anyNonZero = true
+          } else if (s !== 0) {
+            anyNonZero = true
+          }
+        }
+        return anyNonZero ? 1 : 0
+      }
+      if (node.name === "pow") {
+        const ea = evalConst(node.args[0]!)
+        const eb = evalConst(node.args[1]!)
+        const fv1 = evalFloatChild(node.args[1]!)
+        if (Number.isNaN(fv1)) return undefined
+        if (ea !== undefined && ea[0] !== 0n && Number.isFinite(fv1)) {
+          if (ea[0] > 0n) return 1
+          if (eb !== undefined) {
+            if (eb[1] !== 1n) return undefined
+            return (eb[0] & 1n) === 1n ? -1 : 1
+          }
+        }
+        return undefined
+      }
+      if (node.name === "log") {
+        const ea = evalConst(node.args[0]!)
+        if (ea !== undefined && ea[0] > 0n) {
+          if (ea[0] === ea[1]) return 0
+          const sA: -1 | 1 = ea[0] > ea[1] ? 1 : -1
+          if (node.args[1] === undefined) return sA
+          const eb = evalConst(node.args[1]!)
+          if (eb !== undefined && eb[0] > 0n && eb[0] !== eb[1]) {
+            const sB: -1 | 1 = eb[0] > eb[1] ? 1 : -1
+            return (sA * sB) as -1 | 1
+          }
+        }
+        return undefined
+      }
+    }
+    return undefined
+  }
   const minNormal = 2.2250738585072014e-308
   const evalFloatUncached = (node: MathAst): number => {
     if (node._tag === "num") return node.negZero === true ? -0 : ratToSignedNumber(node.rat)
@@ -965,35 +1032,8 @@ const evalCssMathPx = (
           return Math.abs(v0)
         case "sign": {
           if (v0 === 0) {
-            const arg0 = node.args[0]!
-            if (arg0._tag === "v4fn") {
-              if (arg0.name === "hypot") {
-                let anyNonZero = false
-                let anyNaN = false
-                for (const ha of arg0.args) {
-                  const ea = evalConst(ha)
-                  if (ea !== undefined) {
-                    if (ea[0] !== 0n) anyNonZero = true
-                  } else if (Number.isNaN(evalFloatChild(ha))) {
-                    anyNaN = true
-                  } else if (evalFloatChild(ha) !== 0) {
-                    anyNonZero = true
-                  }
-                }
-                if (anyNaN) return NaN
-                if (anyNonZero) return 1
-              } else if (arg0.name === "sqrt") {
-                const ea = evalConst(arg0.args[0]!)
-                if (ea !== undefined && ea[0] > 0n) return 1
-              } else if (arg0.name === "pow") {
-                const ea = evalConst(arg0.args[0]!)
-                const ev1 = evalFloatChild(arg0.args[1]!)
-                if (ea !== undefined && ea[0] > 0n && Number.isFinite(ev1)) return 1
-              } else if (arg0.name === "exp") {
-                const ev0 = evalFloatChild(arg0.args[0]!)
-                if (Number.isFinite(ev0)) return 1
-              }
-            }
+            const es = exactSign(node.args[0]!)
+            if (es !== undefined && es !== 0) return es
             return v0
           }
           return Number.isNaN(v0) ? v0 : v0 > 0 ? 1 : -1
@@ -1088,9 +1128,10 @@ const evalCssMathPx = (
             }
           }
           if (v0 < 0 || Number.isNaN(v0)) return NaN
-          if (v0 === 0) return -Infinity
+          const baseLt1 = v1 !== undefined && (eb !== undefined ? eb[0] < eb[1] : v1 < 1)
+          if (v0 === 0) return baseLt1 ? Infinity : -Infinity
           if (v0 === 1) return 0
-          if (v0 === Infinity) return Infinity
+          if (v0 === Infinity) return baseLt1 ? -Infinity : Infinity
           if (v1 === undefined) return Math.log(v0)
           const lnB = eb !== undefined && (v1 < minNormal || !Number.isFinite(v1))
             ? ratLog2(eb) * Math.LN2
@@ -1174,6 +1215,10 @@ const evalCssMathPx = (
         if (node.name === "sqrt" && (evalConst(node.args[0]!)?.[0] ?? 0n) > 0n) return undefined
         if (node.name === "pow" && (evalConst(node.args[0]!)?.[0] ?? 0n) !== 0n) return undefined
         if (node.name === "exp" && Number.isFinite(evalFloat(node.args[0]!))) return undefined
+        if (node.name === "log") {
+          const ea = evalConst(node.args[0]!)
+          if (ea !== undefined && ea[0] > 0n && ea[0] !== ea[1]) return undefined
+        }
       }
       return parseDecimalRat(fv.toString(), false)
     }
