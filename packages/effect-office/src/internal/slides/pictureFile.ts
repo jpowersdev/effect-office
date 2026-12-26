@@ -1910,6 +1910,69 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return false
   }
+  const parseDirArg = (inner: string): string | undefined => {
+    const n = inner.length
+    let i = 0
+    const skipWsComm = (): void => {
+      while (i < n) {
+        if (isCssWs(inner[i]!)) i++
+        else if (inner[i] === "/" && i + 1 < n && inner[i + 1] === "*") {
+          const end = findAfter(inner, "*/", i + 2)
+          i = end < 0 ? n : end + 2
+        } else break
+      }
+    }
+    skipWsComm()
+    if (i >= n) return undefined
+    const id = readCssIdent(inner, i)
+    if (id === undefined) return undefined
+    i = id.end
+    skipWsComm()
+    return i === n ? Str.toLowerCase(id.ident) : undefined
+  }
+  const getNodeDir = (node: SvgDomNode): "ltr" | "rtl" => {
+    let cur: SvgDomNode | undefined = node
+    while (cur !== undefined) {
+      if (cur.ns === "http://www.w3.org/1999/xhtml") {
+        const d = cur.attrs.get("dir")
+        if (d !== undefined) {
+          const dl = asciiLower(trimCssSep(d))
+          if (dl === "rtl") return "rtl"
+          if (dl === "ltr") return "ltr"
+        }
+      }
+      cur = cur.parent
+    }
+    return "ltr"
+  }
+  const staticFalseSvgPseudoClasses: ReadonlySet<string> = new Set([
+    "hover",
+    "active",
+    "focus",
+    "focus-visible",
+    "focus-within",
+    "local-link",
+    "target",
+    "target-within",
+    "enabled",
+    "disabled",
+    "checked",
+    "indeterminate",
+    "default",
+    "valid",
+    "invalid",
+    "in-range",
+    "out-of-range",
+    "required",
+    "optional",
+    "read-write",
+    "placeholder-shown",
+    "autofill",
+    "fullscreen",
+    "modal",
+    "picture-in-picture"
+  ])
+  const staticTrueSvgPseudoClasses: ReadonlySet<string> = new Set(["defined", "read-only"])
   const getSiblings = (
     node: SvgDomNode
   ): { readonly siblings: ReadonlyArray<SvgDomNode>; readonly truncated: boolean } =>
@@ -2023,7 +2086,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             let subMatch = false
             let subUnknown = false
             for (const arg of splitCssSelectors(paren.inner)) {
-              if (isInvalidCssSelector(arg, cssNsPrefixes)) continue
+              if (validateAndMeasureCssSelector(arg, cssNsPrefixes, 1, false, true, true) === undefined) continue
               const r = evalComplexOnNode(node, arg, defaultCssNs, cssNsPrefixes, depth + 1)
               if (r === "match") {
                 subMatch = true
@@ -2053,7 +2116,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
                 const matchOf = (cand: SvgDomNode): "match" | "nomatch" | "unknown" => {
                   let u = false
                   for (const a of ofArgs) {
-                    const r = evalComplexOnNode(cand, a, defaultCssNs, cssNsPrefixes, depth + 1, true)
+                    const r = evalComplexOnNode(cand, a, defaultCssNs, cssNsPrefixes, depth + 1, enforceDefaultNs)
                     if (r === "match") return "match"
                     if (r === "unknown") u = true
                   }
@@ -2109,6 +2172,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             }
           } else if (pName === "lang") {
             if (!matchesLangSelector(node, paren.inner)) return "nomatch"
+          } else if (pName === "dir") {
+            const d = parseDirArg(paren.inner)
+            if (d === undefined || d !== getNodeDir(node)) return "nomatch"
           } else {
             hasUnknown = true
           }
@@ -2178,8 +2244,11 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (!isSvgLink(node)) return "nomatch"
           i = p.end
           matchedAny = true
-        } else if (pName === "visited") {
+        } else if (pName === "visited" || staticFalseSvgPseudoClasses.has(pName)) {
           return "nomatch"
+        } else if (staticTrueSvgPseudoClasses.has(pName)) {
+          i = p.end
+          matchedAny = true
         } else {
           hasUnknown = true
           i = p.end
@@ -2577,7 +2646,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             let anyOfUnknown = false
             let maxOfSpec: readonly [number, number, number] = [0, 0, 0]
             for (const arg of splitCssSelectors(ofSel)) {
-              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+              const s = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, false, true)
               if (s === undefined) return { _tag: "nomatch" }
               if (
                 s[0] > maxOfSpec[0] ||
@@ -2585,7 +2654,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
               ) {
                 maxOfSpec = s
               }
-              const r = evalRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1, true)
+              const r = evalRootSelector(arg, defaultCssNs, cssNsPrefixes, nesting + 1, enforceDefaultNs)
               if (r._tag === "match") anyOfMatch = true
               else if (r._tag === "unknown") anyOfUnknown = true
             }
@@ -2607,7 +2676,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           let anyUnknown = false
           let maxValidSpec: readonly [number, number, number] = [0, 0, 0]
           for (const arg of splitCssSelectors(paren.inner)) {
-            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, false, true)
             if (argSpec === undefined) continue
             if (
               argSpec[0] > maxValidSpec[0] ||
@@ -2640,7 +2709,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           let maxValidSpec: readonly [number, number, number] = [0, 0, 0]
           let anyUnknown = false
           for (const arg of splitCssSelectors(paren.inner)) {
-            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1)
+            const argSpec = validateAndMeasureCssSelector(arg, cssNsPrefixes, nesting + 1, false, false, true)
             if (argSpec === undefined) return { _tag: "nomatch" }
             if (
               argSpec[0] > maxValidSpec[0] ||
@@ -2697,11 +2766,27 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           hasSub = true
           i = p.end
           matchedAny = true
-        } else if (!isFunc && (pName === "any-link" || pName === "link" || pName === "visited")) {
+        } else if (
+          !isFunc &&
+          (pName === "any-link" || pName === "link" || pName === "visited" || staticFalseSvgPseudoClasses.has(pName))
+        ) {
           return { _tag: "nomatch" }
+        } else if (!isFunc && staticTrueSvgPseudoClasses.has(pName)) {
+          cls++
+          hasSub = true
+          i = p.end
+          matchedAny = true
         } else if (isFunc && pName === "lang") {
           const paren = readBalancedParens(selRaw, p.end)
           if (paren === undefined || !matchesLangSelector(svgDomRoot, paren.inner)) return { _tag: "nomatch" }
+          cls++
+          hasSub = true
+          i = paren.end
+          matchedAny = true
+        } else if (isFunc && pName === "dir") {
+          const paren = readBalancedParens(selRaw, p.end)
+          const d = paren !== undefined ? parseDirArg(paren.inner) : undefined
+          if (paren === undefined || d === undefined || d !== getNodeDir(svgDomRoot)) return { _tag: "nomatch" }
           cls++
           hasSub = true
           i = paren.end
@@ -2998,6 +3083,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             }
           } else if (pName === "lang") {
             if (parseLangRanges(paren.inner) === undefined) return undefined
+            cls++
+          } else if (pName === "dir") {
+            if (parseDirArg(paren.inner) === undefined) return undefined
             cls++
           } else {
             if (isDouble) types++
