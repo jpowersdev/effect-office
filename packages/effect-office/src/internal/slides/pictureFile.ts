@@ -1139,12 +1139,17 @@ const evalCssMathPx = (
         node.name === "rem"
       ) {
         const exactArgs: Array<Rat> = []
+        let allExact = true
         for (const a of node.args) {
           const ea = evalConst(a)
-          if (ea === undefined) return undefined
+          if (ea === undefined) {
+            allExact = false
+            break
+          }
           exactArgs.push(ea)
         }
-        return evalExactV4(node.name, node.strategy, exactArgs)
+        if (allExact) return evalExactV4(node.name, node.strategy, exactArgs)
+        return undefined
       }
       if (node.name === "hypot" || node.name === "sqrt" || node.name === "pow" || node.name === "log") {
         const exactArgs: Array<Rat> = []
@@ -1164,6 +1169,12 @@ const evalCssMathPx = (
       }
       const fv = evalFloat(node)
       if (!Number.isFinite(fv)) return undefined
+      if (fv === 0) {
+        if (node.name === "hypot" && Arr.some(node.args, (a) => (evalConst(a)?.[0] ?? 0n) !== 0n)) return undefined
+        if (node.name === "sqrt" && (evalConst(node.args[0]!)?.[0] ?? 0n) > 0n) return undefined
+        if (node.name === "pow" && (evalConst(node.args[0]!)?.[0] ?? 0n) !== 0n) return undefined
+        if (node.name === "exp" && Number.isFinite(evalFloat(node.args[0]!))) return undefined
+      }
       return parseDecimalRat(fv.toString(), false)
     }
     if (node._tag === "bin") {
