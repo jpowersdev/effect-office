@@ -1328,11 +1328,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let cls = 0
     let types = 0
     let matchedAny = false
+    let hasExplicitNs = false
     while (i < n) {
       const ch = selRaw[i]!
       if (isCssWs(ch)) {
         skipWsAndComments()
-        return i === n && matchedAny ? [ids, cls, types] : undefined
+        if (i !== n || !matchedAny) return undefined
+        if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return undefined
+        return [ids, cls, types]
       }
       if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
         const end = findAfter(selRaw, "*/", i + 2)
@@ -1342,6 +1345,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       if (ch === "*") {
         if (i + 1 < n && selRaw[i + 1] === "|") {
+          hasExplicitNs = true
           i += 2
           if (i < n && selRaw[i] === "*") {
             i++
@@ -1383,6 +1387,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (t === undefined) return undefined
         if (t.end < n && selRaw[t.end] === "|") {
           if (cssNsPrefixes.get(t.ident) !== svgNs) return undefined
+          hasExplicitNs = true
           i = t.end + 1
           if (i < n && selRaw[i] === "*") {
             i++
@@ -1402,7 +1407,54 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         }
       }
     }
-    return matchedAny ? [ids, cls, types] : undefined
+    if (!matchedAny) return undefined
+    if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return undefined
+    return [ids, cls, types]
+  }
+  const hasUndeclaredCssNsPrefix = (selRaw: string, cssNsPrefixes: ReadonlyMap<string, string>): boolean => {
+    let i = 0
+    const n = selRaw.length
+    let depth = 0
+    while (i < n) {
+      const ch = selRaw[i]!
+      if (ch === "\\" && i + 1 < n) {
+        i += 2
+      } else if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
+        const end = findAfter(selRaw, "*/", i + 2)
+        if (end < 0) break
+        i = end + 2
+      } else if (ch === "\"" || ch === "'") {
+        const q = ch
+        i++
+        while (i < n) {
+          const sc = selRaw[i]!
+          i++
+          if (sc === "\\" && i < n) i++
+          else if (sc === q) break
+        }
+      } else if (ch === "[" || ch === "(") {
+        depth++
+        i++
+      } else if (ch === "]" || ch === ")") {
+        if (depth > 0) depth--
+        i++
+      } else if (depth === 0 && (/[a-zA-Z_-]/.test(ch) || ch === "\\")) {
+        const id = readCssIdent(selRaw, i)
+        if (id !== undefined) {
+          if (id.end < n && selRaw[id.end] === "|" && selRaw[id.end + 1] !== "=") {
+            if (!cssNsPrefixes.has(id.ident)) return true
+            i = id.end + 1
+            continue
+          }
+          i = id.end
+        } else {
+          i++
+        }
+      } else {
+        i++
+      }
+    }
+    return false
   }
   const splitCssSelectors = (selText: string): ReadonlyArray<string> => {
     const parts: Array<string> = []
@@ -1517,6 +1569,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (nesting > 16) return
     let defaultCssNs = parentDefaultNs
     const cssNsPrefixes = new Map<string, string>(parentPrefixes)
+    let allowNamespace = nesting === 0
     let pos = 0
     const len = css.length
     const skipWsAndComments = (): void => {
@@ -1635,13 +1688,18 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         if (pos < len && css[pos] === ";") {
           pos++
           if (atName === "namespace") {
-            const ns = parseCssNamespaceRule(prelude)
-            if (ns !== undefined) {
-              if (ns.prefix === undefined) defaultCssNs = ns.uri
-              else cssNsPrefixes.set(ns.prefix, ns.uri)
+            if (allowNamespace) {
+              const ns = parseCssNamespaceRule(prelude)
+              if (ns !== undefined) {
+                if (ns.prefix === undefined) defaultCssNs = ns.uri
+                else cssNsPrefixes.set(ns.prefix, ns.uri)
+              }
             }
+          } else if (atName !== "charset" && atName !== "import") {
+            allowNamespace = false
           }
         } else if (pos < len && css[pos] === "{") {
+          allowNamespace = false
           pos++
           const inner = readBlock()
           if (atName === "media" && matchesCssMedia(prelude)) {
@@ -1650,6 +1708,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         }
         continue
       }
+      allowNamespace = false
       const selStart = pos
       while (pos < len && css[pos] !== "{") {
         if (css[pos] === "\\" && pos + 1 < len) {
@@ -1675,7 +1734,12 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       pos++ // skip '{'
       const bodyText = readBlock()
       let bestSpec: readonly [number, number, number] | undefined
+      let invalidSelectorList = false
       for (const part of splitCssSelectors(selText)) {
+        if (hasUndeclaredCssNsPrefix(part, cssNsPrefixes)) {
+          invalidSelectorList = true
+          break
+        }
         const sp = matchRootSelector(part, defaultCssNs, cssNsPrefixes)
         if (
           sp !== undefined && (
@@ -1686,30 +1750,31 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           bestSpec = sp
         }
       }
-      if (bestSpec !== undefined) applyCssDeclBlock(bodyText, 0, bestSpec)
+      if (!invalidSelectorList && bestSpec !== undefined) applyCssDeclBlock(bodyText, 0, bestSpec)
     }
   }
   const svgNsUri = "http://www.w3.org/2000/svg"
   const xhtmlNsUri = "http://www.w3.org/1999/xhtml"
-  const nsStack: Array<{ readonly defaultNs: string; readonly prefixes: Readonly<Record<string, string>> }> = [
-    { defaultNs: "", prefixes: {} }
+  const nsStack: Array<
+    { readonly defaultNs: string | undefined; readonly prefixes: Readonly<Record<string, string>> }
+  > = [
+    { defaultNs: undefined, prefixes: {} }
   ]
   const pushXmlNs = (
     attrsStr: string
-  ): { readonly defaultNs: string; readonly prefixes: Readonly<Record<string, string>> } => {
+  ): { readonly defaultNs: string | undefined; readonly prefixes: Readonly<Record<string, string>> } => {
     const parent = nsStack[nsStack.length - 1]!
     let defaultNs = parent.defaultNs
     let prefixes: Record<string, string> | undefined
-    const nsRe = /(?:^|[ \t\r\n])(xmlns(?::[^ \t\r\n=/>"'<]+)?)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
+    const nsRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
     let nm: RegExpExecArray | null
     while ((nm = nsRe.exec(attrsStr)) !== null) {
       const k = nm[1]!
-      const v = decodeXmlChars(nm[2] ?? nm[3]) ?? ""
       if (k === "xmlns") {
-        defaultNs = v
-      } else {
+        defaultNs = decodeXmlChars(nm[2] ?? nm[3]) ?? ""
+      } else if (Str.startsWith("xmlns:")(k)) {
         if (prefixes === undefined) prefixes = { ...parent.prefixes }
-        prefixes[Str.slice(6)(k)] = v
+        prefixes[Str.slice(6)(k)] = decodeXmlChars(nm[2] ?? nm[3]) ?? ""
       }
     }
     return { defaultNs, prefixes: prefixes ?? parent.prefixes }
@@ -1776,10 +1841,10 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     const closeTagName = stylePrefix !== undefined ? `</${stylePrefix}:style` : "</style"
     const rawOpen = Str.slice(lt + openMatch[0].length, selfClosing ? k : tagEnd)(head)
     const elemNs = pushXmlNs(rawOpen)
-    const resolvedNs = stylePrefix !== undefined ? (elemNs.prefixes[stylePrefix] ?? "") : elemNs.defaultNs
+    const resolvedNs = stylePrefix !== undefined ? elemNs.prefixes[stylePrefix] : elemNs.defaultNs
     const isStyleNs = stylePrefix !== undefined
       ? resolvedNs === svgNsUri || resolvedNs === xhtmlNsUri
-      : resolvedNs === "" || resolvedNs === svgNsUri || resolvedNs === xhtmlNsUri
+      : resolvedNs === undefined || resolvedNs === svgNsUri || resolvedNs === xhtmlNsUri
     scanPos = tagEnd + 1
     if (selfClosing) continue
     const attrs = rawOpen

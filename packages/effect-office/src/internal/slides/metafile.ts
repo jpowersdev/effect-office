@@ -4711,7 +4711,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.clipRect = undefined
         }
         break
-      case 0x0211: // META_OFFSETWINDOWORG
+      case 0x020f: // META_OFFSETWINDOWORG
         if (rsize >= 10) {
           state.wy += view.getInt16(p, true)
           state.wx += view.getInt16(p + 2, true)
@@ -4738,7 +4738,7 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           state.clipRect = undefined
         }
         break
-      case 0x0212: // META_OFFSETVIEWPORTORG
+      case 0x0211: // META_OFFSETVIEWPORTORG
         if (rsize >= 10) {
           state.vy += view.getInt16(p, true)
           state.vx += view.getInt16(p + 2, true)
