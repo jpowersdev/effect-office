@@ -1251,6 +1251,13 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : undefined
   }
 
+  let globalMaskMinX = vbX
+  let globalMaskMinY = vbY
+  let globalMaskMaxX = vbX + vbW
+  let globalMaskMaxY = vbY + vbH
+  let totalEmfClipOffX = 0
+  let totalEmfClipOffY = 0
+
   const expandMaskBounds = (d: string): readonly [number, number, number, number] => {
     let mx = Math.min(state.maskMinX, vbX - state.clipOffX)
     let my = Math.min(state.maskMinY, vbY - state.clipOffY)
@@ -1267,16 +1274,18 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     state.maskMinY = my
     state.maskMaxX = mr
     state.maskMaxY = mb
+    globalMaskMinX = Math.min(globalMaskMinX, mx)
+    globalMaskMinY = Math.min(globalMaskMinY, my)
+    globalMaskMaxX = Math.max(globalMaskMaxX, mr)
+    globalMaskMaxY = Math.max(globalMaskMaxY, mb)
     return [mx, my, mr - mx, mb - my]
   }
 
-  const maskOpen = (id: string, mx: number, my: number, mw: number, mh: number): string =>
-    `<mask id="${id}" maskUnits="userSpaceOnUse" x="${shown(mx)}" y="${shown(my)}" width="${shown(mw)}" height="${
-      shown(mh)
-    }">`
+  const maskOpen = (id: string, _mx: number, _my: number, _mw: number, _mh: number): string =>
+    `<mask id="${id}" maskUnits="userSpaceOnUse" x="__MX__" y="__MY__" width="__MW__" height="__MH__">`
 
-  const maskRect = (mx: number, my: number, mw: number, mh: number, fill: string, extra = ""): string =>
-    `<rect x="${shown(mx)}" y="${shown(my)}" width="${shown(mw)}" height="${shown(mh)}" fill="${fill}"${extra}/>`
+  const maskRect = (_mx: number, _my: number, _mw: number, _mh: number, fill: string, extra = ""): string =>
+    `<rect x="__MX__" y="__MY__" width="__MW__" height="__MH__" fill="${fill}"${extra}/>`
 
   const applyEmfClip = (d: string, rule: "nonzero" | "evenodd", iMode: number) => {
     if (d === "") return
@@ -4003,6 +4012,8 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const dx = ox1 - ox0
           const dy = oy1 - oy0
           if (dx !== 0 || dy !== 0) {
+            totalEmfClipOffX += Math.abs(dx)
+            totalEmfClipOffY += Math.abs(dy)
             if (
               state.clipRect !== undefined && state.maskId === undefined && state.clipOffX === 0 && state.clipOffY === 0
             ) {
@@ -4507,7 +4518,22 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
   }
 
   if (body.length === 0) return undefined
-  const defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
+  let defBlock = defs.length === 0 ? "" : `<defs>${Arr.join(defs, "")}</defs>`
+  if (Str.includes("__MX__")(defBlock)) {
+    const padX = Math.max(vbW, vbH, 100) * 4 + totalEmfClipOffX * 2
+    const padY = Math.max(vbW, vbH, 100) * 4 + totalEmfClipOffY * 2
+    const fmx = globalMaskMinX - padX
+    const fmy = globalMaskMinY - padY
+    const fmw = (globalMaskMaxX - globalMaskMinX) + padX * 2
+    const fmh = (globalMaskMaxY - globalMaskMinY) + padY * 2
+    defBlock = Str.replace(/__MH__/g, shown(fmh))(
+      Str.replace(/__MW__/g, shown(fmw))(
+        Str.replace(/__MY__/g, shown(fmy))(
+          Str.replace(/__MX__/g, shown(fmx))(defBlock)
+        )
+      )
+    )
+  }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${shown(vbX)} ${shown(vbY)} ${shown(vbW)} ${
     shown(vbH)
   }" width="${shown(widthPt)}" height="${shown(heightPt)}">${defBlock}${Arr.join(body, "")}</svg>`

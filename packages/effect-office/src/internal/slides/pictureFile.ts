@@ -1342,8 +1342,24 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (depth !== 0) return undefined
     return { inner: Str.slice(openIdx + 1, j - 1)(s), end: j }
   }
-  const svgDirectChildTags = new Set<string>()
-  const svgDescendantTags = new Set<string>()
+  interface SvgDomNode {
+    readonly tag: string
+    readonly id: string | undefined
+    readonly classes: ReadonlySet<string>
+    readonly attrs: ReadonlyMap<string, string>
+    readonly parent: SvgDomNode | undefined
+    readonly children: Array<SvgDomNode>
+  }
+  const svgDomRoot: SvgDomNode = {
+    tag: "svg",
+    id: svgId,
+    classes: svgClasses,
+    attrs: svgAttrs,
+    parent: undefined,
+    children: []
+  }
+  const svgDomNodes: Array<SvgDomNode> = []
+  let svgDomTruncated = false
   const asciiLower = (s: string): string => {
     const out: Array<string> = []
     for (let k = 0; k < s.length; k++) {
@@ -1494,12 +1510,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         afterSep = true
       } else if (afterSep && (/[a-zA-Z_-]/.test(ch) || ch === "\\")) {
         const id = readCssIdent(inner, i)
-        if (
-          id !== undefined && Str.toLowerCase(id.ident) === "of" && (
-            id.end === n || isCssWs(inner[id.end]!) ||
-            (id.end + 1 < n && inner[id.end] === "/" && inner[id.end + 1] === "*")
-          )
-        ) {
+        if (id !== undefined && Str.toLowerCase(id.ident) === "of") {
           return { anb: Str.slice(0, i)(inner), ofSel: Str.slice(id.end)(inner) }
         }
         i = id !== undefined ? id.end : i + 1
@@ -1683,19 +1694,22 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (op === "*=") return v !== "" && Str.includes(v)(a)
     return false
   }
-  const matchAttrSelector = (parsed: {
-    readonly name: string
-    readonly op: string | undefined
-    readonly val: string | undefined
-    readonly ci: boolean
-    readonly nsMode: "none" | "any" | "prefix"
-    readonly nsUri: string | undefined
-  }): boolean => {
+  const matchAttrSelectorOn = (
+    nodeAttrs: ReadonlyMap<string, string>,
+    parsed: {
+      readonly name: string
+      readonly op: string | undefined
+      readonly val: string | undefined
+      readonly ci: boolean
+      readonly nsMode: "none" | "any" | "prefix"
+      readonly nsUri: string | undefined
+    }
+  ): boolean => {
     if (parsed.nsMode === "none") {
-      const actual = svgAttrs.get(parsed.name)
+      const actual = nodeAttrs.get(parsed.name)
       return actual !== undefined && matchAttrVal(actual, parsed.op, parsed.val, parsed.ci)
     }
-    for (const [k, actual] of svgAttrs.entries()) {
+    for (const [k, actual] of nodeAttrs.entries()) {
       const colonIdx = Str.indexOf(":")(k)
       if (Option.isNone(colonIdx)) {
         if (parsed.nsMode === "any" && k === parsed.name && matchAttrVal(actual, parsed.op, parsed.val, parsed.ci)) {
@@ -1711,6 +1725,286 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
     return false
+  }
+  const matchAttrSelector = (parsed: {
+    readonly name: string
+    readonly op: string | undefined
+    readonly val: string | undefined
+    readonly ci: boolean
+    readonly nsMode: "none" | "any" | "prefix"
+    readonly nsUri: string | undefined
+  }): boolean => matchAttrSelectorOn(svgAttrs, parsed)
+  const evalCompoundOnNode = (
+    node: SvgDomNode,
+    compound: string,
+    defaultCssNs: string | undefined,
+    cssNsPrefixes: ReadonlyMap<string, string>
+  ): "match" | "nomatch" | "unknown" => {
+    const svgNs = "http://www.w3.org/2000/svg"
+    const n = compound.length
+    let i = 0
+    const skipComm = (k: number): number => {
+      let c = k
+      while (c + 1 < n && compound[c] === "/" && compound[c + 1] === "*") {
+        const end = findAfter(compound, "*/", c + 2)
+        if (end < 0) return n
+        c = end + 2
+      }
+      return c
+    }
+    let hasExplicitNs = false
+    let matchedAny = false
+    let hasUnknown = false
+    while (i < n) {
+      i = skipComm(i)
+      if (i >= n) break
+      const ch = compound[i]!
+      if (ch === "*") {
+        const afterStar = skipComm(i + 1)
+        if (afterStar < n && compound[afterStar] === "|") {
+          hasExplicitNs = true
+          i = skipComm(afterStar + 1)
+          if (i < n && compound[i] === "*") {
+            i++
+            matchedAny = true
+          } else {
+            const t = readCssIdent(compound, i)
+            if (t === undefined || t.ident !== node.tag) return "nomatch"
+            i = t.end
+            matchedAny = true
+          }
+          continue
+        }
+        if (defaultCssNs !== undefined && defaultCssNs !== svgNs) return "nomatch"
+        i++
+        matchedAny = true
+      } else if (ch === "|") {
+        return "nomatch"
+      } else if (ch === "#") {
+        const id = readCssIdent(compound, i + 1)
+        if (id === undefined || node.id !== id.ident) return "nomatch"
+        i = id.end
+        matchedAny = true
+      } else if (ch === ".") {
+        const c = readCssIdent(compound, skipComm(i + 1))
+        if (c === undefined || !node.classes.has(c.ident)) return "nomatch"
+        i = c.end
+        matchedAny = true
+      } else if (ch === "[") {
+        const pa = parseAttrSelector(compound, i, cssNsPrefixes)
+        if (pa === undefined || !matchAttrSelectorOn(node.attrs, pa)) return "nomatch"
+        i = pa.end
+        matchedAny = true
+      } else if (ch === ":") {
+        let pStart = skipComm(i + 1)
+        if (pStart < n && compound[pStart] === ":") return "nomatch"
+        const p = readCssIdent(compound, pStart)
+        if (p === undefined) return "nomatch"
+        const pName = Str.toLowerCase(p.ident)
+        const isFunc = p.end < n && compound[p.end] === "("
+        if (isFunc) {
+          const paren = readBalancedParens(compound, p.end)
+          if (paren === undefined) return "nomatch"
+          hasUnknown = true
+          i = paren.end
+          matchedAny = true
+        } else if (pName === "root") {
+          if (node.parent !== undefined) return "nomatch"
+          i = p.end
+          matchedAny = true
+        } else {
+          hasUnknown = true
+          i = p.end
+          matchedAny = true
+        }
+      } else {
+        const t = readCssIdent(compound, i)
+        if (t === undefined) return "nomatch"
+        const afterIdent = skipComm(t.end)
+        if (afterIdent < n && compound[afterIdent] === "|") {
+          if (cssNsPrefixes.get(t.ident) !== svgNs) return "nomatch"
+          hasExplicitNs = true
+          i = skipComm(afterIdent + 1)
+          if (i < n && compound[i] === "*") {
+            i++
+            matchedAny = true
+          } else {
+            const loc = readCssIdent(compound, i)
+            if (loc === undefined || loc.ident !== node.tag) return "nomatch"
+            i = loc.end
+            matchedAny = true
+          }
+        } else {
+          if (t.ident !== node.tag || (defaultCssNs !== undefined && defaultCssNs !== svgNs)) return "nomatch"
+          i = t.end
+          matchedAny = true
+        }
+      }
+    }
+    if (!matchedAny) return "nomatch"
+    if (!hasExplicitNs && defaultCssNs !== undefined && defaultCssNs !== svgNs) return "nomatch"
+    return hasUnknown ? "unknown" : "match"
+  }
+  const parseComplexSelectorParts = (
+    selRaw: string
+  ): {
+    readonly leadingComb: string
+    readonly parts: ReadonlyArray<{ readonly comb: string; readonly compound: string }>
+  } | undefined => {
+    const n = selRaw.length
+    let i = 0
+    const skipWsComm = (): void => {
+      while (i < n) {
+        if (isCssWs(selRaw[i]!)) i++
+        else if (selRaw[i] === "/" && i + 1 < n && selRaw[i + 1] === "*") {
+          const end = findAfter(selRaw, "*/", i + 2)
+          i = end < 0 ? n : end + 2
+        } else break
+      }
+    }
+    skipWsComm()
+    let leadingComb = " "
+    if (i < n && (selRaw[i] === ">" || selRaw[i] === "+" || selRaw[i] === "~")) {
+      leadingComb = selRaw[i]!
+      i++
+      skipWsComm()
+    }
+    const parts: Array<{ readonly comb: string; readonly compound: string }> = []
+    let curComb = leadingComb
+    while (i < n) {
+      const start = i
+      let depth = 0
+      while (i < n) {
+        const ch = selRaw[i]!
+        if (ch === "\\" && i + 1 < n) {
+          i++
+          let hexCount = 0
+          while (i < n && hexCount < 6 && /[0-9a-fA-F]/.test(selRaw[i]!)) {
+            i++
+            hexCount++
+          }
+          if (hexCount > 0) {
+            if (i < n && selRaw[i] === "\r" && i + 1 < n && selRaw[i + 1] === "\n") i += 2
+            else if (i < n && isCssWs(selRaw[i]!)) i++
+          } else {
+            i++
+          }
+        } else if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
+          const end = findAfter(selRaw, "*/", i + 2)
+          i = end < 0 ? n : end + 2
+        } else if (ch === "\"" || ch === "'") {
+          const q = ch
+          i++
+          while (i < n) {
+            const sc = selRaw[i]!
+            i++
+            if (sc === "\\" && i < n) i++
+            else if (sc === q) break
+          }
+        } else if (ch === "(" || ch === "[") {
+          depth++
+          i++
+        } else if (ch === ")" || ch === "]") {
+          if (depth > 0) depth--
+          i++
+        } else if (depth === 0 && (isCssWs(ch) || ch === ">" || ch === "+" || ch === "~")) {
+          break
+        } else {
+          i++
+        }
+      }
+      const compound = Str.slice(start, i)(selRaw)
+      if (compound === "") return undefined
+      parts.push({ comb: curComb, compound })
+      let nextComb = " "
+      let sawWs = false
+      while (i < n) {
+        const ch = selRaw[i]!
+        if (isCssWs(ch)) {
+          sawWs = true
+          i++
+        } else if (ch === "/" && i + 1 < n && selRaw[i + 1] === "*") {
+          const end = findAfter(selRaw, "*/", i + 2)
+          i = end < 0 ? n : end + 2
+        } else if (ch === ">" || ch === "+" || ch === "~") {
+          nextComb = ch
+          i++
+          skipWsComm()
+          break
+        } else {
+          break
+        }
+      }
+      if (i < n && !sawWs && nextComb === " ") return undefined
+      curComb = nextComb
+    }
+    return parts.length > 0 ? { leadingComb, parts } : undefined
+  }
+  const evalRelativeHasArg = (
+    arg: string,
+    defaultCssNs: string | undefined,
+    cssNsPrefixes: ReadonlyMap<string, string>
+  ): "match" | "nomatch" | "unknown" => {
+    if (svgDomTruncated) return "unknown"
+    const parsed = parseComplexSelectorParts(arg)
+    if (parsed === undefined) return "nomatch"
+    if (parsed.leadingComb === "+" || parsed.leadingComb === "~") return "nomatch"
+    const matchChain = (node: SvgDomNode, idx: number): "match" | "nomatch" | "unknown" => {
+      const p = parsed.parts[idx]!
+      const selfRes = evalCompoundOnNode(node, p.compound, defaultCssNs, cssNsPrefixes)
+      if (selfRes === "nomatch") return "nomatch"
+      if (idx === 0) {
+        if (p.comb === ">") return node.parent === svgDomRoot ? selfRes : "nomatch"
+        // descendant of svgDomRoot (every node in svgDomNodes is a descendant of svgDomRoot)
+        return selfRes
+      }
+      const comb = p.comb
+      let anyUnknown = false
+      if (comb === ">") {
+        if (node.parent === undefined || node.parent === svgDomRoot) return "nomatch"
+        const r = matchChain(node.parent, idx - 1)
+        if (r === "match") return selfRes
+        return r
+      }
+      if (comb === " ") {
+        let anc = node.parent
+        while (anc !== undefined && anc !== svgDomRoot) {
+          const r = matchChain(anc, idx - 1)
+          if (r === "match") return selfRes
+          if (r === "unknown") anyUnknown = true
+          anc = anc.parent
+        }
+        return anyUnknown ? "unknown" : "nomatch"
+      }
+      if (comb === "+" || comb === "~") {
+        const siblings = node.parent?.children
+        if (siblings === undefined) return "nomatch"
+        let myIdx = -1
+        for (let k = 0; k < siblings.length; k++) {
+          if (siblings[k] === node) {
+            myIdx = k
+            break
+          }
+        }
+        if (myIdx <= 0) return "nomatch"
+        const startIdx = comb === "+" ? myIdx - 1 : 0
+        for (let s = myIdx - 1; s >= startIdx; s--) {
+          const r = matchChain(siblings[s]!, idx - 1)
+          if (r === "match") return selfRes
+          if (r === "unknown") anyUnknown = true
+        }
+        return anyUnknown ? "unknown" : "nomatch"
+      }
+      return "unknown"
+    }
+    let anyUnknown = false
+    const lastIdx = parsed.parts.length - 1
+    for (const node of svgDomNodes) {
+      const r = matchChain(node, lastIdx)
+      if (r === "match") return "match"
+      if (r === "unknown") anyUnknown = true
+    }
+    return anyUnknown ? "unknown" : "nomatch"
   }
   type RootMatchResult =
     | { readonly _tag: "match"; readonly spec: readonly [number, number, number] }
@@ -1960,16 +2254,9 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             ) {
               maxValidSpec = argSpec
             }
-            const trimmed = trimCssSep(stripCssComments(arg, " "))
-            const directM = /^>[ \t\r\n\f]*([a-zA-Z_][a-zA-Z0-9_-]*)$/.exec(trimmed)
-            const descM = /^([a-zA-Z_][a-zA-Z0-9_-]*)$/.exec(trimmed)
-            if (directM !== null) {
-              if (svgDirectChildTags.has(directM[1]!)) anyMatch = true
-            } else if (descM !== null) {
-              if (svgDescendantTags.has(descM[1]!)) anyMatch = true
-            } else {
-              anyUnknown = true
-            }
+            const r = evalRelativeHasArg(arg, defaultCssNs, cssNsPrefixes)
+            if (r === "match") anyMatch = true
+            else if (r === "unknown") anyUnknown = true
           }
           if (!anyMatch) {
             if (anyUnknown) hasUnknown = true
@@ -2667,6 +2954,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     return { defaultNs, prefixes: prefixes ?? parent.prefixes }
   }
   const collectedStyles: Array<string> = []
+  const domStack: Array<SvgDomNode> = []
+  let seenRootSvg = false
   let scanPos = 0
   const headLen = head.length
   while (scanPos < headLen) {
@@ -2708,6 +2997,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     if (tagEnd >= headLen) break
     if (head[lt + 1] === "/") {
       if (nsStack.length > 1) nsStack.pop()
+      if (domStack.length > 0) domStack.pop()
       scanPos = tagEnd + 1
       continue
     }
@@ -2717,16 +3007,53 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     while (k > lt && isCssWs(head[k]!)) k--
     const selfClosing = k > lt && head[k] === "/"
     const elemNameMatch = /^<(?:[^ \t\r\n/>"'<:]+:)?([^ \t\r\n/>"'<:]+)/.exec(openTagStr)
+    const spIdx = /[ \t\r\n/>]/.exec(Str.slice(1)(openTagStr))
+    const rawElemAttrs = spIdx !== null
+      ? Str.slice(1 + spIdx.index, selfClosing ? k - lt : openTagStr.length - 1)(openTagStr)
+      : ""
     if (elemNameMatch !== null) {
       const localName = elemNameMatch[1]!
-      if (nsStack.length === 2) svgDirectChildTags.add(localName)
-      if (nsStack.length >= 2) svgDescendantTags.add(localName)
+      if (!seenRootSvg && localName === "svg") {
+        seenRootSvg = true
+        if (!selfClosing) domStack.push(svgDomRoot)
+      } else if (domStack.length > 0) {
+        if (svgDomNodes.length >= 2000) {
+          svgDomTruncated = true
+        } else {
+          const parent = domStack[domStack.length - 1]!
+          const nodeAttrs = new Map<string, string>()
+          const nodeClasses = new Set<string>()
+          let nodeId: string | undefined
+          const nAttrRe = /(?:^|[ \t\r\n])([^ \t\r\n=/>"'<]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g
+          let nam: RegExpExecArray | null
+          while ((nam = nAttrRe.exec(rawElemAttrs)) !== null) {
+            const ak = nam[1]!
+            const av = decodeXmlChars(nam[2] ?? nam[3]) ?? ""
+            if (!nodeAttrs.has(ak)) nodeAttrs.set(ak, av)
+            if (ak === "id" && nodeId === undefined) nodeId = av
+            else if (ak === "class") {
+              for (const part of Str.split(/[ \t\r\n\f]+/)(av)) {
+                if (part !== "") nodeClasses.add(part)
+              }
+            }
+          }
+          const node: SvgDomNode = {
+            tag: localName,
+            id: nodeId,
+            classes: nodeClasses,
+            attrs: nodeAttrs,
+            parent,
+            children: []
+          }
+          parent.children.push(node)
+          svgDomNodes.push(node)
+          if (!selfClosing && openMatch === null) domStack.push(node)
+        }
+      }
     }
     if (openMatch === null) {
       if (!selfClosing) {
-        const spIdx = /[ \t\r\n/>]/.exec(Str.slice(1)(openTagStr))
-        const attrsStr = spIdx !== null ? Str.slice(1 + spIdx.index, openTagStr.length - 1)(openTagStr) : ""
-        nsStack.push(pushXmlNs(attrsStr))
+        nsStack.push(pushXmlNs(rawElemAttrs))
       }
       scanPos = tagEnd + 1
       continue
