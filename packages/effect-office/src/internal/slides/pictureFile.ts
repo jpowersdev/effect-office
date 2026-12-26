@@ -834,6 +834,7 @@ const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" |
           if (v1 !== undefined && (v1 <= 0 || v1 === 1 || !Number.isFinite(v1))) return NaN
           if (v0 < 0 || Number.isNaN(v0)) return NaN
           if (v0 === 0) return -Infinity
+          if (v0 === 1) return 0
           if (v0 === Infinity) return Infinity
           return v1 === undefined ? Math.log(v0) : Math.log(v0) / Math.log(v1)
         case "exp":
