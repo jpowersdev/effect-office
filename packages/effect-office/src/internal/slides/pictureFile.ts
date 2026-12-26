@@ -1006,6 +1006,19 @@ const evalCssMathPx = (
         }
         return undefined
       }
+      if (node.name === "mod" || node.name === "rem") {
+        const fb = evalFloatChild(node.args[1]!)
+        if (Number.isFinite(fb) && fb !== 0) {
+          const fa = evalFloatChild(node.args[0]!)
+          if (fa === 0) {
+            const sa = exactSign(node.args[0]!)
+            if (sa !== undefined && sa !== 0) {
+              return node.name === "rem" ? sa : fb > 0 ? 1 : -1
+            }
+          }
+        }
+        return undefined
+      }
       if (node.name === "log") {
         const ea = evalConst(node.args[0]!)
         if (ea !== undefined && ea[0] > 0n) {
@@ -1052,6 +1065,26 @@ const evalCssMathPx = (
         const inner = evalLogMag(node.args[0]!)
         return inner !== undefined && inner.sign > 0 ? { logMag: inner.logMag * 0.5, sign: 1 } : undefined
       }
+      if (node.name === "hypot") {
+        const lms: Array<number> = []
+        for (const a of node.args) {
+          const ea = evalConst(a)
+          if (ea !== undefined && ea[0] === 0n) continue
+          const lm = evalLogMag(a)
+          if (lm === undefined) return undefined
+          lms.push(lm.logMag)
+        }
+        if (lms.length === 0) return undefined
+        let maxLm = lms[0]!
+        for (let i = 1; i < lms.length; i++) {
+          if (lms[i]! > maxLm) maxLm = lms[i]!
+        }
+        let sumExp = 0
+        for (const lm of lms) {
+          sumExp += Math.exp(2 * (lm - maxLm))
+        }
+        return { logMag: maxLm + 0.5 * Math.log(sumExp), sign: 1 }
+      }
       if (node.name === "pow") {
         const base = evalLogMag(node.args[0]!)
         const expV = evalFloatChild(node.args[1]!)
@@ -1078,7 +1111,11 @@ const evalCssMathPx = (
       const l = evalFloatChild(node.left)
       const r = evalFloatChild(node.right)
       const res = node.op === "+" ? l + r : node.op === "-" ? l - r : node.op === "*" ? l * r : l / r
-      if ((node.op === "*" || node.op === "/") && (!Number.isFinite(res) || Math.abs(res) < minNormal)) {
+      if (
+        (node.op === "*" || node.op === "/") &&
+        (!Number.isFinite(res) || Math.abs(res) < minNormal || !Number.isFinite(l) || Math.abs(l) < minNormal ||
+          !Number.isFinite(r) || Math.abs(r) < minNormal)
+      ) {
         const lm = evalLogMag(node)
         if (lm !== undefined) return lm.sign * Math.exp(lm.logMag)
       }
@@ -1236,27 +1273,36 @@ const evalCssMathPx = (
         case "log": {
           const ea = evalConst(node.args[0]!)
           const eb = node.args[1] !== undefined ? evalConst(node.args[1]!) : undefined
+          const lmB = node.args[1] !== undefined && eb === undefined && (v1! < minNormal || !Number.isFinite(v1!))
+            ? evalLogMag(node.args[1]!)
+            : undefined
           if (v1 !== undefined) {
             if (eb !== undefined) {
               if (eb[0] <= 0n || (eb[0] === 1n && eb[1] === 1n)) return NaN
+            } else if (lmB !== undefined) {
+              if (lmB.sign <= 0 || lmB.logMag === 0) return NaN
             } else if (v1 <= 0 || v1 === 1 || !Number.isFinite(v1)) {
               return NaN
             }
           }
+          const getLnB = (): number => eb !== undefined ? ratLn(eb) : lmB !== undefined ? lmB.logMag : Math.log(v1!)
           if (ea !== undefined && ea[0] > 0n) {
             const lnA = ratLn(ea)
-            if (v1 === undefined) return lnA
-            const lnB = eb !== undefined ? ratLn(eb) : Math.log(v1)
-            return lnA / lnB
+            return v1 === undefined ? lnA : lnA / getLnB()
+          }
+          if (v0 < minNormal || !Number.isFinite(v0)) {
+            const lmA = evalLogMag(node.args[0]!)
+            if (lmA !== undefined && lmA.sign > 0) {
+              return v1 === undefined ? lmA.logMag : lmA.logMag / getLnB()
+            }
           }
           if (v0 < 0 || Number.isNaN(v0)) return NaN
-          const baseLt1 = v1 !== undefined && (eb !== undefined ? eb[0] < eb[1] : v1 < 1)
+          const baseLt1 = v1 !== undefined &&
+            (eb !== undefined ? eb[0] < eb[1] : lmB !== undefined ? lmB.logMag < 0 : v1 < 1)
           if (v0 === 0) return baseLt1 ? Infinity : -Infinity
           if (v0 === 1) return 0
           if (v0 === Infinity) return baseLt1 ? -Infinity : Infinity
-          if (v1 === undefined) return Math.log(v0)
-          const lnB = eb !== undefined ? ratLn(eb) : Math.log(v1)
-          return Math.log(v0) / lnB
+          return v1 === undefined ? Math.log(v0) : Math.log(v0) / getLnB()
         }
         case "exp":
           return Math.exp(v0)
