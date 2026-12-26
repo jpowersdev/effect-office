@@ -243,7 +243,7 @@ const cssUnitToPtRat = (unit: string): readonly [bigint, bigint] | undefined =>
     ? [90n, 127n]
     : undefined
 
-const evalCssMathPx = (raw: string): number | "auto" | undefined => {
+const evalCssMathPx = (raw: string, allowNonPositive = false): number | "auto" | undefined => {
   const expr = trimCssSep(raw)
   if (expr === "") return undefined
   type Rat = readonly [bigint, bigint]
@@ -923,9 +923,9 @@ const evalCssMathPx = (raw: string): number | "auto" | undefined => {
       if (isFeasible([...b.constraints, ltIneq]) || isFeasible([...b.constraints, gtIneq])) return "auto"
     }
   }
-  if (baseVal[0] <= 0n) return undefined
+  if (baseVal[0] <= 0n) return allowNonPositive ? 0 : undefined
   const finalPt = ratToNumber(baseVal[0], baseVal[1])
-  if (!Number.isFinite(finalPt) || finalPt <= 0) return undefined
+  if (!Number.isFinite(finalPt) || finalPt <= 0) return allowNonPositive && finalPt === 0 ? 0 : undefined
   return finalPt
 }
 
@@ -1206,6 +1206,173 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
   let styleHPrio: CssPrio | undefined
   let styleFontSizePrio: CssPrio | undefined
   let declOrder = 0
+  const fontPrefixKeywords: ReadonlySet<string> = new Set([
+    "normal",
+    "italic",
+    "oblique",
+    "small-caps",
+    "bold",
+    "bolder",
+    "lighter",
+    "ultra-condensed",
+    "extra-condensed",
+    "condensed",
+    "semi-condensed",
+    "semi-expanded",
+    "expanded",
+    "extra-expanded",
+    "ultra-expanded"
+  ])
+  const fontSizeUnknownKeywords: ReadonlySet<string> = new Set([
+    "initial",
+    "unset",
+    "inherit",
+    "revert",
+    "revert-layer",
+    "smaller",
+    "larger",
+    "xx-small",
+    "x-small",
+    "small",
+    "medium",
+    "large",
+    "x-large",
+    "xx-large",
+    "xxx-large"
+  ])
+  const zeroFontLenRe = /^\+?(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?(?:px|pt|pc|in|cm|mm|q)?$/i
+  const parseFontSizeVal = (valStr: string): number | "unknown" | undefined => {
+    const kwId = readCssIdent(valStr, 0)
+    const kw = kwId !== undefined && kwId.end === valStr.length ? Str.toLowerCase(kwId.ident) : ""
+    if (fontSizeUnknownKeywords.has(kw)) return "unknown"
+    if (zeroFontLenRe.test(valStr)) return 0
+    const relNum = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(valStr)
+    if (relNum !== null) {
+      const unitRest = Str.slice(relNum[0].length)(valStr)
+      if (unitRest === "%") return "unknown"
+      if (unitRest !== "") {
+        const uId = readCssIdent(unitRest, 0)
+        if (uId !== undefined && uId.end === unitRest.length) {
+          const uLow = Str.toLowerCase(uId.ident)
+          if (cssRelativeLengthUnits.has(uLow)) return "unknown"
+          if (
+            Number(relNum[0]) === 0 &&
+            (uLow === "px" || uLow === "pt" || uLow === "pc" || uLow === "in" || uLow === "cm" || uLow === "mm" ||
+              uLow === "q")
+          ) {
+            return 0
+          }
+        }
+      }
+    }
+    const direct = svgLengthPx(valStr)
+    if (direct !== undefined) return direct
+    const math = evalCssMathPx(valStr, true)
+    return typeof math === "number" ? math : math === "auto" ? "unknown" : undefined
+  }
+  const parseFontShorthandSize = (valStr: string): number | "unknown" | undefined => {
+    const kwId = readCssIdent(valStr, 0)
+    if (kwId !== undefined && kwId.end === valStr.length) {
+      const kw = Str.toLowerCase(kwId.ident)
+      if (
+        kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" || kw === "revert-layer" ||
+        kw === "caption" || kw === "icon" || kw === "menu" || kw === "message-box" || kw === "small-caption" ||
+        kw === "status-bar"
+      ) {
+        return "unknown"
+      }
+      return undefined
+    }
+    // Split top-level whitespace tokens
+    const tokens: Array<string> = []
+    let i = 0
+    const n = valStr.length
+    while (i < n) {
+      while (i < n && isCssWs(valStr[i]!)) i++
+      if (i >= n) break
+      const start = i
+      let depth = 0
+      while (i < n) {
+        const ch = valStr[i]!
+        if (ch === "\\" && i + 1 < n) i += 2
+        else if (ch === "\"" || ch === "'") {
+          const q = ch
+          i++
+          while (i < n) {
+            const sc = valStr[i]!
+            i++
+            if (sc === "\\" && i < n) i++
+            else if (sc === q) break
+          }
+        } else if (ch === "(") {
+          depth++
+          i++
+        } else if (ch === ")") {
+          if (depth > 0) depth--
+          i++
+        } else if (depth === 0 && isCssWs(ch)) {
+          break
+        } else {
+          i++
+        }
+      }
+      tokens.push(Str.slice(start, i)(valStr))
+    }
+    let idx = 0
+    let prevOblique = false
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!
+      const low = Str.toLowerCase(tok)
+      if (fontPrefixKeywords.has(low)) {
+        prevOblique = low === "oblique"
+        idx++
+        continue
+      }
+      if (prevOblique && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)$/i.test(tok)) {
+        prevOblique = false
+        idx++
+        continue
+      }
+      prevOblique = false
+      if (/^\d{1,4}(?:\.\d+)?$/.test(tok)) {
+        const wNum = Number(tok)
+        if (Num.between({ minimum: 1, maximum: 1000 })(wNum)) {
+          idx++
+          continue
+        }
+      }
+      break
+    }
+    if (idx >= tokens.length) return undefined
+    let sizeTok = tokens[idx]!
+    let nextIdx = idx + 1
+    // Handle size/line-height attached or separated by '/' at top level (outside parens)
+    let slashIdx = -1
+    let sDepth = 0
+    for (let si = 0; si < sizeTok.length; si++) {
+      const sc = sizeTok[si]!
+      if (sc === "\\" && si + 1 < sizeTok.length) si++
+      else if (sc === "(") sDepth++
+      else if (sc === ")") {
+        if (sDepth > 0) sDepth--
+      } else if (sc === "/" && sDepth === 0) {
+        slashIdx = si
+        break
+      }
+    }
+    if (slashIdx >= 0) {
+      const afterSlash = Str.slice(slashIdx + 1)(sizeTok)
+      sizeTok = Str.slice(0, slashIdx)(sizeTok)
+      if (afterSlash === "") nextIdx += 1
+    } else if (nextIdx < tokens.length && tokens[nextIdx] === "/") {
+      nextIdx += 2
+    } else if (nextIdx < tokens.length && Str.startsWith("/")(tokens[nextIdx]!)) {
+      nextIdx += 1
+    }
+    // Must have at least one font-family token remaining
+    if (nextIdx >= tokens.length) return undefined
+    return parseFontSizeVal(sizeTok)
+  }
   const applyCssDeclBlock = (
     cssBlock: string,
     inline: number,
@@ -1217,7 +1384,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const propRaw = unescapeCssIdent(trimCssSep(Str.slice(0, colon.value)(decl)))
       if (propRaw === undefined) continue
       const prop = Str.toLowerCase(propRaw)
-      if (prop !== "width" && prop !== "height" && prop !== "all" && prop !== "font-size") continue
+      if (prop !== "width" && prop !== "height" && prop !== "all" && prop !== "font-size" && prop !== "font") continue
       const rawVal = trimCssSep(Str.slice(colon.value + 1)(decl))
       const bang = Str.indexOf("!")(rawVal)
       let imp = 0
@@ -1250,6 +1417,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         }
         continue
       }
+      if (prop === "font-size" || prop === "font") {
+        const parsedFs = prop === "font-size" ? parseFontSizeVal(valStr) : parseFontShorthandSize(valStr)
+        if (parsedFs !== undefined && prioGe(prio, styleFontSizePrio)) {
+          styleFontSize = parsedFs
+          styleFontSizePrio = prio
+        }
+        continue
+      }
       let isRelative = false
       const relNum = /^\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(valStr)
       if (relNum !== null) {
@@ -1262,25 +1437,6 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
             isRelative = cssRelativeLengthUnits.has(Str.toLowerCase(uId.ident))
           }
         }
-      }
-      if (prop === "font-size") {
-        const parsedFs: number | "unknown" | undefined =
-          isRelative || kw === "initial" || kw === "unset" || kw === "inherit" || kw === "revert" ||
-            kw === "revert-layer" || kw === "smaller" || kw === "larger" || kw === "xx-small" || kw === "x-small" ||
-            kw === "small" || kw === "medium" || kw === "large" || kw === "x-large" || kw === "xx-large" ||
-            kw === "xxx-large"
-            ? "unknown"
-            : (() => {
-              const direct = svgLengthPx(valStr)
-              if (direct !== undefined) return direct
-              const math = evalCssMathPx(valStr)
-              return typeof math === "number" ? math : math === "auto" ? "unknown" : undefined
-            })()
-        if (parsedFs !== undefined && prioGe(prio, styleFontSizePrio)) {
-          styleFontSize = parsedFs
-          styleFontSizePrio = prio
-        }
-        continue
       }
       const parsedVal: number | "auto" | undefined =
         isRelative || kw === "auto" || kw === "initial" || kw === "unset" || kw === "inherit" ||
@@ -4583,52 +4739,104 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     }
     return Arr.join(out, "")
   }
-  const parseAttrLength = (raw: string | undefined, emPt?: number): number | undefined => {
-    const decoded = decodeXmlChars(raw)
-    if (decoded === undefined) return undefined
-    const cleaned = trimCssSep(stripAttrComments(decoded))
-    const direct = svgLengthPx(cleaned)
-    if (direct !== undefined) return direct
-    if (emPt !== undefined) {
-      const emMatch = /^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(r?em)$/i.exec(cleaned)
-      if (emMatch !== null) {
-        const v = Number(emMatch[1]) * emPt
-        return Number.isFinite(v) && v > 0 ? v : undefined
+  const resolveEmLength = (raw: string | undefined, emPt: number | undefined): number | undefined => {
+    if (raw === undefined || emPt === undefined) return undefined
+    const directNum = /^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)/i.exec(raw)
+    if (directNum !== null) {
+      const uId = readCssIdent(raw, directNum[0].length)
+      if (uId !== undefined && uId.end === raw.length) {
+        const uLow = Str.toLowerCase(uId.ident)
+        if (uLow === "em" || uLow === "rem") {
+          const v = Number(directNum[1]) * emPt
+          return Number.isFinite(v) && v > 0 ? v : undefined
+        }
       }
     }
-    const math = evalCssMathPx(cleaned)
-    return typeof math === "number" ? math : undefined
-  }
-  const rootFontSizePt = styleFontSize === "unknown"
-    ? undefined
-    : styleFontSize ?? parseAttrLength(fontSizeAttr)
-  const resolveEmLength = (raw: string | undefined): number | undefined => {
-    if (raw === undefined || rootFontSizePt === undefined) return undefined
-    const emMatch = /^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(r?em)$/i.exec(raw)
-    if (emMatch !== null) {
-      const v = Number(emMatch[1]) * rootFontSizePt
-      return Number.isFinite(v) && v > 0 ? v : undefined
-    }
     const subParts: Array<string> = []
+    let i = 0
     let last = 0
-    const emRe = /(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(r?em)(?![a-zA-Z0-9_-])/gi
-    let emM: RegExpExecArray | null
     let replaced = false
-    while ((emM = emRe.exec(raw)) !== null) {
-      subParts.push(Str.slice(last, emM.index)(raw))
-      const v = Number(emM[1]) * rootFontSizePt
-      if (!Number.isFinite(v)) return undefined
-      subParts.push(`${v}pt`)
-      last = emM.index + emM[0].length
-      replaced = true
+    const n = raw.length
+    while (i < n) {
+      const ch = raw[i]!
+      if (ch === "/" && i + 1 < n && raw[i + 1] === "*") {
+        const end = findAfter(raw, "*/", i + 2)
+        i = end < 0 ? n : end + 2
+        continue
+      }
+      if (ch === "\"" || ch === "'") {
+        const q = readCssQuotedString(raw, i)
+        if (q === undefined) break
+        i = q.end
+        continue
+      }
+      if (
+        /[a-zA-Z_]/.test(ch) || ch === "\\" ||
+        (ch === "-" && i + 1 < n && (/[a-zA-Z_-]/.test(raw[i + 1]!) || raw[i + 1] === "\\"))
+      ) {
+        const id = readCssIdent(raw, i)
+        i = id !== undefined ? id.end : i + 1
+        continue
+      }
+      if (
+        (ch >= "0" && ch <= "9") ||
+        ((ch === "." || ch === "+" || ch === "-") && i + 1 < n &&
+          ((raw[i + 1]! >= "0" && raw[i + 1]! <= "9") || raw[i + 1] === "."))
+      ) {
+        const nm = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(Str.slice(i)(raw))
+        if (nm !== null) {
+          const uStart = i + nm[0].length
+          const uId = readCssIdent(raw, uStart)
+          if (uId !== undefined) {
+            const uLow = Str.toLowerCase(uId.ident)
+            if (uLow === "em" || uLow === "rem") {
+              const v = Number(nm[0]) * emPt
+              if (!Number.isFinite(v)) return undefined
+              const normV = v === 0 ? 0 : v
+              subParts.push(Str.slice(last, i)(raw))
+              subParts.push(`${normV}pt`)
+              i = uId.end
+              last = i
+              replaced = true
+              continue
+            }
+            i = uId.end
+            continue
+          }
+          i = uStart
+          continue
+        }
+      }
+      i++
     }
     if (!replaced) return undefined
     subParts.push(Str.slice(last)(raw))
     const math = evalCssMathPx(Arr.join(subParts, ""))
     return typeof math === "number" ? math : undefined
   }
-  const resolvedStyleW = styleW === "auto" ? resolveEmLength(styleWRaw) : styleW
-  const resolvedStyleH = styleH === "auto" ? resolveEmLength(styleHRaw) : styleH
+  const parseAttrLength = (raw: string | undefined, emPt?: number): number | undefined => {
+    const decoded = decodeXmlChars(raw)
+    if (decoded === undefined) return undefined
+    const cleaned = trimCssSep(stripAttrComments(decoded))
+    const direct = svgLengthPx(cleaned)
+    if (direct !== undefined) return direct
+    const fromEm = resolveEmLength(cleaned, emPt)
+    if (fromEm !== undefined) return fromEm
+    const math = evalCssMathPx(cleaned)
+    return typeof math === "number" ? math : undefined
+  }
+  const attrFontSizePt = (() => {
+    const decoded = decodeXmlChars(fontSizeAttr)
+    if (decoded === undefined) return undefined
+    const cleaned = trimCssSep(stripAttrComments(decoded))
+    const parsed = parseFontSizeVal(cleaned)
+    return typeof parsed === "number" ? parsed : undefined
+  })()
+  const rootFontSizePt = styleFontSize === "unknown"
+    ? undefined
+    : styleFontSize ?? attrFontSizePt
+  const resolvedStyleW = styleW === "auto" ? resolveEmLength(styleWRaw, rootFontSizePt) : styleW
+  const resolvedStyleH = styleH === "auto" ? resolveEmLength(styleHRaw, rootFontSizePt) : styleH
   const w = styleW === "auto" ? resolvedStyleW : resolvedStyleW ?? parseAttrLength(wAttr, rootFontSizePt)
   const h = styleH === "auto" ? resolvedStyleH : resolvedStyleH ?? parseAttrLength(hAttr, rootFontSizePt)
   if (w !== undefined && h !== undefined) return [w, h]
