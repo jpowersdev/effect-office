@@ -691,16 +691,48 @@ const evalCssMathPx = (
     const rem = p - fl * q
     return rem * 2n >= q ? fl + 1n : fl
   }
-  const isqrtExact = (v: bigint): bigint | undefined => {
-    if (v < 0n) return undefined
-    if (v < 2n) return v
+  const irootExact = (v: bigint, q: bigint): bigint | undefined => {
+    if (q <= 0n || v < 0n) return undefined
+    if (q === 1n || v < 2n) return v
     const bits = v.toString(2).length
-    let x = 1n << BigInt((bits + 1) >> 1)
-    while (true) {
-      const next = (x + v / x) >> 1n
-      if (next >= x) return x * x === v ? x : undefined
-      x = next
+    const shift = Math.ceil(bits / Number(q))
+    let lo = 1n
+    let hi = 1n << BigInt(shift)
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1n
+      const p = mid ** q
+      if (p === v) return mid
+      if (p < v) lo = mid + 1n
+      else hi = mid - 1n
     }
+    return undefined
+  }
+  const exactLogRat = (a: Rat, b: Rat): Rat | undefined => {
+    if (a[0] <= 0n || b[0] <= 0n || (b[0] === 1n && b[1] === 1n)) return undefined
+    if (a[0] === 1n && a[1] === 1n) return [0n, 1n]
+    // Check if a = b^(k) or a = (b^(1/q))^k for small integer q (1..4) and |k| <= 64
+    for (let q = 1n; q <= 4n; q++) {
+      const bn = irootExact(b[0], q)
+      const bd = irootExact(b[1], q)
+      if (bn === undefined || bd === undefined) continue
+      const base: Rat = [bn, bd]
+      const invBase: Rat = [bd, bn]
+      let curPos: Rat = [1n, 1n]
+      let curNeg: Rat = [1n, 1n]
+      for (let k = 1n; k <= 64n; k++) {
+        const np = mulRat(curPos, base)
+        if (np !== undefined) {
+          curPos = np
+          if (curPos[0] === a[0] && curPos[1] === a[1]) return reduceRat(k, q)
+        }
+        const nn = mulRat(curNeg, invBase)
+        if (nn !== undefined) {
+          curNeg = nn
+          if (curNeg[0] === a[0] && curNeg[1] === a[1]) return reduceRat(-k, q)
+        }
+      }
+    }
+    return undefined
   }
   const evalExactV4 = (
     name: string,
@@ -712,8 +744,8 @@ const evalCssMathPx = (
     if (name === "sign") return a[0] > 0n ? [1n, 1n] : a[0] < 0n ? [-1n, 1n] : [0n, 1n]
     if (name === "sqrt") {
       if (a[0] < 0n) return undefined
-      const sn = isqrtExact(a[0])
-      const sd = isqrtExact(a[1])
+      const sn = irootExact(a[0], 2n)
+      const sd = irootExact(a[1], 2n)
       return sn !== undefined && sd !== undefined ? reduceRat(sn, sd) : undefined
     }
     if (name === "hypot") {
@@ -725,19 +757,33 @@ const evalCssMathPx = (
         if (next === undefined) return undefined
         sum = next
       }
-      const sn = isqrtExact(sum[0])
-      const sd = isqrtExact(sum[1])
+      const sn = irootExact(sum[0], 2n)
+      const sd = irootExact(sum[1], 2n)
       return sn !== undefined && sd !== undefined ? reduceRat(sn, sd) : undefined
     }
     if (name === "pow") {
       const b = args[1]!
-      if (b[1] !== 1n || b[0] < -64n || b[0] > 64n) return undefined
+      if (b[0] === 0n) return [1n, 1n]
+      if (b[1] > 16n || b[0] < -64n || b[0] > 64n) return undefined
+      let baseN = a[0]
+      let baseD = a[1]
+      if (b[1] > 1n) {
+        const neg = baseN < 0n
+        if (neg && (b[1] & 1n) === 0n) return undefined
+        const rn = irootExact(neg ? -baseN : baseN, b[1])
+        const rd = irootExact(baseD, b[1])
+        if (rn === undefined || rd === undefined) return undefined
+        baseN = neg ? -rn : rn
+        baseD = rd
+      }
       const k = b[0]
-      if (k === 0n) return [1n, 1n]
-      if (k > 0n) return reduceRat(a[0] ** k, a[1] ** k)
-      if (a[0] === 0n) return undefined
+      if (k > 0n) return reduceRat(baseN ** k, baseD ** k)
+      if (baseN === 0n) return undefined
       const pk = -k
-      return reduceRat(a[1] ** pk, a[0] ** pk)
+      return reduceRat(baseD ** pk, baseN ** pk)
+    }
+    if (name === "log" && args.length === 2) {
+      return exactLogRat(a, args[1]!)
     }
     if (name === "round" || name === "mod" || name === "rem") {
       const b: Rat = args[1] ?? [1n, 1n]
@@ -773,6 +819,16 @@ const evalCssMathPx = (
     if (d === 0 || d === 180 || d === -180) return fn === "cos" ? (d === 0 ? 1 : -1) : d === 0 ? d : 0
     if (d === 90 || d === -270) return fn === "sin" ? 1 : fn === "cos" ? 0 : Infinity
     if (d === -90 || d === 270) return fn === "sin" ? -1 : fn === "cos" ? 0 : -Infinity
+    if (fn === "sin") {
+      if (d === 30 || d === 150 || d === -210 || d === -330) return 0.5
+      if (d === -30 || d === -150 || d === 210 || d === 330) return -0.5
+    } else if (fn === "cos") {
+      if (d === 60 || d === -60 || d === 300 || d === -300) return 0.5
+      if (d === 120 || d === -120 || d === 240 || d === -240) return -0.5
+    } else {
+      if (d === 45 || d === 225 || d === -135 || d === -315) return 1
+      if (d === -45 || d === 135 || d === 315 || d === -225) return -1
+    }
     const rad = (d * Math.PI) / 180
     return fn === "sin" ? Math.sin(rad) : fn === "cos" ? Math.cos(rad) : Math.tan(rad)
   }
@@ -937,7 +993,7 @@ const evalCssMathPx = (
         }
         return evalExactV4(node.name, node.strategy, exactArgs)
       }
-      if (node.name === "hypot" || node.name === "sqrt" || node.name === "pow") {
+      if (node.name === "hypot" || node.name === "sqrt" || node.name === "pow" || node.name === "log") {
         const exactArgs: Array<Rat> = []
         let allExact = true
         for (const a of node.args) {
