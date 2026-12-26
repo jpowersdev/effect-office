@@ -919,10 +919,11 @@ const evalCssMathPx = (
         return undefined
       }
       const effR: -1 | 0 | 1 | undefined = node.op === "+" ? sr : sr === undefined ? undefined : (-sr as -1 | 0 | 1)
-      if (sl === effR) return sl
-      if (sl === 0) return effR
-      if (effR === 0) return sl
-      return undefined
+      if (sl === effR && sl !== undefined) return sl
+      if (sl === 0 && effR !== undefined) return effR
+      if (effR === 0 && sl !== undefined) return sl
+      const lmBin = evalLogMag(node)
+      return lmBin !== undefined ? lmBin.sign : undefined
     }
     if (node._tag === "fn") {
       let hasPos = false
@@ -1017,7 +1018,8 @@ const evalCssMathPx = (
             }
           }
         }
-        return undefined
+        const lmMod = evalLogMag(node)
+        return lmMod !== undefined ? lmMod.sign : undefined
       }
       if (node.name === "log") {
         const ea = evalConst(node.args[0]!)
