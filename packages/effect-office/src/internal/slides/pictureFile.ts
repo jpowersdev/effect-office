@@ -139,7 +139,7 @@ const readCssIdent = (src: string, start: number): { readonly ident: string; rea
         out.push(next)
         i += 2
       }
-    } else if (/[a-zA-Z0-9_-]/.test(ch)) {
+    } else if (/[a-zA-Z0-9_-]/.test(ch) || ch > "\u007f") {
       out.push(ch)
       i++
     } else {
@@ -1338,6 +1338,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     let types = 0
     let matchedAny = false
     let hasExplicitNs = false
+    let hasTypeOrUniv = false
+    let hasSub = false
     while (i < n) {
       const ch = selRaw[i]!
       if (isCssWs(ch)) {
@@ -1353,6 +1355,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         continue
       }
       if (ch === "*") {
+        if (hasTypeOrUniv || hasSub) return undefined
+        hasTypeOrUniv = true
         const afterStar = skipCommentsFrom(i + 1)
         if (afterStar < n && selRaw[afterStar] === "|") {
           hasExplicitNs = true
@@ -1378,21 +1382,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const id = readCssIdent(selRaw, i + 1)
         if (id === undefined || svgId === undefined || id.ident !== svgId) return undefined
         ids++
+        hasSub = true
         i = id.end
         matchedAny = true
       } else if (ch === ".") {
         const c = readCssIdent(selRaw, i + 1)
         if (c === undefined || !svgClasses.has(c.ident)) return undefined
         cls++
+        hasSub = true
         i = c.end
         matchedAny = true
       } else if (ch === ":") {
         const p = readCssIdent(selRaw, i + 1)
         if (p === undefined || Str.toLowerCase(p.ident) !== "root") return undefined
         cls++
+        hasSub = true
         i = p.end
         matchedAny = true
       } else {
+        if (hasTypeOrUniv || hasSub) return undefined
+        hasTypeOrUniv = true
         const t = readCssIdent(selRaw, i)
         if (t === undefined) return undefined
         const afterIdent = skipCommentsFrom(t.end)
@@ -1440,7 +1449,41 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           if (sc === "\\" && i < n) i++
           else if (sc === q) break
         }
-      } else if (/[a-zA-Z_-]/.test(ch) || ch === "\\") {
+      } else if (ch === ":") {
+        const p = readCssIdent(selRaw, i + 1)
+        if (
+          p !== undefined && p.end < n && selRaw[p.end] === "(" &&
+          (Str.toLowerCase(p.ident) === "is" || Str.toLowerCase(p.ident) === "where")
+        ) {
+          let j = p.end + 1
+          let depth = 1
+          while (j < n && depth > 0) {
+            const c = selRaw[j]!
+            if (c === "\\" && j + 1 < n) {
+              j += 2
+            } else if (c === "/" && j + 1 < n && selRaw[j + 1] === "*") {
+              const end = findAfter(selRaw, "*/", j + 2)
+              j = end < 0 ? n : end + 2
+            } else if (c === "\"" || c === "'") {
+              const q = c
+              j++
+              while (j < n) {
+                const sc = selRaw[j]!
+                j++
+                if (sc === "\\" && j < n) j++
+                else if (sc === q) break
+              }
+            } else {
+              if (c === "(") depth++
+              else if (c === ")") depth--
+              j++
+            }
+          }
+          i = j
+          continue
+        }
+        i = p !== undefined ? p.end : i + 1
+      } else if (/[a-zA-Z_-]/.test(ch) || ch === "\\" || ch > "\u007f") {
         const id = readCssIdent(selRaw, i)
         if (id !== undefined) {
           let j = id.end

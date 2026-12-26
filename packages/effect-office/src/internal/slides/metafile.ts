@@ -4076,8 +4076,10 @@ const decodeEmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           } else if (state.clipRect !== undefined) {
             l = Math.max(l, state.clipRect[0])
             t = Math.max(t, state.clipRect[1])
-            r = Math.min(r, state.clipRect[2])
-            b = Math.min(b, state.clipRect[3])
+            const minR = Math.min(r, state.clipRect[2])
+            const minB = Math.min(b, state.clipRect[3])
+            r = minR < l ? l : minR
+            b = minB < t ? t : minB
             state.clipRect = [l, t, r, b]
             const w = Math.max(0, r - l)
             const h = Math.max(0, b - t)
@@ -4666,6 +4668,38 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
     }
   }
 
+  const remapWmfClipRect = (
+    oldWx: number,
+    oldWy: number,
+    oldWex: number,
+    oldWey: number,
+    oldVx: number,
+    oldVy: number,
+    oldVex: number,
+    oldVey: number
+  ): void => {
+    if (state.clipRect === undefined) return
+    if (oldWex === 0 || oldWey === 0 || state.vex === 0 || state.vey === 0) {
+      state.clipRect = undefined
+      return
+    }
+    const oldSx = oldVex / oldWex
+    const oldSy = oldVey / oldWey
+    const newSx = state.vex / (state.wex || 1)
+    const newSy = state.vey / (state.wey || 1)
+    if (newSx === 0 || newSy === 0) {
+      state.clipRect = undefined
+      return
+    }
+    const mapX = (x: number): number => ((x - oldWx) * oldSx + oldVx - state.vx) / newSx + state.wx
+    const mapY = (y: number): number => ((y - oldWy) * oldSy + oldVy - state.vy) / newSy + state.wy
+    const x1 = mapX(state.clipRect[0])
+    const y1 = mapY(state.clipRect[1])
+    const x2 = mapX(state.clipRect[2])
+    const y2 = mapY(state.clipRect[3])
+    state.clipRect = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
+  }
+
   let safety = 0
   while (off + 6 <= bytes.length && safety++ < 200_000) {
     const rsizeWords = view.getUint32(off, true)
@@ -4706,20 +4740,23 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
         break
       case 0x020b: // META_SETWINDOWORG
         if (rsize >= 10) {
+          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wy = view.getInt16(p, true)
           state.wx = view.getInt16(p + 2, true)
-          state.clipRect = undefined
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020f: // META_OFFSETWINDOWORG
         if (rsize >= 10) {
+          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wy += view.getInt16(p, true)
           state.wx += view.getInt16(p + 2, true)
-          state.clipRect = undefined
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020c: // META_SETWINDOWEXT
         if (rsize >= 10) {
+          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.wey = view.getInt16(p, true)
           state.wex = view.getInt16(p + 2, true)
           if (!state.hasViewportExt) {
@@ -4727,32 +4764,35 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             state.vex = state.wex
           }
           state.hasWindowExt = true
-          state.clipRect = undefined
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020d: // META_SETVIEWPORTORG
         if (rsize >= 10) {
+          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.vy = view.getInt16(p, true)
           state.vx = view.getInt16(p + 2, true)
           hasViewportTransform = true
-          state.clipRect = undefined
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x0211: // META_OFFSETVIEWPORTORG
         if (rsize >= 10) {
+          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.vy += view.getInt16(p, true)
           state.vx += view.getInt16(p + 2, true)
           hasViewportTransform = true
-          state.clipRect = undefined
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x020e: // META_SETVIEWPORTEXT
         if (rsize >= 10) {
+          const { vex, vey, vx, vy, wex, wey, wx, wy } = state
           state.vey = view.getInt16(p, true)
           state.vex = view.getInt16(p + 2, true)
           state.hasViewportExt = true
           hasViewportTransform = true
-          state.clipRect = undefined
+          remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
         }
         break
       case 0x0412: // META_SCALEVIEWPORTEXT
@@ -4762,11 +4802,12 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const xd = view.getInt16(p + 4, true)
           const xn = view.getInt16(p + 6, true)
           if (xd !== 0 && yd !== 0) {
+            const { vex, vey, vx, vy, wex, wey, wx, wy } = state
             state.vex = Math.trunc(state.vex * xn / xd)
             state.vey = Math.trunc(state.vey * yn / yd)
             state.hasViewportExt = true
             hasViewportTransform = true
-            state.clipRect = undefined
+            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
           }
         }
         break
@@ -4777,13 +4818,14 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
           const xd = view.getInt16(p + 4, true)
           const xn = view.getInt16(p + 6, true)
           if (xd !== 0 && yd !== 0) {
+            const { vex, vey, vx, vy, wex, wey, wx, wy } = state
             state.wex = Math.trunc(state.wex * xn / xd)
             state.wey = Math.trunc(state.wey * yn / yd)
             if (!state.hasViewportExt) {
               state.vex = state.wex
               state.vey = state.wey
             }
-            state.clipRect = undefined
+            remapWmfClipRect(wx, wy, wex, wey, vx, vy, vex, vey)
           }
         }
         break
@@ -5001,14 +5043,15 @@ const decodeWmf = (bytes: Uint8Array): DecodedMetafile | undefined => {
             vorg: [state.vx, state.vy]
           })
           state.clipId = id
-          state.clipRect = state.clipRect === undefined
-            ? [l, t, r, b]
-            : [
-              Math.max(state.clipRect[0], l),
-              Math.max(state.clipRect[1], t),
-              Math.min(state.clipRect[2], r),
-              Math.min(state.clipRect[3], b)
-            ]
+          if (state.clipRect === undefined) {
+            state.clipRect = [l, t, r, b]
+          } else {
+            const il = Math.max(state.clipRect[0], l)
+            const it = Math.max(state.clipRect[1], t)
+            const minR = Math.min(state.clipRect[2], r)
+            const minB = Math.min(state.clipRect[3], b)
+            state.clipRect = [il, it, minR < il ? il : minR, minB < it ? it : minB]
+          }
         }
         break
       case 0x0220: // META_OFFSETCLIPRGN
