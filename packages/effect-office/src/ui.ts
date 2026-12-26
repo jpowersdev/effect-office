@@ -597,6 +597,8 @@ export const SlideViewerMessage = UiSchema.TaggedEnum({
   First: {},
   Last: {},
   ToggleNotes: {},
+  EditNotesDraft: { notes: Schema.String },
+  SaveNotes: {},
   KeyDown: { key: Schema.String }
 })
 
@@ -608,7 +610,8 @@ export const SlideViewerMessage = UiSchema.TaggedEnum({
  * @since 0.14.0
  */
 export const SlideViewerEvents = UiSchema.TaggedEnum({
-  ChangedSlide: { index: Schema.Finite }
+  ChangedSlide: { index: Schema.Finite },
+  EditedNotes: { index: Schema.Finite, notes: Schema.String }
 })
 
 const clampSlideIndex = (index: number, count: number): number =>
@@ -620,10 +623,11 @@ const clampSlideIndex = (index: number, count: number): number =>
  *
  * **Details**
  *
- * Renders the active slide's SVG as pure `View.Node` elements via
+ * Renders the active slide's SVG as pure `View.Content` elements via
  * {@link viewSvg}, provides previous/next toolbar buttons, keyboard navigation
  * (`ArrowLeft`/`ArrowRight`/`Home`/`End`/`PageUp`/`PageDown`), optional slide
- * thumbnails, speaker notes, and drawing problem notices.
+ * thumbnails, speaker notes (with opt-in `editableNotes`), and drawing problem
+ * notices.
  *
  * @stability experimental
  * @category components
@@ -635,25 +639,28 @@ export const SlideViewer = Component.define({
     slides: Schema.Array(SlideEntrySchema),
     initialSlide: Schema.optional(Schema.Finite),
     showNotes: Schema.optional(Schema.Boolean),
-    showThumbnails: Schema.optional(Schema.Boolean)
+    showThumbnails: Schema.optional(Schema.Boolean),
+    editableNotes: Schema.optional(Schema.Boolean)
   }),
   model: Schema.Struct({
     index: Schema.Finite,
-    showNotes: Schema.Boolean
+    showNotes: Schema.Boolean,
+    notesDraft: Schema.NullOr(Schema.String)
   }),
   message: SlideViewerMessage,
   events: SlideViewerEvents
 }).make({
   init: ($) => ({
     index: clampSlideIndex($.props.initialSlide ?? 0, $.props.slides.length),
-    showNotes: $.props.showNotes ?? false
+    showNotes: $.props.showNotes ?? false,
+    notesDraft: null
   }),
   update: ($, message) => {
     const count = $.props.slides.length
     const moveTo = (target: number) => {
       const next = clampSlideIndex(target, count)
       if (next === $.model.index) return $.model
-      return $.set({ ...$.model, index: next }).emit(SlideViewerEvents.ChangedSlide({ index: next }))
+      return $.set({ ...$.model, index: next, notesDraft: null }).emit(SlideViewerEvents.ChangedSlide({ index: next }))
     }
     return SlideViewerMessage.match(message, {
       GoTo: ({ index }) => moveTo(index),
@@ -662,6 +669,14 @@ export const SlideViewer = Component.define({
       First: () => moveTo(0),
       Last: () => moveTo(count - 1),
       ToggleNotes: () => ({ ...$.model, showNotes: !$.model.showNotes }),
+      EditNotesDraft: ({ notes }) => ({ ...$.model, notesDraft: notes }),
+      SaveNotes: () => {
+        const index = clampSlideIndex($.model.index, count)
+        const current = $.props.slides[index]
+        if (current === undefined) return $.model
+        const notes = $.model.notesDraft ?? current.notes ?? ""
+        return $.set({ ...$.model, notesDraft: null }).emit(SlideViewerEvents.EditedNotes({ index, notes }))
+      },
       KeyDown: ({ key }) => {
         if (key === "ArrowRight" || key === "ArrowDown" || key === "PageDown") return moveTo($.model.index + 1)
         if (key === "ArrowLeft" || key === "ArrowUp" || key === "PageUp") return moveTo($.model.index - 1)
@@ -676,7 +691,10 @@ export const SlideViewer = Component.define({
     const count = slides.length
     const index = clampSlideIndex(model.index, count)
     const current = slides[index]
+    const editableNotes = h.props.editableNotes === true
     const hasNotes = current?.notes !== undefined && current.notes.length > 0
+    const showNotesButton = hasNotes || (editableNotes && current !== undefined)
+    const draftNotes = model.notesDraft ?? current?.notes ?? ""
     return h.el("section")
       .attr("data-office-slide-viewer", "true")
       .attr("tabindex", "0")
@@ -703,7 +721,7 @@ export const SlideViewer = Component.define({
             .attr("disabled", index >= count - 1 ? "true" : undefined)
             .on("click", SlideViewerMessage.Next())
             .children("Next"),
-          hasNotes
+          showNotesButton
             ? h.el("button")
               .attr("type", "button")
               .attr("aria-pressed", model.showNotes ? "true" : "false")
@@ -722,9 +740,27 @@ export const SlideViewer = Component.define({
             Arr.map(current.problems, (problem, i) => h.el("p").key(`p-${i}`).children(problem))
           )
           : undefined,
-        hasNotes && model.showNotes
+        current !== undefined && model.showNotes && (hasNotes || editableNotes)
           ? h.el("aside").attr("data-office-slide-notes", "true").attr("aria-label", "Speaker notes").children(
-            current.notes
+            editableNotes
+              ? h.el("div").attr("data-office-slide-notes-editor-wrap", "true").children(
+                h.el("textarea")
+                  .attr("aria-label", "Edit speaker notes")
+                  .attr("data-office-slide-notes-editor", "true")
+                  .attr("value", draftNotes)
+                  .on(
+                    "input",
+                    (e: unknown) =>
+                      typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                        ? SlideViewerMessage.EditNotesDraft({ notes: e.value })
+                        : undefined
+                  ),
+                h.el("button")
+                  .attr("type", "button")
+                  .on("click", SlideViewerMessage.SaveNotes())
+                  .children("Save notes")
+              )
+              : current.notes
           )
           : undefined,
         h.props.showThumbnails === true && count > 0
@@ -919,7 +955,9 @@ const parseMergeRanges = (merged: ReadonlyArray<string> | undefined) => {
  */
 export const WorkbookViewerMessage = UiSchema.TaggedEnum({
   SelectSheet: { index: Schema.Finite },
-  SelectCell: { row: Schema.Finite, col: Schema.Finite }
+  SelectCell: { row: Schema.Finite, col: Schema.Finite },
+  EditCellDraft: { value: Schema.String },
+  CommitCell: {}
 })
 
 /**
@@ -938,6 +976,13 @@ export const WorkbookViewerEvents = UiSchema.TaggedEnum({
     col: Schema.Finite,
     display: Schema.String,
     formula: Schema.optional(Schema.String)
+  },
+  EditedCell: {
+    sheet: Schema.String,
+    address: Schema.String,
+    row: Schema.Finite,
+    col: Schema.Finite,
+    value: Schema.String
   }
 })
 
@@ -947,10 +992,9 @@ export const WorkbookViewerEvents = UiSchema.TaggedEnum({
  *
  * **Details**
  *
- * Renders sheet tabs, an active-cell formula/value bar, and a semantic grid
- * with column letters, row numbers, and merged cell spans. Emits
- * `SelectedSheet` when switching sheets and `SelectedCell` when activating a
- * cell.
+ * Renders sheet tabs, an active-cell formula/value bar (editable when
+ * `editable: true`), and a semantic grid with column letters, row numbers, and
+ * merged cell spans. Emits `SelectedSheet`, `SelectedCell`, and `EditedCell`.
  *
  * @stability experimental
  * @category components
@@ -960,12 +1004,14 @@ export const WorkbookViewer = Component.define({
   name: "WorkbookViewer",
   props: Schema.Struct({
     sheets: Schema.Array(WorkbookSheetSchema),
-    initialSheet: Schema.optional(Schema.Finite)
+    initialSheet: Schema.optional(Schema.Finite),
+    editable: Schema.optional(Schema.Boolean)
   }),
   model: Schema.Struct({
     sheetIndex: Schema.Finite,
     activeRow: Schema.NullOr(Schema.Finite),
-    activeCol: Schema.NullOr(Schema.Finite)
+    activeCol: Schema.NullOr(Schema.Finite),
+    cellDraft: Schema.NullOr(Schema.String)
   }),
   message: WorkbookViewerMessage,
   events: WorkbookViewerEvents
@@ -973,7 +1019,8 @@ export const WorkbookViewer = Component.define({
   init: ($) => ({
     sheetIndex: clampSlideIndex($.props.initialSheet ?? 0, $.props.sheets.length),
     activeRow: null,
-    activeCol: null
+    activeCol: null,
+    cellDraft: null
   }),
   update: ($, message) =>
     WorkbookViewerMessage.match(message, {
@@ -981,7 +1028,7 @@ export const WorkbookViewer = Component.define({
         const next = clampSlideIndex(index, $.props.sheets.length)
         const sheet = $.props.sheets[next]
         if (sheet === undefined) return $.model
-        return $.set({ sheetIndex: next, activeRow: null, activeCol: null }).emit(
+        return $.set({ sheetIndex: next, activeRow: null, activeCol: null, cellDraft: null }).emit(
           WorkbookViewerEvents.SelectedSheet({ index: next, name: sheet.name })
         )
       },
@@ -990,7 +1037,8 @@ export const WorkbookViewer = Component.define({
         if (sheet === undefined) return $.model
         const cell = sheet.rows[row]?.[col] ?? { display: "", type: "empty" as const }
         const address = formatAddress(col + 1, row + 1)
-        return $.set({ ...$.model, activeRow: row, activeCol: col }).emit(
+        const initialDraft = cell.formula !== undefined ? `=${cell.formula}` : cell.display
+        return $.set({ ...$.model, activeRow: row, activeCol: col, cellDraft: initialDraft }).emit(
           WorkbookViewerEvents.SelectedCell({
             sheet: sheet.name,
             address,
@@ -1000,6 +1048,16 @@ export const WorkbookViewer = Component.define({
             ...(cell.formula !== undefined ? { formula: cell.formula } : {})
           })
         )
+      },
+      EditCellDraft: ({ value }) => ({ ...$.model, cellDraft: value }),
+      CommitCell: () => {
+        const sheet = $.props.sheets[clampSlideIndex($.model.sheetIndex, $.props.sheets.length)]
+        if (sheet === undefined || $.model.activeRow === null || $.model.activeCol === null) return $.model
+        const row = $.model.activeRow
+        const col = $.model.activeCol
+        const address = formatAddress(col + 1, row + 1)
+        const value = $.model.cellDraft ?? ""
+        return $.emit(WorkbookViewerEvents.EditedCell({ sheet: sheet.name, address, row, col, value }))
       }
     }),
   view: (h, model) => {
@@ -1013,6 +1071,7 @@ export const WorkbookViewer = Component.define({
     const activeAddress = model.activeRow !== null && model.activeCol !== null
       ? formatAddress(model.activeCol + 1, model.activeRow + 1)
       : undefined
+    const activeFormulaText = activeCell?.formula !== undefined ? `=${activeCell.formula}` : (activeCell?.display ?? "")
     const merges = parseMergeRanges(sheet?.merged)
     const colHeaders: Array<View.Content<typeof WorkbookViewerMessage.Type>> = [
       h.el("th").attr("scope", "col").attr("data-office-corner", "true")
@@ -1039,9 +1098,26 @@ export const WorkbookViewer = Component.define({
       activeAddress !== undefined
         ? h.el("div").attr("data-office-formula-bar", "true").children(
           h.el("span").attr("data-office-cell-address", "true").children(activeAddress),
-          h.el("code").attr("data-office-cell-formula", "true").children(
-            activeCell?.formula !== undefined ? `=${activeCell.formula}` : (activeCell?.display ?? "")
-          )
+          h.props.editable === true
+            ? h.el("div").attr("data-office-cell-editor-wrap", "true").children(
+              h.el("input")
+                .attr("type", "text")
+                .attr("aria-label", `Edit cell ${activeAddress}`)
+                .attr("data-office-cell-editor", "true")
+                .attr("value", model.cellDraft ?? activeFormulaText)
+                .on(
+                  "input",
+                  (e: unknown) =>
+                    typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                      ? WorkbookViewerMessage.EditCellDraft({ value: e.value })
+                      : undefined
+                ),
+              h.el("button")
+                .attr("type", "button")
+                .on("click", WorkbookViewerMessage.CommitCell())
+                .children("Apply")
+            )
+            : h.el("code").attr("data-office-cell-formula", "true").children(activeFormulaText)
         )
         : undefined,
       sheet !== undefined && sheet.rows.length > 0
@@ -1206,7 +1282,10 @@ export const emailsFromMbox = (
 export const EmailViewerMessage = UiSchema.TaggedEnum({
   SelectMessage: { index: Schema.Finite },
   SelectAttachment: { attachmentIndex: Schema.Finite, filename: Schema.String },
-  ClickedLink: { url: Schema.String }
+  ClickedLink: { url: Schema.String },
+  ToggleReply: {},
+  EditReplyDraft: { body: Schema.String },
+  SendReply: {}
 })
 
 /**
@@ -1219,7 +1298,8 @@ export const EmailViewerMessage = UiSchema.TaggedEnum({
 export const EmailViewerEvents = UiSchema.TaggedEnum({
   SelectedMessage: { index: Schema.Finite, id: Schema.String },
   SelectedAttachment: { messageIndex: Schema.Finite, attachmentIndex: Schema.Finite, filename: Schema.String },
-  ClickedLink: { url: Schema.String }
+  ClickedLink: { url: Schema.String },
+  SentReply: { messageIndex: Schema.Finite, id: Schema.String, body: Schema.String }
 })
 
 /**
@@ -1235,16 +1315,21 @@ export const EmailViewer = Component.define({
   props: Schema.Struct({
     messages: Schema.Array(EmailEntrySchema),
     initialMessage: Schema.optional(Schema.Finite),
-    showList: Schema.optional(Schema.Boolean)
+    showList: Schema.optional(Schema.Boolean),
+    allowReply: Schema.optional(Schema.Boolean)
   }),
   model: Schema.Struct({
-    index: Schema.Finite
+    index: Schema.Finite,
+    composingReply: Schema.Boolean,
+    replyDraft: Schema.String
   }),
   message: EmailViewerMessage,
   events: EmailViewerEvents
 }).make({
   init: ($) => ({
-    index: clampSlideIndex($.props.initialMessage ?? 0, $.props.messages.length)
+    index: clampSlideIndex($.props.initialMessage ?? 0, $.props.messages.length),
+    composingReply: false,
+    replyDraft: ""
   }),
   update: ($, message) =>
     EmailViewerMessage.match(message, {
@@ -1252,7 +1337,9 @@ export const EmailViewer = Component.define({
         const next = clampSlideIndex(index, $.props.messages.length)
         const item = $.props.messages[next]
         if (item === undefined) return $.model
-        return $.set({ index: next }).emit(EmailViewerEvents.SelectedMessage({ index: next, id: item.id }))
+        return $.set({ index: next, composingReply: false, replyDraft: "" }).emit(
+          EmailViewerEvents.SelectedMessage({ index: next, id: item.id })
+        )
       },
       SelectAttachment: ({ attachmentIndex, filename }) =>
         $.emit(EmailViewerEvents.SelectedAttachment({
@@ -1260,7 +1347,18 @@ export const EmailViewer = Component.define({
           attachmentIndex,
           filename
         })),
-      ClickedLink: ({ url }) => $.emit(EmailViewerEvents.ClickedLink({ url }))
+      ClickedLink: ({ url }) => $.emit(EmailViewerEvents.ClickedLink({ url })),
+      ToggleReply: () => ({ ...$.model, composingReply: !$.model.composingReply }),
+      EditReplyDraft: ({ body }) => ({ ...$.model, replyDraft: body }),
+      SendReply: () => {
+        const idx = clampSlideIndex($.model.index, $.props.messages.length)
+        const item = $.props.messages[idx]
+        if (item === undefined) return $.model
+        const body = $.model.replyDraft
+        return $.set({ ...$.model, composingReply: false, replyDraft: "" }).emit(
+          EmailViewerEvents.SentReply({ messageIndex: idx, id: item.id, body })
+        )
+      }
     }),
   view: (h, model) => {
     const messages = h.props.messages
@@ -1323,6 +1421,33 @@ export const EmailViewer = Component.define({
                   .attr("data-content-type", att.contentType)
                   .on("click", EmailViewerMessage.SelectAttachment({ attachmentIndex: aIdx, filename: att.filename }))
                   .children(`${att.filename} (${att.size} B)`))
+            )
+            : undefined,
+          h.props.allowReply === true
+            ? h.el("section").attr("data-office-email-reply", "true").children(
+              h.el("button")
+                .attr("type", "button")
+                .on("click", EmailViewerMessage.ToggleReply())
+                .children(model.composingReply ? "Cancel reply" : "Reply"),
+              model.composingReply
+                ? h.el("div").attr("data-office-email-reply-composer", "true").children(
+                  h.el("textarea")
+                    .attr("aria-label", "Reply body")
+                    .attr("data-office-email-reply-input", "true")
+                    .attr("value", model.replyDraft)
+                    .on(
+                      "input",
+                      (e: unknown) =>
+                        typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                          ? EmailViewerMessage.EditReplyDraft({ body: e.value })
+                          : undefined
+                    ),
+                  h.el("button")
+                    .attr("type", "button")
+                    .on("click", EmailViewerMessage.SendReply())
+                    .children("Send reply")
+                )
+                : undefined
             )
             : undefined
         )
@@ -1446,7 +1571,8 @@ export const calendarFromIcal = (
  */
 export const CalendarViewerMessage = UiSchema.TaggedEnum({
   SelectEvent: { index: Schema.Finite },
-  SetQuery: { query: Schema.String }
+  SetQuery: { query: Schema.String },
+  ToggleTodo: { index: Schema.Finite }
 })
 
 /**
@@ -1457,7 +1583,8 @@ export const CalendarViewerMessage = UiSchema.TaggedEnum({
  * @since 0.14.0
  */
 export const CalendarViewerEvents = UiSchema.TaggedEnum({
-  SelectedEvent: { index: Schema.Finite, id: Schema.String, summary: Schema.String }
+  SelectedEvent: { index: Schema.Finite, id: Schema.String, summary: Schema.String },
+  ToggledTodo: { index: Schema.Finite, id: Schema.String, completed: Schema.Boolean }
 })
 
 /**
@@ -1473,7 +1600,8 @@ export const CalendarViewer = Component.define({
   props: Schema.Struct({
     events: Schema.Array(CalendarEventSchema),
     todos: CalendarTodoSchema.pipe(Schema.Array, Schema.optional),
-    initialEvent: Schema.optional(Schema.Finite)
+    initialEvent: Schema.optional(Schema.Finite),
+    editable: Schema.optional(Schema.Boolean)
   }),
   model: Schema.Struct({
     selectedEventIndex: Schema.NullOr(Schema.Finite),
@@ -1497,7 +1625,13 @@ export const CalendarViewer = Component.define({
           CalendarViewerEvents.SelectedEvent({ index, id: ev.id, summary: ev.summary })
         )
       },
-      SetQuery: ({ query }) => ({ ...$.model, query })
+      SetQuery: ({ query }) => ({ ...$.model, query }),
+      ToggleTodo: ({ index }) => {
+        const td = $.props.todos?.[index]
+        if (td === undefined) return $.model
+        const completed = td.status !== "COMPLETED"
+        return $.emit(CalendarViewerEvents.ToggledTodo({ index, id: td.id, completed }))
+      }
     }),
   view: (h, model) => {
     const q = Str.toLowerCase(Str.trim(model.query))
@@ -1572,11 +1706,22 @@ export const CalendarViewer = Component.define({
       todos.length > 0
         ? h.el("section").attr("data-office-calendar-todos", "true").attr("aria-label", "Tasks").children(
           h.el("ul").children(
-            Arr.map(todos, (td) =>
-              h.el("li")
+            Arr.map(todos, (td, tdIdx) => {
+              const completed = td.status === "COMPLETED"
+              return h.el("li")
                 .key(td.id)
                 .attr("data-status", td.status)
-                .children(td.summary))
+                .children(
+                  h.props.editable === true
+                    ? h.el("button")
+                      .attr("type", "button")
+                      .attr("aria-pressed", completed ? "true" : "false")
+                      .attr("data-office-todo-toggle", td.id)
+                      .on("click", CalendarViewerMessage.ToggleTodo({ index: tdIdx }))
+                      .children(td.summary)
+                    : td.summary
+                )
+            })
           )
         )
         : undefined
@@ -1695,7 +1840,11 @@ export const contactsFromVcard = (book: Vcard.AddressBook): ReadonlyArray<Contac
 export const ContactViewerMessage = UiSchema.TaggedEnum({
   SelectContact: { index: Schema.Finite },
   SetQuery: { query: Schema.String },
-  ClickedLink: { url: Schema.String }
+  ClickedLink: { url: Schema.String },
+  StartEdit: {},
+  CancelEdit: {},
+  EditField: { field: Schema.Literals(["fullName", "title", "organization", "note"]), value: Schema.String },
+  SaveEdit: {}
 })
 
 /**
@@ -1707,7 +1856,15 @@ export const ContactViewerMessage = UiSchema.TaggedEnum({
  */
 export const ContactViewerEvents = UiSchema.TaggedEnum({
   SelectedContact: { index: Schema.Finite, id: Schema.String, fullName: Schema.String },
-  ClickedLink: { url: Schema.String }
+  ClickedLink: { url: Schema.String },
+  EditedContact: {
+    index: Schema.Finite,
+    id: Schema.String,
+    fullName: Schema.String,
+    title: Schema.String,
+    organization: Schema.String,
+    note: Schema.String
+  }
 })
 
 /**
@@ -1722,30 +1879,75 @@ export const ContactViewer = Component.define({
   name: "ContactViewer",
   props: Schema.Struct({
     contacts: Schema.Array(ContactEntrySchema),
-    initialContact: Schema.optional(Schema.Finite)
+    initialContact: Schema.optional(Schema.Finite),
+    editable: Schema.optional(Schema.Boolean)
   }),
   model: Schema.Struct({
     selectedIndex: Schema.Finite,
-    query: Schema.String
+    query: Schema.String,
+    editing: Schema.Boolean,
+    draftName: Schema.String,
+    draftTitle: Schema.String,
+    draftOrg: Schema.String,
+    draftNote: Schema.String
   }),
   message: ContactViewerMessage,
   events: ContactViewerEvents
 }).make({
   init: ($) => ({
     selectedIndex: clampSlideIndex($.props.initialContact ?? 0, $.props.contacts.length),
-    query: ""
+    query: "",
+    editing: false,
+    draftName: "",
+    draftTitle: "",
+    draftOrg: "",
+    draftNote: ""
   }),
   update: ($, message) =>
     ContactViewerMessage.match(message, {
       SelectContact: ({ index }) => {
         const contact = $.props.contacts[index]
         if (contact === undefined) return $.model
-        return $.set({ ...$.model, selectedIndex: index }).emit(
+        return $.set({ ...$.model, selectedIndex: index, editing: false }).emit(
           ContactViewerEvents.SelectedContact({ index, id: contact.id, fullName: contact.fullName })
         )
       },
       SetQuery: ({ query }) => ({ ...$.model, query }),
-      ClickedLink: ({ url }) => $.emit(ContactViewerEvents.ClickedLink({ url }))
+      ClickedLink: ({ url }) => $.emit(ContactViewerEvents.ClickedLink({ url })),
+      StartEdit: () => {
+        const c = $.props.contacts[clampSlideIndex($.model.selectedIndex, $.props.contacts.length)]
+        if (c === undefined) return $.model
+        return {
+          ...$.model,
+          editing: true,
+          draftName: c.fullName,
+          draftTitle: c.title ?? "",
+          draftOrg: c.organization ?? "",
+          draftNote: c.note ?? ""
+        }
+      },
+      CancelEdit: () => ({ ...$.model, editing: false }),
+      EditField: ({ field, value }) => {
+        if (field === "fullName") return { ...$.model, draftName: value }
+        if (field === "title") return { ...$.model, draftTitle: value }
+        if (field === "organization") return { ...$.model, draftOrg: value }
+        return { ...$.model, draftNote: value }
+      },
+      SaveEdit: () => {
+        const index = clampSlideIndex($.model.selectedIndex, $.props.contacts.length)
+        const c = $.props.contacts[index]
+        if (c === undefined) return $.model
+        return $.set({ ...$.model, editing: false }).emit(
+          ContactViewerEvents.EditedContact({
+            index,
+            id: c.id,
+            fullName: $.model.draftName,
+            title: $.model.draftTitle,
+            organization: $.model.draftOrg,
+            note: $.model.draftNote
+          })
+        )
+      }
     }),
   view: (h, model) => {
     const q = Str.toLowerCase(Str.trim(model.query))
@@ -1836,6 +2038,71 @@ export const ContactViewer = Component.define({
             : undefined,
           selected.note !== undefined
             ? h.el("p").attr("data-office-contact-note", "true").children(selected.note)
+            : undefined,
+          h.props.editable === true && !model.editing
+            ? h.el("button")
+              .attr("type", "button")
+              .on("click", ContactViewerMessage.StartEdit())
+              .children("Edit contact")
+            : undefined,
+          h.props.editable === true && model.editing
+            ? h.el("div").attr("data-office-contact-editor", "true").children(
+              h.el("input")
+                .attr("type", "text")
+                .attr("aria-label", "Full name")
+                .attr("data-office-contact-edit-name", "true")
+                .attr("value", model.draftName)
+                .on(
+                  "input",
+                  (e: unknown) =>
+                    typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                      ? ContactViewerMessage.EditField({ field: "fullName", value: e.value })
+                      : undefined
+                ),
+              h.el("input")
+                .attr("type", "text")
+                .attr("aria-label", "Title")
+                .attr("data-office-contact-edit-title", "true")
+                .attr("value", model.draftTitle)
+                .on(
+                  "input",
+                  (e: unknown) =>
+                    typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                      ? ContactViewerMessage.EditField({ field: "title", value: e.value })
+                      : undefined
+                ),
+              h.el("input")
+                .attr("type", "text")
+                .attr("aria-label", "Organization")
+                .attr("data-office-contact-edit-org", "true")
+                .attr("value", model.draftOrg)
+                .on(
+                  "input",
+                  (e: unknown) =>
+                    typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                      ? ContactViewerMessage.EditField({ field: "organization", value: e.value })
+                      : undefined
+                ),
+              h.el("textarea")
+                .attr("aria-label", "Note")
+                .attr("data-office-contact-edit-note", "true")
+                .attr("value", model.draftNote)
+                .on(
+                  "input",
+                  (e: unknown) =>
+                    typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                      ? ContactViewerMessage.EditField({ field: "note", value: e.value })
+                      : undefined
+                ),
+              h.el("button")
+                .attr("type", "button")
+                .on("click", ContactViewerMessage.SaveEdit())
+                .children("Save contact"),
+              h.el("button")
+                .attr("type", "button")
+                .on("click", ContactViewerMessage.CancelEdit())
+                .children("Cancel")
+            )
             : undefined
         )
         : undefined
