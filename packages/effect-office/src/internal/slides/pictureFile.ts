@@ -1746,13 +1746,22 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
     readonly nsMode: "none" | "any" | "prefix"
     readonly nsUri: string | undefined
   }): boolean => matchAttrSelectorOn(svgAttrs, parsed, svgRootNsPrefixes)
-  const indexInParent = (node: SvgDomNode): number => {
-    const siblings = node.parent?.children
-    if (siblings === undefined) return -1
+  const getSiblings = (
+    node: SvgDomNode
+  ): { readonly siblings: ReadonlyArray<SvgDomNode>; readonly truncated: boolean } =>
+    node.parent !== undefined
+      ? { siblings: node.parent.children, truncated: node.parent.childrenTruncated }
+      : { siblings: [node], truncated: false }
+  const indexInSiblings = (node: SvgDomNode, siblings: ReadonlyArray<SvgDomNode>): number => {
     for (let k = 0; k < siblings.length; k++) {
       if (siblings[k] === node) return k
     }
     return -1
+  }
+  const indexInParent = (node: SvgDomNode): number => {
+    const siblings = node.parent?.children
+    if (siblings === undefined) return -1
+    return indexInSiblings(node, siblings)
   }
   const evalCompoundOnNode = (
     node: SvgDomNode,
@@ -1773,6 +1782,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
       return c
     }
+    let hasExplicitNs = false
     let matchedAny = false
     let hasUnknown = false
     while (i < n) {
@@ -1782,6 +1792,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       if (ch === "*") {
         const afterStar = skipComm(i + 1)
         if (afterStar < n && compound[afterStar] === "|") {
+          hasExplicitNs = true
           i = skipComm(afterStar + 1)
           if (i < n && compound[i] === "*") {
             i++
@@ -1798,6 +1809,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         i++
         matchedAny = true
       } else if (ch === "|") {
+        hasExplicitNs = true
         if (node.ns !== "") return "nomatch"
         i = skipComm(i + 1)
         if (i < n && compound[i] === "*") {
@@ -1859,15 +1871,14 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
               else return "nomatch"
             }
           } else if (pName === "nth-child" || pName === "nth-last-child") {
-            if (node.parent === undefined) return "nomatch"
+            const { siblings, truncated } = getSiblings(node)
             const { anb, ofSel } = splitNthOf(paren.inner)
             const ab = parseAnPlusB(anb)
             if (ab === undefined) return "nomatch"
-            if (pName === "nth-last-child" && node.parent.childrenTruncated) {
+            if (pName === "nth-last-child" && truncated) {
               hasUnknown = true
             } else {
-              const siblings = node.parent.children
-              const myIdx = indexInParent(node)
+              const myIdx = indexInSiblings(node, siblings)
               if (myIdx < 0) return "nomatch"
               if (ofSel === undefined) {
                 const oneBased = pName === "nth-child" ? myIdx + 1 : siblings.length - myIdx
@@ -1909,14 +1920,13 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
               }
             }
           } else if (pName === "nth-of-type" || pName === "nth-last-of-type") {
-            if (node.parent === undefined) return "nomatch"
+            const { siblings, truncated } = getSiblings(node)
             const ab = parseAnPlusB(paren.inner)
             if (ab === undefined) return "nomatch"
-            if (pName === "nth-last-of-type" && node.parent.childrenTruncated) {
+            if (pName === "nth-last-of-type" && truncated) {
               hasUnknown = true
             } else {
-              const siblings = node.parent.children
-              const myIdx = indexInParent(node)
+              const myIdx = indexInSiblings(node, siblings)
               if (myIdx < 0) return "nomatch"
               let count = 0
               if (pName === "nth-of-type") {
@@ -1946,25 +1956,26 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           i = p.end
           matchedAny = true
         } else if (pName === "first-child") {
-          if (node.parent === undefined || node.parent.children[0] !== node) return "nomatch"
+          const { siblings } = getSiblings(node)
+          if (siblings[0] !== node) return "nomatch"
           i = p.end
           matchedAny = true
         } else if (pName === "last-child") {
-          if (node.parent === undefined) return "nomatch"
-          if (node.parent.childrenTruncated) hasUnknown = true
-          else if (node.parent.children[node.parent.children.length - 1] !== node) return "nomatch"
+          const { siblings, truncated } = getSiblings(node)
+          if (truncated) hasUnknown = true
+          else if (siblings[siblings.length - 1] !== node) return "nomatch"
           i = p.end
           matchedAny = true
         } else if (pName === "only-child") {
-          if (node.parent === undefined || node.parent.children.length > 1) return "nomatch"
-          if (node.parent.childrenTruncated) hasUnknown = true
-          else if (node.parent.children[0] !== node) return "nomatch"
+          const { siblings, truncated } = getSiblings(node)
+          if (siblings.length > 1) return "nomatch"
+          if (truncated) hasUnknown = true
+          else if (siblings[0] !== node) return "nomatch"
           i = p.end
           matchedAny = true
         } else if (pName === "first-of-type") {
-          if (node.parent === undefined) return "nomatch"
-          const siblings = node.parent.children
-          const myIdx = indexInParent(node)
+          const { siblings } = getSiblings(node)
+          const myIdx = indexInSiblings(node, siblings)
           if (myIdx < 0) return "nomatch"
           for (let k = 0; k < myIdx; k++) {
             const s = siblings[k]!
@@ -1973,24 +1984,22 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           i = p.end
           matchedAny = true
         } else if (pName === "last-of-type") {
-          if (node.parent === undefined) return "nomatch"
-          const siblings = node.parent.children
-          const myIdx = indexInParent(node)
+          const { siblings, truncated } = getSiblings(node)
+          const myIdx = indexInSiblings(node, siblings)
           if (myIdx < 0) return "nomatch"
           for (let k = myIdx + 1; k < siblings.length; k++) {
             const s = siblings[k]!
             if (s.tag === node.tag && s.ns === node.ns) return "nomatch"
           }
-          if (node.parent.childrenTruncated) hasUnknown = true
+          if (truncated) hasUnknown = true
           i = p.end
           matchedAny = true
         } else if (pName === "only-of-type") {
-          if (node.parent === undefined) return "nomatch"
-          const siblings = node.parent.children
+          const { siblings, truncated } = getSiblings(node)
           for (const s of siblings) {
             if (s !== node && s.tag === node.tag && s.ns === node.ns) return "nomatch"
           }
-          if (node.parent.childrenTruncated) hasUnknown = true
+          if (truncated) hasUnknown = true
           i = p.end
           matchedAny = true
         } else if (pName === "empty") {
@@ -2009,6 +2018,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
         const afterIdent = skipComm(t.end)
         if (afterIdent < n && compound[afterIdent] === "|") {
           if (!cssNsPrefixes.has(t.ident) || cssNsPrefixes.get(t.ident) !== node.ns) return "nomatch"
+          hasExplicitNs = true
           i = skipComm(afterIdent + 1)
           if (i < n && compound[i] === "*") {
             i++
@@ -2027,6 +2037,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       }
     }
     if (!matchedAny) return "nomatch"
+    if (!hasExplicitNs && defaultCssNs !== undefined && node.ns !== defaultCssNs) return "nomatch"
     return hasUnknown ? "unknown" : "match"
   }
   const evalComplexOnNode = (
@@ -3249,6 +3260,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       ? Str.slice(1 + spIdx.index, selfClosing ? k - lt : openTagStr.length - 1)(openTagStr)
       : ""
     const curElemNs = pushXmlNs(rawElemAttrs)
+    let styleDomNode: SvgDomNode | undefined
     if (elemNameMatch !== null) {
       const elemPrefix = elemNameMatch[1]
       const localName = elemNameMatch[2]!
@@ -3298,6 +3310,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
           }
           parent.children.push(node)
           svgDomNodes.push(node)
+          if (openMatch !== null && !selfClosing) styleDomNode = node
           if (!selfClosing && openMatch === null) domStack.push(node)
         }
       }
@@ -3367,6 +3380,8 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       scanPos = nextLt + 1
     }
     if (!foundClose) break
+    const styleBodyStr = Arr.join(bodyParts, "")
+    if (styleDomNode !== undefined && styleBodyStr.length > 0) styleDomNode.hasText = true
     if (!isStyleNs) continue
     let styleTypeAttr: string | undefined
     let styleMediaAttr: string | undefined
@@ -3386,7 +3401,7 @@ const inspectSvgSize = (bytes: Uint8Array): readonly [number, number] => {
       const mediaVal = decodeXmlChars(styleMediaAttr) ?? ""
       if (!matchesCssMedia(mediaVal)) continue
     }
-    collectedStyles.push(Arr.join(bodyParts, ""))
+    collectedStyles.push(styleBodyStr)
   }
   for (const sheet of collectedStyles) parseStyleSheet(sheet)
   const styleDecoded = decodeXmlChars(styleAttr)
