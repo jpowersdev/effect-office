@@ -2,4 +2,4 @@
 "@jpowersdev/effect-office": minor
 ---
 
-Add host-agnostic `effect/ui` viewers on the tree-shakeable `@jpowersdev/effect-office/ui` subpath for all six office archetypes: `WorkbookViewer` (`sheetsFromXlsx`, `sheetsFromOds`), `EmailViewer` (`emailFromEml`, `emailsFromMbox`), `CalendarViewer` (`calendarFromIcal`), and `ContactViewer` (`contactsFromVcard`), alongside `ProseViewer` and `SlideViewer`.
+Add host-agnostic `effect/ui` headless `parts` components (`Prose`, `SlideDeck`, `Workbook`, `Mailbox`, `Schedule`, `AddressBook`) and default viewers with opt-in editing (`ProseViewer`, `SlideViewer`, `WorkbookViewer`, `EmailViewer`, `CalendarViewer`, `ContactViewer`) on the tree-shakeable `@jpowersdev/effect-office/ui` subpath.
