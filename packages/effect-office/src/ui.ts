@@ -2109,3 +2109,702 @@ export const ContactViewer = Component.define({
     )
   }
 })
+
+// ---------------------------------------------------------------------------
+// Headless parts components (zero DOM / layout / copy lock-in)
+// ---------------------------------------------------------------------------
+
+/**
+ * Headless `effect/ui` parts component for a {@link Document.Document}.
+ *
+ * **Details**
+ *
+ * Supplies state (`outline`, `activeHeadingId`) and element decorators
+ * (`root`, `outline`, `outlineItem`, `link`) so consumers control all markup,
+ * layout, and copy. Pair with {@link viewDocument} to render the document body.
+ *
+ * @see {@link ProseViewer} for a ready-made default view
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const Prose = Component.define({
+  name: "Prose",
+  props: Schema.Struct({
+    document: DocumentSchema
+  }),
+  model: Schema.Struct({
+    activeHeadingId: Schema.NullOr(Schema.String)
+  }),
+  message: ProseViewerMessage,
+  events: ProseViewerEvents
+}).make({
+  init: () => ({ activeHeadingId: null }),
+  update: ($, message) =>
+    ProseViewerMessage.match(message, {
+      ClickedHeading: ({ id, level, text }) =>
+        $.set({ activeHeadingId: id }).emit(ProseViewerEvents.SelectedHeading({ id, text, level })),
+      ClickedLink: ({ url }) => $.emit(ProseViewerEvents.ClickedLink({ url }))
+    }),
+  parts: (p, model) => {
+    const outline: Array<{ readonly id: string; readonly text: string; readonly level: Document.HeadingLevel }> = []
+    collectOutline(p.props.document.blocks, { value: 0 }, outline)
+    return {
+      outline,
+      activeHeadingId: model.activeHeadingId,
+      root: p.part((el) => el.attr("data-office-prose-viewer", "true")),
+      outlineNav: p.part((el) => el.attr("aria-label", "Table of contents").attr("data-office-outline", "true")),
+      outlineItem: p.part((
+        el,
+        entry: { readonly id: string; readonly text: string; readonly level: Document.HeadingLevel }
+      ) => {
+        const active = model.activeHeadingId === entry.id
+        return el
+          .attr("type", "button")
+          .attr("data-level", String(entry.level))
+          .attr("aria-current", active ? "location" : undefined)
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", ProseViewerMessage.ClickedHeading(entry))
+      }),
+      link: p.part((el, url: string) =>
+        isSafeUrl(url)
+          ? el.attr("href", url).on("click", ProseViewerMessage.ClickedLink({ url }), { preventDefault: true })
+          : el.attr("data-office-unsafe-link", "true")
+      )
+    }
+  }
+})
+
+/**
+ * Headless `effect/ui` parts component for a slide deck ({@link slidesFromPptx}
+ * or {@link slidesFromOdp}).
+ *
+ * **Details**
+ *
+ * Supplies slide state (`index`, `count`, `current`, `hasPrev`, `hasNext`,
+ * `showNotes`, `hasNotes`, `notesDraft`) and element decorators (`root`,
+ * `toolbar`, `prev`, `next`, `toggleNotes`, `stage`, `thumbnail`, `notes`,
+ * `notesInput`, `saveNotes`) with keyboard navigation and ARIA attributes,
+ * leaving all markup, layout, and copy to the consumer.
+ *
+ * @see {@link SlideViewer} for a ready-made default view
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const SlideDeck = Component.define({
+  name: "SlideDeck",
+  props: Schema.Struct({
+    slides: Schema.Array(SlideEntrySchema),
+    initialSlide: Schema.optional(Schema.Finite),
+    showNotes: Schema.optional(Schema.Boolean)
+  }),
+  model: Schema.Struct({
+    index: Schema.Finite,
+    showNotes: Schema.Boolean,
+    notesDraft: Schema.NullOr(Schema.String)
+  }),
+  message: SlideViewerMessage,
+  events: SlideViewerEvents
+}).make({
+  init: ($) => ({
+    index: clampSlideIndex($.props.initialSlide ?? 0, $.props.slides.length),
+    showNotes: $.props.showNotes ?? false,
+    notesDraft: null
+  }),
+  update: ($, message) => {
+    const count = $.props.slides.length
+    const moveTo = (target: number) => {
+      const next = clampSlideIndex(target, count)
+      if (next === $.model.index) return $.model
+      return $.set({ ...$.model, index: next, notesDraft: null }).emit(SlideViewerEvents.ChangedSlide({ index: next }))
+    }
+    return SlideViewerMessage.match(message, {
+      GoTo: ({ index }) => moveTo(index),
+      Prev: () => moveTo($.model.index - 1),
+      Next: () => moveTo($.model.index + 1),
+      First: () => moveTo(0),
+      Last: () => moveTo(count - 1),
+      ToggleNotes: () => ({ ...$.model, showNotes: !$.model.showNotes }),
+      EditNotesDraft: ({ notes }) => ({ ...$.model, notesDraft: notes }),
+      SaveNotes: () => {
+        const index = clampSlideIndex($.model.index, count)
+        const current = $.props.slides[index]
+        if (current === undefined) return $.model
+        const notes = $.model.notesDraft ?? current.notes ?? ""
+        return $.set({ ...$.model, notesDraft: null }).emit(SlideViewerEvents.EditedNotes({ index, notes }))
+      },
+      KeyDown: ({ key }) => {
+        if (key === "ArrowRight" || key === "ArrowDown" || key === "PageDown") return moveTo($.model.index + 1)
+        if (key === "ArrowLeft" || key === "ArrowUp" || key === "PageUp") return moveTo($.model.index - 1)
+        if (key === "Home") return moveTo(0)
+        if (key === "End") return moveTo(count - 1)
+        return $.model
+      }
+    })
+  },
+  parts: (p, model) => {
+    const slides = p.props.slides
+    const count = slides.length
+    const index = clampSlideIndex(model.index, count)
+    const current = slides[index]
+    const hasNotes = current?.notes !== undefined && current.notes.length > 0
+    const notesDraft = model.notesDraft ?? current?.notes ?? ""
+    return {
+      index,
+      count,
+      current,
+      hasPrev: index > 0,
+      hasNext: index < count - 1,
+      showNotes: model.showNotes,
+      hasNotes,
+      notesDraft,
+      root: p.part((el) =>
+        el
+          .attr("data-office-slide-viewer", "true")
+          .attr("tabindex", "0")
+          .on(
+            "keydown",
+            (e: unknown) =>
+              typeof e === "object" && e !== null && "key" in e && typeof e.key === "string"
+                ? SlideViewerMessage.KeyDown({ key: e.key })
+                : undefined
+          )
+      ),
+      toolbar: p.part((el) => el.attr("role", "toolbar").attr("data-office-slide-toolbar", "true")),
+      prev: p.part((el) =>
+        el
+          .attr("type", "button")
+          .attr("disabled", index <= 0 ? "true" : undefined)
+          .on("click", SlideViewerMessage.Prev())
+      ),
+      next: p.part((el) =>
+        el
+          .attr("type", "button")
+          .attr("disabled", index >= count - 1 ? "true" : undefined)
+          .on("click", SlideViewerMessage.Next())
+      ),
+      toggleNotes: p.part((el) =>
+        el
+          .attr("type", "button")
+          .attr("aria-pressed", model.showNotes ? "true" : "false")
+          .on("click", SlideViewerMessage.ToggleNotes())
+      ),
+      stage: p.part((el) => el.attr("data-office-slide-stage", "true").attr("data-slide-index", String(index))),
+      thumbnail: p.part((el, i: number) => {
+        const active = i === index
+        return el
+          .attr("type", "button")
+          .attr("aria-current", active ? "true" : undefined)
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", SlideViewerMessage.GoTo({ index: i }))
+      }),
+      notes: p.part((el) => el.attr("data-office-slide-notes", "true")),
+      notesInput: p.part((el) =>
+        el
+          .attr("data-office-slide-notes-editor", "true")
+          .attr("value", notesDraft)
+          .on(
+            "input",
+            (e: unknown) =>
+              typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                ? SlideViewerMessage.EditNotesDraft({ notes: e.value })
+                : undefined
+          )
+      ),
+      saveNotes: p.part((el) => el.attr("type", "button").on("click", SlideViewerMessage.SaveNotes()))
+    }
+  }
+})
+
+/**
+ * Headless `effect/ui` parts component for a spreadsheet workbook
+ * ({@link sheetsFromXlsx} or {@link sheetsFromOds}).
+ *
+ * **Details**
+ *
+ * Supplies sheet and cell selection state (`sheetIndex`, `sheet`, `activeRow`,
+ * `activeCol`, `activeAddress`, `activeCell`, `cellDraft`) and element
+ * decorators (`root`, `tabList`, `tab`, `grid`, `cell`, `cellInput`,
+ * `commitCell`) with zero DOM or layout lock-in.
+ *
+ * @see {@link WorkbookViewer} for a ready-made default view
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const Workbook = Component.define({
+  name: "Workbook",
+  props: Schema.Struct({
+    sheets: Schema.Array(WorkbookSheetSchema),
+    initialSheet: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    sheetIndex: Schema.Finite,
+    activeRow: Schema.NullOr(Schema.Finite),
+    activeCol: Schema.NullOr(Schema.Finite),
+    cellDraft: Schema.NullOr(Schema.String)
+  }),
+  message: WorkbookViewerMessage,
+  events: WorkbookViewerEvents
+}).make({
+  init: ($) => ({
+    sheetIndex: clampSlideIndex($.props.initialSheet ?? 0, $.props.sheets.length),
+    activeRow: null,
+    activeCol: null,
+    cellDraft: null
+  }),
+  update: ($, message) =>
+    WorkbookViewerMessage.match(message, {
+      SelectSheet: ({ index }) => {
+        const next = clampSlideIndex(index, $.props.sheets.length)
+        const sheet = $.props.sheets[next]
+        if (sheet === undefined) return $.model
+        return $.set({ sheetIndex: next, activeRow: null, activeCol: null, cellDraft: null }).emit(
+          WorkbookViewerEvents.SelectedSheet({ index: next, name: sheet.name })
+        )
+      },
+      SelectCell: ({ col, row }) => {
+        const sheet = $.props.sheets[clampSlideIndex($.model.sheetIndex, $.props.sheets.length)]
+        if (sheet === undefined) return $.model
+        const cell = sheet.rows[row]?.[col] ?? { display: "", type: "empty" as const }
+        const address = formatAddress(col + 1, row + 1)
+        const initialDraft = cell.formula !== undefined ? `=${cell.formula}` : cell.display
+        return $.set({ ...$.model, activeRow: row, activeCol: col, cellDraft: initialDraft }).emit(
+          WorkbookViewerEvents.SelectedCell({
+            sheet: sheet.name,
+            address,
+            row,
+            col,
+            display: cell.display,
+            ...(cell.formula !== undefined ? { formula: cell.formula } : {})
+          })
+        )
+      },
+      EditCellDraft: ({ value }) => ({ ...$.model, cellDraft: value }),
+      CommitCell: () => {
+        const sheet = $.props.sheets[clampSlideIndex($.model.sheetIndex, $.props.sheets.length)]
+        if (sheet === undefined || $.model.activeRow === null || $.model.activeCol === null) return $.model
+        const row = $.model.activeRow
+        const col = $.model.activeCol
+        const address = formatAddress(col + 1, row + 1)
+        const value = $.model.cellDraft ?? ""
+        return $.emit(WorkbookViewerEvents.EditedCell({ sheet: sheet.name, address, row, col, value }))
+      }
+    }),
+  parts: (p, model) => {
+    const sheets = p.props.sheets
+    const sheetIndex = clampSlideIndex(model.sheetIndex, sheets.length)
+    const sheet = sheets[sheetIndex]
+    const activeCell = sheet !== undefined && model.activeRow !== null && model.activeCol !== null
+      ? sheet.rows[model.activeRow]?.[model.activeCol]
+      : undefined
+    const activeAddress = model.activeRow !== null && model.activeCol !== null
+      ? formatAddress(model.activeCol + 1, model.activeRow + 1)
+      : undefined
+    const activeFormulaText = activeCell?.formula !== undefined ? `=${activeCell.formula}` : (activeCell?.display ?? "")
+    const cellDraft = model.cellDraft ?? activeFormulaText
+    return {
+      sheetIndex,
+      sheet,
+      activeRow: model.activeRow,
+      activeCol: model.activeCol,
+      activeAddress,
+      activeCell,
+      cellDraft,
+      root: p.part((el) => el.attr("data-office-workbook-viewer", "true")),
+      tabList: p.part((el) => el.attr("role", "tablist").attr("data-office-sheet-tabs", "true")),
+      tab: p.part((el, i: number) => {
+        const active = i === sheetIndex
+        return el
+          .attr("type", "button")
+          .attr("role", "tab")
+          .attr("aria-selected", active ? "true" : "false")
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", WorkbookViewerMessage.SelectSheet({ index: i }))
+      }),
+      grid: p.part((el) => el.attr("role", "grid").attr("data-office-workbook-grid", "true")),
+      cell: p.part((el, row: number, col: number) => {
+        const active = model.activeRow === row && model.activeCol === col
+        const c = sheet?.rows[row]?.[col]
+        return el
+          .attr("data-cell-type", c?.type)
+          .attr("aria-selected", active ? "true" : undefined)
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", WorkbookViewerMessage.SelectCell({ row, col }))
+      }),
+      cellInput: p.part((el) =>
+        el
+          .attr("data-office-cell-editor", "true")
+          .attr("value", cellDraft)
+          .on(
+            "input",
+            (e: unknown) =>
+              typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                ? WorkbookViewerMessage.EditCellDraft({ value: e.value })
+                : undefined
+          )
+      ),
+      commitCell: p.part((el) => el.attr("type", "button").on("click", WorkbookViewerMessage.CommitCell()))
+    }
+  }
+})
+
+/**
+ * Headless `effect/ui` parts component for email messages and mailboxes
+ * ({@link emailFromEml} or {@link emailsFromMbox}).
+ *
+ * @see {@link EmailViewer} for a ready-made default view
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const Mailbox = Component.define({
+  name: "Mailbox",
+  props: Schema.Struct({
+    messages: Schema.Array(EmailEntrySchema),
+    initialMessage: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    index: Schema.Finite,
+    composingReply: Schema.Boolean,
+    replyDraft: Schema.String
+  }),
+  message: EmailViewerMessage,
+  events: EmailViewerEvents
+}).make({
+  init: ($) => ({
+    index: clampSlideIndex($.props.initialMessage ?? 0, $.props.messages.length),
+    composingReply: false,
+    replyDraft: ""
+  }),
+  update: ($, message) =>
+    EmailViewerMessage.match(message, {
+      SelectMessage: ({ index }) => {
+        const next = clampSlideIndex(index, $.props.messages.length)
+        const item = $.props.messages[next]
+        if (item === undefined) return $.model
+        return $.set({ index: next, composingReply: false, replyDraft: "" }).emit(
+          EmailViewerEvents.SelectedMessage({ index: next, id: item.id })
+        )
+      },
+      SelectAttachment: ({ attachmentIndex, filename }) =>
+        $.emit(EmailViewerEvents.SelectedAttachment({
+          messageIndex: clampSlideIndex($.model.index, $.props.messages.length),
+          attachmentIndex,
+          filename
+        })),
+      ClickedLink: ({ url }) => $.emit(EmailViewerEvents.ClickedLink({ url })),
+      ToggleReply: () => ({ ...$.model, composingReply: !$.model.composingReply }),
+      EditReplyDraft: ({ body }) => ({ ...$.model, replyDraft: body }),
+      SendReply: () => {
+        const idx = clampSlideIndex($.model.index, $.props.messages.length)
+        const item = $.props.messages[idx]
+        if (item === undefined) return $.model
+        const body = $.model.replyDraft
+        return $.set({ ...$.model, composingReply: false, replyDraft: "" }).emit(
+          EmailViewerEvents.SentReply({ messageIndex: idx, id: item.id, body })
+        )
+      }
+    }),
+  parts: (p, model) => {
+    const messages = p.props.messages
+    const index = clampSlideIndex(model.index, messages.length)
+    const current = messages[index]
+    return {
+      index,
+      current,
+      composingReply: model.composingReply,
+      replyDraft: model.replyDraft,
+      root: p.part((el) => el.attr("data-office-email-viewer", "true")),
+      messageItem: p.part((el, i: number) => {
+        const active = i === index
+        return el
+          .attr("type", "button")
+          .attr("aria-current", active ? "true" : undefined)
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", EmailViewerMessage.SelectMessage({ index: i }))
+      }),
+      attachment: p.part((el, attachmentIndex: number, filename: string) =>
+        el
+          .attr("type", "button")
+          .on("click", EmailViewerMessage.SelectAttachment({ attachmentIndex, filename }))
+      ),
+      toggleReply: p.part((el) => el.attr("type", "button").on("click", EmailViewerMessage.ToggleReply())),
+      replyInput: p.part((el) =>
+        el
+          .attr("data-office-email-reply-input", "true")
+          .attr("value", model.replyDraft)
+          .on(
+            "input",
+            (e: unknown) =>
+              typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                ? EmailViewerMessage.EditReplyDraft({ body: e.value })
+                : undefined
+          )
+      ),
+      sendReply: p.part((el) => el.attr("type", "button").on("click", EmailViewerMessage.SendReply()))
+    }
+  }
+})
+
+/**
+ * Headless `effect/ui` parts component for iCalendar schedules and tasks
+ * ({@link calendarFromIcal}).
+ *
+ * @see {@link CalendarViewer} for a ready-made default view
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const Schedule = Component.define({
+  name: "Schedule",
+  props: Schema.Struct({
+    events: Schema.Array(CalendarEventSchema),
+    todos: CalendarTodoSchema.pipe(Schema.Array, Schema.optional),
+    initialEvent: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    selectedEventIndex: Schema.NullOr(Schema.Finite),
+    query: Schema.String
+  }),
+  message: CalendarViewerMessage,
+  events: CalendarViewerEvents
+}).make({
+  init: ($) => ({
+    selectedEventIndex: $.props.events.length > 0
+      ? clampSlideIndex($.props.initialEvent ?? 0, $.props.events.length)
+      : null,
+    query: ""
+  }),
+  update: ($, message) =>
+    CalendarViewerMessage.match(message, {
+      SelectEvent: ({ index }) => {
+        const ev = $.props.events[index]
+        if (ev === undefined) return $.model
+        return $.set({ ...$.model, selectedEventIndex: index }).emit(
+          CalendarViewerEvents.SelectedEvent({ index, id: ev.id, summary: ev.summary })
+        )
+      },
+      SetQuery: ({ query }) => ({ ...$.model, query }),
+      ToggleTodo: ({ index }) => {
+        const td = $.props.todos?.[index]
+        if (td === undefined) return $.model
+        const completed = td.status !== "COMPLETED"
+        return $.emit(CalendarViewerEvents.ToggledTodo({ index, id: td.id, completed }))
+      }
+    }),
+  parts: (p, model) => {
+    const q = Str.toLowerCase(Str.trim(model.query))
+    const filteredEvents = Arr.filter(
+      Arr.map(p.props.events, (event, index) => ({ event, index })),
+      ({ event }) =>
+        q.length === 0 ||
+        Str.includes(q)(Str.toLowerCase(event.summary)) ||
+        (event.location !== undefined && Str.includes(q)(Str.toLowerCase(event.location))) ||
+        (event.description !== undefined && Str.includes(q)(Str.toLowerCase(event.description)))
+    )
+    const selectedEvent = model.selectedEventIndex !== null ? p.props.events[model.selectedEventIndex] : undefined
+    const todos = p.props.todos ?? []
+    return {
+      query: model.query,
+      filteredEvents,
+      selectedEventIndex: model.selectedEventIndex,
+      selectedEvent,
+      todos,
+      root: p.part((el) => el.attr("data-office-calendar-viewer", "true")),
+      searchInput: p.part((el) =>
+        el
+          .attr("type", "search")
+          .attr("data-office-calendar-search", "true")
+          .attr("value", model.query)
+          .on(
+            "input",
+            (e: unknown) =>
+              typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                ? CalendarViewerMessage.SetQuery({ query: e.value })
+                : undefined
+          )
+      ),
+      eventItem: p.part((el, index: number) => {
+        const active = model.selectedEventIndex === index
+        return el
+          .attr("type", "button")
+          .attr("aria-current", active ? "true" : undefined)
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", CalendarViewerMessage.SelectEvent({ index }))
+      }),
+      todoToggle: p.part((el, index: number) => {
+        const td = todos[index]
+        const completed = td?.status === "COMPLETED"
+        return el
+          .attr("type", "button")
+          .attr("aria-pressed", completed ? "true" : "false")
+          .on("click", CalendarViewerMessage.ToggleTodo({ index }))
+      })
+    }
+  }
+})
+
+/**
+ * Headless `effect/ui` parts component for vCard address books
+ * ({@link contactsFromVcard}).
+ *
+ * @see {@link ContactViewer} for a ready-made default view
+ *
+ * @stability experimental
+ * @category components
+ * @since 0.14.0
+ */
+export const AddressBook = Component.define({
+  name: "AddressBook",
+  props: Schema.Struct({
+    contacts: Schema.Array(ContactEntrySchema),
+    initialContact: Schema.optional(Schema.Finite)
+  }),
+  model: Schema.Struct({
+    selectedIndex: Schema.Finite,
+    query: Schema.String,
+    editing: Schema.Boolean,
+    draftName: Schema.String,
+    draftTitle: Schema.String,
+    draftOrg: Schema.String,
+    draftNote: Schema.String
+  }),
+  message: ContactViewerMessage,
+  events: ContactViewerEvents
+}).make({
+  init: ($) => ({
+    selectedIndex: clampSlideIndex($.props.initialContact ?? 0, $.props.contacts.length),
+    query: "",
+    editing: false,
+    draftName: "",
+    draftTitle: "",
+    draftOrg: "",
+    draftNote: ""
+  }),
+  update: ($, message) =>
+    ContactViewerMessage.match(message, {
+      SelectContact: ({ index }) => {
+        const contact = $.props.contacts[index]
+        if (contact === undefined) return $.model
+        return $.set({ ...$.model, selectedIndex: index, editing: false }).emit(
+          ContactViewerEvents.SelectedContact({ index, id: contact.id, fullName: contact.fullName })
+        )
+      },
+      SetQuery: ({ query }) => ({ ...$.model, query }),
+      ClickedLink: ({ url }) => $.emit(ContactViewerEvents.ClickedLink({ url })),
+      StartEdit: () => {
+        const c = $.props.contacts[clampSlideIndex($.model.selectedIndex, $.props.contacts.length)]
+        if (c === undefined) return $.model
+        return {
+          ...$.model,
+          editing: true,
+          draftName: c.fullName,
+          draftTitle: c.title ?? "",
+          draftOrg: c.organization ?? "",
+          draftNote: c.note ?? ""
+        }
+      },
+      CancelEdit: () => ({ ...$.model, editing: false }),
+      EditField: ({ field, value }) => {
+        if (field === "fullName") return { ...$.model, draftName: value }
+        if (field === "title") return { ...$.model, draftTitle: value }
+        if (field === "organization") return { ...$.model, draftOrg: value }
+        return { ...$.model, draftNote: value }
+      },
+      SaveEdit: () => {
+        const index = clampSlideIndex($.model.selectedIndex, $.props.contacts.length)
+        const c = $.props.contacts[index]
+        if (c === undefined) return $.model
+        return $.set({ ...$.model, editing: false }).emit(
+          ContactViewerEvents.EditedContact({
+            index,
+            id: c.id,
+            fullName: $.model.draftName,
+            title: $.model.draftTitle,
+            organization: $.model.draftOrg,
+            note: $.model.draftNote
+          })
+        )
+      }
+    }),
+  parts: (p, model) => {
+    const q = Str.toLowerCase(Str.trim(model.query))
+    const filteredContacts = Arr.filter(
+      Arr.map(p.props.contacts, (contact, index) => ({ contact, index })),
+      ({ contact }) =>
+        q.length === 0 ||
+        Str.includes(q)(Str.toLowerCase(contact.fullName)) ||
+        (contact.organization !== undefined && Str.includes(q)(Str.toLowerCase(contact.organization))) ||
+        (contact.title !== undefined && Str.includes(q)(Str.toLowerCase(contact.title))) ||
+        Arr.some(contact.emails ?? [], (e) => Str.includes(q)(Str.toLowerCase(e.value)))
+    )
+    const selectedIndex = clampSlideIndex(model.selectedIndex, p.props.contacts.length)
+    const selectedContact = p.props.contacts[selectedIndex]
+    return {
+      query: model.query,
+      filteredContacts,
+      selectedIndex,
+      selectedContact,
+      editing: model.editing,
+      draft: {
+        fullName: model.draftName,
+        title: model.draftTitle,
+        organization: model.draftOrg,
+        note: model.draftNote
+      },
+      root: p.part((el) => el.attr("data-office-contact-viewer", "true")),
+      searchInput: p.part((el) =>
+        el
+          .attr("type", "search")
+          .attr("data-office-contact-search", "true")
+          .attr("value", model.query)
+          .on(
+            "input",
+            (e: unknown) =>
+              typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+                ? ContactViewerMessage.SetQuery({ query: e.value })
+                : undefined
+          )
+      ),
+      contactItem: p.part((el, index: number) => {
+        const active = index === selectedIndex
+        return el
+          .attr("type", "button")
+          .attr("aria-current", active ? "true" : undefined)
+          .attr("data-active", active ? "true" : undefined)
+          .on("click", ContactViewerMessage.SelectContact({ index }))
+      }),
+      link: p.part((el, url: string) =>
+        isSafeUrl(url)
+          ? el.attr("href", url).on("click", ContactViewerMessage.ClickedLink({ url }), { preventDefault: true })
+          : el.attr("data-office-unsafe-link", "true")
+      ),
+      startEdit: p.part((el) => el.attr("type", "button").on("click", ContactViewerMessage.StartEdit())),
+      cancelEdit: p.part((el) => el.attr("type", "button").on("click", ContactViewerMessage.CancelEdit())),
+      fieldInput: p.part((el, field: "fullName" | "title" | "organization" | "note") => {
+        const val = field === "fullName"
+          ? model.draftName
+          : field === "title"
+          ? model.draftTitle
+          : field === "organization"
+          ? model.draftOrg
+          : model.draftNote
+        return el.attr("value", val).on(
+          "input",
+          (e: unknown) =>
+            typeof e === "object" && e !== null && "value" in e && typeof e.value === "string"
+              ? ContactViewerMessage.EditField({ field, value: e.value })
+              : undefined
+        )
+      }),
+      saveEdit: p.part((el) => el.attr("type", "button").on("click", ContactViewerMessage.SaveEdit()))
+    }
+  }
+})

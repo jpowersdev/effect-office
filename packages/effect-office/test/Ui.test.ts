@@ -1,7 +1,10 @@
 import { assert, describe, it } from "@effect/vitest"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
-import { Locator, Scene } from "effect/ui/testing"
+import * as Schema from "effect/Schema"
+import * as Component from "effect/ui/Component"
+import { Locator, Play, Scene, TestHost } from "effect/ui/testing"
+import * as UiSchema from "effect/ui/UiSchema"
 import * as Document from "../src/Document.ts"
 import * as Eml from "../src/Eml.ts"
 import * as Ical from "../src/Ical.ts"
@@ -366,5 +369,81 @@ describe("ui", () => {
             note: ""
           }))
       }).pipe(Effect.scoped))
+  })
+
+  describe("headless parts components", () => {
+    it.effect("drives SlideDeck and Workbook with custom consumer markup via Play", () =>
+      Effect.gen(function*() {
+        const HostMsg = UiSchema.TaggedEnum({
+          SlideChanged: { index: Schema.Finite },
+          CellEdited: { address: Schema.String, value: Schema.String }
+        })
+        const CustomHost = Component.define({
+          name: "CustomHost",
+          props: Schema.Struct({}),
+          model: Schema.Struct({
+            lastSlide: Schema.Finite,
+            lastEdit: Schema.String
+          }),
+          message: HostMsg
+        }).make({
+          init: () => ({ lastSlide: 0, lastEdit: "" }),
+          update: ($, message) =>
+            HostMsg.match(message, {
+              SlideChanged: ({ index }) => ({ ...$.model, lastSlide: index }),
+              CellEdited: ({ address, value }) => ({ ...$.model, lastEdit: `${address}=${value}` })
+            }),
+          view: (h, model) =>
+            h.el("main").children(
+              h.el("output").attr("data-last-slide", "true").children(String(model.lastSlide)),
+              h.el("output").attr("data-last-edit", "true").children(model.lastEdit),
+              Ui.SlideDeck(h, {
+                props: {
+                  slides: [
+                    { svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>`, width: 10, height: 10 },
+                    { svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>`, width: 10, height: 10 }
+                  ]
+                },
+                onEmit: (ev) => ev._tag === "ChangedSlide" ? HostMsg.SlideChanged({ index: ev.index }) : undefined,
+                view: (parts) =>
+                  parts.root(h.el("div").attr("data-custom-deck", "true")).children(
+                    parts.prev(h.el("button")).children("Back"),
+                    h.el("span").attr("data-custom-counter", "true").children(`${parts.index + 1}/${parts.count}`),
+                    parts.next(h.el("button")).children("Forward")
+                  )
+              }),
+              Ui.Workbook(h, {
+                props: {
+                  sheets: [{ name: "Data", rows: [[{ display: "42", type: "number" }]] }]
+                },
+                onEmit: (ev) =>
+                  ev._tag === "EditedCell"
+                    ? HostMsg.CellEdited({ address: ev.address, value: ev.value })
+                    : undefined,
+                view: (parts) =>
+                  parts.root(h.el("div").attr("data-custom-wb", "true")).children(
+                    parts.cell(h.el("button").attr("data-custom-cell", "true"), 0, 0).children("42"),
+                    parts.activeAddress !== undefined
+                      ? h.el("div").children(
+                        parts.cellInput(h.el("input").attr("data-custom-input", "true")),
+                        parts.commitCell(h.el("button")).children("Save")
+                      )
+                      : undefined
+                  )
+              })
+            )
+        })
+
+        const play = yield* Play.make(CustomHost, {})
+        yield* play.expect(Locator.attr("data-custom-counter", "true")).toHaveText("1/2")
+        yield* play.click("Forward")
+        yield* play.expect(Locator.attr("data-custom-counter", "true")).toHaveText("2/2")
+        yield* play.expect(Locator.attr("data-last-slide", "true")).toHaveText("1")
+
+        yield* play.click(Locator.attr("data-custom-cell", "true"))
+        yield* play.fire(Locator.attr("data-custom-input", "true"), "input", { value: "=1+1" })
+        yield* play.click("Save")
+        yield* play.expect(Locator.attr("data-last-edit", "true")).toHaveText("A1==1+1")
+      }).pipe(Effect.provide(TestHost.layer()), Effect.scoped))
   })
 })
